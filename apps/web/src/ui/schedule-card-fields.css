@@ -1,0 +1,40 @@
+nexus-schedule-card > :is(.schedule-days, .schedule-time) {
+  display: grid;
+  align-content: start;
+  gap: var(--nx-form-label-gap);
+  min-width: 0;
+  color: var(--nx-color-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+nexus-schedule-card > .schedule-days > .weekdays {
+  display: flex;
+  gap: 4px;
+}
+
+nexus-schedule-card > .schedule-days > .weekdays > button {
+  flex: 1;
+  padding: 0 6px;
+}
+
+nexus-schedule-card > .schedule-days > .weekdays > [aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+nexus-schedule-card > .end-actions {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+@media (max-width: 600px) {
+  nexus-schedule-card > .schedule-days > .weekdays {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

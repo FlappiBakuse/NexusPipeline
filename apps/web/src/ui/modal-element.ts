@@ -27,7 +27,7 @@ export class NexusModalElement extends NexusElement {
       get: () => content.scrollTop,
       set: (value: number) => { content.scrollTop = value; }
     });
-    this.modal = new ModalSurface(this.dialog, (reason) => this.requestClose(reason));
+    this.modal = new ModalSurface(this.dialog, () => this.requestClose());
   }
 
   protected connect(signal: AbortSignal): void {
@@ -65,13 +65,13 @@ export class NexusModalElement extends NexusElement {
     else this.modal.show(Boolean(this.values.open));
   }
 
-  private requestClose(reason: 'button' | 'escape' | 'backdrop'): void {
+  private requestClose(): void {
     if (this.values.locked) return;
     this.dispatchEvent(
       new CustomEvent('nexus-close', {
         bubbles: true,
         composed: true,
-        detail: Object.freeze({ reason })
+        detail: Object.freeze({ reason: 'button' })
       })
     );
   }

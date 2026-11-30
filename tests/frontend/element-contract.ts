@@ -273,7 +273,7 @@ function prepareDialogs(): void {
   returnFocus.focus();
   outer.addEventListener('nexus-close', event => { if (event.target === outer) outerClose++; });
   inner.addEventListener('nexus-close', event => {
-    if ((event as CustomEvent).detail.reason === 'escape') innerClose++;
+    if ((event as CustomEvent).detail.reason === 'button') innerClose++;
     inner.open = false;
   });
   outer.open = true;
@@ -282,7 +282,11 @@ function prepareDialogs(): void {
   inner.open = true;
 }
 async function verifyDialogEscape(): Promise<void> {
-  assert(innerClose === 1 && outerClose === 0 && outer.open && !inner.open, 'trusted Escape requests only the top dialog close');
+  assert(innerClose === 0 && outerClose === 0 && outer.open && inner.open,
+    'repeated Escape and the backdrop leave the nested dialogs open');
+  inner.shadowRoot!.querySelector<HTMLButtonElement>('.close')!.click();
+  assert(Number(innerClose) === 1 && outerClose === 0 && outer.open && !inner.open,
+    'the nested close button exits only its dialog');
   outer.open = false;
   const closing = outer.shadowRoot!.querySelector('dialog')!.getAnimations({ subtree: true });
   assert(outer.shadowRoot!.querySelector('dialog')!.open && closing.some(animation => Number(animation.effect?.getTiming().duration) > 0),

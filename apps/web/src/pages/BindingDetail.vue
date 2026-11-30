@@ -64,7 +64,7 @@ function discardConfiguration(): void {
 .binding-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
 }
 .binding-detail header { display: flex; align-items: center; }

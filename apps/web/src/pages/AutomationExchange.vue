@@ -297,7 +297,7 @@ async function checkApply(): Promise<void> {
 <style scoped>
 .exchange {
   display: grid;
-  gap: 14px;
+  gap: var(--nx-form-group-gap);
   padding-top: 18px;
   border-top: 1px solid var(--border);
 }
@@ -312,14 +312,14 @@ p {
 }
 fieldset {
   display: grid;
-  gap: 8px;
+  gap: var(--nx-form-group-gap);
   border: 1px solid var(--border);
   border-radius: var(--nx-radius-md);
   box-shadow: var(--nx-surface-shadow);
 }
 label {
   display: grid;
-  gap: 5px;
+  gap: var(--nx-form-label-gap);
 }
 input,
 select {

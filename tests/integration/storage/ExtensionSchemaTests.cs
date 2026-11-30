@@ -1,7 +1,6 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -9,25 +8,6 @@ namespace NexusPipeline.StorageTests;
 
 public sealed class ExtensionSchemaTests
 {
-    [Theory(DisplayName = "Historical Catalogs Are Rejected With And Without An Owner Without Changing Original Bytes")]
-    [InlineData("Previous")]
-    [InlineData("Prior")]
-    [InlineData("Automation")]
-    [InlineData("Settings")]
-    [InlineData("Data")]
-    [InlineData("Document")]
-    [InlineData("Image")]
-    [InlineData("Secret")]
-    [InlineData("Manual")]
-    [InlineData("Effect")]
-    [InlineData("Rotation")]
-    [InlineData("Notification")]
-    [InlineData("Epoch")]
-    public void RejectsHistoricalCatalog(string stage)
-    {
-        LegacySchemaChecks.Reject(stage);
-    }
-
     [Fact(DisplayName = "Invalid Saved Plugin Json Is Refused Without Initializing Or Replacing Its Original Bytes")]
     public void PreservesUnknownDocuments()
     {

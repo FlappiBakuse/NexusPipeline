@@ -94,7 +94,6 @@ def make_plan(root, kind, base, head, checkout, local=False, partner_root=None):
     if kind != "host":
         raise ValueError("This CI owner accepts only the host repository")
     paths, merge = difference(root, base, head, checkout, local)
-    forbidden = []
     scope = host_scope(paths)
     partner_kind = "plugins"
     partner_required = bool(scope["extensions"])
@@ -117,7 +116,7 @@ def make_plan(root, kind, base, head, checkout, local=False, partner_root=None):
             "qualification": "local-plan-only" if local else "pull-request-check-only", "publishable": False,
             "base": base, "head": head, "checkout": checkout, "mergeBase": merge,
             "source": source_identity(root, None if local else checkout), "changedPaths": paths,
-            "forbiddenChanges": forbidden, "scope": scope, "partner": partner,
+            "forbiddenChanges": [], "scope": scope, "partner": partner,
             "partnerRequired": partner_required, "dotnetRequired": bool(scope["projects"] or scope["extensions"]),
             "nodeRequired": production, "productionRequired": production}
 
@@ -129,8 +128,7 @@ def verify_plan(root, plan):
     if plan.get("kind") != "host" or plan.get("repository") != REPOSITORIES["host"]:
         raise ValueError("PR plan repository identity differs")
     paths, merge = difference(root, plan["base"], plan["head"], plan["checkout"], False)
-    forbidden = []
-    if forbidden or plan.get("forbiddenChanges") != forbidden:
+    if plan.get("forbiddenChanges") != []:
         raise ValueError("Stable generated catalog, state and packages are publisher-owned")
     scope = host_scope(paths)
     if paths != plan["changedPaths"] or merge != plan["mergeBase"] or scope != plan["scope"] or \

@@ -1,5 +1,5 @@
 import { arrayValue, dateValue, objectValue, stringValue } from './client';
-export interface ExtensionText { displayName: string; gameName: string; summary: string }
+interface ExtensionText { displayName: string; gameName: string; summary: string }
 export interface ExtensionMetadata extends ExtensionText {
   defaultLocale: string;
   author?: string;

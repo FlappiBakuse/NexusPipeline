@@ -1,4 +1,4 @@
-export interface ImageFormat {
+interface ImageFormat {
   readonly type: 'image/png' | 'image/jpeg' | 'image/webp';
   readonly width: number;
   readonly height: number;

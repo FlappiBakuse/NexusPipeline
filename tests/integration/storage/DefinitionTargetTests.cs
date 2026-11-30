@@ -249,8 +249,8 @@ public sealed class DefinitionTargetTests
                     new(game.Id, toolName), isMumu ? "127.0.0.1:16384" : "127.0.0.1:5555", "test.game", ["-n", "test.game/.MainActivity"])
                 {
                     ScreenshotTool = screenshotTool,
-                    Emulator = kind == "generic-emulator" ? new("fixture-emulator", game.Id, new string('a', 64), new string('b', 64))
-                        { ExtensionId = "fixture-provider", ProviderId = "generic-adb" } : null
+                    Emulator = kind == "generic-emulator" ? new("fixture-emulator", game.Id, new string('a', 64), new string('b', 64),
+                        "fixture-provider", "generic-adb") : null
                 });
         definitions = definitions with { Roots = definitions.Roots.Add(game), Scripts = [definitions.Scripts[0] with { Target = target }] };
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", definitions), definitions, DateTimeOffset.UtcNow);

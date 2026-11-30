@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
+using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Platform.Storage.Execution;
 using Xunit;
 
@@ -9,6 +11,53 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class AndroidAuthorityTests
 {
+    [Fact(DisplayName = "An Already Started BlueStacks Desktop Allows ADB App Control But Rejects Device Power Even With Frozen Commands")]
+    public void RejectsBlueStacksDevicePower()
+    {
+        const string endpoint = "127.0.0.1:6610", package = "test.game", provider = "devices", extension = "emulator-support";
+        var digest = new string('a', 64);
+        var physical = new FileTreePhysicalIdentity { VolumeSerial = "00000001", FileId = new string('b', 32) };
+        var tool = new ExecutionPlanInterpreterImage { Path = @"C:\BlueStacks_polar\HD-Adb.exe", SizeBytes = 1, Sha256 = digest,
+            Identity = physical, ParentIdentity = physical, RuntimeFiles = [] };
+        var target = new ExecutionTargetAndroid { Driver = "genericAdb", Endpoint = endpoint, Tool = tool, Package = package,
+            StartArguments = ["-p", package], Emulator = new() {
+                Selection = new() { Vendor = "bluestacks", RootId = Guid.NewGuid().ToString("D"), TargetId = digest, Generation = digest,
+                    ExtensionId = extension, ProviderId = provider },
+                ExtensionId = extension, ProviderId = provider, InstalledRevision = 1, PackageSha256 = digest,
+                ActivationId = Guid.NewGuid().ToString("D"), InstallationId = "install:" + digest,
+                InstanceDirectory = @"C:\guest\Baklava64_u1", InstancePhysicalId = physical, Control = tool,
+                Launch = new() { Arguments = ["--instance", "Baklava64_u1"], Detached = true },
+                Quit = new() { Arguments = ["--quit"], Detached = false },
+                AdbServerPort = 56000,
+                SourceEvidence = new() { RelativePath = "plan/fixture.json", Sha256 = digest, SizeBytes = 1 }
+            } };
+        Assert.Equal((AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect), AndroidControlSequence.Next(target, [])!.Value);
+        Assert.Equal(new[] { "-H", "127.0.0.1", "-P", "56000", "connect", endpoint },
+            ExecutionAndroidCommands.DeriveFrozen(target, ExecutionAndroidAction.Connect).Arguments.ToArray());
+        Assert.Equal(new[] { "-H", "127.0.0.1", "-P", "56000", "-s", endpoint, "shell", "am", "force-stop", package },
+            ExecutionAndroidCommands.DeriveFrozen(target, ExecutionAndroidAction.StopApplication).Arguments.ToArray());
+        Assert.Equal(new[] { "-H", "127.0.0.1", "-P", "56000", "-s", endpoint, "exec-out", "screencap", "-p" },
+            ExecutionAndroidCommands.DeriveFrozen(target, ExecutionAndroidAction.Screenshot).Arguments.ToArray());
+        foreach (var action in new[] { ExecutionAndroidAction.LaunchDevice, ExecutionAndroidAction.Shutdown, ExecutionAndroidAction.OfflineProbe })
+            Assert.Equal("execution_emulator_power_control_unavailable", Assert.Throws<IOException>(() => ExecutionAndroidCommands.DeriveFrozen(target, action)).Message);
+        var emulator = Assert.IsType<EmulatorTargetFrozen>(target.Emulator);
+        var attached = target with { Emulator = emulator with { Launch = null, Quit = null } };
+        Assert.Equal((AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect), AndroidControlSequence.Next(attached, [])!.Value);
+        Assert.Equal("execution_emulator_power_control_unavailable", Assert.Throws<IOException>(() => ExecutionAndroidCommands.DeriveFrozen(
+            attached, ExecutionAndroidAction.Shutdown)).Message);
+        foreach (var refused in new int?[] { null, 5037 })
+        {
+            var invalidTransport = target with { Emulator = emulator with { AdbServerPort = refused } };
+            Assert.Equal("execution_emulator_adb_server_unbound", Assert.Throws<IOException>(() => ExecutionAndroidCommands.DeriveFrozen(
+                invalidTransport, ExecutionAndroidAction.Connect)).Message);
+            Assert.Equal("execution_emulator_power_control_unavailable", Assert.Throws<IOException>(() => ExecutionAndroidCommands.DeriveFrozen(
+                invalidTransport, ExecutionAndroidAction.LaunchDevice)).Message);
+        }
+        var ld = target with { Emulator = emulator with { Selection = emulator.Selection with { Vendor = "ldplayer" } } };
+        Assert.Equal((AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.DeviceState), AndroidControlSequence.Next(ld, [])!.Value);
+        Assert.Equal(new[] { "--instance", "Baklava64_u1" }, ExecutionAndroidCommands.DeriveFrozen(ld, ExecutionAndroidAction.LaunchDevice).Arguments.ToArray());
+    }
+
     [Fact(DisplayName = "A Disposed Actual Preparation Cannot Issue Any Command Store Or Root")]
     public void RejectsDisposedPreparation()
     {

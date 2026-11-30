@@ -9,7 +9,7 @@ type PendingSecret = {
   disposition: 'set' | 'clear';
   state: 'sending' | 'unknown' | 'querying';
 };
-export type HostSecretSession = {
+type HostSecretSession = {
   pending: PendingSecret | null;
   status: LocalSecretStatus | null;
   error: string;
@@ -123,7 +123,7 @@ export async function inspectHostSecret(
 }
 
 export type LocalField = 'proxy-password' | 'control-bearer';
-export interface LocalSecretStatus {
+interface LocalSecretStatus {
   revision: number;
   isConfigured: boolean;
   isReadable: boolean;
@@ -162,7 +162,7 @@ export async function readValue(
   if (!response.ok) throw new Error(`secret_read_${response.status}`);
   return new TextDecoder('utf-8', { fatal: true }).decode(await boundedBytes(response, 196608));
 }
-export async function changeValue(
+async function changeValue(
   client: ControlClient,
   field: LocalField,
   revision: number,

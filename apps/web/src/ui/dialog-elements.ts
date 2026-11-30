@@ -29,7 +29,7 @@ export class ConfirmDialog extends NexusElement {
         '</button></header><nexus-scroll-area class="content"><p id="message"></p></nexus-scroll-area><footer><button autofocus type="button" data-action="cancel">Cancel</button><button type="button" data-action="confirm">Confirm</button></footer></div></dialog>'
     );
     this.dialog = this.root.querySelector('dialog')!;
-    this.modal = new ModalSurface(this.dialog, (reason) => this.emit('nexus-close', { reason }));
+    this.modal = new ModalSurface(this.dialog, () => this.emit('nexus-close', { reason: 'button' }));
   }
   protected connect(signal: AbortSignal): void {
     this.modal.connect(signal);

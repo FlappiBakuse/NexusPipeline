@@ -200,7 +200,6 @@ watch(() => [props.visible, managed.value] as const, ([visible]) => {
         <ul v-if="state.options.length"><li v-for="option in state.options" :key="option.id">{{ option.title }}</li></ul>
       </template>
     </template>
-      <button slot="footer" type="button" @click="emit('close')">{{ t('关闭') }}</button>
       <button v-if="state.pending && awaitingResult" slot="footer" type="button" @click="send(state.pending)">{{ t('查询操作状态并刷新') }}</button>
       <template v-else-if="state.session">
         <button slot="footer" type="button" :disabled="state.busy" @click="finish('cancel')">{{ t('取消') }}</button>

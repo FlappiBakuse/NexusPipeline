@@ -187,6 +187,8 @@ export abstract class NexusElement extends HTMLElement {
         ) &&
         new Set(value.map((item) => item.id)).size === value.length
       );
+    if (kind === 'readonly number[]')
+      return Array.isArray(value) && value.every(item => typeof item === 'number' && Number.isFinite(item));
     if (kind.startsWith('readonly ')) return Array.isArray(value);
     if (kind === 'string') return typeof value === 'string';
     if (kind === 'boolean') return typeof value === 'boolean';

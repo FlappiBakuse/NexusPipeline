@@ -51,7 +51,7 @@ python -B tooling/nexus.py check --scope source
 python -B tooling/nexus.py check --scope contracts
 ```
 
-源码检查验证文本格式、Python 语法、登记的生成物和历史 SQL 夹具原字节。PR 优先复用原生构建中的源码检查，其余范围独立检查一次。前端构建另验证 TS/Vue 语法、组件依赖边界和类型。命名及文件职责由代码审查检查。
+源码检查验证文本格式、Python 语法和登记的生成物。PR 优先复用原生构建中的源码检查，其余范围独立检查一次。前端构建另验证 TS/Vue 语法、组件依赖边界和类型。命名及文件职责由代码审查检查。
 
 按改动选择，契约完全未变不为了凑四项而重复跑契约生成检查。schema 或生成权威确实变更时，代码阶段使用 canonical generator 更新必要源文件，再在统一阶段检查一致性。不能通过修改生成物或旧指纹让验证阶段悄悄改变源码。
 

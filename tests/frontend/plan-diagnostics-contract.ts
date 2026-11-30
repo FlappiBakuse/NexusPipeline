@@ -157,29 +157,32 @@ async function diagnosticsContract(fixture: HTMLElement, check: Check): Promise<
 
 async function planContract(fixture: HTMLElement, check: Check): Promise<void> {
   const ready = 'execution_inputs_verified';
-  const makeItem = (ordinal: number, scriptId: string, userId: string, reasonCode = ready) => ({
+  const makeItem = (ordinal: number, scriptId: string, userId: string, reasonCode = ready): ReturnType<typeof executionPreview>['items'][number] => ({
     ordinal, bindingId: scriptId + '-' + userId, scriptId, userId, disposition: reasonCode === ready ? 'runnable' : 'skipped', reasonCode,
     successfulRunsToday: Number(reasonCode === 'execution_daily_success_limit'), maximumSuccessfulRunsPerDay: scriptId === 'b' ? 1 : -1
   });
   const preview = executionPreview({ hasRunnable: true, hasBlockedItems: false,
     reasonCode: 'execution_has_runnable_items', completionAction: 'none',
     groups: ['a', 'b', 'c', 'a'].map(scriptId => ({ scriptId, reasonCode: ready })),
+    disabledBindings: ['a', 'c'].map(scriptId => ({ scriptId, userId: 'off', bindingId: scriptId + '-off' })),
     items: [makeItem(0, 'a', 'main'), makeItem(1, 'a', 'alt'), makeItem(2, 'b', 'main'),
       makeItem(3, 'b', 'alt', 'execution_daily_success_limit'),
       makeItem(4, 'c', 'main', 'execution_queue_dependency_not_successful'), makeItem(5, 'a', 'main'), makeItem(6, 'a', 'alt')]
   });
   const bundle = { scripts: [{ id: 'a', name: '蔚蓝档案' }, { id: 'b', name: '原神' }, { id: 'c', name: '终末地' }],
-    users: [{ id: 'main', name: '主号' }, { id: 'alt', name: '备用号' + 'LongName'.repeat(15) }],
+    users: [{ id: 'main', name: '主号' }, { id: 'alt', name: '备用号' + 'LongName'.repeat(15) }, { id: 'off', name: '停用号' }],
     queues: [{ id: 'daily', scriptIds: ['a', 'b', 'c', 'a'], successDependencies: [{ scriptId: 'c', requiredScriptIds: ['b'] }] }]
   } as AutomationBundle;
   const mount = document.createElement('section'); mount.style.width = '700px'; fixture.append(mount);
   const current = ref(preview);
-  const app = createApp({ render: () => h(ExecutionPlan, { preview: current.value, bundle, targetName: '日常', targetKind: 'queue', targetId: 'daily' }) });
+  const target = ref<'queue' | 'script'>('queue');
+  const app = createApp({ render: () => h(ExecutionPlan, { preview: current.value, bundle, targetName: '日常',
+    targetKind: target.value, targetId: target.value === 'queue' ? 'daily' : 'a' }) });
   app.mount(mount);
   try {
     await nextTick();
     const steps = [...mount.querySelectorAll<HTMLElement>('.plan-step')];
-    const accounts = [...mount.querySelectorAll<HTMLElement>('.plan-item')];
+    const accounts = [...mount.querySelectorAll<HTMLElement>('.plan-item[data-ordinal]')];
     const round = (step: HTMLElement | undefined) => step?.querySelector<UiElement<'nexus-badge'>>('h4 + nexus-badge')?.label;
     check(steps.length === 4 && accounts.length === 7 && accounts[0]?.dataset.bindingId === accounts[5]?.dataset.bindingId &&
       accounts.every((node, index) => Number(node.dataset.ordinal) === index) &&
@@ -189,6 +192,11 @@ async function planContract(fixture: HTMLElement, check: Check): Promise<void> {
       steps[2]?.querySelector<HTMLElement>('.plan-dependency')?.innerText.includes('第 2 组') &&
       accounts[3]?.innerText.includes('1/1') && accounts[5]?.dataset.disposition === 'runnable',
       'only declared prerequisites get a dependency marker and later independent groups remain runnable');
+    check(steps[0]?.querySelector('[data-binding-id="a-off"]:not([data-ordinal])') &&
+      steps[3]?.querySelector('[data-binding-id="a-off"]:not([data-ordinal])') &&
+      steps[2]?.querySelector('.plan-prerequisite-note') &&
+      steps[2]?.querySelector<HTMLElement>('[data-binding-id="c-off"]')?.innerText.includes('账号绑定未启用'),
+      'each repeated group shows its disabled binding separately from execution ordinals and queue prerequisites');
     mount.style.width = '365px';
     check(mount.scrollWidth <= mount.clientWidth + 1 && accounts[3]?.innerText.includes('备用号'),
       'a narrow plan wraps long account names without horizontal overflow');
@@ -198,5 +206,29 @@ async function planContract(fixture: HTMLElement, check: Check): Promise<void> {
     check(mount.querySelector<UiElement<'nexus-badge'>>('.plan-overall')?.label === '无法运行' &&
       mount.querySelectorAll('[data-disposition="runnable"]').length > 0,
       'a globally blocked plan retains runnable account facts without presenting the selected plan as startable');
+    const empty = { ...preview, hasRunnable: false, groups: [{ scriptId: 'a', reasonCode: 'execution_no_enabled_bindings' }],
+      items: [], disabledBindings: [], reasonCode: 'execution_no_enabled_bindings' };
+    current.value = { ...empty, disabledBindings: preview.disabledBindings.slice(0, 1) };
+    await nextTick();
+    const disabledMessage = mount.querySelector('.plan-reason')?.textContent;
+    const overall = () => mount.querySelector<UiElement<'nexus-badge'>>('.plan-overall')?.label;
+    check(overall() === '本次全部跳过' && disabledMessage?.includes('账号绑定未启用'),
+      'a queue whose only configured bindings are disabled explains the skipped accounts');
+    target.value = 'script';
+    current.value = { ...empty, items: [makeItem(0, 'a', 'off', 'execution_binding_disabled')] };
+    await nextTick();
+    check(overall() === '本次全部跳过' && disabledMessage === mount.querySelector('.plan-reason')?.textContent,
+      'queue and direct previews display the same disabled binding reason and action');
+    current.value = { ...empty, hasRunnable: true,
+      items: [makeItem(0, 'a', 'off', 'execution_binding_disabled'), makeItem(1, 'a', 'main')] };
+    await nextTick();
+    check(mount.querySelector<HTMLElement>('.plan-item')?.dataset.ordinal === '1' &&
+      mount.querySelector('.plan-position')?.textContent === '1.1',
+      'the direct preview displays runnable accounts first with the same numbering as a queue');
+    for (const kind of ['queue', 'script'] as const) {
+      target.value = kind; current.value = empty; await nextTick();
+      check(overall() === '无法运行' && mount.querySelector<UiElement<'nexus-badge'>>('.plan-group-status')?.label === '尚未绑定账号',
+        'an unbound ' + kind + ' has a distinct empty-state explanation');
+    }
   } finally { app.unmount(); mount.remove(); }
 }

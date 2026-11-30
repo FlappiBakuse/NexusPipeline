@@ -1,5 +1,5 @@
 import documents from './schemas.generated';
-export type Schema = {
+type Schema = {
   $ref?: string;
   type?: string | string[];
   properties?: Record<string, Schema>;
@@ -30,7 +30,7 @@ export function schemaAt(reference: string, document = ''): Schema {
   if (!node || typeof node !== 'object') throw new Error('schema_reference_invalid');
   return resolveSchema(node as Schema, name || document);
 }
-export function resolveSchema(schema: Schema, document: string): Schema {
+function resolveSchema(schema: Schema, document: string): Schema {
   if (schema.$ref) return schemaAt(schema.$ref, document);
   if (schema.properties)
     return {

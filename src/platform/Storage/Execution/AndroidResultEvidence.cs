@@ -49,7 +49,7 @@ internal sealed class AndroidResultEvidence(RuntimeInstance instance, StateDatab
             references.Add(command.Observation); references.AddRange(native.Parts.Select(part => part.Content));
             if (!verifyContent) continue;
             var request = _reader.Request(total, command.Registration);
-            var expected = AndroidControlSequence.Next(request.Driver, request.Package, meanings, total.Steps.Single(step => step.StepId == request.Binding.StepId).Target!.Android!.Emulator is not null);
+            var expected = AndroidControlSequence.Next(total.Steps.Single(step => step.StepId == request.Binding.StepId).Target!.Android!, meanings);
             if (expected is null || expected.Value.Purpose != request.Purpose || expected.Value.Action != request.Action) throw Invalid();
             var meaning = ExecutionAndroidObservations.ReadSaved(_reader, request, native, command.Observation);
             if (Fact(command.Registration, native, meaning) != intent.Commands[index]) throw Invalid();

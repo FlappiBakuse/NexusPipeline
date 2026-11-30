@@ -280,17 +280,17 @@ function updates(value: Partial<Values['updates']>): void {
 <style scoped>
 .settings-fields {
   display: grid;
-  gap: 24px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
 }
 .columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: var(--nx-form-group-gap) 16px;
 }
 .proxy-fields {
   display: grid;
-  gap: 16px;
+  gap: var(--nx-form-group-gap) 16px;
   align-items: start;
 }
 .proxy-address-error {
@@ -306,7 +306,8 @@ function updates(value: Partial<Values['updates']>): void {
 }
 label {
   display: grid;
-  gap: 6px;
+  align-content: start;
+  gap: var(--nx-form-label-gap);
   min-width: 0;
   color: var(--muted);
   font-size: 12px;

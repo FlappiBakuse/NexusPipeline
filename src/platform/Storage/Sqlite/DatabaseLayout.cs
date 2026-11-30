@@ -39,11 +39,16 @@ internal static class DatabaseLayout
         return domains | DatabaseDomain.Runtime;
     }
 
-    internal static void RequireFiles(string coordinator)
+    internal static void RejectSingleDatabase(string coordinator)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(coordinator))!;
         if (File.Exists(Path.Combine(directory, "nexus.db")))
             throw new IOException("legacy_database_layout_requires_new_instance");
+    }
+
+    internal static void RequireFiles(string coordinator)
+    {
+        RejectSingleDatabase(coordinator);
         foreach (var domain in Domains)
         {
             var path = PhysicalPathPolicy.NormalizeWithoutLinks(PathFor(coordinator, domain));

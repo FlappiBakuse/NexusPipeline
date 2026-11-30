@@ -1,6 +1,5 @@
 import type { AppStore } from './store';
 import { extensionList } from '../control/extensions';
-import { prepareExtensionIcons } from '../control/extension-icons';
 import { sevenDays } from '../pages/dashboard-summary';
 import { localDate, timeRange } from '../pages/history-format';
 import { objectValue, arrayValue, type Decoder } from '../control/client';
@@ -45,10 +44,6 @@ export async function preparePages(store: AppStore, signal: AbortSignal,
   } });
   if (include('plugins') && store.can('operations.read')) paths.push('/control/v1/extensions/operations?offset=0&limit=50');
   jobs.push(...paths.map(path => ({ key: path, run: async () => { await read(path); } })));
-  if (include('plugins', 'scripts', 'users') && store.can('extensions.read')) jobs.push({ key: 'extension-icons', run: async () => {
-    const list = await retryRead(() => store.prepareEditorDirectory('extensions', extensionList, signal), signal);
-    await prepareExtensionIcons(store.client, list.items.filter(item => item.isInstalled), signal);
-  } });
   if (include('plugins') && store.can('extensions.read')) jobs.push({ key: 'extension-catalog', run: async () => {
     const list = await retryRead(() => store.prepareEditorDirectory('extensions', extensionList, signal), signal);
     if (list.hasReleaseTrust) await read('/control/v1/extensions/catalog/' +

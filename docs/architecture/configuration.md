@@ -38,7 +38,7 @@
 - 目录文件数满足 `candidateFiles * 2 <= savedFiles` 时拒绝收缩；形态冲突保持拒绝。
 - 当前文件身份、资源声明、停止事实、修订和事务均由原 owner 核验。
 
-规则权威：[ConfigurationSynchronizationPolicy](../../src/core/Configuration/FileTreeDelta.cs)。
+规则权威：[ConfigurationSynchronizationPolicy](../../src/core/Configuration/FileTree.cs)。
 
 ## 编辑、补丁与修复
 

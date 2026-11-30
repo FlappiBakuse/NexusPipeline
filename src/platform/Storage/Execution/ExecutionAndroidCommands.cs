@@ -1,6 +1,9 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
+using NexusPipeline.Platform.Serialization.Protocol;
+using NexusPipeline.Platform.Storage.Emulation;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
@@ -10,6 +13,17 @@ internal sealed record ExecutionAndroidCommand(ExecutionAndroidAction Action, Im
 
 internal static class ExecutionAndroidCommands
 {
+    internal static bool SupportsDevicePower(EmulatorTargetFrozen emulator) =>
+        emulator is { Launch: not null, Quit: not null } && !EmulatorTargetProof.RequiresDesktopTransport(emulator.Selection);
+
+    internal static ImmutableArray<string> RouteAdb(ExecutionTargetAndroid target, ImmutableArray<string> arguments)
+    {
+        if (target.Emulator is not { } emulator || !EmulatorTargetProof.RequiresDesktopTransport(emulator.Selection)) return arguments;
+        if (emulator.AdbServerPort is not (>= 1 and <= 65535 and not 5037) || target.Driver != "genericAdb")
+            throw new IOException("execution_emulator_adb_server_unbound");
+        return ["-H", "127.0.0.1", "-P", emulator.AdbServerPort.Value.ToString(CultureInfo.InvariantCulture), .. arguments];
+    }
+
     internal static string Endpoint(string value)
     {
         if (value is null || value.Length is < 3 or > 512 || value.Any(char.IsWhiteSpace) || value.Any(char.IsControl) ||
@@ -41,23 +55,27 @@ internal static class ExecutionAndroidCommands
         return new(action, arguments);
     }
 
-    internal static ExecutionAndroidCommand DeriveFrozen(NexusPipeline.Platform.Serialization.Protocol.ExecutionTargetAndroid frozen,
-        ExecutionAndroidAction action)
+    internal static ExecutionAndroidCommand DeriveFrozen(ExecutionTargetAndroid frozen, ExecutionAndroidAction action)
     {
         ArgumentNullException.ThrowIfNull(frozen);
         if (frozen.Tool is null || frozen.Endpoint != Endpoint(frozen.Endpoint))
             throw new ArgumentException("execution_android_frozen_target_invalid");
+        var emulator = frozen.Emulator;
+        if (emulator is not null && !SupportsDevicePower(emulator) &&
+            action is ExecutionAndroidAction.LaunchDevice or ExecutionAndroidAction.Shutdown or ExecutionAndroidAction.OfflineProbe)
+            throw new IOException("execution_emulator_power_control_unavailable");
         if (frozen.Driver == "genericAdb")
         {
             if (frozen.Mapping is not null) throw new ArgumentException("execution_android_mapping_unexpected");
-            if (frozen.Emulator is { } emulator)
+            if (emulator is not null)
             {
                 var selected = action == ExecutionAndroidAction.LaunchDevice ? emulator.Launch : action == ExecutionAndroidAction.Shutdown ? emulator.Quit : null;
                 if (selected is not null) return new(action, selected.Arguments.ToImmutableArray());
             }
-            return Generic(frozen.Endpoint, action, frozen.StartArguments, frozen.Package);
+            var command = Generic(frozen.Endpoint, action, frozen.StartArguments, frozen.Package);
+            return command with { Arguments = RouteAdb(frozen, command.Arguments) };
         }
-        if (frozen.Driver != "mumu" || frozen.Mapping is not { InfoEvidence: not null } mapping || mapping.Index is < 0 or > int.MaxValue ||
+        if (emulator is not null || frozen.Driver != "mumu" || frozen.Mapping is not { InfoEvidence: not null } mapping || mapping.Index is < 0 or > int.MaxValue ||
             mapping.ManagerImageSha256 != frozen.Tool.Sha256 || mapping.EndpointPort != new Uri("http://" + Endpoint(frozen.Endpoint)).Port ||
             !new Uri("http://" + Endpoint(frozen.Endpoint)).IsLoopback)
             throw new ArgumentException("execution_mumu_mapping_unproven");

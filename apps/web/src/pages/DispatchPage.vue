@@ -317,10 +317,11 @@ onBeforeUnmount(() => {
 .target-controls {
   align-items: end;
   margin: 0;
+  row-gap: var(--nx-form-group-gap);
 }
 .target-controls > label {
   display: grid;
-  gap: 6px;
+  gap: var(--nx-form-label-gap);
   min-width: 0;
 }
 .target-controls > label:first-child {

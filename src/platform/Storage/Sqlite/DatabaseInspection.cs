@@ -117,10 +117,10 @@ public static class DatabaseInspector
         query.CommandText = $"PRAGMA {alias}.application_id;";
         if (Convert.ToInt64(query.ExecuteScalar(), CultureInfo.InvariantCulture) != 1314411313) throw new IOException("unsupported_database_generation");
         query.CommandText = $"PRAGMA {alias}.user_version;";
-        if (Convert.ToInt64(query.ExecuteScalar(), CultureInfo.InvariantCulture) != 2) throw new IOException("unsupported_database_generation");
+        if (Convert.ToInt64(query.ExecuteScalar(), CultureInfo.InvariantCulture) != DatabaseSchema.Version) throw new IOException("unsupported_database_generation");
         query.CommandText = $"SELECT format,schema_version,instance_id,domain_name,contract_digest FROM {alias}.schema_info WHERE singleton=1;";
         using var row = query.ExecuteReader();
-        if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != 2 ||
+        if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != DatabaseSchema.Version ||
             !Guid.TryParse(row.GetString(2), out var actual) || actual != instanceId || row.GetString(3) != DatabaseLayout.Name(domain) ||
             row.GetString(4) != DatabaseSchema.DomainDigest(domain) || row.Read()) throw new IOException("unsupported_database_identity");
     }

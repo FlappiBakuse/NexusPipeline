@@ -139,8 +139,8 @@ public sealed class WorkEffectTests
                 using (var previous = DatabaseConnections.Open(catalog.Database.DatabasePath, domains: DatabaseDomain.All))
                 {
                     using var convert = previous.CreateCommand();
-                    convert.CommandText = "DROP TABLE main.work_effect_epoch_results; DROP TABLE main.work_effect_epochs; UPDATE main.schema_info SET contract_digest=$digest;";
-                    convert.Parameters.AddWithValue("$digest", LegacyStateSchema.NotificationDigest); convert.ExecuteNonQuery();
+                    convert.CommandText = "DROP TABLE main.work_effect_epoch_results; DROP TABLE main.work_effect_epochs;";
+                    convert.ExecuteNonQuery();
                     Assert.Throws<IOException>(() => DatabaseSchema.VerifyCatalog(previous));
                 }
                 var before = File.ReadAllBytes(catalog.Database.DatabasePath);

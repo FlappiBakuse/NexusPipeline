@@ -15,15 +15,16 @@ const props = defineProps<{
 }>();
 const groups = computed(() => planGroups(props.preview, props.bundle, props.targetKind, props.targetId));
 const users = computed(() => new Map(props.bundle?.users.map(item => [item.id, item.name])));
-const allSkipped = computed(() => !props.preview.hasBlockedItems && props.preview.items.length > 0 &&
-  props.preview.items.every(item => item.disposition === 'skipped'));
+const accounts = computed(() => groups.value.flatMap(group => group.members));
+const allSkipped = computed(() => !props.preview.hasBlockedItems && accounts.value.length > 0 &&
+  accounts.value.every(item => item.skipped));
 const overall = computed(() => {
   if (props.preview.hasBlockedItems) return 'blocked';
   if (!props.preview.hasRunnable) return allSkipped.value ? 'attention' : 'blocked';
   return groups.value.some(group => group.state !== 'ready') ? 'attention' : 'ready';
 });
-const statusItems = computed(() => groups.value.flatMap(group => group.members.map(account =>
-  ({ label: planAccountLabel(account), tone: planTone(account.state) }))));
+const statusItems = computed(() => accounts.value.map(account =>
+  ({ label: planAccountLabel(account), tone: planTone(account.state) })));
 const completion = computed(() => completionLabels[props.preview.completionAction]);
 </script>
 
@@ -58,19 +59,19 @@ const completion = computed(() => completionLabels[props.preview.completionActio
               <nexus-badge v-if="group.round" tone="info" :label="planRound(group.round)" />
               <TaskSummary v-if="group.members.length" class="plan-group-status" :label="t('计划状态汇总')"
                 :tasks="group.members.map(account => ({ label: planAccountLabel(account), tone: planTone(account.state) }))" />
-              <nexus-badge v-else class="plan-group-status" :label="t('无可用绑定')" />
+              <nexus-badge v-else class="plan-group-status" :label="t('尚未绑定账号')" />
             </header>
-            <p v-if="group.dependencySkipped" class="plan-prerequisite-note">{{ t('前置成功条件未满足，本组将跳过。') }}</p>
+            <p v-if="group.dependencySkipped" class="plan-prerequisite-note">{{ t('前置成功条件未满足，受影响的账号将跳过。') }}</p>
             <ol v-if="group.members.length" class="plan-accounts" role="list" :aria-label="t('账号运行顺序')">
-              <li v-for="(account, index) in group.members" :key="account.ordinal" class="plan-item"
+              <li v-for="(account, index) in group.members" :key="account.bindingId" class="plan-item"
                 :data-ordinal="account.ordinal" :data-binding-id="account.bindingId"
                 :data-disposition="account.skipped ? 'skipped' : account.state === 'ready' ? 'runnable' : 'blocked'">
                 <div class="plan-account">
-                  <span class="plan-position" aria-hidden="true">{{ group.order }}.{{ index + 1 }}</span>
+                  <span v-if="account.reasonCode !== 'execution_binding_disabled'" class="plan-position" aria-hidden="true">{{ group.order }}.{{ index + 1 }}</span>
                   <strong>{{ users.get(account.userId) ?? account.userId }}</strong>
                 </div>
                 <nexus-badge :tone="planTone(account.state)" :label="planAccountLabel(account)" />
-                <div v-if="!group.dependencySkipped" class="plan-reason">
+                <div v-if="account.reasonCode !== 'execution_queue_dependency_not_successful'" class="plan-reason">
                   <span>{{ account.reason }}</span>
                   <span v-if="account.state === 'ready' && account.successfulRunsToday != null && (account.maximumSuccessfulRunsPerDay ?? 0) > 0">
                     · {{ t('今日成功') }} {{ account.successfulRunsToday }}/{{ account.maximumSuccessfulRunsPerDay }} {{ t('次') }}
@@ -79,7 +80,8 @@ const completion = computed(() => completionLabels[props.preview.completionActio
                 </div>
               </li>
             </ol>
-            <p v-else class="plan-group-empty">{{ planReason(group.reasonCode ?? 'execution_no_enabled_bindings') }}</p>
+            <p v-else class="plan-group-empty">{{ !group.reasonCode || group.reasonCode === 'execution_no_enabled_bindings'
+              ? t('请在账号与配置中添加绑定。') : planReason(group.reasonCode) }}</p>
           </article>
         </div>
       </li>

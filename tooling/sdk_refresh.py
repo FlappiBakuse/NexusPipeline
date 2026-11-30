@@ -46,7 +46,7 @@ def refresh(root, output):
         if result.returncode:
             raise ValueError("SDK descriptor generation failed: " + str(log))
 
-    execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py"), "--shapes-only", "--prune-owned"], root, "shapes")
+    execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py"), "--shapes-only"], root, "shapes")
     source = update_export(root, output / "snapshot")
     frozen = Path(source["exportRoot"])
     sdk = resolve_sdk(frozen, env)
@@ -80,7 +80,7 @@ def refresh(root, output):
     changed = {"contracts/sdk-public-api.json", "contracts/sdk-frontend-api.json"}
     if [item for item in source_files(root) if item["path"] not in changed] != [item for item in expected if item["path"] not in changed]:
         raise ValueError("Source changed during SDK descriptor generation")
-    execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py"), "--prune-owned"], root, "identity")
+    execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py")], root, "identity")
     receipt = {"status": "GENERATED", "scope": "Compiled SDK descriptors; package consumers and product validation not run",
                "source": source, "commands": commands, "sdkVersion": "0.1.0", "dotnet": sdk,
                "contractFingerprint": json.loads((root / "contracts/fingerprint.json").read_bytes())["contractFingerprint"]}

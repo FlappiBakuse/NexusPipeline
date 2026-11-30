@@ -25,7 +25,7 @@ interface ActiveExtension {
 
 export const registryKey: InjectionKey<FrontendRegistry> = Symbol('frontend-registry');
 
-export interface FrontendEnvironment {
+interface FrontendEnvironment {
   readonly locale: string;
   readonly appearance: 'light' | 'dark';
   translate(extensionId: string, key: string): string;

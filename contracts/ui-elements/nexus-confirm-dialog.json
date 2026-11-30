@@ -19,5 +19,5 @@
     "nexus-close": "CloseDetail"
   },
   "focus": "safe initial action",
-  "accessibility": "确认/取消/关闭区分；背景不可操作；关闭焦点恢复"
+  "accessibility": "确认、取消和右上角关闭独立；Esc 与遮罩点击保持窗口；关闭后恢复焦点"
 }

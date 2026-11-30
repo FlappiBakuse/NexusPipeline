@@ -292,8 +292,8 @@ export function compatiblePlugin(row: PluginRow, hostVersion: string): boolean {
   return true;
 }
 
-export interface PluginIndex { raw: string[]; romanized: { full: string; initials: string }[] }
-export interface PluginListRow {
+interface PluginIndex { raw: string[]; romanized: { full: string; initials: string }[] }
+interface PluginListRow {
   extensionId: string; name: string; summary: string; kind: string; artifactName?: string; metadata?: ExtensionMetadata;
 }
 const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase('zh-CN');

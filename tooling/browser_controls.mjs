@@ -96,7 +96,9 @@ export async function runControls({ root, modules, browser, runtime, output, chr
       await call('prepareComposition');
       await session.send('Input.imeSetComposition', { text: '测试', selectionStart: 2, selectionEnd: 2 });
       await call('verifyCompositionPending'); await session.send('Input.insertText', { text: '测试' }); await call('verifyCompositionCommitted');
-      await call('prepareDialogs'); await page.keyboard.press('Escape'); await call('verifyDialogEscape');
+      await call('prepareDialogs');
+      await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+      await page.mouse.click(2, 2); await call('verifyDialogEscape');
       addChecks('keyboard-ime-accessibility-and-modal-focus', await call('finish'));
       await session.detach();
       cases.push({ name: 'ambient-motion-lifecycle', checks: await checkAmbientMotion(page) });

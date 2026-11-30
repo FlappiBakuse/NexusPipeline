@@ -43,9 +43,9 @@ const matches = computed(() => !!props.target && input.value === props.target.na
 <style scoped>
 .account-confirmation, label {
   display: grid;
-  gap: 8px;
 }
-.account-confirmation { gap: 16px; overflow-wrap: anywhere; }
+.account-confirmation { gap: var(--nx-form-group-gap); overflow-wrap: anywhere; }
+label { gap: var(--nx-form-label-gap); }
 p { margin: 0; }
 .confirmation-actions { display: flex; gap: 12px; }
 .confirmation-actions > button { min-width: 80px; }

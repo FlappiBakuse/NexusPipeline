@@ -98,7 +98,7 @@ internal static class ApplicationHost
                 runtime.Recovery, contracts, secretService: secretService));
         await using var projectPreviews = new ProjectPreviewService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator);
         services.Admission.ConfigureTaskAdapters(taskAdapters); services.Consumer.ConfigureTaskAdapters(taskAdapters);
-        var emulators = new NexusPipeline.Platform.Storage.Emulation.EmulatorTargetService(instance, runtime.Database, contracts,
+        using var emulators = new NexusPipeline.Platform.Storage.Emulation.EmulatorTargetService(instance, runtime.Database, contracts,
             instanceLease, resources, payloadRoots, extensions.Activator);
         services.Admission.ConfigureEmulators(emulators);
         builder.Services.AddSingleton<ITaskAdapterPort>(taskAdapters);

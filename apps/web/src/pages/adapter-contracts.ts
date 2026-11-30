@@ -1,8 +1,8 @@
 import { arrayValue, booleanValue, integerValue, objectValue, stringValue } from '../control/client';
 import { titleLocales } from '../control/extension-metadata';
 
-export type AdapterAction = 'discover' | 'propose' | 'previewRepair' | 'applyRepair';
-export interface AdapterCandidate {
+type AdapterAction = 'discover' | 'propose' | 'previewRepair' | 'applyRepair';
+interface AdapterCandidate {
   index: number;
   resourceId: string;
   editCount: number;
@@ -149,7 +149,7 @@ function requireSource(source: Record<string, unknown>, request: Record<string, 
     throw new Error('adapter_source_unbound');
 }
 
-export interface ConfigurationResource {
+interface ConfigurationResource {
   resourceId: string;
   declarationIndex: number;
   label: string;

@@ -20,7 +20,7 @@ internal sealed record CaptureCommandSaved(BlobReference RootArtifact, CaptureCo
 
 internal static class MuMuCaptureSequence
 {
-    internal const int MaximumCommands = 3, MaximumJobs = 4, MaximumEvents = 9;
+    internal const int MaximumCommands = 3, MaximumJobs = 4;
     internal const int MaximumInfoBytes = 2097152, MaximumErrorBytes = 65536;
     private static readonly string[] Purposes = ["beforeMapping", "image", "afterMapping"];
     private static readonly string[] Stages = ["before-mapping-root", "before-mapping-observed",

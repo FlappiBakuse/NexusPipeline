@@ -40,7 +40,7 @@ public sealed record EmulatorLayout(string Vendor, string DisplayName, IReadOnly
 public sealed record EmulatorInstanceLocation(string? ConfigurationId, string RelativePath);
 /// <summary>Vendor output is revalidated by Host against captured roots, tools and selected instance evidence.</summary>
 public sealed record EmulatorTargetDescription(IReadOnlyList<EmulatorInstanceLocation> Locations,
-    EmulatorCommand Launch, EmulatorCommand? Quit);
+    EmulatorCommand? Launch, EmulatorCommand? Quit);
 /// <summary>One installation's parsed native enumeration.</summary>
 public sealed record EmulatorSource(EmulatorInstallation Installation, EmulatorEnumeration Enumeration);
 /// <summary>A vendor-specific refusal without exposing configuration bytes or command output.</summary>

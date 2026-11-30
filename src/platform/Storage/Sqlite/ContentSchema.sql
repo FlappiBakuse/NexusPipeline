@@ -1,7 +1,7 @@
 CREATE TABLE schema_info (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     format TEXT NOT NULL CHECK(format='nexus.state.domain'),
-    schema_version INTEGER NOT NULL CHECK(schema_version=2),
+    schema_version INTEGER NOT NULL CHECK(schema_version=1),
     instance_id TEXT NOT NULL CHECK(length(instance_id)=36),
     domain_name TEXT NOT NULL CHECK(domain_name='content'),
     contract_digest TEXT NOT NULL CHECK(length(contract_digest)=64),

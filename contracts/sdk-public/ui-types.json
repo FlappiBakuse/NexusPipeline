@@ -38,6 +38,11 @@
       "ids": "readonly string[]",
       "source": "UiActivationSource"
     },
+    "ScheduleChangeDetail": {
+      "weekdays": "readonly number[]",
+      "time": "HH:mm|string-empty",
+      "enabled": "boolean"
+    },
     "ActionDetail": {
       "actionId": "string",
       "source": "UiActivationSource"

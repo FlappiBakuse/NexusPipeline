@@ -190,13 +190,13 @@ async function browse(kind: 'pre' | 'post'): Promise<void> {
 <style scoped>
 .binding-policy {
   display: grid;
-  gap: 16px;
+  gap: var(--nx-form-group-gap);
   padding-block-start: 16px;
   border-block-start: 1px solid var(--border);
 }
 section {
   display: grid;
-  gap: 12px;
+  gap: var(--nx-form-group-gap);
 }
 section + section {
   padding-block-start: 16px;
@@ -213,12 +213,9 @@ p {
 }
 label {
   display: grid;
-  gap: 7px;
+  gap: var(--nx-form-label-gap);
   font-size: 12px;
   color: var(--muted);
-}
-nexus-switch-list {
-  margin-bottom: 12px;
 }
 nexus-number-input {
   width: 100%;

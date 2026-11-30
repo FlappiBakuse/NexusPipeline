@@ -88,7 +88,8 @@ internal sealed class AndroidDeviceInput(AndroidTargetStage target, StepEvidence
         if (command is null) return null;
         return target.Driver switch
         {
-            "genericAdb" => ["-s", ExecutionAndroidCommands.Endpoint(target.Endpoint), "shell", command],
+            "genericAdb" => ExecutionAndroidCommands.RouteAdb(target,
+                ["-s", ExecutionAndroidCommands.Endpoint(target.Endpoint), "shell", command]).ToArray(),
             "mumu" when target.Mapping is { } mapping => ["adb", "-v", Number(mapping.Index), "shell", command],
             _ => throw new IOException("execution_device_driver_unavailable")
         };

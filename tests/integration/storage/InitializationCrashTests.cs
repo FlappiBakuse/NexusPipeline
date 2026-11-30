@@ -25,7 +25,7 @@ public sealed class InitializationCrashTests
         ProjectSourceFixture? source = null; string marker = "";
         await host.StartAsync(driver, additional: [consumer], seed: catalog =>
         {
-            source = new(configuration: true, file: true, enabled: true, catalog: catalog, configurationName: "mxu.json");
+            source = new(configuration: true, file: true, enabled: true, catalog: catalog, configurationName: "config/mxu.json");
             MaaInitializationSource.CopyProgram(source.Path); MaaBrowserTests.Seed(source);
             marker = Path.Combine(source.Path, "crashed-initialization");
             MaaInitializationSource.Prepare(source, driver.Archive, marker, false, true);
@@ -38,7 +38,7 @@ public sealed class InitializationCrashTests
         _ = await PostAsync(http, "/control/v1/projects/select", new { format = "nexus.control.project-command", version = 1, action = "select",
             operationId = Guid.NewGuid(), bindingId = source.Binding, expectedBindingRevision = 1, expectedSelectionRevision = 0, extensionId = "maas",
             selection = new { InterfacePath = "assets/interface.json", ClientKind = "mxu", Language = "zh_cn",
-                Runtime = new { NativeDirectory = "native" }, Source = new { Kind = "mxu", Path = "mxu.json", InstanceId = "one" } } });
+                Runtime = new { NativeDirectory = "native" }, Source = new { Kind = "mxu", Path = "config/mxu.json", InstanceId = "one" } } });
         var definitions = new AutomationDefinitionStore(source.Catalog.Database).Read();
         var settings = await http.GetFromJsonAsync<JsonElement>("/control/v1/settings");
         var operation = Guid.NewGuid();

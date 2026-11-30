@@ -231,7 +231,6 @@ function android(key: string, value: string): void {
 .game-fields {
   border-top: 1px solid var(--border);
   padding-top: 20px;
-  margin-top: -4px;
 }
 h3 {
   font-size: 15px;
@@ -241,7 +240,7 @@ h3 {
 .switch-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--nx-form-group-gap) 12px;
 }
 .switch-grid nexus-switch-setting {
   border: 1px solid var(--border);
@@ -253,14 +252,14 @@ h3 {
 .game-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 16px;
-  margin-block-start: 12px;
+  gap: var(--nx-form-group-gap) 16px;
+  margin-block-start: var(--nx-form-group-gap);
 }
 label {
   display: flex;
   flex-wrap: wrap;
   align-content: start;
-  gap: 6px 2px;
+  gap: var(--nx-form-label-gap) 2px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;

@@ -34,7 +34,7 @@ export interface ActiveStep {
   reasonCode?: string;
 }
 
-export interface RunDisplay {
+interface RunDisplay {
   targetKind: string;
   targetId: string;
   targetName: string;
@@ -133,6 +133,7 @@ export interface ExecutionPreview {
   reasonCode: string | null;
   completionAction: AutomationBundle['queues'][number]['completionAction'];
   groups: { scriptId: string; reasonCode: string }[];
+  disabledBindings: { scriptId: string; userId: string; bindingId: string }[];
   items: { ordinal: number; bindingId: string; scriptId: string; userId: string; disposition: 'runnable' | 'skipped' | 'blocked'; reasonCode: string;
     successfulRunsToday?: number; maximumSuccessfulRunsPerDay?: number }[];
 }
@@ -144,6 +145,10 @@ export function executionPreview(value: unknown): ExecutionPreview {
     groups: arrayValue(row.groups, value => {
       const group = objectValue(value);
       return { scriptId: stringValue(group.scriptId), reasonCode: stringValue(group.reasonCode) };
+    }),
+    disabledBindings: arrayValue(row.disabledBindings, value => {
+      const binding = objectValue(value);
+      return { scriptId: stringValue(binding.scriptId), userId: stringValue(binding.userId), bindingId: stringValue(binding.bindingId) };
     }),
     items: arrayValue(row.items, value => {
       const item = objectValue(value);

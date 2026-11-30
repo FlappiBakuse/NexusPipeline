@@ -106,10 +106,7 @@ watch(
   }
 );
 onMounted(() => {
-  surface = new ModalSurface(dialog.value!, () => {
-    if (menu.value) menu.value = false;
-    else emit('close');
-  });
+  surface = new ModalSurface(dialog.value!, () => emit('close'));
   surface.connect(lifetime.signal);
   surface.show(props.visible);
 });

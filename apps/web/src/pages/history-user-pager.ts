@@ -1,4 +1,4 @@
-export interface UserPage {
+interface UserPage {
   items: Record<string, unknown>[];
   next: string | null;
 }

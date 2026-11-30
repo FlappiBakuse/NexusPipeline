@@ -16,7 +16,7 @@ import { acceptedCatalogRevision, automationImportState } from '../control/autom
 import { validateForm } from '../components/form-validation';
 
 export type EntityKind = 'scripts' | 'users' | 'queues';
-export const entityTitles: Record<EntityKind, string> = { scripts: '脚本', users: '账号', queues: '队列' };
+const entityTitles: Record<EntityKind, string> = { scripts: '脚本', users: '账号', queues: '队列' };
 const bindingRemovalBlocked = '请先在绑定中保存或取消配置编辑，再移除绑定。';
 interface QueueDraft {
   items: AutomationBundle['schedules'];

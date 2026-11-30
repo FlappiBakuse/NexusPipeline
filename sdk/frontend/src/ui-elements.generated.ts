@@ -54,6 +54,13 @@ export interface ReorderDetail {
 }
 
 
+export interface ScheduleChangeDetail {
+  readonly weekdays: readonly number[];
+  readonly time: string;
+  readonly enabled: boolean;
+}
+
+
 export interface ActionDetail {
   readonly actionId: string;
   readonly source: UiActivationSource;
@@ -267,6 +274,10 @@ export interface NexusScheduleCardProperties {
   itemId: string;
   expanded: boolean;
   summary: string;
+  index: number;
+  weekdays: readonly number[];
+  time: string;
+  enabled: boolean;
 }
 
 
@@ -490,6 +501,8 @@ export interface UiElementEvents {
   };
   "nexus-schedule-card": {
     "nexus-toggle": CustomEvent<ToggleDetail>;
+    "nexus-schedule-change": CustomEvent<ScheduleChangeDetail>;
+    "nexus-action": CustomEvent<ActionDetail>;
   };
   "nexus-page-header": {
 
@@ -936,12 +949,20 @@ export const uiElementDefinitions = {
     "properties": {
       "itemId": "string",
       "expanded": "boolean",
-      "summary": "string"
+      "summary": "string",
+      "index": "number",
+      "weekdays": "readonly number[]",
+      "time": "HH:mm|string-empty",
+      "enabled": "boolean"
     },
     "defaults": {
       "expanded": false,
       "itemId": "",
-      "summary": ""
+      "summary": "",
+      "index": 0,
+      "weekdays": [],
+      "time": "",
+      "enabled": true
     },
     "slots": [
       "days",

@@ -317,12 +317,12 @@ async function upload(event: Event): Promise<void> {
 <style scoped>
 .script-fields {
   display: grid;
-  gap: 24px;
+  gap: var(--nx-form-group-gap);
 }
 .columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 16px;
+  gap: var(--nx-form-group-gap) 16px;
 }
 .three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -331,7 +331,7 @@ label {
   display: flex;
   align-content: start;
   flex-wrap: wrap;
-  gap: 6px 2px;
+  gap: var(--nx-form-label-gap) 2px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -355,7 +355,7 @@ h3 {
 }
 .judgement {
   display: grid;
-  gap: 16px;
+  gap: var(--nx-form-group-gap);
   margin-bottom: 16px;
 }
 .judgement h3 {

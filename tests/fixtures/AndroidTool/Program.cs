@@ -71,6 +71,7 @@ internal static class Program
                 Console.Write(device.Driver == "mumu" ? Info(device, all: false) : device.Online ? "device\r\n" : "offline\r\n");
                 break;
             case "connect":
+                if (device.BootPolls > 0) { Console.Error.Write("cannot connect to " + device.Endpoint); return 1; }
                 Console.Write("connected to " + device.Endpoint); device = device with { Online = true }; break;
             case "launch":
                 device = device with { Online = true }; break;

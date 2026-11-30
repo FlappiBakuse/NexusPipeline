@@ -3,7 +3,7 @@ from pathlib import Path
 import ast
 import json
 
-from source_snapshot import digest, source_files
+from source_snapshot import source_files
 from contract_codegen import expected_outputs
 TEXT_SUFFIXES = {
     ".cs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
@@ -12,7 +12,6 @@ TEXT_SUFFIXES = {
     ".ps1", ".cmd", ".bat", ".sh", ".toml", ".config", ".manifest", ".txt", ".svg",
 }
 TEXT_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "LICENSE"}
-LEGACY_SCHEMA_ROOT = Path("tests/fixtures/legacy-state")
 
 
 def check_source(root, records=None):
@@ -37,17 +36,11 @@ def check_source(root, records=None):
         relative = entry["path"]
         if relative not in generated or (root / relative).read_bytes() != generated[relative].encode("utf-8"):
             raise ValueError("Generated source does not match its authoritative generator")
-    schemas = json.loads((root / LEGACY_SCHEMA_ROOT / "provenance.json").read_bytes())["schemas"]
-    legacy = {LEGACY_SCHEMA_ROOT / (name + ".sql"): checksum for name, checksum in schemas.items()}
     for record in records:
         path = Path(record["path"])
         if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in TEXT_NAMES:
             continue
         data = (root / path).read_bytes()
-        if path in legacy:
-            if digest(data) != legacy[path]:
-                errors.append(f"{path}: archived SQL differs from its provenance")
-            continue
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:

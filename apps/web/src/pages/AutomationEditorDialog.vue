@@ -323,6 +323,8 @@ onBeforeUnmount(() => {
   order: -1;
 }
 .editor-fields {
+  display: grid;
+  gap: var(--nx-form-group-gap);
   border: 0;
   margin: 0;
   padding: 0;

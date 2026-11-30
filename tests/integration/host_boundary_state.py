@@ -27,7 +27,7 @@ def database_snapshot(runtime):
         for domain in DOMAINS:
             alias = "main" if domain == "runtime" else domain
             schema = database.execute(f"SELECT format,schema_version,instance_id,domain_name FROM {alias}.schema_info;").fetchall()
-            if schema != [("nexus.state.domain", 2, identity, domain)]:
+            if schema != [("nexus.state.domain", 1, identity, domain)]:
                 raise ValueError("live_fixture_schema_unknown")
         if any(database.execute("SELECT count(*) FROM automation." + table).fetchone()[0] for table in ("queues", "schedules")):
             raise ValueError("live_fixture_requires_no_scheduled_work")

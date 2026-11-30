@@ -13,7 +13,7 @@ export class NexusFieldElement extends NexusElement {
   constructor() {
     super(
       'nexus-field',
-      `:host{display:grid;gap:8px;min-width:0;color:var(--nx-color-text,#e9edf5);font-weight:600;--nx-input-weight:600}
+      `:host{display:grid;gap:var(--nx-form-label-gap);min-width:0;color:var(--nx-color-text,#e9edf5);font-weight:600;--nx-input-weight:600}
       label{font-size:12px;line-height:1.55}.help{color:var(--nx-color-muted,#9eacc1);font-size:11px;line-height:1.45}.error{color:var(--nx-color-danger,#ef7070);font-size:11px;line-height:1.45}
       .error:empty,.help:empty{display:none}`,
       '<label></label><slot name="control"></slot><slot name="help"><span class="help"></span></slot><span class="error" role="alert"></span>'
@@ -156,45 +156,6 @@ export class EntityRow extends NexusElement {
     this.dataset.itemId = String(this.values.itemId);
     this.root.querySelector('.title')!.textContent = String(this.values.title);
     this.root.querySelector('.subtitle')!.textContent = String(this.values.subtitle);
-  }
-}
-
-export class ScheduleCard extends NexusElement {
-  static readonly observedAttributes = elementAttributes('nexus-schedule-card');
-  constructor() {
-    super(
-      'nexus-schedule-card',
-      controlStyles +
-        `:host{display:block;min-width:0;border-radius:var(--nx-radius-md);background:var(--content-embedded-fill,var(--content-card))}.head{display:flex;align-items:center;gap:8px;padding:13px 8px}.head>button{flex:1;display:flex;align-items:center;justify-content:space-between;min-width:0;padding:0;border:0;border-radius:0;background:transparent;text-align:left;box-shadow: none;}.head>button:hover{background:transparent}nexus-icon{flex:none;color:var(--nx-color-accent)}
-        .body{display:grid;grid-template-columns:minmax(0,3fr) minmax(150px,1fr);gap:16px;padding:0 0 14px 34px}.body[hidden]{display:none}slot[name=actions]{grid-column:1/-1}@media(max-width:820px){.body{grid-template-columns:1fr}}@media(max-width:480px){.body{padding-left:0}}`,
-      '<div class="head"><nexus-drag-handle></nexus-drag-handle><button type="button"><span class="summary"></span><nexus-icon aria-hidden="true"></nexus-icon></button></div><div class="body"><slot name="days"></slot><slot name="time"></slot><slot name="actions"></slot></div>'
-    );
-  }
-  protected connect(signal: AbortSignal): void {
-    this.root.querySelector('button')!.addEventListener(
-      'click',
-      (event) => {
-        const expanded = !this.values.expanded;
-        this.setProperty('expanded', expanded);
-        this.emit('nexus-toggle', { expanded, source: event.detail === 0 ? 'keyboard' : 'pointer' });
-      },
-      { signal }
-    );
-  }
-  override focus(options?: FocusOptions): void {
-    this.root.querySelector('button')!.focus(options);
-  }
-  protected render(): void {
-    this.dataset.itemId = String(this.values.itemId);
-    const button = this.root.querySelector('button')!;
-    button.querySelector('.summary')!.textContent = String(this.values.summary);
-    button.querySelector('nexus-icon')!.setAttribute('name', this.values.expanded ? 'chevronDown' : 'chevronRight');
-    const handle = this.root.querySelector('nexus-drag-handle')! as HTMLElement & { itemId: string };
-    handle.itemId = String(this.values.itemId);
-    button.setAttribute('aria-expanded', String(this.values.expanded));
-    const body = this.root.querySelector<HTMLElement>('.body')!;
-    body.hidden = !this.values.expanded;
-    body.inert = !this.values.expanded;
   }
 }
 

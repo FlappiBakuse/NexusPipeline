@@ -152,7 +152,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
             identity.Transaction = transaction;
             identity.CommandText = "SELECT format,schema_version,instance_id FROM main.schema_info WHERE singleton=1;";
             using var row = identity.ExecuteReader();
-            if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != 2 ||
+            if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != DatabaseSchema.Version ||
                 row.GetString(2) != _instance.InstanceId.ToString("D")) throw new IOException("diagnostic_state_unbound");
         }
     }

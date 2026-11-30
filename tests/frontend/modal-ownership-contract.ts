@@ -20,8 +20,9 @@ export function modalOwnershipContract(fixture: HTMLElement, check: (value: unkn
       'closing the nested image dialog preserves its containing history detail');
     modal.show(true);
     inner.querySelector<HTMLElement>('.mask')!.click();
-    check(innerClose === 2 && outerClose === 0 && outer.open && !inner.open,
-      'the nested backdrop closes only its own dialog');
+    check(innerClose === 1 && outerClose === 0 && outer.open && inner.open,
+      'the nested backdrop leaves both dialogs open');
+    modal.close(true);
     const toast = document.createElement('nexus-toast');
     let toastClose = 0;
     toast.addEventListener('nexus-close', () => { toastClose++; });

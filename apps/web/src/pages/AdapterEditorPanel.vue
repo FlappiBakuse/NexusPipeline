@@ -197,7 +197,7 @@ onBeforeUnmount(() => {
 header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 h4 { margin: 0; font-size: 13px; }
 .repair-result { display: grid; gap: 9px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
-label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
+label { display: grid; gap: var(--nx-form-label-gap); min-width: 0; color: var(--muted); font-size: 12px; }
 .repair-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; }
 p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 </style>

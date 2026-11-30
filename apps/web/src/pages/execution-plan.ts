@@ -4,8 +4,8 @@ import { locale, registerMessages, t } from '../app/locale';
 
 export type PlanTargetKind = 'queue' | 'script';
 
-export interface PlanAccount {
-  ordinal: number;
+interface PlanAccount {
+  ordinal?: number;
   bindingId: string;
   scriptId: string;
   userId: string;
@@ -95,6 +95,14 @@ export function planGroups(preview: ExecutionPreview, bundle: AutomationBundle |
     if (matching) matching.push(account);
     else accounts.set(account.scriptId, [account]);
   }
+  const disabled = new Map<string, PlanAccount[]>();
+  for (const binding of preview.disabledBindings) {
+    const reasonCode = 'execution_binding_disabled';
+    const account: PlanAccount = { ...binding, reasonCode, state: 'attention', skipped: true, reason: planReason(reasonCode) };
+    const matching = disabled.get(binding.scriptId);
+    if (matching) matching.push(account);
+    else disabled.set(binding.scriptId, [account]);
+  }
   const repetitions = new Map<string, number>();
   for (const { scriptId } of declared) repetitions.set(scriptId, (repetitions.get(scriptId) ?? 0) + 1);
   const prerequisites = new Map<string, ReadonlySet<string>>();
@@ -110,14 +118,18 @@ export function planGroups(preview: ExecutionPreview, bundle: AutomationBundle |
     const prior = previous.length;
     const matching = accounts.get(id) ?? [];
     const size = matching.length / instances;
-    const members = matching.slice(prior * size, (prior + 1) * size);
+    const selected = matching.slice(prior * size, (prior + 1) * size);
+    const members = targetKind === 'queue' ? [...selected, ...(disabled.get(id) ?? [])] : [
+      ...selected.filter(item => item.reasonCode !== 'execution_binding_disabled'),
+      ...selected.filter(item => item.reasonCode === 'execution_binding_disabled')
+    ];
     const dependencies: PlanGroup['dependencies'] = [];
     for (const required of prerequisites.get(id) ?? [])
       for (const { order, name } of priorGroups.get(required) ?? []) dependencies.push({ order, name });
     dependencies.sort((left, right) => left.order - right.order);
     const group = { order: groups.length + 1, scriptId: id, name: names.get(id) ?? id,
       ...(instances > 1 ? { round: prior + 1 } : {}), members, dependencies, state: planState(members),
-      dependencySkipped: members.length > 0 && members.every(item => item.reasonCode === 'execution_queue_dependency_not_successful'),
+      dependencySkipped: selected.some(item => item.reasonCode === 'execution_queue_dependency_not_successful'),
       reasonCode: descriptor.reasonCode };
     previous.push(group);
     priorGroups.set(id, previous);
@@ -176,13 +188,14 @@ registerMessages({
   将跳过: 'Will skip',
   本次全部跳过: 'All entries will skip',
   '处理阻断项后重新检查计划。': 'Resolve the blocked entries and check the plan again.',
-  无可用绑定: 'No eligible bindings',
   账号运行顺序: 'Account execution order',
   脚本组顺序: 'Script group order',
   计划状态汇总: 'Plan status summary',
   需以下脚本组全部成功: 'Requires these script groups to succeed',
   未满足: 'Not met',
-  '前置成功条件未满足，本组将跳过。': 'The prerequisite is not met. This group will be skipped.',
+  '前置成功条件未满足，受影响的账号将跳过。': 'The prerequisite is not met. Affected accounts will be skipped.',
+  尚未绑定账号: 'No account bindings',
+  '请在账号与配置中添加绑定。': 'Add a binding in Accounts and Configuration.',
   '第 {number} 轮': 'Round {number}',
   '第 {number} 组「{name}」': 'Group {number} · {name}',
   '今天无需重复运行，可等到下次计划。': 'No repeat run is needed today. Wait for the next scheduled run.',

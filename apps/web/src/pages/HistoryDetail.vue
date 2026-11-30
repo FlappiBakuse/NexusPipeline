@@ -183,7 +183,6 @@ onBeforeUnmount(() => owner?.abort());
         @focus="emit('attempt', item.attemptId)"
       />
     </div>
-    <button slot="footer" @click="close">{{ t('关闭') }}</button>
   </nexus-modal>
 </template>
 <style>

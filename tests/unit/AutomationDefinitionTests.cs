@@ -274,8 +274,7 @@ public sealed class AutomationTargetTests
         var root = Guid.NewGuid();
         var target = new AutomationTarget(AutomationTargetKind.Android, true, 10, false, null,
             new(AutomationAndroidDriver.GenericAdb, new(root, "device.exe"), "127.0.0.1:5555", "test.game", [])
-            { Emulator = new(vendor, root, new string('a', 64), new string('b', 64))
-                { ExtensionId = "arbitrary-provider", ProviderId = "devices" } });
+            { Emulator = new(vendor, root, new string('a', 64), new string('b', 64), "arbitrary-provider", "devices") });
         var error = Record.Exception(() => AutomationTargetPolicy.Validate(target, new HashSet<Guid> { root }));
         if (valid) Assert.Null(error); else Assert.IsType<AutomationDefinitionException>(error);
     }

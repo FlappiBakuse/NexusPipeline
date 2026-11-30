@@ -85,6 +85,7 @@ export class DraftPresentation {
     this.nodes.clear();
     const counts = new Map<string, number>();
     for (const element of this.root.querySelectorAll<Field>(fields)) {
+      if (element.hasAttribute('data-draft-ignore')) continue;
       const contribution = element.closest('[data-extension-id]');
       if (contribution && this.root.contains(contribution)) continue;
       const label = element.closest('label');

@@ -28,7 +28,7 @@ export function argumentText(values: readonly string[]): string {
     .join(' ');
 }
 
-export function argumentValues(text: string): string[] {
+function argumentValues(text: string): string[] {
   const values: string[] = [];
   let value = '',
     quoted = false,

@@ -64,8 +64,8 @@ def run_check(root, kind, plan, partner, output):
 
     save()
     try:
-        if kind == "host" and any(path == "update-policy.json" or path.startswith("metadata/updates/")
-                                  for path in plan["changedPaths"]):
+        if any(path == "update-policy.json" or path.startswith("metadata/updates/")
+               for path in plan["changedPaths"]):
             from legacy_updates import check
             report["discovery"] = check(root, plan["base"])
             save()
@@ -92,8 +92,6 @@ def run_check(root, kind, plan, partner, output):
                 raise ValueError("Isolated consumer differs from its fixed source")
         build = output / "host-build"
         projects = scope["projects"]
-        if scope["extensions"] and not projects:
-            projects = ["NexusPipeline.Extensibility", "NexusPipeline.Boundaries"]
         if projects:
             arguments = ["build", "--profile", "production", "--output", build]
             for project in projects:

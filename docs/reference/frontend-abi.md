@@ -18,6 +18,8 @@
 描述节点与锚点同根，内部控件可引用祖先根；更新内容保留已有错误描述，隐藏、移除和卸载清理临时状态。
 锚点选择框展开时立即关闭帮助；选择框收起后可重新打开，输入始终保有可访问描述。
 Host 字段使用 `v-help`，插件通过 frontend-ui 的 `fieldHelp` 使用同一个组件。字段问号与标签文字垂直居中。开关卡片在标题下显示完整的 `description`。帮助内容只接受文本。
+
+Host 主题提供 `--nx-form-label-gap`（6 px）和 `--nx-form-group-gap`（18 px）。标签与所属控件使用前者，字段栈和多列网格的行间用后者。组合控件、字段错误和开关列表随所属字段组排版。
 `nexus-switch-list` 为直接放入的 `nexus-switch-setting` 绘制统一外框，并在相邻的可见开关之间绘制分隔线。
 卡片、弹窗和常规控件共享 `--content-card` 表面色，`--content-card-soft` 与 `--content-control` 继承同一底色。深浅主题和壁纸透明度由宿主统一解析。自绘带框卡片和交互控件使用 `1px solid var(--nx-color-border)` 和 `var(--nx-surface-shadow)`。隐藏外框的空状态及仅承担布局的区块保持平贴，信息组可用留白和细分隔线划分。
 
@@ -44,6 +46,8 @@ Host 字段使用 `v-help`，插件通过 frontend-ui 的 `fieldHelp` 使用同�
 图标按钮将标准 `aria-pressed` 同步至内部按钮，图标 slot 不拦截指针操作。
 模态使用显式视口宽度及自绘样式，移动端操作按钮为44px，输入框与步进按钮按各自尺寸呈现。
 `nexus-modal` 的 `title` 插槽可展示编辑器面包屑。`title` 属性为弹窗和正文滚动区提供可访问名称，并作为默认显示标题。弹窗的 `scrollTop` 读写正文滚动位置。
+模态由右上角关闭按钮发出 `nexus-close`。Esc 和遮罩点击保持窗口打开。确认框的确认与取消、表单保存和返回上级走各自的动作。
+`nexus-schedule-card` 接收 `itemId`、从 1 开始的 `index`、`expanded`、`weekdays`、`time` 和 `enabled`。计划与队列及签到共用内建编辑布局。周期、时间或开关变化发出 `nexus-schedule-change`，删除发出 `actionId` 为 `remove` 的 `nexus-action`。排序由外层 `nexus-sortable-list` 处理。未设置 `index` 时，可通过 `summary` 和具名槽填入自己的内容。
 `--nx-modal-title-size` 与 `--nx-modal-title-line-height` 用于具体表面的标题层级，`--nx-action-height` 只控制操作按钮。
 `--nx-button-fill` 调整中性操作按钮的表面，`--nx-drag-size` 调整拖拽把手的触控区域。
 `--nx-button-padding`、`--nx-button-radius` 与输入字体、内边距变量调整消费者外观，不改变元素属性或事件合同。

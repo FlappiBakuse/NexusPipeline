@@ -5,7 +5,6 @@
     <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../fixtures/legacy-state/*.sql" LogicalName="LegacyState.%(Filename)%(Extension)" />
     <Compile Include="../../fixtures/RecordStoreFixture.cs" Link="RecordStoreFixture.cs" />
     <Compile Include="../../fixtures/UpdateFeedFixture.cs" Link="UpdateFeedFixture.cs" />
     <Compile Include="../../fixtures/SerialNativeTests.cs" Link="SerialNativeTests.cs" />

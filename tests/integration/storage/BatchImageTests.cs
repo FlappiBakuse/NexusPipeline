@@ -234,7 +234,7 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             {
                 var bytes = new byte[checked((int)original.Length)]; original.ReadExactly(bytes);
                 var request = Guid.NewGuid(); var header = new byte[40];
-                "NXSCAP02"u8.CopyTo(header); request.TryWriteBytes(header.AsSpan(8, 16));
+                "NXSCAPB1"u8.CopyTo(header); request.TryWriteBytes(header.AsSpan(8, 16));
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), items[0].Width!.Value);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(32), items[0].Height!.Value);
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(36), bytes.Length);

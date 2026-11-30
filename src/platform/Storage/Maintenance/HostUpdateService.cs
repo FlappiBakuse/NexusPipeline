@@ -87,9 +87,14 @@ internal sealed class HostUpdateService : IAsyncDisposable
             }
             using var root = _resources.TryAcquire(request.OperationId, PreparedHostUpdate.PreparationClaims).Lease
                 ?? throw new IOException("maintenance_preparation_unavailable");
-            var accepted = _feeds!.RequireRelease(root, request.Feed, request.HostVersion);
-            using var download = await OwnedUpdateDownload.Receive(_instance, _lease, _resources, request.OperationId,
-                accepted.Release.Artifact, (destination, token) => _transport!.Artifact(accepted.Release.Artifact, destination, token, received), linked.Token);
+            var artifact = _feeds!.RequireRelease(root, request.Feed, request.HostVersion).Release.Artifact;
+            if (request.OperationId == Guid.Empty || artifact.SizeBytes is < 1 or > 1073741824 ||
+                artifact.Sha256.Length != 64 || artifact.Sha256.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+                throw new IOException("maintenance_download_staging_unbound");
+            using var download = await OwnedDownloadStaging.Receive(_instance, _lease, _resources,
+                "host-update-" + request.OperationId.ToString("N"), artifact.SizeBytes, artifact.Sha256,
+                "maintenance_download_staging_unbound", "maintenance_download_cleanup_pending",
+                (destination, token) => _transport!.Artifact(artifact, destination, token, received), linked.Token);
             using var candidate = VerifiedUpdateCandidate.Prepare(_instance, _feeds, root, request.Feed,
                 request.HostVersion, _contracts, linked.Token);
             using var prepared = PreparedHostUpdate.Prepare(_instance, _lease, _database, _resources, root, request,

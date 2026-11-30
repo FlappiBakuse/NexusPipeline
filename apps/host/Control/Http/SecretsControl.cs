@@ -28,7 +28,6 @@ internal sealed class SecretsControl(ISecretFieldStore store, Guid instanceId)
     private static readonly JsonSerializerOptions StatusOptions = new(JsonSerializerDefaults.Web)
         { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    public static string[] Capabilities { get; } = ["secrets.status", "secrets.read", "secrets.write"];
 
     public void Map(WebApplication app)
     {

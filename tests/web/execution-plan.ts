@@ -7,7 +7,7 @@ export async function run(): Promise<string[]> {
   assert.equal(planState([]), 'blocked');
   const cases = ['an empty execution plan is blocked'];
   const identity = executionPreview({ hasRunnable: true, hasBlockedItems: false,
-    reasonCode: null, completionAction: 'none', groups: [], items: [
+    reasonCode: null, completionAction: 'none', groups: [], disabledBindings: [], items: [
       { ordinal: 0, bindingId: 'binding-a', scriptId: 'script-a', userId: 'user-a',
         disposition: 'runnable', reasonCode: 'execution_inputs_verified' }
     ] }).items[0];
@@ -18,7 +18,7 @@ export async function run(): Promise<string[]> {
     for (const [action, chinese, english] of [['none', '', ''], ['shutdown', '关机', 'Shut down'],
       ['hibernate', '休眠', 'Hibernate'], ['restart', '重启', 'Restart'], ['exit', '退出程序', 'Exit application']]) {
       const decoded = executionPreview({ hasRunnable: true, hasBlockedItems: false, reasonCode: null,
-        completionAction: action, groups: [], items: [] });
+        completionAction: action, groups: [], disabledBindings: [], items: [] });
       locale.value = 'zh-CN'; assert.equal(t(completionLabels[decoded.completionAction]), chinese);
       locale.value = 'en-US'; assert.equal(t(completionLabels[decoded.completionAction]), english);
       cases.push('completion action is decoded and translated: ' + action);
@@ -27,6 +27,7 @@ export async function run(): Promise<string[]> {
   const size = 384;
   const scripts = ['first', 'second', 'last'];
   const preview = executionPreview({ hasRunnable: true, hasBlockedItems: false, reasonCode: null, completionAction: 'none',
+    disabledBindings: [],
     groups: Array.from({ length: size }, (_, index) => ({ scriptId: scripts[index % 3], reasonCode: 'execution_inputs_verified' })),
     items: Array.from({ length: size * 2 }, (_, index) => ({ ordinal: size * 2 - 1 - index, bindingId: 'binding-' + index,
       scriptId: scripts[index % 3], userId: 'account-' + index, disposition: 'runnable', reasonCode: 'execution_inputs_verified' })) });

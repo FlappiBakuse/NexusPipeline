@@ -1,4 +1,4 @@
-export const modalExitDuration = 200;
+const modalExitDuration = 200;
 export const closeIcon =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
@@ -35,7 +35,7 @@ export class ModalSurface {
   private generation = 0;
   constructor(
     readonly dialog: HTMLDialogElement,
-    private readonly requestClose: (reason: 'escape' | 'button' | 'backdrop') => void
+    private readonly requestClose: () => void
   ) {}
 
   static watchLayer(observer: (dialog?: HTMLDialogElement) => void): () => void {
@@ -55,6 +55,8 @@ export class ModalSurface {
   }
 
   connect(signal: AbortSignal): void {
+    this.dialog.setAttribute('closedby', 'none');
+    const closeButton = this.dialog.querySelector('button.close');
     // A descendant toast or nested dialog closes only its own surface.
     this.dialog.addEventListener('nexus-close', event => event.stopPropagation(), { signal });
     this.dialog.addEventListener('keydown', (event) => {
@@ -84,31 +86,13 @@ export class ModalSurface {
       }
     }, { signal });
     this.dialog.addEventListener('close', () => this.publishLayer(false), { signal });
-    this.dialog.addEventListener(
-      'cancel',
-      (event) => {
-        event.preventDefault();
-        this.requestClose('escape');
-      },
-      { signal }
-    );
+    this.dialog.addEventListener('cancel', (event) => event.preventDefault(), { signal });
     this.dialog.addEventListener(
       'click',
       (event) => {
-        if (event.composedPath().find((node) => node instanceof HTMLDialogElement) !== this.dialog) return;
-        if ((event.target as HTMLElement).closest('.close')) {
-          this.requestClose('button');
-          return;
-        }
-        if (event.target !== this.dialog && event.target !== this.dialog.querySelector('.mask')) return;
-        const rect = this.dialog.querySelector('.panel')!.getBoundingClientRect();
-        if (
-          event.clientX < rect.left ||
-          event.clientX > rect.right ||
-          event.clientY < rect.top ||
-          event.clientY > rect.bottom
-        )
-          this.requestClose('backdrop');
+        const path = event.composedPath();
+        if (closeButton && path.includes(closeButton) &&
+            path.find((node) => node instanceof HTMLDialogElement) === this.dialog) this.requestClose();
       },
       { signal }
     );

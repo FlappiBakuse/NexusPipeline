@@ -27,8 +27,7 @@ internal sealed class InstallerRuntimeAdmission(RuntimeInstance instance, Contra
             runtime.StartsWith(output + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw InstallationIdentityCodec.Invalid();
         if (!File.Exists(Path.Combine(runtime, "state-initialization.guard")))
         {
-            if (File.Exists(Path.Combine(runtime, "state", "nexus.db")))
-                throw new IOException("legacy_database_layout_requires_new_instance");
+            DatabaseLayout.RejectSingleDatabase(DatabaseLayout.RuntimePath(instance));
             var names = Directory.EnumerateFileSystemEntries(runtime).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
             if (!names.SequenceEqual(new[] { "instance.json", "instance.lock" })) throw new IOException("installer_runtime_unrecognized");
             return null;

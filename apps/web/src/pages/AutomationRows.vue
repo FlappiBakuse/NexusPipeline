@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { AutomationEntity, ScriptDraft, UserDraft } from '../app/automation-draft';
-import { extensionIcon as scriptIcon } from '../control/extension-icons';
+import { loadedExtensionIcon } from '../control/extension-icons';
 import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle } from '../control/wire.generated';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
@@ -39,11 +39,13 @@ const bindingCounts = computed(() => {
 });
 const revisions = computed(() => new Map((props.store.state.automation?.revisions || []).filter(item => item.kind === 'user').map(item => [item.id, item.revision])));
 const isUser = (row: Row): row is UserDraft => !('judgement' in row) && !('scriptIds' in row);
+const characters = new Intl.Segmenter();
+const initial = (name: string): string => characters.segment(name.trim())[Symbol.iterator]().next().value?.segment ?? '';
 const avatars = computed(() => {
   const scripts = new Map(props.bundle.scripts.map(script => [script.id, script]));
   return new Map(props.rows.map(row => {
     const script = 'scriptIds' in row ? scripts.get(row.scriptIds[0] ?? '') : 'judgement' in row ? row : undefined;
-    return [row.id, script && scriptIcon(script.extensionId)];
+    return [row.id, loadedExtensionIcon(script?.extensionId)];
   }));
 });
 const scriptExtensions = computed(() => new Map(props.scriptCatalog?.map(item => [item.extensionId, item])));
@@ -143,9 +145,9 @@ async function openSummary(row: Row): Promise<void> {
         @change="(user, revision, catalogRevision) => emit('avatar', user, revision, catalogRevision)"
         @error="emit('error', $event)"
       />
-      <span v-else class="script-avatar">
+      <span v-else class="script-avatar" aria-hidden="true">
         <img v-if="avatars.get(row.id)" :src="avatars.get(row.id)" alt="" />
-        <nexus-icon v-else aria-hidden="true" name="queues" />
+        <template v-else>{{ initial(row.name) }}</template>
       </span>
       <div class="row-main">
         <h2 class="entity-card-name">{{ row.name }}</h2>
@@ -240,12 +242,10 @@ nexus-drag-handle {
   border-radius: var(--nx-radius-compact);
   background: var(--content-control);
   color: var(--accent);
+  font-weight: 750;
   box-shadow: var(--nx-surface-shadow);
 }
 .script-avatar img { width: 36px; height: 36px; object-fit: contain; }
-.script-avatar nexus-icon {
-  color: var(--bg);
-}
 @media (max-width: 600px) {
   .automation-row { gap: 6px; padding-inline: 8px; }
 }

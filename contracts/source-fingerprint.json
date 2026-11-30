@@ -1,6 +1,6 @@
 {
   "algorithm": "nexus-sdk-source-manifest-sha256-v1",
-  "sourceFingerprint": "d14716612520c05a0fcddc6dfd95e381eabb4ec9e2de45728f6ad91f56111df4",
+  "sourceFingerprint": "a2dd62d190aa6b7977d34eebafe7ffb6ba849f6080927dbab3f580cc1aa23a77",
   "inputs": [
     {
       "path": "Directory.Build.props",
@@ -464,8 +464,8 @@
     },
     {
       "path": "contracts/schemas/emulator-target.schema.json",
-      "sizeBytes": 3187,
-      "sha256": "bb4e69de800c2786f6b99bcbd11e2f261d091777202a2770981b728c4d2a46bb"
+      "sizeBytes": 3332,
+      "sha256": "983f2aec6b14ef2d7e078ac48b60ca20c9a2b79e649d2f373f8308f9ba739a58"
     },
     {
       "path": "contracts/schemas/event.schema.json",
@@ -749,13 +749,13 @@
     },
     {
       "path": "contracts/sdk-frontend-api.json",
-      "sizeBytes": 58986,
-      "sha256": "4b03b2ee9e593d6c6ba862fa723a1b2ef7135b6ee9107ac9c22cfbef4001b3c5"
+      "sizeBytes": 59708,
+      "sha256": "5bcdc248d5cb28b03a78187b40d46594cb719fe45c07981b500fa44e83783ee2"
     },
     {
       "path": "contracts/sdk-public-api.json",
-      "sizeBytes": 1973652,
-      "sha256": "0b2f8d0ac2d2bcb3ae824916a73fc18d1a4bae3a2d1d0e2754172d0ec6ac53c6"
+      "sizeBytes": 1973426,
+      "sha256": "694bdcd3da70ecce09ee46cfd3256532b869c255c48ab51dc8f559b20f7d20d1"
     },
     {
       "path": "contracts/ui-elements.json",
@@ -794,8 +794,8 @@
     },
     {
       "path": "contracts/ui-elements/nexus-confirm-dialog.json",
-      "sizeBytes": 531,
-      "sha256": "756822c5d4aec9664da14cd24381c15308d8627d95e724e971dbc09404142c3f"
+      "sizeBytes": 560,
+      "sha256": "bec53f1c87b8701601bfaec871fc05bdaeacd3a7c8838ce950d376947edbfb6d"
     },
     {
       "path": "contracts/ui-elements/nexus-date-range-picker.json",
@@ -854,8 +854,8 @@
     },
     {
       "path": "contracts/ui-elements/nexus-modal.json",
-      "sizeBytes": 574,
-      "sha256": "4a4b53f813fe0081e7ff3925695e45c4c634c6c31516c41fca39e006a3524b60"
+      "sizeBytes": 576,
+      "sha256": "90ca1322611bee0647fac7c92aa5753ca9696fd911f0c248c62c511dedaa393e"
     },
     {
       "path": "contracts/ui-elements/nexus-number-input.json",
@@ -889,8 +889,8 @@
     },
     {
       "path": "contracts/ui-elements/nexus-schedule-card.json",
-      "sizeBytes": 434,
-      "sha256": "9a41877bb186643435dc7bfd06be6bece0c6e6a09a2c2073977a691fd0d6c106"
+      "sizeBytes": 774,
+      "sha256": "4bd58c78769383b935189523d6b3027ed0c2ae18f4b8d2d56e063b3b5cf507d6"
     },
     {
       "path": "contracts/ui-elements/nexus-scroll-area.json",
@@ -964,8 +964,8 @@
     },
     {
       "path": "contracts/ui-types.json",
-      "sizeBytes": 928,
-      "sha256": "dd1017d42928e9c3074f7100118d9b8061f9d6c8ebc27b107da6fafd432b9a15"
+      "sizeBytes": 1043,
+      "sha256": "24d3a0d6537d636ebc97981be87255a33e9ea52e8022265ab0a24f6016e5bf63"
     },
     {
       "path": "contracts/web-roots.json",
@@ -1004,8 +1004,8 @@
     },
     {
       "path": "sdk/dotnet/Emulation/EmulatorModels.cs",
-      "sizeBytes": 4395,
-      "sha256": "22f5cc0210cb56a32087f7ad64fddf07a21e09982983a99d1789f18a2338d650"
+      "sizeBytes": 4396,
+      "sha256": "7e069ceeb819c74b2d93f1bef838b2de294420c8480aa3f0cb28df3ea28c6807"
     },
     {
       "path": "sdk/dotnet/Emulation/IEmulatorHost.cs",
@@ -1224,8 +1224,8 @@
     },
     {
       "path": "tooling/contract_codegen.py",
-      "sizeBytes": 12460,
-      "sha256": "25aedf15fbc5abd9bad921aa63530235891c62bb20186696c5b0836b287f3fbd"
+      "sizeBytes": 11298,
+      "sha256": "90d096b61dbee7210e8954a87b76e7720e7b6ebee87686c6dfca456285921312"
     },
     {
       "path": "tooling/contract_identity.py",

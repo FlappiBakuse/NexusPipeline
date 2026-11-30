@@ -82,7 +82,7 @@
 }
 .form-group {
   display: grid;
-  gap: 14px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
   padding: 16px 0;
   border: 0;
@@ -95,7 +95,7 @@
 }
 .form-field {
   display: grid;
-  gap: 6px;
+  gap: var(--nx-form-label-gap);
   min-width: 0;
 }
 .array-item {
@@ -155,7 +155,7 @@
 }
 .authentication {
   display: grid;
-  gap: 12px;
+  gap: var(--nx-form-group-gap);
   max-width: 420px;
   padding: 24px;
   background: var(--panel);
@@ -163,7 +163,7 @@
 }
 .authentication label {
   display: grid;
-  gap: 8px;
+  gap: var(--nx-form-label-gap);
 }
 .history-row {
   width: 100%;

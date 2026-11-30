@@ -3,12 +3,20 @@
   "properties": {
     "itemId": "string",
     "expanded": "boolean",
-    "summary": "string"
+    "summary": "string",
+    "index": "number",
+    "weekdays": "readonly number[]",
+    "time": "HH:mm|string-empty",
+    "enabled": "boolean"
   },
   "defaults": {
     "expanded": false,
     "itemId": "",
-    "summary": ""
+    "summary": "",
+    "index": 0,
+    "weekdays": [],
+    "time": "",
+    "enabled": true
   },
   "slots": [
     "days",
@@ -16,8 +24,10 @@
     "actions"
   ],
   "events": {
-    "nexus-toggle": "ToggleDetail"
+    "nexus-toggle": "ToggleDetail",
+    "nexus-schedule-change": "ScheduleChangeDetail",
+    "nexus-action": "ActionDetail"
   },
   "focus": "summary trigger",
-  "accessibility": "键盘展开、排序、时间输入顺序与现有布局"
+  "accessibility": "正数 index 启用统一定时编辑字段；键盘展开、排序、周期、时间与删除具有可识别名称"
 }

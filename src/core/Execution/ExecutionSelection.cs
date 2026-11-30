@@ -18,6 +18,7 @@ public sealed class ExecutionSelectionException(string code) : Exception(code);
 public enum ExecutionSelectionDisposition { Candidate, Skipped, Blocked }
 public enum ExecutionExplanationDisposition { Runnable, Skipped, Blocked }
 public sealed record ExecutionSelectionRevision(AutomationDefinitionKind Kind, Guid EntityId, long Revision);
+public sealed record ExecutionDisabledBinding(Guid ScriptId, Guid UserId, Guid BindingId);
 
 public sealed class ExecutionSelectionItem
 {
@@ -50,16 +51,18 @@ public sealed class ExecutionSelection
     public AutomationQueue? Queue { get; }
     public AutomationCompletionAction CompletionAction => Queue?.CompletionAction ?? AutomationCompletionAction.None;
     public ImmutableArray<ExecutionSelectionItem> Items { get; }
+    public ImmutableArray<ExecutionDisabledBinding> DisabledQueueBindings { get; }
     public ImmutableArray<ExecutionSelectionRevision> SourceRevisions { get; }
     public bool HasCandidates => Items.Any(item => item.Disposition == ExecutionSelectionDisposition.Candidate);
     public bool HasBlockedItems => Items.Any(item => item.Disposition == ExecutionSelectionDisposition.Blocked);
     public string ReasonCode { get; }
 
     internal ExecutionSelection(ExecutionSelectionRequest request, long catalogRevision, long settingsRevision, AutomationQueue? queue,
-        ImmutableArray<ExecutionSelectionItem> items, ImmutableArray<ExecutionSelectionRevision> revisions, string reasonCode)
+        ImmutableArray<ExecutionSelectionItem> items, ImmutableArray<ExecutionSelectionRevision> revisions,
+        ImmutableArray<ExecutionDisabledBinding> disabledQueueBindings, string reasonCode)
     {
         Request = request; CatalogRevision = catalogRevision; SettingsRevision = settingsRevision; Queue = queue;
-        Items = items; SourceRevisions = revisions; ReasonCode = reasonCode;
+        Items = items; SourceRevisions = revisions; DisabledQueueBindings = disabledQueueBindings; ReasonCode = reasonCode;
     }
 }
 
@@ -170,15 +173,19 @@ public static class ExecutionSelectionPolicy
                 break;
         }
         IEnumerable<(AutomationBinding Source, AutomationBinding Effective)> resolved;
+        ImmutableArray<ExecutionDisabledBinding> disabledQueueBindings = [];
         if (queue is null) resolved = selected.Select(ResolveBinding);
         else
         {
             var queueScripts = queue.ScriptIds.ToHashSet();
-            var byScript = catalog.Bindings.Where(binding => queueScripts.Contains(binding.ScriptId)).Select(ResolveBinding)
-                .Where(binding => binding.Effective.IsEnabled)
+            var queueBindings = catalog.Bindings.Where(binding => queueScripts.Contains(binding.ScriptId)).Select(ResolveBinding)
                 .OrderBy(binding => users[binding.Source.UserId].Order)
                 .ThenBy(binding => binding.Source.UserId.ToString("D"), StringComparer.Ordinal)
-                .ToLookup(binding => binding.Source.ScriptId);
+                .ToArray();
+            disabledQueueBindings = queueBindings.Where(binding => !binding.Effective.IsEnabled)
+                .Select(binding => new ExecutionDisabledBinding(binding.Source.ScriptId, binding.Source.UserId, binding.Source.Id))
+                .ToImmutableArray();
+            var byScript = queueBindings.Where(binding => binding.Effective.IsEnabled).ToLookup(binding => binding.Source.ScriptId);
             resolved = queue.ScriptIds.SelectMany(id => byScript[id]);
         }
         var items = resolved.Select((binding, ordinal) => Item(roots, settings,
@@ -208,7 +215,7 @@ public static class ExecutionSelectionPolicy
             items.Length > 0 && items.All(item => item.ReasonCode == "execution_daily_success_limit")
                 ? "execution_daily_success_limit" : "execution_no_enabled_bindings");
         return new(request, catalog.Revision, settings.Revision, queue, items,
-            Revisions(sources.Concat(items.SelectMany(item => item.SourceRevisions))), reason);
+            Revisions(sources.Concat(items.SelectMany(item => item.SourceRevisions))), disabledQueueBindings, reason);
 
         (AutomationBinding Source, AutomationBinding Effective) ResolveBinding(AutomationBinding binding)
             => (binding, AutomationBindingPolicy.Resolve(users[binding.UserId], binding));

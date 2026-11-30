@@ -17,10 +17,16 @@ internal sealed record EmulatorSourceProof(string Format, int Version, EmulatorT
     public string? ProviderId { get; init; }
     public EmulatorTargetCommand? Launch { get; init; }
     public EmulatorTargetCommand? Quit { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BlueStacksAttachProcess? AttachedPlayer { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BlueStacksAdbTransport? AdbTransport { get; init; }
 }
 
 internal static class EmulatorTargetProof
 {
+    internal const string Format = "nexus.emulator.source";
+    internal const int Version = 1;
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
 
@@ -39,40 +45,45 @@ internal static class EmulatorTargetProof
 
     internal static EmulatorTargetFrozen Freeze(EmulatorSourceProof proof, ImmutableBlobStore blobs)
     {
+        RequireControlMode(proof);
         var saved = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(proof, Options));
         return new() { Selection = proof.Selection, ExtensionId = proof.Lock.ExtensionId, ProviderId = proof.ProviderId ?? throw Invalid(),
             InstalledRevision = proof.InstalledRevision,
             PackageSha256 = proof.Lock.PackageSha256, ActivationId = proof.ActivationId, InstallationId = proof.InstallationId,
             InstanceDirectory = proof.Directory, InstancePhysicalId = proof.Physical, Control = proof.Control,
-            Launch = proof.Launch ?? throw Invalid(), Quit = proof.Quit,
+            Launch = proof.Launch, Quit = proof.Quit, AdbServerPort = proof.AdbTransport?.Port,
             SourceEvidence = new() { RelativePath = saved.RelativePath, SizeBytes = saved.SizeBytes, Sha256 = saved.Sha256 } };
     }
 
     internal static IReadOnlyList<BlobReference> Require(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android,
         ImmutableBlobStore blobs, bool current)
     {
-        var reference = new BlobReference(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256);
-        using var stream = blobs.OpenVerified(reference);
-        if (stream.Length > StrictJson.MaximumBytes) throw Invalid();
-        var proof = JsonSerializer.Deserialize<EmulatorSourceProof>(stream, Options) ?? throw Invalid();
-        if (proof.Format != "nexus.emulator.source" || proof.Version is not (1 or 2) || frozen.ExtensionId != proof.Lock.ExtensionId ||
-            proof.Version == 2 && frozen.ProviderId != proof.ProviderId ||
-            frozen.Selection != proof.Selection || frozen.InstallationId != proof.InstallationId || frozen.InstanceDirectory != proof.Directory ||
-            frozen.InstancePhysicalId != proof.Physical || frozen.ActivationId != proof.ActivationId || frozen.PackageSha256 != proof.Lock.PackageSha256 ||
-            frozen.InstalledRevision != proof.InstalledRevision || android.Endpoint != proof.Endpoint || !Same(android.Tool, proof.Adb) ||
-            !Same(frozen.Control, proof.Control) || proof.Version == 2 &&
-            (proof.Launch is null || !SameCommand(frozen.Launch, proof.Launch) ||
-                (proof.Quit is null ? frozen.Quit is not null : frozen.Quit is null || !SameCommand(frozen.Quit, proof.Quit)))) throw Invalid();
-        if (proof.Selection.Generation != EmulatorSourceLease.Hash(proof.Selection.Vendor + "\n" + proof.InstallationId + "\n" + proof.InstanceIdentity + "\n" +
-            proof.Index + "\n" + proof.ControlName + "\n" + EmulatorSourceLease.Identity(new(proof.Physical.VolumeSerial, proof.Physical.FileId)))) throw Invalid();
+        var proof = Read(frozen, android, blobs);
         if (current) { if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(); RequireCurrent(frozen); }
+        var reference = new BlobReference(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256);
         return proof.Observations.Prepend(new(proof.Manifest.RelativePath, proof.Manifest.SizeBytes, proof.Manifest.Sha256)).Prepend(reference).ToArray();
     }
 
-    internal static EmulatorSourceProof Read(EmulatorTargetFrozen frozen, ImmutableBlobStore blobs)
+    internal static EmulatorSourceProof Read(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android, ImmutableBlobStore blobs)
     {
-        using var input = blobs.OpenVerified(new(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256));
-        return JsonSerializer.Deserialize<EmulatorSourceProof>(input, Options) ?? throw Invalid();
+        var reference = new BlobReference(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256);
+        using var stream = blobs.OpenVerified(reference);
+        if (stream.Length > StrictJson.MaximumBytes) throw Invalid();
+        EmulatorSourceProof proof;
+        try { proof = JsonSerializer.Deserialize<EmulatorSourceProof>(stream, Options) ?? throw Invalid(); }
+        catch (JsonException error) { throw Invalid(error); }
+        if (proof.Format != Format || proof.Version != Version ||
+            frozen.ExtensionId != proof.Lock.ExtensionId || frozen.ExtensionId != frozen.Selection.ExtensionId ||
+            frozen.ProviderId != proof.ProviderId || frozen.ProviderId != frozen.Selection.ProviderId ||
+            frozen.Selection != proof.Selection || frozen.InstallationId != proof.InstallationId || frozen.InstanceDirectory != proof.Directory ||
+            frozen.InstancePhysicalId != proof.Physical || frozen.ActivationId != proof.ActivationId || frozen.PackageSha256 != proof.Lock.PackageSha256 ||
+            frozen.InstalledRevision != proof.InstalledRevision || android.Endpoint != proof.Endpoint || !Same(android.Tool, proof.Adb) ||
+            !Same(frozen.Control, proof.Control) || !SameCommand(frozen.Launch, proof.Launch) ||
+            !SameCommand(frozen.Quit, proof.Quit) || frozen.AdbServerPort != proof.AdbTransport?.Port) throw Invalid();
+        RequireControlMode(proof);
+        if (proof.Selection.Generation != EmulatorSourceLease.Hash(proof.Selection.Vendor + "\n" + proof.InstallationId + "\n" + proof.InstanceIdentity + "\n" +
+            proof.Index + "\n" + proof.ControlName + "\n" + EmulatorSourceLease.Identity(new(proof.Physical.VolumeSerial, proof.Physical.FileId)))) throw Invalid();
+        return proof;
     }
 
     [SupportedOSPlatform("windows")]
@@ -86,6 +97,21 @@ internal static class EmulatorTargetProof
 
     internal static bool Same(ExecutionPlanInterpreterImage first, ExecutionPlanInterpreterImage second) =>
         JsonElement.DeepEquals(JsonSerializer.SerializeToElement(first), JsonSerializer.SerializeToElement(second));
-    internal static bool SameCommand(EmulatorTargetCommand first, EmulatorTargetCommand second) => first.Detached == second.Detached && first.Arguments.SequenceEqual(second.Arguments);
-    private static IOException Invalid() => new("emulator_target_source_unbound");
+    internal static bool SameCommand(EmulatorTargetCommand? first, EmulatorTargetCommand? second) =>
+        first is null ? second is null : second is not null && first.Detached == second.Detached && first.Arguments.SequenceEqual(second.Arguments);
+
+    internal static bool RequiresDesktopTransport(EmulatorTargetSelection selection) =>
+        string.Equals(selection.Vendor, BlueStacksDesktopInstallation.Vendor, StringComparison.OrdinalIgnoreCase);
+
+    private static void RequireControlMode(EmulatorSourceProof proof)
+    {
+        if (RequiresDesktopTransport(proof.Selection))
+        {
+            if (proof is not { Launch: null, Quit: null, AttachedPlayer: { ProcessId: > 0 } player,
+                    AdbTransport: { Port: > 0 and <= 65535 and not 5037 } transport } || transport.Identity == Guid.Empty ||
+                player.CreatedAtUtc == default || player.CreatedAtUtc.Kind != DateTimeKind.Utc) throw Invalid();
+        }
+        else if (proof is not { Launch: not null, Quit: not null, AttachedPlayer: null, AdbTransport: null }) throw Invalid();
+    }
+    private static IOException Invalid(Exception? inner = null) => new("emulator_target_source_unbound", inner);
 }

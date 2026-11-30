@@ -7,7 +7,7 @@ import { observeLocale } from './locale-observer.js';
 export const pad = (value: number): string => String(value).padStart(2, '0');
 export const dateText = (value: Date): string =>
   `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`;
-export function calendarChoices(
+function calendarChoices(
   month: Date,
   selected: string,
   chinese: boolean,
@@ -43,7 +43,7 @@ export function calendarChoices(
   }
   return grid;
 }
-export function choiceButton(label: string, action: string, value = ''): HTMLButtonElement {
+function choiceButton(label: string, action: string, value = ''): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
@@ -52,7 +52,7 @@ export function choiceButton(label: string, action: string, value = ''): HTMLBut
   return button;
 }
 
-export type DateControlOptions = {
+type DateControlOptions = {
   value: string;
   label: string;
   min?: string;

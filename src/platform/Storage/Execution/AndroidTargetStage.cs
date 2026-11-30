@@ -57,10 +57,11 @@ internal sealed class AndroidTargetStage : IDisposable
         _attempted = true;
         if (Stop(readStop, hostStopping) is { } initial) return Defer(initial);
         if (!_step.Target!.LaunchByHost) { Record(TargetExecutionOutcome.Skipped); return null; }
+        var android = _step.Target.Android!;
         while (true)
         {
             if (Stop(readStop, hostStopping) is { } requested) return Defer(requested);
-            var next = AndroidControlSequence.Next(_step.Target.Android!.Driver, _step.Target.Android.Package, _startup, _step.Target.Android.Emulator is not null);
+            var next = AndroidControlSequence.Next(android, _startup);
             if (next is null) { Record(TargetExecutionOutcome.ControlledReady); return null; }
             var limit = _store.Remaining(cleanup: false);
             var bindingLeft = _bindingRemaining?.Invoke() ?? TimeSpan.MaxValue;
@@ -79,7 +80,7 @@ internal sealed class AndroidTargetStage : IDisposable
             _startup.Add((_store.Registration(observed.Request), observed.Meaning));
             if ((_bindingRemaining?.Invoke() ?? TimeSpan.MaxValue) <= TimeSpan.Zero && observed.Meaning.State != ExecutionAndroidState.Failed &&
                 !(observed.Meaning is { State: ExecutionAndroidState.Foreground, Interpretation: TargetCommandObservation.Complete } &&
-                    observed.Meaning.ForegroundPackage == _step.Target.Android.Package))
+                    observed.Meaning.ForegroundPackage == android.Package))
             { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
             if (observed.Meaning.State == ExecutionAndroidState.Failed)
             { Record(TargetExecutionOutcome.LaunchFailed); return null; }
@@ -90,9 +91,11 @@ internal sealed class AndroidTargetStage : IDisposable
                 return null;
             }
             if (observed.Meaning is { State: ExecutionAndroidState.Foreground, Interpretation: TargetCommandObservation.Complete } &&
-                observed.Meaning.ForegroundPackage == _step.Target.Android.Package)
+                observed.Meaning.ForegroundPackage == android.Package)
             { Record(TargetExecutionOutcome.ControlledReady); return null; }
-            if (next.Value.Action == ExecutionAndroidAction.StartApplication) _readiness.Start();
+            if (next.Value.Action == ExecutionAndroidAction.StartApplication ||
+                next.Value.Action == ExecutionAndroidAction.LaunchDevice && _step.Target.WaitSeconds > 0 &&
+                android.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator)) _readiness.Start();
             if (next.Value.Purpose == AndroidCommandPurpose.AwaitReadiness)
             {
                 var remaining = TimeSpan.FromSeconds(_step.Target.WaitSeconds) - _readiness.Elapsed;

@@ -307,13 +307,13 @@ export class DateRangePicker extends NexusElement {
   }
 }
 
-export function localDay(year: number, month: number, day = 1): Date {
+function localDay(year: number, month: number, day = 1): Date {
   const date = new Date('2000-01-01T00:00:00');
   date.setFullYear(year, month, day);
   return date;
 }
 
-export function dateKey(date: Date): string {
+function dateKey(date: Date): string {
   return [
     String(date.getFullYear()).padStart(4, '0'),
     String(date.getMonth() + 1).padStart(2, '0'),
@@ -321,11 +321,11 @@ export function dateKey(date: Date): string {
   ].join('-');
 }
 
-export function monthAt(date: Date, offset = 0): Date {
+function monthAt(date: Date, offset = 0): Date {
   return localDay(date.getFullYear(), date.getMonth() + offset);
 }
 
-export function calendarMonth(month: Date, locale: string, allowed: (date: string) => boolean): HTMLElement {
+function calendarMonth(month: Date, locale: string, allowed: (date: string) => boolean): HTMLElement {
   const section = document.createElement('section');
   const title = document.createElement('h4');
   title.textContent = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long' }).format(month);

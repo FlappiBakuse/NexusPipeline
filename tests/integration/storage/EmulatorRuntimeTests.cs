@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using System.Xml.Linq;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -23,7 +25,7 @@ public sealed class EmulatorRuntimeTests
     [Fact(DisplayName = "Three Bound Emulator Steps Share A Real Package Manifest And Still Reject Another Provider Id")]
     public void UsesSharedFrozenManifest()
     {
-        using var fixture = new EmulatorRuntimeFixture("ldplayer", close: false, bindProvider: true);
+        using var fixture = new EmulatorRuntimeFixture(close: false);
         var source = fixture.Runtime.Source;
         var saved = source.Definitions.Read();
         var bindings = saved.Bindings.Where(value => value.ScriptId == source.ScriptId)
@@ -48,24 +50,30 @@ public sealed class EmulatorRuntimeTests
         var codec = new ExecutionPlanCodec(source.Instance, contracts, blobs);
         var actual = codec.Read(accepted.Prepared.Total.Reference).ReadWire();
         Assert.Equal(preview.Steps.Select(step => step.BindingId), actual.Steps.Select(step => step.BindingId));
-        var proof = actual.Steps.Select(step => EmulatorTargetProof.Read(step.Target!.Android!.Emulator!, blobs)).ToArray();
+        var proof = actual.Steps.Select(step => step.Target!.Android!)
+            .Select(android => EmulatorTargetProof.Read(android.Emulator!, android, blobs)).ToArray();
         Assert.Single(proof.Select(value => value.Manifest).Distinct());
         var last = actual.Steps[^1];
-        var changed = EmulatorTargetProof.Freeze(proof[^1] with { ProviderId = "unknown" }, blobs);
+        var changed = EmulatorTargetProof.Freeze(proof[^1] with { ProviderId = "unknown",
+            Selection = proof[^1].Selection with { ProviderId = "unknown" } }, blobs);
         var rejectedStep = last with { Target = last.Target! with { Android = last.Target.Android! with { Emulator = changed } } };
         var invalid = actual with { Steps = [actual.Steps[0], actual.Steps[1], rejectedStep] };
-        Assert.Equal("emulator_manifest_unbound", Assert.Throws<IOException>(() => codec.Freeze(invalid).Dispose()).Message);
+        Assert.Equal("execution_target_source_unbound", Assert.Throws<IOException>(() => codec.Freeze(invalid).Dispose()).Message);
+        var held = new List<IDisposable>();
+        try
+        {
+            Assert.Equal("emulator_manifest_unbound", Assert.Throws<IOException>(() => EmulatorPlanBinding.Require(invalid, blobs, contracts, held)).Message);
+        }
+        finally { foreach (var item in held) item.Dispose(); }
+
         Assert.False(File.Exists(Path.Combine(fixture.Runtime.Directory, "fixture-vm.json")));
     }
 
-    [Theory(DisplayName = "The Original Emulator Provider Selects A Physical Instance And Actual Host Commands Launch Capture And Shut Down The Controlled Vendor Before Final Collection")]
-    [InlineData("ldplayer", false)]
-    [InlineData("nox", false)]
-    [InlineData("bluestacks", false)]
-    [InlineData("ldplayer", true)]
-    public async Task RunsVendorStage(string vendor, bool bindProvider)
+    [Fact(DisplayName = "The Original Emulator Provider Selects A Physical LDPlayer Instance And Actual Host Commands Launch Capture And Shut It Down")]
+    public async Task RunsVendorStage()
     {
-        using var fixture = new EmulatorRuntimeFixture(vendor, bindProvider: bindProvider);
+        using var fixture = new EmulatorRuntimeFixture();
+        fixture.Device(node => node["bootPolls"] = 3);
         _ = fixture.Start(); var receipt = await fixture.Runtime.RunAsync();
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new());
@@ -78,27 +86,22 @@ public sealed class EmulatorRuntimeTests
         var native = reader.Observation(state, launch, launchCollection.Observation, true);
         Assert.Null(launchCollection.Retention); Assert.Equal(0U, launchCollection.Inventory.ActiveProcesses);
         Assert.NotEmpty(launchCollection.Inventory.AllFamily);
-        if (vendor == "bluestacks") { Assert.Equal(AndroidResponseCompletion.OwnedLaunchHandoff, native.Completion); Assert.Equal(EngineOutcome.Unknown, native.Engine); }
-        else Assert.Equal(AndroidResponseCompletion.NaturalRootExitAndEofBeforeStop, native.Completion);
+        Assert.Equal(AndroidResponseCompletion.NaturalRootExitAndEofBeforeStop, native.Completion);
         var capture = Assert.Single(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
         Assert.NotNull(capture.Result);
         new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new())
             .RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, launch.Binding.StepId);
     }
 
-    [Theory(DisplayName = "A Vendor Launch Job Remains Owned Until Main Is Collected And Then Transfers Its Actual Living Family Without Terminating A Retained VM")]
-    [InlineData("ldplayer")]
-    [InlineData("nox")]
-    [InlineData("bluestacks")]
-    public async Task RetainsOwnedVm(string vendor)
+    [Fact(DisplayName = "An LDPlayer Launch Job Transfers Its Living Family After Main Collection Without Terminating The Retained VM")]
+    public async Task RetainsOwnedVm()
     {
-        using var fixture = new EmulatorRuntimeFixture(vendor, close: false, mainWait: true);
+        using var fixture = new EmulatorRuntimeFixture(close: false, mainWait: true);
         fixture.Start(); var running = fixture.Runtime.Consumer.RunNextAsync();
         try
         {
             await fixture.Runtime.MainReadyAsync();
             Assert.False(running.IsCompleted);
-            if (vendor == "bluestacks") RequireHandoff(fixture);
             File.WriteAllText(fixture.Runtime.Marker + ".main.release", "release");
             var receipt = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(90)));
             Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
@@ -113,26 +116,10 @@ public sealed class EmulatorRuntimeTests
         finally { File.WriteAllText(fixture.Runtime.Marker + ".main.release", "release"); await running.WaitAsync(TimeSpan.FromSeconds(90)); }
     }
 
-    private static void RequireHandoff(EmulatorRuntimeFixture fixture)
-    {
-        var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new());
-        var startup = reader.Read<AndroidStartupDocument>(Assert.Single(AndroidStartupCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Artifact);
-        var command = Assert.Single(startup.Commands, value => value.Registration.Action == ExecutionAndroidAction.LaunchDevice);
-        var original = reader.Observation(state, command.Registration, command.Observation, true);
-        var blobs = new ImmutableBlobStore(fixture.Runtime.Source.Instance, new());
-        BlobReference Save(AndroidCommandObservation value) => blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(value, StepResultCodec.Options));
-        Assert.Throws<IOException>(() => reader.Observation(state, command.Registration, Save(original with { Root = null }), true));
-        Assert.Throws<IOException>(() => reader.Observation(state, command.Registration, Save(original with { Root = original.Root! with { ProcessId = Environment.ProcessId } }), true));
-        Assert.Throws<IOException>(() => reader.Observation(state, command.Registration, Save(original with { ExitCode = 0 }), true));
-        var unknownReference = Save(original with { Completion = AndroidResponseCompletion.Unverified });
-        var unknown = reader.Observation(state, command.Registration, unknownReference, true);
-        Assert.Equal(ExecutionAndroidState.Unknown, ExecutionAndroidObservations.ReadSaved(reader, reader.Request(state, command.Registration), unknown, unknownReference).State);
-    }
-
     [Fact(DisplayName = "Cancellation Stops The Actual Hanging Readonly Vendor Enumeration Family Before Any VM Launch And Preserves The Existing Unverified Refusal Path")]
     public async Task CancelsSourceRead()
     {
-        using var fixture = new EmulatorRuntimeFixture("ldplayer", close: false);
+        using var fixture = new EmulatorRuntimeFixture(close: false);
         var source = fixture.Runtime.Source; var catalog = source.Definitions.Read(); var script = catalog.Scripts.Single(value => value.Id == source.ScriptId);
         var changes = new NexusPipeline.Core.Automation.AutomationChanges(catalog.Revision, [],
             [script with { Limits = script.Limits with { TotalTimeoutSeconds = 0 } }], [], [], [], [], []);
@@ -160,7 +147,7 @@ public sealed class EmulatorRuntimeTests
     [Fact(DisplayName = "A Published Emulator Provider Checks A Disabled Preference During The Same Discovery")]
     public async Task RejectsDisabledDuringDiscovery()
     {
-        using var fixture = new EmulatorRuntimeFixture("ldplayer");
+        using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source;
         var catalog = source.Definitions.Read();
         var root = catalog.Roots.Single(value => value.Path == fixture.Runtime.Directory);
@@ -190,7 +177,7 @@ public sealed class EmulatorRuntimeTests
     [Fact(DisplayName = "Discovering A Live Vendor Rejects New Members In The Already Held Installed Package")]
     public async Task RejectsChangedPackageNamespaceDuringDiscovery()
     {
-        using var fixture = new EmulatorRuntimeFixture("ldplayer");
+        using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source;
         var catalog = source.Definitions.Read();
         var root = catalog.Roots.Single(value => value.Path == fixture.Runtime.Directory);
@@ -212,21 +199,49 @@ public sealed class EmulatorRuntimeTests
         finally { File.Delete(extra); }
     }
 
-    [Fact(DisplayName = "Ordinary Atomic Vendor Configuration Updates Preserve Physical Generation While A Recreated VM Directory Or Reassigned Port Is Refused")]
+    [Fact(DisplayName = "A Recreated LDPlayer VM Directory Or A Port Outside Its Vendor Mapping Is Refused")]
     public void RequiresPhysicalGeneration()
     {
-        using var fixture = new EmulatorRuntimeFixture("bluestacks");
+        using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source; var script = source.Definitions.Read().Scripts.Single(value => value.Id == source.ScriptId);
         var captured = fixture.Emulators.Capture(script, source.Definitions.Read().Roots);
-        var path = Path.Combine(fixture.Runtime.Directory, "bluestacks.conf");
-        File.WriteAllText(path + ".next", File.ReadAllText(path) + "bst.instance.Pie64.status=\"changed\"\n"); File.Move(path + ".next", path, true);
         fixture.Emulators.RequireRuntime(new() { Driver = "genericAdb", Tool = ExecutionHookImages.Capture(fixture.Adb, true),
             Endpoint = fixture.Selected.Endpoint, Package = AndroidRuntimeFixture.Package, StartArguments = [], Emulator = captured.Target }, source.ScriptId);
         Directory.Move(fixture.VmDirectory, fixture.VmDirectory + "-retired"); Directory.CreateDirectory(fixture.VmDirectory);
         Assert.Throws<IOException>(() => fixture.Emulators.RequireCurrent(captured.Target, script));
         Directory.Delete(fixture.VmDirectory); Directory.Move(fixture.VmDirectory + "-retired", fixture.VmDirectory);
-        File.WriteAllText(path, File.ReadAllText(path).Replace("16384", "16385", StringComparison.Ordinal));
-        var refused = Assert.ThrowsAny<NexusPipeline.Extensibility.Emulation.EmulatorException>(() => fixture.Emulators.Capture(script, source.Definitions.Read().Roots));
+        var changed = script with { Target = script.Target! with { Android = script.Target.Android! with { Endpoint = "127.0.0.1:16385" } } };
+        var refused = Assert.ThrowsAny<NexusPipeline.Extensibility.Emulation.EmulatorException>(() => fixture.Emulators.Capture(changed, source.Definitions.Read().Roots));
         Assert.Equal("emulator_endpoint_mismatch", refused.Code);
+    }
+
+    [Fact(DisplayName = "The Installed Provider Rejects A BlueStacks Filename With A Non-Desktop Product Image And Valid Guest Metadata")]
+    public async Task RejectsNonDesktopPlayer()
+    {
+        using var fixture = new EmulatorRuntimeFixture();
+        var source = fixture.Runtime.Source;
+        var install = Directory.CreateDirectory(Path.Combine(source.Root, "BlueStacks_polar")).FullName;
+        var manager = Directory.CreateDirectory(Path.Combine(source.Root, "vendor-data", "Engine", "Manager"));
+        var guest = Directory.CreateDirectory(Path.Combine(source.Root, "user-data", "instances", "Baklava64_u1"));
+        var player = Path.Combine(install, "HD-Player.exe");
+        var fixtureImage = Path.ChangeExtension(fixture.Runtime.ToolImage, ".dll");
+        File.Copy(fixtureImage, player);
+        File.Copy(fixtureImage, Path.Combine(install, "HD-Adb.exe"));
+        Assert.Equal(14, FileVersionInfo.GetVersionInfo(player).ProductMajorPart);
+
+        var machine = Path.Combine(guest.FullName, "Baklava64_u1.bstk");
+        File.WriteAllText(machine, "<VirtualBox/>");
+        File.WriteAllText(Path.Combine(guest.Parent!.FullName, "Baklava64_u1.conf"),
+            "bst.instance.Baklava64_u1.adb_port=\"6610\"\nbst.instance.Baklava64_u1.status.adb_port=\"6610\"\n");
+        new XElement("MachineRegistry", new XElement("MachineEntry", new XAttribute("src", machine)))
+            .Save(Path.Combine(manager.FullName, "BstkGlobal.xml"));
+        using var emulators = new EmulatorTargetService(source.Instance, source.Database, new(), source.Lease,
+            fixture.Runtime.Base.Resources, fixture.Installed.Roots, fixture.Installed.Activator, () => [fixture.Runtime.Directory],
+            source.Root, () => new(install, manager.Parent!.FullName, guest.Parent.FullName));
+        var catalog = source.Definitions.Read();
+        var found = await emulators.DiscoverAsync(source.ScriptId, catalog.Revision, [], () => { }, default);
+        Assert.Contains(found.Targets, target => target.Selection.Vendor == "ldplayer");
+        Assert.DoesNotContain(found.Targets, target => target.Selection.Vendor == "bluestacks");
+        Assert.Contains(found.Diagnostics, value => value.Vendor == "BlueStacks" && value.Code == "emulator_vendor_not_installed");
     }
 }

@@ -4,20 +4,17 @@ import { locale, registerMessages, t } from '../app/locale';
 import { computed } from 'vue';
 
 // ICU formatters own native data; keep one set for the active UI locale across history views.
-const durationFormats = computed(() => [
-  new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }),
-  new Intl.NumberFormat(locale.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
-]);
+const durationFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }));
 const rangeFormat = computed(() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }));
 
-export function historyElapsed(value: unknown, kind?: unknown): string {
+export function historyDuration(value: unknown, kind?: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return t('未知');
   const milliseconds = Math.round(value);
   const [amount, unit, englishUnit] = milliseconds < 1000 ? [milliseconds, '毫秒', 'ms'] :
     milliseconds < 60000 ? [milliseconds / 1000, '秒', 's'] :
     milliseconds < 3600000 ? [milliseconds / 60000, '分钟', 'min'] : [milliseconds / 3600000, '小时', 'h'];
   return (kind === 'checkpointLowerBound' ? t('至少') + ' ' : '') +
-    durationFormats.value[0]!.format(Number(amount)) + ' ' + (locale.value === 'en-US' ? englishUnit : unit);
+    durationFormat.value.format(Number(amount)) + ' ' + (locale.value === 'en-US' ? englishUnit : unit);
 }
 
 // Range endpoints are calendar dates; formatting must preserve their components across time zones.
@@ -55,7 +52,7 @@ export function historyRow(row: Pick<RecordRow, 'finalAttempt'> & Partial<Record
       ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
       : date.toLocaleString(locale.value);
   return { label: t(label), tone, description: time + ' · ' + t('耗时') + ' ' +
-    historyElapsed(row.durationMilliseconds, row.durationKind) };
+    historyDuration(row.durationMilliseconds, row.durationKind) };
 }
 
 const outcomeNames: Record<string, string> = {
@@ -182,9 +179,6 @@ export function historyTime(value: unknown): string {
   return locale.value === 'zh-CN'
     ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
     : date.toLocaleString(locale.value);
-}
-export function historyDuration(value: unknown, kind?: unknown): string {
-  return historyElapsed(value, kind);
 }
 export function attemptTitle(ordinal: number): string {
   return locale.value === 'zh-CN' ? `第 ${ordinal} 次尝试` : `Attempt ${ordinal}`;

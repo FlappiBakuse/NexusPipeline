@@ -23,5 +23,5 @@
     "nexus-close": "CloseDetail"
   },
   "focus": "documented initial control",
-  "accessibility": "dialog语义、焦点约束、Escape层级、焦点返回；locked不误当写入已确认"
+  "accessibility": "dialog 语义、焦点约束、右上角关闭和焦点返回；Esc 与遮罩点击不关闭"
 }

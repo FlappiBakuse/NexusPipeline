@@ -114,6 +114,9 @@ async function scriptBadges(parent: HTMLElement, check: Check) {
       labels('android') === '通用脚本|安卓模拟器|判定脚本', 'script cards display the matching game, judgement and long-running badges');
     check(labels('specialized') === 'Test adapter 专项' && labels('missing') === '未知专项',
       'the script library shares the plugin catalog and displays its name or an unavailable badge');
+    const avatar = (id: string) => holder.querySelector(`[data-item-id="${id}"] .script-avatar`);
+    check(avatar('generic')?.textContent?.trim() === 'G' && !avatar('generic')?.querySelector('img'),
+      'the script library shows the name initial when the script has no icon');
   } finally { dispose(); }
 }
 
@@ -156,7 +159,7 @@ async function queueAvatar(parent: HTMLElement, check: Check) {
   const firstId = 'script-first', secondId = 'script-second';
   const scripts = [{ id: firstId, name: 'First', extensionId: 'baah' },
     { id: secondId, name: 'Second', extensionId: 'bettergi' }] as AutomationBundle['scripts'];
-  const queue: AutomationBundle['queues'][number] = { id: 'queue', name: 'Queue', scriptIds: [firstId, secondId],
+  const queue: AutomationBundle['queues'][number] = { id: 'queue', name: ' 👩‍💻 夜间队列', scriptIds: [firstId, secondId],
     order: 0, completionAction: 'none', notifyEnabled: false, notificationTaskIds: [] };
   const publish = (scriptIds: string[]) => {
     store.state.automation = { catalogRevision: 1, bundle: { ...emptyBundle, scripts, queues: [{ ...queue, scriptIds }] }, roots: [], revisions: [] };
@@ -171,8 +174,8 @@ async function queueAvatar(parent: HTMLElement, check: Check) {
     publish([secondId, firstId]); await settle();
     check(avatar()?.getAttribute('src') === extensionIcon('bettergi'), 'reordering the queue changes its icon to its new first script');
     publish([]); await settle();
-    check(!avatar() && holder.querySelector<UiElement<'nexus-icon'>>('.script-avatar nexus-icon')?.name === 'queues',
-      'an empty queue retains its queue icon');
+    check(!avatar() && holder.querySelector('.script-avatar')?.textContent?.trim() === '👩‍💻',
+      'an empty queue shows the first visible character of its own name');
   } finally { dispose(); clearExtensionIcons(); }
 }
 
@@ -308,7 +311,7 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
     account.querySelector<HTMLButtonElement>('.edit-configuration')!.click();
     await settle();
     const editor = [...holder.querySelectorAll('nexus-modal')].find(modal => modal !== account)!;
-    press(editor, '关闭');
+    editor.shadowRoot!.querySelector<HTMLButtonElement>('button.close')!.click();
     await settle();
     press(account, '返回上级');
     await settle();
@@ -360,13 +363,22 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
 
 async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<void> {
   const rootId = crypto.randomUUID();
-  const script = { id: crypto.randomUUID(), rootId } as Script;
+  const script: Script = { id: crypto.randomUUID(), name: 'Fixture script', kind: 'generic', rootId,
+    executable: { rootId, relative: 'script.exe' }, arguments: [], configurationPaths: [], logPaths: [], adapterResources: [],
+    limits: { maximumAttempts: 1, stallTimeoutSeconds: 60, totalTimeoutSeconds: 600 }, updateConfigurationAtFinish: false,
+    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] },
+    target: { kind: 'android', launchByHost: false, forceCloseAtEnd: false, waitSeconds: 0,
+      android: { driver: 'genericAdb', tool: { rootId, relative: 'adb.exe' }, endpoint: '127.0.0.1:5555', package: 'fixture.game',
+        startArguments: [] } } };
+  const edited = ref(script);
   let respond: ((response: Response) => void) | undefined, owner: AbortSignal | undefined;
   let reads = 0;
   const targets = (name: string) => Response.json({ catalogRevision: 2,
     roots: [{ id: rootId, path: 'D:/fixture', name: 'Root', isDeclared: true }],
-    targets: [{ name, endpoint: '127.0.0.1:5555', adb: { rootId, relativePath: 'adb.exe' },
-      selection: { vendor: 'fixture', rootId, targetId: 'a'.repeat(64), generation: 'b'.repeat(64) } }],
+    targets: ['provider-a', 'provider-b'].map(extensionId => ({
+      name, endpoint: '127.0.0.1:5555', adb: { rootId, relativePath: 'adb.exe' },
+      selection: { vendor: 'fixture', rootId, targetId: 'a'.repeat(64), generation: 'b'.repeat(64), extensionId, providerId: 'devices' }
+    })),
     diagnostics: [{ code: name }] });
   const client = new ControlClient(location.origin, async (_url, init) => {
     reads++;
@@ -381,7 +393,8 @@ async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<voi
   store.state.automation = { catalogRevision: 1, roots: [], revisions: [],
     bundle: { ...emptyBundle, scripts: [script], roots: [{ id: rootId, kind: 'script', name: 'Root' }] } };
   const holder = document.createElement('section'); parent.append(holder);
-  const app = createApp({ render: () => h(EmulatorFields, { store, modelValue: script }) }).component('FormSelect', FormSelect);
+  const app = createApp({ render: () => h(EmulatorFields, { store, modelValue: edited.value,
+    'onUpdate:modelValue': (value: Script) => { edited.value = value; } }) }).component('FormSelect', FormSelect);
   app.mount(holder);
   try {
     const discover = holder.querySelector('button')!;
@@ -396,8 +409,18 @@ async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<voi
     await settle();
     check(!store.state.error && holder.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message?.includes('current_discovery'),
       'a late emulator failure cannot obscure the current discovery diagnostic');
-    const choices = () => holder.querySelectorAll<UiElement<'nexus-select'>>('nexus-select')[1]!.options;
+    const select = () => holder.querySelectorAll<UiElement<'nexus-select'>>('nexus-select')[1]!;
+    const choices = () => select().options;
     check(choices().some(item => item.label.includes('current_discovery')), 'emulator discovery makes its instance selectable');
+    const first = choices().find(item => item.label.includes('provider-a / devices'));
+    const second = choices().find(item => item.label.includes('provider-b / devices'));
+    check(!!first && !!second && first.id !== second.id, 'overlapping emulator instances have distinct provider choices');
+    if (second) select().dispatchEvent(new CustomEvent('nexus-change', { detail: { value: second.id } }));
+    await settle();
+    check(edited.value.target?.android?.emulator?.extensionId === 'provider-b' &&
+      edited.value.target.android.emulator.providerId === 'devices' &&
+      holder.querySelector('p')?.textContent?.includes('provider-b / devices'),
+    'selecting a provider binds both IDs and identifies it in the saved summary');
     discover.click(); await settle();
     store.state.events = { extensionGeneration: 'new-provider' };
     await settle();
@@ -425,8 +448,15 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
       : plugin('fixture-adapter', kind, ['task.adapt'])];
     const pendingTypes = Promise.withResolvers<void>();
     const pendingIcons = Promise.withResolvers<void>();
+    const unrelatedIcon = Promise.withResolvers<void>();
+    let requestedUnrelated = false;
     const store = createStore(new ControlClient(location.origin, async input => {
-      if (new URL(String(input)).pathname.endsWith('/icon')) {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/icon')) {
+        if (path.endsWith('/live-screenshot/icon')) {
+          requestedUnrelated = true;
+          if (kind === 'managed-code') await unrelatedIcon.promise;
+        }
         if (kind === 'data-specialized') await pendingIcons.promise;
         return new Response(png, { headers: { 'Content-Type': 'image/png' } });
       }
@@ -463,11 +493,12 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
           if (!chooser?.shadowRoot?.querySelector('dialog')?.open && Date.now() < limit) return;
           clearInterval(timer);
           if (chooser?.shadowRoot?.querySelector('dialog')?.open) resolve();
-          else reject(new Error('The script type picker did not open'));
+          else reject(new Error('The script type picker stayed closed while an unrelated plugin icon was pending'));
         }, 20);
       });
       const cards = grid.querySelectorAll<HTMLButtonElement>('.type-choice');
       check(cards[1]?.querySelector('img')?.src.startsWith('blob:'), 'the picker first shows the plugin icon: ' + kind);
+      check(!requestedUnrelated, 'the picker requests only its selectable plugin icons: ' + kind);
       const width = grid.getBoundingClientRect().width;
       const genericWidth = cards[0]?.getBoundingClientRect().width ?? 0;
       check(cards.length === 2 && chooser?.shadowRoot?.querySelector('dialog')?.open && !editor(),
@@ -477,7 +508,7 @@ async function scriptCreation(parent: HTMLElement, check: Check): Promise<void> 
       cards[0]?.click();
       await settle();
       check(!!editor(), 'choosing the generic card opens the same editor: ' + kind);
-    } finally { pendingTypes.resolve(); pendingIcons.resolve(); dispose(); clearExtensionIcons(); }
+    } finally { pendingTypes.resolve(); pendingIcons.resolve(); unrelatedIcon.resolve(); dispose(); clearExtensionIcons(); }
   }
 }
 

@@ -27,7 +27,8 @@ const secretValue = computed({ get: () => props.value, set: (value) => emit('edi
 <style scoped>
 label {
   display: grid;
-  gap: 8px;
+  align-content: start;
+  gap: var(--nx-form-label-gap);
   min-width: 0;
   font-size: 12px;
   font-weight: 600;

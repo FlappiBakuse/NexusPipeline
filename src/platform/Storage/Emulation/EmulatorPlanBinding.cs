@@ -12,7 +12,7 @@ internal static class EmulatorPlanBinding
         foreach (var android in plan.Steps.Select(step => step.Target?.Android).OfType<Serialization.Protocol.ExecutionTargetAndroid>())
         {
             if (android.Emulator is not { } emulator) continue;
-            var proof = EmulatorTargetProof.Read(emulator, blobs);
+            var proof = EmulatorTargetProof.Read(emulator, android, blobs);
             if (plan.ExtensionLocks.SingleOrDefault(value => value.ExtensionId == emulator.ExtensionId) != proof.Lock ||
                 proof.Manifest.Sha256 != proof.Lock.ManifestSha256) throw new IOException("emulator_manifest_unbound");
             var reference = new BlobReference(proof.Manifest.RelativePath, proof.Manifest.SizeBytes, proof.Manifest.Sha256);

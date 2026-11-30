@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
 using NexusPipeline.Core.Automation;
+using NexusPipeline.Extensibility.Emulation;
 
 namespace NexusPipeline.Platform.Storage.Emulation;
 
@@ -12,7 +13,8 @@ internal sealed record EmulatorRoot(Guid Id, string Name, string Path, bool IsDe
 internal static class EmulatorRoots
 {
     internal static IReadOnlyList<EmulatorRoot> Read(IReadOnlyList<AutomationRoot> selected,
-        Func<IEnumerable<string>>? registry = null, string? sharedDataRoot = null, IReadOnlyList<string>? hints = null)
+        Func<IEnumerable<string>>? registry = null, string? sharedDataRoot = null, IReadOnlyList<EmulatorLayout>? layouts = null,
+        BlueStacksDesktopInstallation? desktop = null)
     {
         var result = new Dictionary<string, EmulatorRoot>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in selected)
@@ -21,7 +23,10 @@ internal static class EmulatorRoots
             if (!Directory.Exists(path)) throw new IOException("emulator_root_missing");
             result[path] = new(root.Id, root.Name, path, true);
         }
-        foreach (var candidate in (registry ?? (() => RegistryRoots(hints ?? [])))().Append(sharedDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)))
+        var automatic = (registry ?? (() => RegistryRoots(layouts ?? [])))()
+            .Append(sharedDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        if (desktop is not null) automatic = automatic.Concat([desktop.InstallRoot, desktop.EngineRoot, desktop.GuestRoot]);
+        foreach (var candidate in automatic)
         {
             try
             {
@@ -38,7 +43,7 @@ internal static class EmulatorRoots
         return result.Values.OrderBy(value => value.Path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static IEnumerable<string> RegistryRoots(IReadOnlyList<string> hints)
+    private static IEnumerable<string> RegistryRoots(IReadOnlyList<EmulatorLayout> layouts)
     {
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
@@ -53,12 +58,31 @@ internal static class EmulatorRoots
                     {
                         using var entry = uninstall.OpenSubKey(name, writable: false);
                         var label = name + " " + entry?.GetValue("DisplayName");
-                        if (!hints.Any(value => label.Contains(value, StringComparison.OrdinalIgnoreCase))) continue;
-                        if (entry?.GetValue("InstallLocation") is string path && !string.IsNullOrWhiteSpace(path)) result.Add(path);
+                        var matching = layouts.Where(layout => layout.Vendor != BlueStacksDesktopInstallation.Vendor &&
+                            layout.InstallHints.Any(value => label.Contains(value, StringComparison.OrdinalIgnoreCase))).ToArray();
+                        if (entry is null || matching.Length == 0) continue;
+                        if (entry.GetValue("InstallLocation") is string path && !string.IsNullOrWhiteSpace(path)) result.Add(path);
+                        else if (matching.Any(layout => layout.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase)) &&
+                                 entry.GetValue("DisplayIcon") is string icon &&
+                                 DisplayIconRoot(icon, ["dnplayer.exe"]) is { } directory)
+                            result.Add(directory);
                     }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
             }
         return result;
+    }
+
+    internal static string? DisplayIconRoot(string value, IEnumerable<string> names)
+    {
+        var path = value.Trim();
+        var separator = path.LastIndexOf(',');
+        if (separator >= 0 && int.TryParse(path.AsSpan(separator + 1), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out _))
+            path = path[..separator].TrimEnd();
+        if (path.Length >= 2 && path[0] == '"' && path[^1] == '"') path = path[1..^1];
+        if (path.Any(char.IsControl) || path.Contains('"') || !Path.IsPathFullyQualified(path) ||
+            !names.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase) || !File.Exists(path)) return null;
+        return Path.GetDirectoryName(path);
     }
 }

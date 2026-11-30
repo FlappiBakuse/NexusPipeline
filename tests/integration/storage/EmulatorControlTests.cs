@@ -21,7 +21,7 @@ public sealed class EmulatorControlTests
     [Fact(DisplayName = "Actual Http And Resident CLI Share The Original Installed Provider Discovery And Reject Forged Support Flags And Stale Catalog Revisions")]
     public async Task UsesDiscoveryOwner()
     {
-        using var fixture = new EmulatorRuntimeFixture("bluestacks");
+        using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source; var catalog = source.Definitions.Read();
         var builder = WebApplication.CreateSlimBuilder(); builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
@@ -36,7 +36,9 @@ public sealed class EmulatorControlTests
         {
             response.EnsureSuccessStatusCode(); using var result = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
             Assert.Equal(catalog.Revision, result.RootElement.GetProperty("catalogRevision").GetInt64());
-            Assert.Equal(fixture.Selected.Selection.Generation, Assert.Single(result.RootElement.GetProperty("targets").EnumerateArray()).GetProperty("selection").GetProperty("generation").GetString());
+            var selected = Assert.Single(result.RootElement.GetProperty("targets").EnumerateArray(),
+                option => option.GetProperty("endpoint").GetString() == fixture.Selected.Endpoint);
+            Assert.Equal(fixture.Selected.Selection.Generation, selected.GetProperty("selection").GetProperty("generation").GetString());
         }
         var input = Path.Combine(source.Root, "模拟器发现.json"); File.WriteAllText(input, body.ToJsonString());
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!)

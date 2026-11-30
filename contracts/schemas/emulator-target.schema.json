@@ -9,7 +9,9 @@
         "vendor",
         "rootId",
         "targetId",
-        "generation"
+        "generation",
+        "extensionId",
+        "providerId"
       ],
       "properties": {
         "vendor": {
@@ -73,7 +75,6 @@
         "instanceDirectory",
         "instancePhysicalId",
         "control",
-        "launch",
         "sourceEvidence"
       ],
       "properties": {
@@ -118,6 +119,11 @@
         },
         "quit": {
           "$ref": "#/$defs/command"
+        },
+        "adbServerPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
         },
         "sourceEvidence": {
           "$ref": "execution-plan.schema.json#/$defs/planReference"

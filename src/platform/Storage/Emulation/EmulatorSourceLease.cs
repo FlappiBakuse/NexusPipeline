@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Extensibility.Emulation;
@@ -12,6 +13,7 @@ internal sealed class EmulatorSourceLease : IDisposable
     private readonly Dictionary<string, (FileStream File, string Sha)> _files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (string[] Files, string[] Extensions)> _sets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (string Path, PhysicalObjectIdentity Identity)> _roots = [];
+    private readonly Dictionary<string, FileVersionInfo> _products = new(StringComparer.OrdinalIgnoreCase);
     private long _bytes;
     private bool _disposed;
 
@@ -31,6 +33,18 @@ internal sealed class EmulatorSourceLease : IDisposable
         PlanInputLease.AcquireImage(image, _held);
         var physical = Identity(new(image.Identity.VolumeSerial, image.Identity.FileId));
         return (new("tool:" + Hash(path + "\n" + physical), image.Path, physical, image.Sha256, 1), image);
+    }
+
+    internal FileVersionInfo? Product(string path)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_products.TryGetValue(path, out var previous)) return previous;
+        if (!File.Exists(path)) return null;
+        HoldRoot(Path.GetDirectoryName(path)!);
+        _held.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+        var product = FileVersionInfo.GetVersionInfo(path);
+        _products.Add(path, product);
+        return product;
     }
 
     internal EmulatorConfig Config(string path, string relative)

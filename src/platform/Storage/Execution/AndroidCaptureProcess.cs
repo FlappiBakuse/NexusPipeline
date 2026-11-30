@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
@@ -18,7 +19,7 @@ internal sealed class AndroidCaptureProcess : IExecutionCaptureProcess
     private readonly ExecutionTimeBudget _budget;
     private readonly Guid _instance, _attempt;
     private readonly ExecutionPlanInterpreterImage _tool;
-    private readonly string _endpoint;
+    private readonly ImmutableArray<string> _arguments;
     private PreparedStoppedTarget? _stopped;
     private OwnedWorkerIdentity? _root;
     private Task? _readPng, _readError;
@@ -34,7 +35,7 @@ internal sealed class AndroidCaptureProcess : IExecutionCaptureProcess
     {
         _source = source; _budget = budget;
         var frozen = source.ReadFrozen();
-        _tool = frozen.Tool; _endpoint = frozen.Facts.Endpoint;
+        _tool = frozen.Tool; _arguments = frozen.Arguments;
         _instance = instance.InstanceId; _attempt = frozen.Facts.Binding.AttemptId;
         if (frozen.Facts.Binding.InstanceId != _instance) throw new IOException("execution_capture_android_unbound");
         _preview = preview; _helper = new();
@@ -67,7 +68,7 @@ internal sealed class AndroidCaptureProcess : IExecutionCaptureProcess
             await _source.RequireCurrentAsync(deadline.Token).ConfigureAwait(false);
             RequireDeadline(deadline.Token);
             _root = _source.Use(_ => useParent(parent => ExecutionCaptureStarter.Start(_helper, parent, _preview, _tool.Path,
-                ["-s", _endpoint, "exec-out", "screencap", "-p"], Path.GetDirectoryName(_tool.Path)!,
+                _arguments, Path.GetDirectoryName(_tool.Path)!,
                 _instance, _attempt, root =>
                 {
                     _root = root;

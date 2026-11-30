@@ -8,7 +8,7 @@ export interface AccountSummary {
   nextRunAt: string | null;
   queueId: string | null;
 }
-export interface AccountSummarySnapshot {
+interface AccountSummarySnapshot {
   catalogRevision: number;
   progressRevision: number;
   observedAt: string;

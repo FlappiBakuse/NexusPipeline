@@ -158,16 +158,18 @@ public sealed class DatabaseSetTests
     }
 
     [Theory(DisplayName = "Legacy Single Database Files Remain Byte Identical When Every Startup And Maintenance Entry Refuses Them")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void PreservesLegacyFiles(bool hasGuard)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void PreservesLegacyFiles(bool hasGuard, bool hasDatabaseSet)
     {
         var root = NewRoot();
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
+        if (hasDatabaseSet) _ = StateDatabase.CreateFresh(instance);
         var state = Path.Combine(instance.RuntimeRoot, "state"); Directory.CreateDirectory(state);
         foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
             File.WriteAllBytes(Path.Combine(state, "nexus.db" + suffix), Encoding.UTF8.GetBytes("legacy-preserved" + suffix));
-        if (hasGuard) File.WriteAllBytes(Path.Combine(instance.RuntimeRoot, "state-initialization.guard"), []);
+        if (hasGuard && !hasDatabaseSet) File.WriteAllBytes(Path.Combine(instance.RuntimeRoot, "state-initialization.guard"), []);
         using var lease = InstanceLease.Acquire(instance, new());
         var before = Fingerprints(instance.RuntimeRoot);
         var error = Assert.Throws<IOException>(() => StartupPresentation.Read(instance, lease));
@@ -175,10 +177,32 @@ public sealed class DatabaseSetTests
         Assert.Equal(error.Message, Assert.Throws<IOException>(() => StateDatabase.OpenCurrent(instance, lease)).Message);
         Assert.Equal(error.Message, Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance,
             Path.Combine(root, "diagnostic-inspection"))).Message);
+        Assert.Equal(error.Message, Assert.Throws<IOException>(() => StateDatabase.CreateFresh(instance, lease)).Message);
         var installer = new NexusPipeline.Platform.Storage.Installation.InstallerRuntimeAdmission(instance, new(),
             new(root, Path.Combine(instance.RuntimeRoot, "extensions")));
         Assert.Equal(error.Message, Assert.Throws<IOException>(() => installer.Open(lease,
             Path.Combine(root, "installer-inspection"))).Message);
+        Assert.Equal(before, Fingerprints(instance.RuntimeRoot));
+    }
+
+    [Theory(DisplayName = "Unknown Database Identity And Development Generation Are Rejected Without Rewriting The Set")]
+    [InlineData("PRAGMA user_version=2;")]
+    [InlineData("UPDATE schema_info SET contract_digest=lower(hex(zeroblob(32)));")]
+    public void PreservesUnrecognizedDatabaseGeneration(string alteration)
+    {
+        var (root, instance, database) = Create();
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = alteration;
+            command.ExecuteNonQuery();
+        }
+        using var lease = InstanceLease.Acquire(instance, new());
+        var before = Fingerprints(instance.RuntimeRoot);
+        var admission = new NexusPipeline.Platform.Storage.Journals.JournalStartupAdmission(instance, new());
+        Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance, Path.Combine(root, "unowned"), admission));
+        Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance, Path.Combine(root, "owned"), admission, lease));
         Assert.Equal(before, Fingerprints(instance.RuntimeRoot));
     }
 

@@ -37,8 +37,7 @@ function editSecret(field: SecretField, value: string): void {
 <template>
   <div class="notification-fields" :inert="disabled">
     <label>
-      {{ t('任务名称') }}
-      <span class="required">*</span>
+      <span>{{ t('任务名称') }} <span class="required" aria-hidden="true">*</span></span>
       <input
         data-draft-field="NotificationFields/modelValue.name"
         :value="modelValue.name"
@@ -267,13 +266,14 @@ function editSecret(field: SecretField, value: string): void {
 <style scoped>
 .notification-fields {
   display: grid;
-  gap: 24px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
 }
 label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  align-content: start;
+  gap: var(--nx-form-label-gap);
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
@@ -281,13 +281,6 @@ label {
 .required {
   display: inline;
   color: var(--nx-color-danger);
-}
-label:has(> .required) {
-  display: block;
-}
-label:has(> .required) > input {
-  display: block;
-  margin-top: 8px;
 }
 input,
 textarea {
@@ -304,7 +297,7 @@ textarea {
 .columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: var(--nx-form-group-gap) 16px;
 }
 .three {
   grid-template-columns: repeat(3, minmax(0, 1fr));

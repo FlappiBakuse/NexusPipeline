@@ -4,14 +4,14 @@
 
 ## 页面与能力归属
 
-| owner | 职责 |
+| 职责 | 代码入口 |
 |---|---|
-| App shell | 实例、权限、连接、导航和界面会话 |
-| Automation | 脚本、账号、绑定、队列的编辑状态及具名命令 |
-| Records | 查询、分页、账号范围和稳定深链 |
-| Logs / Media | 共享请求、有界缓冲、可见性和取消 |
-| Extensions | 插件模块、挂载 scope 和生命周期通知 |
-| Settings | 即时设置、确认值及原写入结果核对 |
+| 页面组合、导航与实例会话 | [App.vue](../../apps/web/src/app/App.vue)、[store.ts](../../apps/web/src/app/store.ts) |
+| 自动化的脚本、账号、绑定和队列 | [AutomationEditorDialog.vue](../../apps/web/src/pages/AutomationEditorDialog.vue)、[automation-editor.ts](../../apps/web/src/pages/automation-editor.ts) |
+| 历史查询、账号范围与深链 | [HistoryIndex.vue](../../apps/web/src/pages/HistoryIndex.vue)、[history-link.ts](../../apps/web/src/pages/history-link.ts) |
+| 事件、日志与媒体的共享请求及取消 | [event-feed.ts](../../apps/web/src/control/event-feed.ts)、[live-logs.ts](../../apps/web/src/control/live-logs.ts)、[media-pool.ts](../../apps/web/src/control/media-pool.ts) |
+| 安装插件前端、挂载与卸载 | [frontend-loader.ts](../../apps/web/src/extensions/frontend-loader.ts)、[frontend-registry.ts](../../apps/web/src/extensions/frontend-registry.ts) |
+| 即时设置与原操作结算 | [SettingsPage.vue](../../apps/web/src/pages/SettingsPage.vue)、[settings-writes.ts](../../apps/web/src/app/settings-writes.ts) |
 
 页面取得所属任务需要的窄接口。公共组件只依赖公共行为，页面私有类型留在页面层；派生 lookup 随权威修订更新。已有 EventFeed、LiveLogs 和 MediaPool 继续管理共享资源。
 
@@ -31,9 +31,9 @@
 
 下拉选项、动作菜单和选择浮层展开时从靠近触发控件的一侧缩放。浮层翻转时原点随定位更新，减少动态效果偏好关闭缩放。用户管理在同一编辑器内打开脚本绑定详情并把焦点移到实例标题。返回时恢复绑定入口焦点与用户管理滚动位置。浏览器历史为下钻保留当前编辑器身份和绑定 ID，表单草稿由编辑会话持有。
 
-计划与队列、脚本库、账号与配置以及通知的列表卡片使用可换行的静态标题。右侧动作使用带可访问名称的方形图标按钮，窄屏时仍与标题同行。
+计划与队列、脚本库、账号与配置以及通知的列表卡片使用可换行的静态标题。脚本库显示脚本实例的图标，队列显示其首个脚本的图标。未取得有效图标时显示该列表项名称的首字。右侧动作使用带可访问名称的方形图标按钮，窄屏时仍与标题同行。
 
-[FormDate](../../apps/web/src/components/FormDate.vue)的日期模式进入 [DateControl](../../apps/web/src/ui/date-control.ts)；时间模式与公共 `nexus-time-picker` 共用 [TimeControl](../../apps/web/src/ui/time-control.ts)。日期选中态由已提交值决定，键盘浏览与 Escape 保持提交边界。
+[FormDate](../../apps/web/src/components/FormDate.vue) 使用 [date-time-controls.ts](../../apps/web/src/ui/date-time-controls.ts) 的日期与时间控件。时间模式与公共 `nexus-time-picker` 共用实现。日期选中态由已提交值决定，键盘浏览与 Escape 保持提交边界。
 
 通用脚本的四个根目录依赖字段由 [script-root](../../apps/web/src/pages/script-root.ts)管理：Host 确认目录实际存在后启用；核验中、失败、目录变化或会话变化立即锁定，取消与卸载丢弃晚到结果。核验只读，保存时仍执行正常路径和授权验证。
 

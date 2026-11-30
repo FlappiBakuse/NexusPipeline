@@ -57,8 +57,11 @@ internal static class TargetCleanupFacts
                 TargetExecutionOutcome.ControlledReady => TargetStageOutcome.Ready,
             _ => TargetStageOutcome.NotAttempted
         };
-        return TargetLifecyclePolicy.Cleanup(new(target.Kind == "pc" ? ExecutionTargetKind.Pc : ExecutionTargetKind.Android,
+        var cleanup = TargetLifecyclePolicy.Cleanup(new(target.Kind == "pc" ? ExecutionTargetKind.Pc : ExecutionTargetKind.Android,
             target.LaunchByHost, target.ForceCloseAtEnd), target.Kind == "pc" ? ExecutionTargetAuthority.OwnedPcProcess :
             ExecutionTargetAuthority.ExplicitAndroidControl, main, stop, ExecutionRunContinuation.Final, localStop, stage);
+        return cleanup.Device == TargetCleanupAction.ShutdownAndroid && target.Android?.Emulator is { } emulator &&
+            !ExecutionAndroidCommands.SupportsDevicePower(emulator)
+            ? cleanup with { Device = TargetCleanupAction.None, ReasonCode = "execution_target_device_preserved" } : cleanup;
     }
 }

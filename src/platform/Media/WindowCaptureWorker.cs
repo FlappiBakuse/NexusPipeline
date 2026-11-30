@@ -17,6 +17,8 @@ internal sealed record WindowCaptureRequest(
     [property: JsonRequired] Guid AttemptId, [property: JsonRequired] ProcessIdentity Target,
     [property: JsonRequired] long WindowHandle)
 {
+    internal const string CurrentFormat = "nexus.media.window-capture-request";
+    internal const int CurrentVersion = 1;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FrameCount { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -27,6 +29,7 @@ internal sealed record WindowCaptureRequest(
 public static class WindowCaptureWorker
 {
     private const uint RedrawFrameFlags = 0x101;
+    internal static ReadOnlySpan<byte> BatchPrefix => "NXSCAPB1"u8;
     internal static JsonSerializerOptions Options { get; } = new() {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
@@ -49,17 +52,17 @@ public static class WindowCaptureWorker
             using var parsed = StrictJson.Parse(bytes.ToArray());
             var request = parsed.RootElement.Deserialize<WindowCaptureRequest>(Options) ?? throw Invalid();
             if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(request, Options)) ||
-                request.Format != "nexus.media.window-capture-request" ||
-                !(request.Version == 1 && request.FrameCount is null ||
-                    request.Version == 2 && request.FrameCount is >= 2 and <= 200) || request.RequestId == Guid.Empty ||
+                request.Format != WindowCaptureRequest.CurrentFormat || request.Version != WindowCaptureRequest.CurrentVersion ||
+                request.FrameCount is not (null or >= 2 and <= 200) || request.RequestId == Guid.Empty ||
                 request.InstanceId == Guid.Empty || request.AttemptId == Guid.Empty || request.Target is null ||
                 request.Target.ProcessId <= 0 || request.WindowHandle <= 0 || request.CaptureMethod is not (null or "gdi" or "screenDc" or "framePool")) throw Invalid();
+            var batch = request.FrameCount is not null;
             using var process = JobNative.OpenProcess(0x101000, false, request.Target.ProcessId);
             if (process.IsInvalid || JobNative.WaitForSingleObject(process, 0) != 258 ||
-                (request.Version == 1 ? ProcessIdentityReader.Read(process, request.Target.ProcessId) != request.Target :
-                    ProcessIdentityReader.ReadMetadata(process, request.Target.ProcessId) != ProcessIdentityMetadata.From(request.Target)))
+                (batch ? ProcessIdentityReader.ReadMetadata(process, request.Target.ProcessId) != ProcessIdentityMetadata.From(request.Target) :
+                    ProcessIdentityReader.Read(process, request.Target.ProcessId) != request.Target))
                 throw Invalid();
-            using var image = request.Version == 2 ? new FileStream(request.Target.ImagePath, FileMode.Open,
+            using var image = batch ? new FileStream(request.Target.ImagePath, FileMode.Open,
                 FileAccess.Read, FileShare.Read) : null;
             var imageObject = image is null ? null : PhysicalObjectIdentity.Read(image.SafeFileHandle);
             if (image is not null && Convert.ToHexStringLower(SHA256.HashData(image)) != request.Target.ImageSha256) throw Invalid();
@@ -67,7 +70,7 @@ public static class WindowCaptureWorker
             var dimensions = Dimensions(window, request.Target.ProcessId);
             using var bitmap = new WindowBitmap(dimensions.Width, dimensions.Height);
             using var output = Console.OpenStandardOutput();
-            if (request.Version == 2)
+            if (batch)
             {
                 WriteBatch(output, request, process, image!, imageObject!, window, bitmap, dimensions);
                 output.Flush(); return 0;
@@ -110,7 +113,7 @@ public static class WindowCaptureWorker
             PngScanlineEncoder.Write(frame, dimensions.Width, dimensions.Height, bitmap.ReadRow);
             total = checked(total + frame.Length);
             if (total > 67_108_864) throw new IOException("capture_batch_byte_limit");
-            var header = new byte[40]; "NXSCAP02"u8.CopyTo(header);
+            var header = new byte[40]; BatchPrefix.CopyTo(header);
             request.RequestId.TryWriteBytes(header.AsSpan(8, 16));
             BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(24), index);
             BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), dimensions.Width);

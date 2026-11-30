@@ -132,13 +132,13 @@ function reorder(ids: string[]): void {
 <style scoped>
 .account-fields {
   display: grid;
-  gap: 20px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
 }
 label {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px 2px;
+  gap: var(--nx-form-label-gap) 2px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;

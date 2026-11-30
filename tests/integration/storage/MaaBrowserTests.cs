@@ -21,7 +21,7 @@ public sealed class MaaBrowserTests
         await FrontendBrowserTests.RunAsync(driver, "NEXUS_MAA_INITIALIZATION_BROWSER_SCRIPT", denyNetwork: true, remoteAccess: true,
             additional: [consumer], seed: catalog =>
             {
-                source = new(configuration: true, file: true, enabled: true, catalog: catalog, configurationName: "mxu.json");
+                source = new(configuration: true, file: true, enabled: true, catalog: catalog, configurationName: "config/mxu.json");
                 MaaInitializationSource.CopyProgram(source.Path);
                 Seed(source);
                 var marker = Path.Combine(source.Path, "browser-initialization");
@@ -49,7 +49,7 @@ public sealed class MaaBrowserTests
         // so its five compile rounds do not fit the shared 90 s script budget.
         await FrontendBrowserTests.RunAsync(driver, "NEXUS_MAA_BROWSER_SCRIPT", denyNetwork: true, remoteAccess: true, additional: [consumer], seed: catalog =>
         {
-            source = new(configuration: true, file: true, catalog: catalog, configurationName: "mxu.json");
+            source = new(configuration: true, file: true, catalog: catalog, configurationName: "config/mxu.json");
             Seed(source);
             original = File.ReadAllBytes(source.ConfigurationFile!);
             var definitions = new AutomationDefinitionStore(catalog.Database).Read();
@@ -70,7 +70,7 @@ public sealed class MaaBrowserTests
         await FrontendBrowserTests.RunAsync(driver, "NEXUS_MAA_SCRIPT_BROWSER_SCRIPT", denyNetwork: true, remoteAccess: true,
             additional: [consumer], seed: catalog =>
             {
-                source = new(configuration: true, file: true, catalog: catalog, configurationName: "mxu.json");
+                source = new(configuration: true, file: true, catalog: catalog, configurationName: "config/mxu.json");
                 Seed(source); original = File.ReadAllBytes(source.ConfigurationFile!);
                 var definitions = new AutomationDefinitionStore(catalog.Database).Read();
                 var binding = definitions.Bindings.Single(item => item.Id == source.Binding);

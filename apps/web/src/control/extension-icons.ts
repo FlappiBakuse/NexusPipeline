@@ -5,84 +5,121 @@ import { abortable } from './abortable';
 import { retryRead } from './read-retry';
 import type { ExtensionState } from './extensions';
 
-const icons = shallowReactive(new Map<string, string>());
 type IconRevision = Pick<ExtensionState, 'extensionId' | 'installedRevision'>;
-type IconPreparation = {
-  client: ControlClient;
-  key: string;
+type IconLoad = {
   owner: AbortController;
-  work: Promise<void>;
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (reason: unknown) => void;
   readers: number;
-  complete: boolean;
 };
-let preparation: IconPreparation | undefined;
-export function extensionIcon(id?: string): string { return id ? icons.get(id) ?? generic : generic; }
+type IconEntry = { revision: number; complete: boolean; load?: IconLoad };
+type IconCache = {
+  client: ControlClient;
+  authority: AbortSignal;
+  owner: AbortController;
+  entries: Map<string, IconEntry>;
+  queue: { id: string; entry: IconEntry; load: IconLoad }[];
+  active: number;
+};
+
+const icons = shallowReactive(new Map<string, string>());
+let cache: IconCache | undefined;
+export function loadedExtensionIcon(id?: string): string | undefined { return id ? icons.get(id) : undefined; }
+export function extensionIcon(id?: string): string { return loadedExtensionIcon(id) ?? generic; }
+
 export function clearExtensionIcons(): void {
-  preparation?.owner.abort();
-  preparation = undefined;
+  const current = cache;
+  cache = undefined;
+  current?.owner.abort();
   for (const url of icons.values()) URL.revokeObjectURL(url);
   icons.clear();
 }
-export async function prepareExtensionIcons(client: ControlClient, revisions: readonly IconRevision[], signal: AbortSignal): Promise<void> {
+
+export async function prepareExtensionIcons(client: ControlClient, revisions: readonly IconRevision[], signal: AbortSignal,
+  ids: readonly string[] = revisions.map(item => item.extensionId)): Promise<void> {
   signal.throwIfAborted();
-  const key = JSON.stringify(revisions.map(item => [item.extensionId, item.installedRevision]).sort());
-  let current = preparation;
-  if (!current || current.client !== client || current.key !== key) {
-    current?.owner.abort();
-    const owner = new AbortController();
-    const work = loadIcons(client, revisions.map(item => item.extensionId), owner.signal);
-    const started = { client, key, owner, work, readers: 0, complete: false };
-    preparation = current = started;
-    void work.then(() => { started.complete = true; }, () => {
-      if (preparation === started) preparation = undefined;
-    });
+  const authority = client.authoritySignal;
+  authority.throwIfAborted();
+  let current = cache;
+  if (!current || current.client !== client || current.authority !== authority) {
+    clearExtensionIcons();
+    const started: IconCache = { client, authority, owner: new AbortController(), entries: new Map(), queue: [], active: 0 };
+    cache = current = started;
+    authority.addEventListener('abort', () => { if (cache === started) clearExtensionIcons(); }, { signal: started.owner.signal });
   }
-  current.readers++;
-  try { await abortable(current.work, signal); }
-  finally {
-    if (--current.readers === 0 && !current.complete && preparation === current) {
-      preparation = undefined;
-      current.owner.abort();
-    }
+  const installed = new Map(revisions.map(item => [item.extensionId, item.installedRevision]));
+  for (const [id, entry] of current.entries) {
+    if (installed.get(id) === entry.revision) continue;
+    entry.load?.owner.abort();
+    current.entries.delete(id);
+    const url = icons.get(id);
+    if (url) URL.revokeObjectURL(url);
+    icons.delete(id);
+  }
+  for (const [id, revision] of installed) {
+    if (!current.entries.has(id)) current.entries.set(id, { revision, complete: false });
+  }
+  const pending = [...new Set(ids)].map(id => {
+    const entry = current.entries.get(id);
+    return entry ? joinLoad(current, id, entry, signal) : Promise.resolve();
+  });
+  pump(current);
+  const results = await Promise.allSettled(pending);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
+async function joinLoad(cache: IconCache, id: string, entry: IconEntry, signal: AbortSignal): Promise<void> {
+  if (entry.complete) return;
+  let load = entry.load;
+  if (!load || load.owner.signal.aborted) {
+    let resolve!: () => void, reject!: (reason: unknown) => void;
+    const promise = new Promise<void>((complete, fail) => { resolve = complete; reject = fail; });
+    load = { owner: new AbortController(), promise, resolve, reject, readers: 0 };
+    entry.load = load;
+    cache.queue.push({ id, entry, load });
+  }
+  const scope = AbortSignal.any([signal, cache.owner.signal, load.owner.signal]);
+  load.readers++;
+  try { await abortable(load.promise, scope); }
+  finally { if (--load.readers === 0 && !entry.complete) load.owner.abort(); }
+}
+
+function pump(cache: IconCache): void {
+  while (cache.active < 4 && cache.queue.length && !cache.owner.signal.aborted) {
+    const { id, entry, load } = cache.queue.shift()!;
+    if (load.owner.signal.aborted) continue;
+    const signal = AbortSignal.any([cache.owner.signal, load.owner.signal]);
+    cache.active++;
+    void abortable(readIcon(cache.client, id, signal), signal).then(blob => {
+      signal.throwIfAborted();
+      if (blob) icons.set(id, URL.createObjectURL(blob));
+      entry.complete = true;
+    }).then(load.resolve, load.reject).finally(() => {
+      if (entry.load === load) entry.load = undefined;
+      cache.active--;
+      pump(cache);
+    });
   }
 }
 
-async function loadIcons(client: ControlClient, ids: readonly string[], signal: AbortSignal): Promise<void> {
-  for (const [id, url] of icons) if (!ids.includes(id)) { URL.revokeObjectURL(url); icons.delete(id); }
-  let next = 0;
-  const errors: unknown[] = [];
-  await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
-    while (next < ids.length && !signal.aborted) {
-      const id = ids[next++]!;
-      let url: string | undefined;
-      try {
-        if (!/^[a-z][a-z0-9-]{0,79}$/.test(id)) throw new Error('extension_icon_identity_invalid');
-        const { bytes, type } = await retryRead(async () => {
-          const response = await client.response('/control/v1/extensions/' + id + '/icon', signal);
-          return { bytes: await boundedBytes(response, 1048576, signal),
-            type: response.headers.get('Content-Type')?.split(';')[0] };
-        }, signal);
-        if (bytes.length) {
-          if (type !== 'image/png' && type !== 'image/x-icon') throw new Error('extension_icon_format_invalid');
-          const blob = new Blob([bytes as BlobPart], { type });
-          const decoding = createImageBitmap(blob).then(bitmap => {
-            try {
-              if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 16777216)
-                throw new Error('extension_icon_dimensions_invalid');
-            } finally { bitmap.close(); }
-          });
-          await abortable(decoding, signal);
-          url = URL.createObjectURL(blob);
-        }
-        signal.throwIfAborted();
-        const previous = icons.get(id);
-        if (previous) URL.revokeObjectURL(previous);
-        icons.delete(id);
-        if (url) { icons.set(id, url); url = undefined; }
-      } catch (error) { if (!signal.aborted) errors.push(error); }
-      finally { if (url) URL.revokeObjectURL(url); }
-    }
-  }));
-  signal.throwIfAborted();
-  if (errors.length) throw errors[0];
+async function readIcon(client: ControlClient, id: string, signal: AbortSignal): Promise<Blob | undefined> {
+  if (!/^[a-z][a-z0-9-]{0,79}$/.test(id)) throw new Error('extension_icon_identity_invalid');
+  const { bytes, type } = await retryRead(async () => {
+    const response = await client.response('/control/v1/extensions/' + id + '/icon', signal);
+    return { bytes: await boundedBytes(response, 1048576, signal),
+      type: response.headers.get('Content-Type')?.split(';')[0] };
+  }, signal);
+  if (!bytes.length) return;
+  if (type !== 'image/png' && type !== 'image/x-icon') throw new Error('extension_icon_format_invalid');
+  const blob = new Blob([bytes as BlobPart], { type });
+  const decoding = createImageBitmap(blob).then(bitmap => {
+    try {
+      if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 16777216)
+        throw new Error('extension_icon_dimensions_invalid');
+    } finally { bitmap.close(); }
+  });
+  await abortable(decoding, signal);
+  return blob;
 }

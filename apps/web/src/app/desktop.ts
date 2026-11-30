@@ -1,7 +1,7 @@
 export type ExitReadiness = 'ready' | 'pending-writes';
 export interface ExitState { stage: 'preparing' | 'authorizing' | 'idle'; code?: string }
 
-export interface DesktopChannel {
+interface DesktopChannel {
   version: number;
   presented?(): Promise<void>;
   preparation?(value: { stage: string; done: number; total: number }): Promise<void>;

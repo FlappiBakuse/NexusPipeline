@@ -121,6 +121,9 @@ public sealed class ExecutionSelectionTests
         Assert.Equal(new[] { fixture.BindingB, fixture.BindingC, fixture.BindingA }, selection.Items.Select(item => item.Binding.Id));
         Assert.Equal(new[] { 0, 1, 2 }, selection.Items.Select(item => item.Ordinal));
         Assert.DoesNotContain(selection.Items, item => item.Binding.Id == fixture.OtherBinding);
+        Assert.Equal(new ExecutionDisabledBinding(fixture.OtherScriptId, fixture.UserB, fixture.OtherBinding),
+            Assert.Single(selection.DisabledQueueBindings));
+        Assert.DoesNotContain(selection.SourceRevisions, item => item.EntityId == fixture.OtherBinding);
         Assert.Equal(AutomationCompletionAction.Hibernate, selection.CompletionAction);
         var explanation = ExecutionSelectionPolicy.Explain(selection, ExecutionSelectionFixture.Ready(selection));
         Assert.All(explanation.Items, item => Assert.Equal(ExecutionExplanationDisposition.Runnable, item.Disposition));
@@ -162,6 +165,23 @@ public sealed class ExecutionSelectionTests
             item => Assert.Equal("execution_queue_dependency_not_successful", item.ReasonCode));
     }
 
+    [Fact]
+    public void QueueDiagnosticsUseEffectiveBindingState()
+    {
+        var fixture = new ExecutionSelectionFixture();
+        var catalog = fixture.Catalog with
+        {
+            Users = fixture.Catalog.Users.Select(user => user.Id == fixture.UserB
+                ? user with { BindingOverrides = new() { General = new(true, false, -1, -1) } }
+                : user).ToImmutableArray()
+        };
+        var selection = fixture.Select(new QueueTarget(fixture.QueueId), catalog);
+        Assert.Equal(new[] { fixture.BindingB, fixture.OtherBinding }, selection.DisabledQueueBindings.Select(item => item.BindingId));
+        Assert.Equal(new[] { fixture.BindingC, fixture.BindingA }, selection.Items.Select(item => item.Binding.Id));
+        var direct = fixture.Select(new ScriptTarget(fixture.ScriptId), catalog);
+        Assert.Equal("execution_binding_disabled", direct.Items.Single(item => item.Binding.Id == fixture.BindingB).ReasonCode);
+    }
+
     [Theory(DisplayName = "Disabled Bindings Remain Skipped And Never Produce Runnable Items")]
     [InlineData("binding")]
     [InlineData("script-user")]
@@ -176,7 +196,17 @@ public sealed class ExecutionSelectionTests
             "script" => new ScriptTarget(fixture.ScriptId), _ => new QueueTarget(fixture.QueueId)
         };
         var selection = fixture.Select(target, catalog); var explanation = ExecutionSelectionPolicy.Explain(selection, []);
-        if (kind == "queue") Assert.Empty(selection.Items); else Assert.NotEmpty(selection.Items);
+        if (kind == "queue")
+        {
+            Assert.Empty(selection.Items);
+            Assert.Equal(new[] { fixture.BindingB, fixture.OtherBinding, fixture.BindingC, fixture.BindingA },
+                selection.DisabledQueueBindings.Select(binding => binding.BindingId));
+        }
+        else
+        {
+            Assert.NotEmpty(selection.Items);
+            Assert.Empty(selection.DisabledQueueBindings);
+        }
         Assert.False(selection.HasCandidates); Assert.False(selection.HasBlockedItems);
         Assert.All(selection.Items, item => Assert.Equal(ExecutionSelectionDisposition.Skipped, item.Disposition));
         Assert.All(explanation.Items, item => { Assert.Equal(ExecutionExplanationDisposition.Skipped, item.Disposition); Assert.Equal("execution_binding_disabled", item.ReasonCode); });

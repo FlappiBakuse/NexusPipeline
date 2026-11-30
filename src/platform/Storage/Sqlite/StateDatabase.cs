@@ -143,8 +143,11 @@ public sealed class StateDatabase
             using var input = new FileStream(guard, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (input.Length != 0) throw new IOException("state_initialization_incomplete");
         }
-        catch (FileNotFoundException) when (File.Exists(Path.Combine(actual.RuntimeRoot, "state", "nexus.db")))
-        { throw new IOException("legacy_database_layout_requires_new_instance"); }
+        catch (FileNotFoundException)
+        {
+            DatabaseLayout.RejectSingleDatabase(DatabaseLayout.RuntimePath(actual));
+            throw;
+        }
         return actual;
     }
 
@@ -216,7 +219,7 @@ public sealed class StateDatabase
         startupLease?.VerifyHeld(verified);
         var directory = Path.Combine(instance.RuntimeRoot, "state");
         DatabaseConnections.RejectLinks(directory);
-        if (File.Exists(Path.Combine(directory, "nexus.db"))) throw new IOException("legacy_database_layout_requires_new_instance");
+        DatabaseLayout.RejectSingleDatabase(DatabaseLayout.RuntimePath(instance));
         var initialEntries = new HashSet<string>(["instance.json", "instance.lock", "state"], StringComparer.OrdinalIgnoreCase);
         if (Directory.EnumerateFileSystemEntries(instance.RuntimeRoot).Any(entry => !initialEntries.Contains(Path.GetFileName(entry)) &&
             !IsDesktopProfile(entry)) ||
@@ -236,7 +239,7 @@ public sealed class StateDatabase
             {
                 DatabaseSchema.CreateInside(connection, transaction, domain);
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = $"INSERT INTO {DatabaseLayout.Alias(domain)}.schema_info VALUES(1,'nexus.state.domain',2,$instance,$domain,$digest,$created);";
+                command.CommandText = $"INSERT INTO {DatabaseLayout.Alias(domain)}.schema_info VALUES(1,'nexus.state.domain',{DatabaseSchema.Version},$instance,$domain,$digest,$created);";
                 command.Parameters.AddWithValue("$instance", instance.InstanceId.ToString("D"));
                 command.Parameters.AddWithValue("$domain", DatabaseLayout.Name(domain));
                 command.Parameters.AddWithValue("$digest", DatabaseSchema.DomainDigest(domain));

@@ -26,10 +26,11 @@ function attachSortablePointer(list: HTMLElement, signal: AbortSignal,
   };
   list.addEventListener('pointerdown', event => {
     if (event.button !== 0 || disabled()) return;
-    const handle = event.composedPath().find(node => node instanceof HTMLElement && node.localName === 'nexus-drag-handle') as HTMLElement | undefined;
+    const path = event.composedPath();
+    const handle = path.find(node => node instanceof HTMLElement && node.localName === 'nexus-drag-handle') as HTMLElement | undefined;
     if (!handle || (handle as HTMLElement & { disabled: boolean }).disabled) return;
-    const item = items().find(item => item.contains(handle));
-    if (!item || handle.closest('nexus-sortable-list') !== list) return;
+    const item = items().find(item => path.includes(item));
+    if (!item || path.find(node => node instanceof HTMLElement && node.localName === 'nexus-sortable-list') !== list) return;
     finish(false); event.preventDefault(); handle.focus({ preventScroll: true });
     const rect = item.getBoundingClientRect();
     drag = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top,
@@ -115,7 +116,12 @@ export class SortableList extends NexusElement {
         const [id, direction] = action.split(':');
         if (direction !== 'up' && direction !== 'down') return;
         event.stopPropagation();
-        this.move(id!, direction === 'up' ? -1 : 1, 'keyboard');
+        const handle = event.composedPath().find((node): node is HTMLElement =>
+          node instanceof HTMLElement && node.localName === 'nexus-drag-handle');
+        const hadFocus = handle?.matches(':focus-within');
+        if (this.move(id!, direction === 'up' ? -1 : 1) && hadFocus) queueMicrotask(() => {
+          if (!signal.aborted && handle?.isConnected) handle.focus({ preventScroll: true });
+        });
       },
       { signal }
     );
@@ -133,12 +139,13 @@ export class SortableList extends NexusElement {
       if (id && ids.includes(id)) element.setAttribute('role', 'listitem');
     });
   }
-  private move(id: string, delta: number, source: 'keyboard'): void {
+  private move(id: string, delta: number): boolean {
     const ids = [...(this.values.ids as string[])];
     const index = ids.indexOf(id),
       next = index + delta;
-    if (index < 0 || next < 0 || next >= ids.length) return;
+    if (index < 0 || next < 0 || next >= ids.length) return false;
     [ids[index], ids[next]] = [ids[next]!, ids[index]!];
-    this.emit('nexus-reorder', { ids: Object.freeze(ids), source });
+    this.emit('nexus-reorder', { ids: Object.freeze(ids), source: 'keyboard' });
+    return true;
   }
 }

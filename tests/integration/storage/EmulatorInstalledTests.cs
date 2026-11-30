@@ -9,7 +9,6 @@ public sealed class EmulatorInstalledTests
 {
     [Theory(DisplayName = "The Original Emulator ZIP Registers Its Actual Vendor Provider And Drains Escaped Sessions Without Running A Vendor Program")]
     [InlineData("LdPlayer")]
-    [InlineData("Nox")]
     [InlineData("BlueStacks")]
     public async Task RunsInstalledProvider(string vendor)
     {
@@ -32,7 +31,7 @@ public sealed class EmulatorInstalledTests
                 Assert.Equal("discovered", found.State);
                 var source = Assert.Single(found.Sources); var instance = Assert.Single(source.Enumeration.Instances);
                 Assert.Equal(vendor, source.Installation.Vendor); Assert.NotNull(instance.TargetId);
-                Assert.Equal(2, found.Diagnostics.Count(item => item.Code == "emulator_vendor_not_installed"));
+                Assert.Single(found.Diagnostics, item => item.Code == "emulator_vendor_not_installed");
                 var endpoint = "127.0.0.1:" + Assert.Single(instance.CandidatePorts, port => port == inventory.Port);
                 var target = provider.Select(found.Sources, instance.TargetId, endpoint, true);
                 Assert.Equal(instance.TargetId, target.Id);
@@ -43,11 +42,21 @@ public sealed class EmulatorInstalledTests
                 var device = await escaped.StartAsync(default);
                 Assert.Equal(target.Id, device.TargetId); Assert.Equal(endpoint, device.Endpoint);
                 Assert.Equal("captured", (await escaped.CaptureAsync(default)).State);
-                await escaped.CloseAsync(true, default); await escaped.CancelAsync(default);
-                Assert.Equal(vendor == "BlueStacks" ? 1 : 2, host.Commands.Count);
-                Assert.All(host.Commands, command => Assert.Equal(target.Installation.Control.Id, command.ToolId));
-                Assert.Equal(vendor == "BlueStacks" ? "--instance" : "launch", host.Commands[0].Arguments[0]);
-                Assert.Equal(1, host.Cancelled); current(); return true;
+                if (vendor == "BlueStacks")
+                {
+                    var refusal = await Assert.ThrowsAnyAsync<EmulatorException>(() => escaped.CloseAsync(true, default).AsTask());
+                    Assert.Equal("emulator_power_control_unavailable", refusal.Code);
+                    await escaped.CancelAsync(default);
+                    Assert.Empty(host.Commands); Assert.Equal(0, host.Cancelled);
+                }
+                else
+                {
+                    await escaped.CloseAsync(true, default); await escaped.CancelAsync(default);
+                    Assert.Equal(2, host.Commands.Count);
+                    Assert.All(host.Commands, command => Assert.Equal(target.Installation.Control.Id, command.ToolId));
+                    Assert.Equal("launch", host.Commands[0].Arguments[0]); Assert.Equal(1, host.Cancelled);
+                }
+                current(); return true;
             }, default);
         }
         finally { await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }

@@ -41,7 +41,7 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
         var facts = window.Facts;
         if (facts.Binding.InstanceId != instance.InstanceId) throw new IOException("execution_capture_window_unbound");
         _window = window; _runtime = runtime; _budget = budget;
-        _request = new("nexus.media.window-capture-request", runtime.MaximumFramesPerStep == 1 ? 1 : 2,
+        _request = new(WindowCaptureRequest.CurrentFormat, WindowCaptureRequest.CurrentVersion,
             captureId, instance.InstanceId, facts.Binding.AttemptId, facts.Process, facts.WindowHandle)
         { CaptureMethod = captureMethod == "printWindow" ? null : captureMethod, FrameCount = runtime.MaximumFramesPerStep == 1 ? null : checked((int)runtime.MaximumFramesPerStep) };
         _preview = preview; _helper = new();

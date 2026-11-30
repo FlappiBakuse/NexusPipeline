@@ -1,5 +1,6 @@
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
@@ -32,7 +33,7 @@ internal static class AndroidControlSequence
                     TargetCommandObservation.Unverified) throw Invalid();
             observations.Add((prior, meaning));
         }
-        var next = Next(request.Driver, request.Package, observations, target.Android!.Emulator is not null);
+        var next = Next(target.Android!, observations);
         if (next is null || next.Value.Purpose != request.Purpose || next.Value.Action != request.Action) throw Invalid();
         if (request.Action is ExecutionAndroidAction.StartApplication or ExecutionAndroidAction.LaunchDevice)
         {
@@ -122,25 +123,26 @@ internal static class AndroidControlSequence
         meaning.Interpretation == TargetCommandObservation.Complete &&
         meaning.State is ExecutionAndroidState.Ready or ExecutionAndroidState.NotReady or ExecutionAndroidState.Booting;
 
-    internal static (AndroidCommandPurpose Purpose, ExecutionAndroidAction Action)? Next(string driver, string package,
-        IReadOnlyList<(AndroidCommandRegistration Request, ExecutionAndroidObservation Meaning)> observed, bool emulator = false)
+    internal static (AndroidCommandPurpose Purpose, ExecutionAndroidAction Action)? Next(ExecutionTargetAndroid target,
+        IReadOnlyList<(AndroidCommandRegistration Request, ExecutionAndroidObservation Meaning)> observed)
     {
-        if (observed.Count == 0 && emulator) return (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.DeviceState);
-        if (observed.Count == 0) return driver == "mumu"
-            ? (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.DeviceState)
-            : (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect);
+        var controlsDevice = target.Driver == "mumu" ||
+            target.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator);
+        if (observed.Count == 0)
+            return controlsDevice ? (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.DeviceState)
+                : (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect);
         var (previous, result) = observed[^1];
         return previous.Action switch
         {
-            ExecutionAndroidAction.DeviceState when (driver == "mumu" || emulator) && result.State == ExecutionAndroidState.NotReady =>
+            ExecutionAndroidAction.DeviceState when controlsDevice && result.State == ExecutionAndroidState.NotReady =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.LaunchDevice),
-            ExecutionAndroidAction.DeviceState when (driver == "mumu" || emulator) && result.State is ExecutionAndroidState.Ready or ExecutionAndroidState.Booting =>
+            ExecutionAndroidAction.DeviceState when controlsDevice && result.State is ExecutionAndroidState.Ready or ExecutionAndroidState.Booting =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect),
-            ExecutionAndroidAction.LaunchDevice when result.State == ExecutionAndroidState.LaunchRequested =>
+            ExecutionAndroidAction.LaunchDevice when controlsDevice && result.State == ExecutionAndroidState.LaunchRequested =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect),
             ExecutionAndroidAction.Connect when result.State == ExecutionAndroidState.Connected =>
                 (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.Foreground),
-            ExecutionAndroidAction.Foreground when result.State == ExecutionAndroidState.Foreground && result.ForegroundPackage == package => null,
+            ExecutionAndroidAction.Foreground when result.State == ExecutionAndroidState.Foreground && result.ForegroundPackage == target.Package => null,
             ExecutionAndroidAction.Foreground when result.State == ExecutionAndroidState.Foreground &&
                 previous.Purpose == AndroidCommandPurpose.InitialReadiness =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.StartApplication),

@@ -8,6 +8,7 @@ namespace NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class DatabaseSchema
 {
+    internal const int Version = 1;
     private sealed record DomainSchema(string Sql, string Digest, IReadOnlyList<string> Catalog);
     private static readonly IReadOnlyDictionary<DatabaseDomain, DomainSchema> Schemas =
         DatabaseLayout.Domains.ToDictionary(domain => domain, Load);
@@ -36,7 +37,7 @@ internal static class DatabaseSchema
             match => match.Value + alias + ".");
         sql = Regex.Replace(sql, @"(?m)^INSERT INTO ", "INSERT INTO " + alias + ".");
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = sql + $"\nPRAGMA {alias}.application_id=1314411313; PRAGMA {alias}.user_version=2;";
+        command.CommandText = sql + $"\nPRAGMA {alias}.application_id=1314411313; PRAGMA {alias}.user_version={Version};";
         command.ExecuteNonQuery();
     }
 

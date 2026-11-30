@@ -204,7 +204,7 @@ function cancel(): void {
 <style scoped>
 .editor {
   display: grid;
-  gap: 16px;
+  gap: var(--nx-form-group-gap);
   min-width: 0;
 }
 .editor p {

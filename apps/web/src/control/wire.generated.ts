@@ -470,8 +470,8 @@ export interface EmulatorTargetSelection {
   readonly rootId: string;
   readonly targetId: string;
   readonly generation: string;
-  readonly extensionId?: string;
-  readonly providerId?: string;
+  readonly extensionId: string;
+  readonly providerId: string;
 }
 
 export interface ExecutionProviderResource {

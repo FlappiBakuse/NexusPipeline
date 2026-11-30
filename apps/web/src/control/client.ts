@@ -251,7 +251,7 @@ export function stringValue(value: unknown): string {
   if (typeof value !== 'string') throw new TypeError('control_string_invalid');
   return value;
 }
-export function optionalString(value: unknown): string | undefined {
+function optionalString(value: unknown): string | undefined {
   return value == null ? undefined : stringValue(value);
 }
 export function integerValue(value: unknown): number {

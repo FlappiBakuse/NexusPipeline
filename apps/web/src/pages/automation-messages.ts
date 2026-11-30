@@ -30,6 +30,9 @@ registerMessages({
   '请选择新版通用脚本模板。': 'Choose a current generic script template.',
   '导出结果与脚本不匹配。': 'The export does not match the selected script.',
   请选择脚本实例: 'Choose a script instance',
+  账号筛选: 'Account filter',
+  该账号未绑定脚本实例: 'No script instances bound to this account',
+  '当前任务仍是「{name}」。选定新实例后替换。': 'The task is still “{name}”. Choose a new instance to replace it.',
   脚本实例: 'Script instance',
   任务: 'Task',
   '按顺序先后执行，拖拽左侧把手排序；长时运行与标准运行不能混合编排':

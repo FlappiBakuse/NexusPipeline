@@ -240,11 +240,10 @@ public sealed class RunStoreTests
     private static Dictionary<string, long> Counts(ConfigurationRunFixture fixture) => Tables.ToDictionary(table => table, fixture.Count, StringComparer.Ordinal);
     private static string[] PersistentFingerprints(string root)
     {
-        var wal = Path.Combine(root, "runtime", "state", "nexus.db-wal");
         // SQLite may create or remove an empty WAL without transaction frames; nonempty WAL bytes remain evidence.
         return Directory.GetFiles(root, "*", SearchOption.AllDirectories)
             .Where(path => Path.GetFileName(path) != "instance.lock" && !path.EndsWith("-shm", StringComparison.Ordinal) &&
-                !(path.Equals(wal, StringComparison.OrdinalIgnoreCase) && new FileInfo(path).Length == 0))
+                !(path.EndsWith("-wal", StringComparison.Ordinal) && new FileInfo(path).Length == 0))
             .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
     }
 }

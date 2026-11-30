@@ -7,6 +7,7 @@ import { completionRefresh } from './completion-refresh-contract';
 import { FrontendRegistry } from '../../apps/web/src/extensions/frontend-registry';
 import type { FrontendLoader } from '../../apps/web/src/extensions/frontend-loader';
 import { prepareExtensionIcons, extensionIcon, clearExtensionIcons } from '../../apps/web/src/control/extension-icons';
+import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
 
 export async function preparationContract(check: (value: unknown, name: string) => void): Promise<void> {
   const paths: string[] = [];
@@ -75,6 +76,7 @@ export async function preparationContract(check: (value: unknown, name: string) 
     await retry;
   } finally { globalThis.setTimeout = original; }
   preparing.cancel(); store.dispose();
+  await startupBindingIcons(check);
   await iconPreparation(check);
   await revokedRead(check);
   await sharedReads(check);
@@ -85,6 +87,72 @@ export async function preparationContract(check: (value: unknown, name: string) 
   await preparationRevocation(check);
   await eventRevision(check);
   await completionRefresh(check);
+}
+
+async function startupBindingIcons(check: (value: unknown, name: string) => void): Promise<void> {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+  const png = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'));
+  const showPluginSurfaces = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  let directoryReads = 0;
+  const revision = (extensionId: string, installedRevision: number) => ({ extensionId, installedRevision,
+    isInstalled: true, desiredEnabled: true, capabilities: [] });
+  let directory = [revision('unbound', 1), revision('bound', 1)];
+  const client = new ControlClient(location.origin, async input => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/control/v1/extensions') {
+      directoryReads++;
+      return Response.json({ hasReleaseTrust: false, items: directory });
+    }
+    if (path === '/control/v1/extensions/catalog/stable') return new Response(null, { status: 204 });
+    const id = path.split('/')[4]!;
+    requests.push(id);
+    return new Response(png);
+  });
+  const store = createStore(client);
+  store.start = async () => {
+    store.state.page = 'dashboard';
+    store.state.capabilities = { instanceId: 'startup-icons-fixture', hostVersion: '0.18.0', capabilities: ['extensions.read'] };
+    store.state.events = { mutationSequence: 1, extensionGeneration: 'initial', initialExtensions: 'installing' };
+    store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: {
+      scripts: [{ id: 'bound-script', extensionId: 'bound' }, { id: 'unbound-script', extensionId: 'unbound' }],
+      bindings: [{ id: 'binding', scriptId: 'bound-script' }], queues: []
+    } as unknown as AutomationBundle };
+  };
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const loader = { synchronize: () => showPluginSurfaces.promise, cancelPending() {} } as unknown as FrontendLoader;
+  const preparing = interfacePreparation(store, loader, registry);
+  const startup = preparing.prepare();
+  const bound = () => extensionIcon('bound');
+  const waitUntil = async (ready: () => boolean): Promise<boolean> => {
+    const limit = performance.now() + 1500;
+    while (!ready() && performance.now() < limit) await new Promise(resolve => setTimeout(resolve, 10));
+    return ready();
+  };
+  try {
+    check(await waitUntil(() => requests.includes('bound')) && requests[0] === 'bound' && preparing.preparing.value,
+      'dashboard startup requests bound icons before presenting or visiting the script library');
+    showPluginSurfaces.resolve();
+    await startup;
+    const initial = bound();
+    store.state.page = 'users';
+    check(initial.startsWith('blob:') && bound() === initial, 'user management enters with the icon prepared at dashboard startup');
+    check(await waitUntil(() => extensionIcon('unbound').startsWith('blob:')) && requests.filter(id => id === 'bound').length === 1,
+      'loading the binding picker reuses the prepared icon while fetching visible unbound scripts');
+    const readsAtEntry = directoryReads;
+    store.state.events = { ...store.state.events, mutationSequence: 2 };
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(directoryReads === readsAtEntry, 'an unrelated host commit does not reload the extension directory');
+    directory = [];
+    store.state.events = { mutationSequence: 3, extensionGeneration: 'installing', initialExtensions: 'installing' };
+    check(await waitUntil(() => !bound().startsWith('blob:')), 'an empty installed directory clears its old icon');
+    directory = [revision('bound', 2)];
+    store.state.events = { mutationSequence: 4, extensionGeneration: 'installing', initialExtensions: null };
+    check(await waitUntil(() => bound().startsWith('blob:') && bound() !== initial),
+      'an installation change refreshes the bound icon without a script library visit');
+    store.state.capabilities = { ...store.state.capabilities!, capabilities: [] };
+    check(await waitUntil(() => !bound().startsWith('blob:')), 'revoking extension reads removes the prepared bound icon');
+  } finally { showPluginSurfaces.resolve(); await startup; preparing.cancel(); store.dispose(); clearExtensionIcons(); }
 }
 
 async function iconPreparation(check: (value: unknown, name: string) => void): Promise<void> {

@@ -286,12 +286,12 @@ async function restart(): Promise<void> {
 }
 .token {
   display: grid;
-  gap: 16px;
+  gap: var(--nx-form-group-gap);
 }
 label,
 .token-field {
   display: grid;
-  gap: 6px;
+  gap: var(--nx-form-label-gap);
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;

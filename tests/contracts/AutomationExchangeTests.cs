@@ -80,6 +80,28 @@ public sealed class AutomationExchangeTests
         Assert.Equal(original, bytes);
     }
 
+    [Fact(DisplayName = "An Emulator Binding Requires Both Provider Identities While Plain ADB Remains Valid")]
+    public void RequiresExplicitEmulatorProvider()
+    {
+        var document = JsonNode.Parse(Template)!;
+        var script = document["scripts"]![0]!;
+        var path = script["executable"]!;
+        var android = new JsonObject { ["driver"] = "genericAdb", ["tool"] = path.DeepClone(),
+            ["endpoint"] = "127.0.0.1:5555", ["package"] = "test.game", ["startArguments"] = new JsonArray() };
+        script["target"] = new JsonObject { ["kind"] = "android", ["launchByHost"] = true, ["waitSeconds"] = 30,
+            ["forceCloseAtEnd"] = false, ["android"] = android };
+        var reader = new AutomationBundleReader(new());
+        _ = reader.Read(JsonSerializer.SerializeToUtf8Bytes(document));
+        var selection = new JsonObject { ["vendor"] = "ldplayer", ["rootId"] = path["rootId"]!.DeepClone(),
+            ["targetId"] = new string('a', 64), ["generation"] = new string('b', 64) };
+        android["emulator"] = selection;
+        Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)));
+        selection["extensionId"] = "emulator-support";
+        Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)));
+        selection["providerId"] = "vendors";
+        Assert.Equal("vendors", reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)).Scripts.Single().Target!.Android!.Emulator!.ProviderId);
+    }
+
     [Theory(DisplayName = "Old Import And Recovery Documents Are Refused Without Migration")]
     [InlineData("{\"schemaVersion\":1,\"type\":\"script-template\",\"exePath\":\"old.exe\"}", "automation-bundle.schema.json")]
     [InlineData("{\"version\":1,\"stage\":\"swapped\",\"originalPath\":\"config.json\"}", "execution-journal.schema.json")]

@@ -23,7 +23,7 @@ const name = defineModel<string>({ required: true });
 .account-name-field {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px 2px;
+  gap: var(--nx-form-label-gap) 2px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;

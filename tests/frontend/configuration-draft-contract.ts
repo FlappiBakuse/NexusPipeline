@@ -27,13 +27,13 @@ async function bindingEditor(parent: HTMLElement, check: Check): Promise<void> {
       modal.querySelector('p')?.textContent?.includes('快照'),
       'a launched binding editor shows save and cancel instructions in the body');
     const actions = [...modal.querySelectorAll('button')];
-    check(actions.map(button => button.textContent?.trim()).join(',') === '关闭,取消,保存' &&
+    check(actions.map(button => button.textContent?.trim()).join(',') === '取消,保存' &&
       actions.every(button => getComputedStyle(button).minWidth === '80px'),
-      'the three binding editor actions use the common modal width');
-    actions[2]!.focus();
+      'cancel and save use the common modal width and the header owns closing');
+    actions[1]!.focus();
     await new Promise(resolve => setTimeout(resolve, 450));
     check(!modal.querySelector('nexus-tooltip'), 'the save action has no focus bubble');
-    actions[0]!.click(); await settle();
+    modal.shadowRoot!.querySelector<HTMLButtonElement>('button.close')!.click(); await settle();
     fixture.reopen(); await settle();
     check(fixture.writes.length === 1 && fixture.holder.textContent?.includes('主程序已启动'),
       'closing and reopening shows the retained editing session without launching a second writer');

@@ -16,7 +16,7 @@ export interface ExtensionState {
   capabilities: string[];
   metadata?: ExtensionMetadata;
 }
-export interface CatalogIdentity {
+interface CatalogIdentity {
   channel: 'stable' | 'develop';
   generationId: string;
   sequence: number;
@@ -211,7 +211,7 @@ export function releaseSummary(details: ExtensionDetails | undefined, locale: st
   );
 }
 
-export function versionOrder(left: string, right: string): number | null {
+function versionOrder(left: string, right: string): number | null {
   const pattern = /^(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.([1-9]\d*))?$/;
   const first = pattern.exec(left),
     second = pattern.exec(right);

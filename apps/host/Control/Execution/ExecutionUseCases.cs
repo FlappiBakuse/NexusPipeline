@@ -63,6 +63,7 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
             explanation.Selection.CatalogRevision, explanation.Selection.SettingsRevision,
             completionAction = explanation.Selection.CompletionAction,
             groups = explanation.Groups,
+            disabledBindings = explanation.Selection.DisabledQueueBindings,
             items = explanation.Items.Select(item => new
             {
                 item.Source.Ordinal, bindingId = item.Source.Binding.Id, scriptId = item.Source.Script.Id,

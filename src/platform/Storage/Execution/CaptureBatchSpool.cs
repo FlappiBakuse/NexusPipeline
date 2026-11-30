@@ -26,7 +26,7 @@ internal sealed class CaptureBatchSpool(RuntimeInstance instance, Guid captureId
                 var header = new byte[40];
                 await output.ReadExactlyAsync(header, cancellation).ConfigureAwait(false);
                 var length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(36));
-                if (!header.AsSpan(0, 8).SequenceEqual("NXSCAP02"u8) || new Guid(header.AsSpan(8, 16)) != captureId ||
+                if (!header.AsSpan(0, 8).SequenceEqual(WindowCaptureWorker.BatchPrefix) || new Guid(header.AsSpan(8, 16)) != captureId ||
                     BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(24)) != index ||
                     BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(28)) != width ||
                     BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(32)) != height ||

@@ -46,8 +46,9 @@ async function refresh(): Promise<void> {
     current.signal.throwIfAborted();
     if (instance() !== instanceId) return;
     installed.value = catalog.items;
-    if (catalog.items.some(selectableType))
-      await prepareExtensionIcons(props.store.client, catalog.items.filter(item => item.isInstalled), current.signal)
+    const iconIds = catalog.items.filter(selectableType).map(item => item.extensionId);
+    if (iconIds.length)
+      await prepareExtensionIcons(props.store.client, catalog.items.filter(item => item.isInstalled), current.signal, iconIds)
         .catch(reason => { if (!current.signal.aborted) console.warn('Script type icons could not all be prepared', reason); });
   } catch {
     if (!current.signal.aborted) error.value = '脚本类型加载失败，请重新打开。';
@@ -94,9 +95,6 @@ onBeforeUnmount(() => owner?.abort());
       </template>
       </template>
       <nexus-toast v-if="visible && error" tone="danger" :message.prop="t(error)" />
-    </div>
-    <div slot="footer">
-      <button type="button" @click="emit('close')">{{ t('取消') }}</button>
     </div>
   </nexus-modal>
 </template>

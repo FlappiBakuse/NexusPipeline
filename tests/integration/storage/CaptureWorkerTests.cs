@@ -36,6 +36,17 @@ public sealed class CaptureWorkerTests
         Assert.Throws<IOException>(() => output.WriteByte(0));
     }
 
+    [Fact(DisplayName = "The Isolated Capture Worker Rejects The Unpublished Version Two Request")]
+    public async Task RejectsUnpublishedVersion()
+    {
+        await using var fixture = new CaptureFixture();
+        var request = (await fixture.Ready()) with { Version = 2, FrameCount = 2 };
+        var result = await fixture.Capture(request, TimeSpan.FromSeconds(10));
+        Assert.Equal(1, result.ExitCode);
+        Assert.True(result.Stopped);
+        Assert.Equal(0, new FileInfo(result.Path).Length);
+    }
+
     [Fact(DisplayName = "Batch Frame Admission Fits The Existing Image Catalog Capacity")]
     public void BoundsCatalogSize()
     {

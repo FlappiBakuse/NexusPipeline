@@ -4,7 +4,7 @@ import { createIdentity } from '../control/identity';
 import { copyDraft } from './draft-copy';
 
 export type SettingsSnapshot<T> = { revision: number; values: T };
-export type SettingsSubmission<T> = SettingsSnapshot<T> & { id: string };
+type SettingsSubmission<T> = SettingsSnapshot<T> & { id: string };
 type SettingsPort<T> = {
   current(): SettingsSnapshot<T>;
   write(value: SettingsSubmission<T>): Promise<SettingsSnapshot<T>>;

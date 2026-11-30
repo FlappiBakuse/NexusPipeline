@@ -189,11 +189,13 @@ internal sealed class AndroidControlStore : IDisposable
 
     internal void RequireLive() { _lease.VerifyHeld(_instance); _root.VerifyHeld(); _prepared.RequireLive(); }
 
-    internal ValueTask RequireTargetAsync(CancellationToken cancellation)
+    internal ValueTask RequireTargetAsync(CancellationToken cancellation, bool beforeConnect = false)
     {
         RequireLive(); var step = _prepared.Total.Plan.ReadWire().Steps.Single(value => value.StepId == _stepId);
-        return step.Target?.Android?.Emulator is null ? ValueTask.CompletedTask :
-            (_prepared.Emulators ?? throw new IOException("emulator_runtime_owner_unavailable")).RequireRuntimeAsync(step.Target.Android, Guid.Parse(step.ScriptId), cancellation);
+        if (step.Target?.Android?.Emulator is not { } emulator) return ValueTask.CompletedTask;
+        var waitForRunning = beforeConnect && step.Target.WaitSeconds > 0 && ExecutionAndroidCommands.SupportsDevicePower(emulator);
+        return (_prepared.Emulators ?? throw new IOException("emulator_runtime_owner_unavailable"))
+            .RequireRuntimeAsync(step.Target.Android, Guid.Parse(step.ScriptId), cancellation, waitForRunning);
     }
 
     internal void RequireUnregistered(AndroidControlProcess node, OwnedWorkerJob job) =>
@@ -325,7 +327,8 @@ internal sealed class AndroidControlStore : IDisposable
     }));
 
     internal bool IsEmulatorLaunch(AndroidCommandRequest request) => request.Action == ExecutionAndroidAction.LaunchDevice &&
-        _prepared.Total.Plan.ReadWire().Steps.Single(step => step.StepId == request.Binding.StepId).Target?.Android?.Emulator is not null;
+        _prepared.Total.Plan.ReadWire().Steps.Single(step => step.StepId == request.Binding.StepId).Target?.Android?.Emulator is { } emulator &&
+        ExecutionAndroidCommands.SupportsDevicePower(emulator);
 
     internal PreparedAndroidRetention PrepareRetention(PreparedAndroidAuthority authority, OwnedWorkerJob job) => authority.Use(job, request =>
         _root.Use(() => _lease.PublishExecution(() =>
@@ -432,9 +435,9 @@ internal sealed class AndroidControlStore : IDisposable
             var mapping = target.Mapping ?? throw Invalid();
             facts = facts with { MuMu = new(mapping.Index, mapping.EndpointPort,
                 new(mapping.InfoEvidence.RelativePath, mapping.InfoEvidence.SizeBytes, mapping.InfoEvidence.Sha256), mapping.ManagerImageSha256) };
-            _capture = new(this, primary, facts, target.Tool, state.Total.CaptureRuntime?.Broker ?? throw Invalid(), target.ScreenshotTool);
+            _capture = new(this, primary, facts, target, state.Total.CaptureRuntime?.Broker ?? throw Invalid());
         }
-        else _capture = new(this, primary, facts, target.Tool);
+        else _capture = new(this, primary, facts, target);
         return _capture;
     }));
 

@@ -2965,7 +2965,9 @@ export default {
           "vendor",
           "rootId",
           "targetId",
-          "generation"
+          "generation",
+          "extensionId",
+          "providerId"
         ],
         "properties": {
           "vendor": {

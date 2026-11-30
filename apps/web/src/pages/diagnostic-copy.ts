@@ -2,7 +2,7 @@ import { locale } from '../app/locale';
 
 type Localized = readonly [string, string];
 export const diagnosticStatuses = ['fail', 'warn', 'notRun', 'pass', 'notRequired'] as const;
-export type DiagnosticStatus = typeof diagnosticStatuses[number];
+type DiagnosticStatus = typeof diagnosticStatuses[number];
 export interface DiagnosticCheck { id: string; status: DiagnosticStatus; code: string; count: number | null }
 export const diagnosticTones = { fail: 'danger', warn: 'warning', notRun: 'info', pass: 'success', notRequired: 'neutral' } as const;
 const localize = (value: Localized): string => value[locale.value === 'en-US' ? 1 : 0];

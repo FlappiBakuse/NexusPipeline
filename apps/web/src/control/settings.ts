@@ -28,7 +28,7 @@ export function settingsValues(value: unknown): ControlHostSettingsValues {
   };
 }
 
-export function sameValue(left: unknown, right: unknown): boolean {
+function sameValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right))
     return (

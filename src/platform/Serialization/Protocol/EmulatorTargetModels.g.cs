@@ -54,11 +54,16 @@ public sealed record EmulatorTargetFrozen
     public required ExecutionPlanInterpreterImage Control { get; init; }
     /// <summary>Schema field <c>launch</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("launch")]
-    public required EmulatorTargetCommand Launch { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EmulatorTargetCommand? Launch { get; init; }
     /// <summary>Schema field <c>quit</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("quit")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EmulatorTargetCommand? Quit { get; init; }
+    /// <summary>Schema field <c>adbServerPort</c>; constraints are owned by emulator-target.schema.json.</summary>
+    [JsonPropertyName("adbServerPort")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AdbServerPort { get; init; }
     /// <summary>Schema field <c>sourceEvidence</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("sourceEvidence")]
     public required ExecutionPlanPlanReference SourceEvidence { get; init; }
@@ -82,10 +87,8 @@ public sealed record EmulatorTargetSelection
     public required string Generation { get; init; }
     /// <summary>Schema field <c>extensionId</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("extensionId")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ExtensionId { get; init; }
+    public required string ExtensionId { get; init; }
     /// <summary>Schema field <c>providerId</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("providerId")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ProviderId { get; init; }
+    public required string ProviderId { get; init; }
 }

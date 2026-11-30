@@ -83,7 +83,7 @@ Host 消费注册的卡片贡献、manifest 元数据、静态图片和 emulator
 |---|---|---|
 | 概览活动标题、说明、位置和布局键 | 活动插件前端贡献 | `SurfaceContribution.dashboard` 与通用贡献键校验 |
 | 专项脚本图标、名称和说明 | 对应插件 manifest、资源和本地化元数据 | 授权静态图片接口、通用元数据列表 |
-| 雷电、夜神、BlueStacks 的枚举、目录和命令 | emulator-support provider | SDK 描述与证据接口，Host 冻结权限及物理身份 |
+| 雷电 14、BlueStacks 的枚举、目录和命令 | emulator-support provider | SDK 描述与证据接口，Host 冻结权限及物理身份 |
 | MuMu 驱动及其命令 | Host Android 能力 | 现役设备、媒体和执行端口 |
 | Maa 原生输入、预装名单 | Plugins 构建声明与工具 | Host 装配消费正式包回执 |
 | 专项协议输出与模拟器厂商 fixture | Plugins 测试源码 | `NexusPluginFixturesRoot` 显式编译输入及指纹 |

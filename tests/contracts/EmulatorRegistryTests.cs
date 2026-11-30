@@ -60,13 +60,14 @@ public sealed class EmulatorRegistryTests
         var registry = new EmulatorProviderRegistry();
         await using var first = new ExtensionScope("alpha-device");
         await using var second = new ExtensionScope("beta-device");
+        Assert.Equal("emulator_provider_unavailable", Assert.Throws<IOException>(() => registry.Select("alpha-device", "devices")).Message);
         await first.OwnAsync(registry.Register(first, "devices", new Provider())); first.Publish();
-        Assert.Equal(("alpha-device", "devices"), registry.Select());
+        Assert.Equal(("alpha-device", "devices"), registry.Select("alpha-device", "devices"));
         await second.OwnAsync(registry.Register(second, "inventory", new Provider())); second.Publish();
-        Assert.Equal("emulator_provider_ambiguous", Assert.Throws<IOException>(() => registry.Select()).Message);
+        Assert.Equal("emulator_provider_unavailable", Assert.Throws<IOException>(() => registry.Select("alpha-device", "inventory")).Message);
         Assert.Equal(("beta-device", "inventory"), registry.Select("beta-device", "inventory"));
         await second.DisposeAsync();
-        Assert.Equal(("alpha-device", "devices"), registry.Select());
+        Assert.Equal("emulator_provider_unavailable", Assert.Throws<IOException>(() => registry.Select("beta-device", "inventory")).Message);
     }
 
     private static JsonObject Manifest() => new()

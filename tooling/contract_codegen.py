@@ -92,7 +92,7 @@ class ProtocolGenerator:
         self.definitions[name] = (document, "\n".join(cs))
         self.typescript[name] = "\n".join(ts)
 
-    def generate(self, namespace=SDK_NAMESPACE, excluded=frozenset(), *, group_by_schema=True):
+    def generate(self, namespace=SDK_NAMESPACE, excluded=frozenset()):
         for document, schema in sorted(self.schemas.items()):
             if document in self.root_documents and "properties" in schema:
                 self.define(pascal(document.removesuffix(".schema.json")), schema, document)
@@ -104,8 +104,7 @@ class ProtocolGenerator:
         families = {}
         for name, (document, body) in sorted(self.definitions.items()):
             if name not in excluded:
-                owner = document if group_by_schema else name
-                families.setdefault(owner, []).append((name, body))
+                families.setdefault(document, []).append((name, body))
         preamble = header + "#nullable enable\nusing System.Text.Json;\nusing System.Text.Json.Serialization;\n"
         if namespace == HOST_NAMESPACE:
             preamble += f"using {SDK_NAMESPACE};\n"
@@ -127,11 +126,11 @@ def load_schemas(root):
             for path in sorted((root / "contracts/schemas").glob("*.schema.json"))}
 
 
-def protocol_outputs(schemas, selected, plugin_roots, *, group_by_schema=True):
+def protocol_outputs(schemas, selected, plugin_roots):
     public = ProtocolGenerator(selected, plugin_roots)
-    outputs = public.generate(group_by_schema=group_by_schema)
+    outputs = public.generate()
     internal = ProtocolGenerator(schemas)
-    outputs.update(internal.generate(HOST_NAMESPACE, set(public.definitions), group_by_schema=group_by_schema))
+    outputs.update(internal.generate(HOST_NAMESPACE, set(public.definitions)))
     return outputs
 
 
@@ -181,29 +180,14 @@ def expected_outputs(root, shapes_only=False):
     return outputs
 
 
-def check_obsolete_shapes(root, outputs, shapes_only, prune_owned):
-    from schema_exports import load_exports, public_schemas
-
+def reject_unexpected_shapes(root, outputs, shapes_only):
     sdk_identity = root / PROTOCOL_DIRECTORIES[SDK_NAMESPACE] / "SdkIdentity.g.cs"
     unexpected = sorted(path for directory in PROTOCOL_DIRECTORIES.values()
                         for path in (root / directory).glob("*.g.cs")
                         if path.relative_to(root).as_posix() not in outputs
                         and not (shapes_only and path == sdk_identity))
-    if not unexpected:
-        return
-    if not prune_owned:
+    if unexpected:
         raise ValueError("Unexpected generated protocol source: " + unexpected[0].relative_to(root).as_posix())
-    schemas = load_schemas(root)
-    exports = load_exports(root, schemas)
-    legacy = protocol_outputs(schemas, public_schemas(schemas, exports), exports["pluginRoots"], group_by_schema=False)
-    former_public = ProtocolGenerator(schemas).generate(group_by_schema=False)
-    for path in unexpected:
-        relative = path.relative_to(root).as_posix()
-        expected = {text.encode("utf-8") for text in (legacy.get(relative), former_public.get(relative)) if text is not None}
-        if path.read_bytes() not in expected:
-            raise ValueError("Unowned or changed obsolete protocol source: " + relative)
-    for path in unexpected:
-        path.unlink()
 
 
 def main():
@@ -211,13 +195,11 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--shapes-only", action="store_true",
                         help="Prepare shapes for the first actual API-descriptor build; not a full compatibility check")
-    parser.add_argument("--prune-owned", action="store_true",
-                        help="Remove obsolete protocol sources that match the current schemas byte for byte")
     args = parser.parse_args()
-    if args.check and (args.shapes_only or args.prune_owned):
+    if args.check and args.shapes_only:
         raise ValueError("Check cannot mutate or omit compatibility evidence")
     outputs = expected_outputs(ROOT, args.shapes_only)
-    check_obsolete_shapes(ROOT, outputs, args.shapes_only, args.prune_owned)
+    reject_unexpected_shapes(ROOT, outputs, args.shapes_only)
     mismatches = []
     for relative, text in outputs.items():
         path = ROOT / relative

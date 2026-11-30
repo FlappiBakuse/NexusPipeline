@@ -15,11 +15,11 @@ import {
   CollapsibleCard,
   ActionGroup,
   EntityRow,
-  ScheduleCard,
   PageHeader,
   SwitchSetting,
   SwitchList
 } from './structure-elements.js';
+import { ScheduleCard } from './schedule-card.js';
 import {
   NexusBadgeElement,
   OverflowText,

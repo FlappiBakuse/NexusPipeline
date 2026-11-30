@@ -14,15 +14,20 @@ export async function run(): Promise<string[]> {
   assert.equal(discovery.tasks[0]?.title, '任务');
   const cases = ['adapter discovery accepts an empty optional locale map and preserves the task title'];
   const preview = { hasRunnable: true, hasBlockedItems: false, reasonCode: null, completionAction: 'hibernate',
+    disabledBindings: [{ scriptId: 'script', bindingId: 'disabled-binding', userId: 'other-user' }],
     groups: [{ scriptId: 'script', reasonCode: 'execution_inputs_verified' }], items: [
       { ordinal: 0, bindingId: 'binding', scriptId: 'script', userId: 'user', disposition: 'runnable', reasonCode: 'execution_inputs_verified' }
     ] };
   const parsedPreview = executionPreview(preview);
   assert.equal(parsedPreview.completionAction, 'hibernate');
   assert.equal(parsedPreview.hasBlockedItems, false);
-  for (const [field, value] of [['hasRunnable', 'true'], ['hasBlockedItems', 0], ['completionAction', 'sleep'], ['groups', {}], ['items', null]]) {
+  assert.deepEqual(parsedPreview.disabledBindings, preview.disabledBindings);
+  for (const [field, value] of [['hasRunnable', 'true'], ['hasBlockedItems', 0], ['completionAction', 'sleep'], ['groups', {}],
+    ['items', null], ['disabledBindings', null]]) {
     assert.throws(() => executionPreview({ ...preview, [field as string]: value })); cases.push('full execution preview rejects malformed ' + field);
   }
+  assert.throws(() => executionPreview({ ...preview, disabledBindings: [{ scriptId: 'script', userId: 'other-user' }] }));
+  cases.push('disabled binding diagnostics require the complete binding identity');
   const facts = { runId: crypto.randomUUID(), attemptId: crypto.randomUUID(), ordinal: 1, engine: 'failed', business: 'succeeded',
     lifecycle: 'completed', recovery: 'restored', reasonCode: 'execution_business_succeeded' };
   assert.equal(attemptFacts(facts).business, 'succeeded');

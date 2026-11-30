@@ -90,11 +90,12 @@ internal static class AndroidControlCapacity
             target.WaitSeconds is < 0 or > 604800 || target.Android.Driver is not ("genericAdb" or "mumu"))
             throw new ArgumentException("execution_android_control_definition_invalid");
         var polls = checked(target.WaitSeconds + 1);
-        var startup = !target.LaunchByHost ? 0 : checked(polls + (target.Android.Driver == "mumu" || target.Android.Emulator is not null ? 6 : 5));
+        var managedEmulator = target.Android.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator);
+        var startup = !target.LaunchByHost ? 0 : checked(polls + (target.Android.Driver == "mumu" || managedEmulator ? 6 : 5));
         var cleanup = checked(1L + (target.Android.Driver == "mumu" ? 1 : 0) + (target.ForceCloseAtEnd ? 1L + MaximumOfflineSeconds + 1 : 0));
         var commands = checked(startup + cleanup);
         return new(startup, cleanup, commands, MaximumCommandRawBytes,
-            MaximumBindingRawBytes, MaximumObservedProcesses, commands, 2 + (target.LaunchByHost && target.Android.Emulator is not null ? 2 : 0));
+            MaximumBindingRawBytes, MaximumObservedProcesses, commands, 2 + (target.LaunchByHost && managedEmulator ? 2 : 0));
     }
 }
 

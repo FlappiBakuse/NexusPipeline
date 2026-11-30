@@ -133,6 +133,7 @@ watch(
 );
 async function authenticate(): Promise<void> {
   authenticating.value = true;
+  preparation.cancel();
   frontend.disconnect();
   clearExtensionIcons();
   if (credential.value) {

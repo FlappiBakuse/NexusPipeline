@@ -5,12 +5,14 @@ import type { FrontendRegistry } from '../extensions/frontend-registry';
 import { abortable } from '../control/abortable';
 import { preparePages } from './page-preparation';
 import { desktop } from './desktop';
+import { startScriptIconPreparation } from './script-icon-preparation';
 
 export function interfacePreparation(store: AppStore, frontend: FrontendLoader, registry: FrontendRegistry,
   beforePluginRead?: () => Promise<void>) {
   const preparing = ref(true), surfacesReady = ref(false), failed = ref(false), coreFailed = ref(false);
   const stage = ref('准备界面'), count = ref({ done: 0, total: 0 });
   let current: AbortController | undefined, work: Promise<void> | undefined;
+  let scriptIcons: ReturnType<typeof startScriptIconPreparation> | undefined;
   let presented = false;
   const progress = (done: number, total: number) => {
     count.value = { done, total };
@@ -39,6 +41,8 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
       if (!presented) { surfacesReady.value = false; coreFailed.value = true; }
       throw error;
     }
+    if (owner.signal.aborted || current !== owner) return;
+    const iconsReady = (scriptIcons ??= startScriptIconPreparation(store)).ready;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settledPages = new Set<string>();
     const foreground = async () => {
@@ -64,7 +68,7 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
       await nextTick();
       await registry.settled(owner.signal);
     };
-    const pending = foreground().catch(error => { if (!owner.signal.aborted) report(error); });
+    const pending = Promise.all([foreground(), iconsReady]).catch(error => { if (!owner.signal.aborted) report(error); });
     try {
       await Promise.race([pending, new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); })]);
       if (owner.signal.aborted || current !== owner) return;
@@ -86,6 +90,7 @@ export function interfacePreparation(store: AppStore, frontend: FrontendLoader, 
   }
   function cancel(): void {
     current?.abort(); current = undefined; work = undefined;
+    scriptIcons?.dispose(); scriptIcons = undefined;
     frontend.cancelPending();
   }
   return { preparing, surfacesReady, failed, coreFailed, stage, count, prepare, cancel, report };

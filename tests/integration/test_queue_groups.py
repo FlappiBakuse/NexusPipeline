@@ -70,6 +70,8 @@ class QueueGroupTests(unittest.TestCase):
         self.assertEqual([first, second], [queue["id"] for queue in saved["queues"]])
         _, current = self.preview(address, first, 4)
         self.assertEqual([binding], [item["bindingId"] for item in current["items"]])
+        self.assertEqual([dict(bindingId=added, userId=newcomer, scriptId=script)], current["disabledBindings"])
+        self.assertNotIn(added, [item["bindingId"] for item in current["items"]])
 
         unavailable, dependent = str(uuid.uuid4()), str(uuid.uuid4())
         first_binding, dependent_binding = str(uuid.uuid4()), str(uuid.uuid4())
