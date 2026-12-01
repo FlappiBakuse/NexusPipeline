@@ -1,6 +1,9 @@
 using System.Security.Cryptography;
+using System.Formats.Asn1;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using NexusPipeline.Platform.Serialization;
+using Windows.Security.Cryptography.Core;
 
 namespace NexusPipeline.Platform.Security;
 
@@ -12,19 +15,18 @@ public sealed class DesktopProofReader(ContractReader contracts)
         try
         {
             if (trustedVerificationKey.Length is 0 or > 256) throw new JsonException("desktop_verification_key_invalid");
-            using var key = ECDsa.Create();
             var publicKey = Convert.FromBase64String(trustedVerificationKey);
-            key.ImportSubjectPublicKeyInfo(publicKey, out var consumed);
-            if (consumed != publicKey.Length || key.KeySize != 256 ||
-                key.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
-                throw new JsonException("desktop_verification_key_invalid");
+            CryptographicKey key;
+            try { key = MetadataSignatureKeys.ImportP256(publicKey); }
+            catch (Exception error) when (error is CryptographicException or AsnContentException or COMException)
+            { throw new JsonException("desktop_verification_key_invalid", error); }
             var payload = Convert.FromBase64String(proof.RootElement.GetProperty("payloadBase64").GetString()!);
             var signature = Convert.FromBase64String(proof.RootElement.GetProperty("signatureBase64").GetString()!);
-            if (!key.VerifyData(payload, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+            if (!MetadataSignatureKeys.VerifyP256(key, payload, signature))
                 throw new JsonException("desktop_response_proof_invalid");
             return contracts.Read(payload, payloadSchema);
         }
-        catch (Exception exception) when (exception is FormatException or CryptographicException or ArgumentException)
+        catch (Exception exception) when (exception is FormatException or CryptographicException or ArgumentException or COMException)
         {
             throw new JsonException("desktop_response_proof_invalid", exception);
         }

@@ -1,4 +1,5 @@
-using System.Security.Cryptography;
+using Windows.Security.Cryptography;
+using Windows.Security.Cryptography.Core;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Security;
@@ -52,8 +53,8 @@ public sealed class DesktopProofTests
         var wire = JsonSerializer.SerializeToUtf8Bytes(signer.Sign(Payload(2)));
         var reader = new DesktopProofReader(new ContractReader());
         Assert.Throws<JsonException>(() => reader.Read(wire, signer.VerificationKeyBase64, "desktop-session.schema.json"));
-        using var otherCurve = ECDsa.Create(ECCurve.NamedCurves.nistP384);
-        var key = Convert.ToBase64String(otherCurve.ExportSubjectPublicKeyInfo());
+        var otherCurve = AsymmetricKeyAlgorithmProvider.OpenAlgorithm(AsymmetricAlgorithmNames.EcdsaP384Sha384).CreateKeyPair(384);
+        var key = CryptographicBuffer.EncodeToBase64String(otherCurve.ExportPublicKey(CryptographicPublicKeyBlobType.X509SubjectPublicKeyInfo));
         var validWire = JsonSerializer.SerializeToUtf8Bytes(signer.Sign(Payload()));
         Assert.Equal("desktop_verification_key_invalid", Assert.Throws<JsonException>(() =>
             reader.Read(validWire, key, "desktop-session.schema.json")).Message);

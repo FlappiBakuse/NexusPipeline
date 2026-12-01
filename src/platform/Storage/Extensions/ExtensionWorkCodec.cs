@@ -46,7 +46,8 @@ internal sealed class ExtensionWorkCodec(RuntimeInstance instance, StateDatabase
     internal BoundExtensionWork ReadProof(BlobReference reference)
     {
         var value = Read<ExtensionWorkProof>(reference);
-        return new(reference, value, BindProof(value));
+        var producer = BindProof(value);
+        return new(reference, value with { WorkspacePath = ExtensionWorkspacePath.For(producer.Plan) }, producer);
     }
 
     internal BoundWorkPage ReadPage(BlobReference reference)
@@ -69,7 +70,8 @@ internal sealed class ExtensionWorkCodec(RuntimeInstance instance, StateDatabase
         var artifact = bound.CommitIntent?.Artifact ?? (!bound.Restoration.IsEmpty ? bound.Restoration[^1].Intent.Artifact : null);
         if (bound.Plan.OperationId != value.ProducerOperationId || bound.Registered.Revision != value.ProducerRevision ||
             value.TerminalArtifact != artifact || value.ProducerSha256 != Convert.ToHexStringLower(SHA256.HashData(bound.Latest.Export())) ||
-            value.WorkspacePath != ExtensionWorkspacePath.For(bound.Plan) || value.ParentIdentity != bound.Plan.ParentIdentity ||
+            value.WorkspacePath != ExtensionWorkspacePath.For(bound.Plan.RecordedTargetPath, bound.Plan.OperationId) ||
+            value.ParentIdentity != bound.Plan.ParentIdentity ||
             bound.Physical.IsEmpty || value.WorkspaceIdentity != bound.Physical[^1].Record.WorkspaceIdentity ||
             !value.Nodes.SequenceEqual(WorkNodeDerivation.Derive(bound, value.Layout))) throw Invalid();
         return bound;

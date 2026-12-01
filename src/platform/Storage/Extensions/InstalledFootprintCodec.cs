@@ -11,7 +11,10 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed record ExtensionInstalledFootprint(string Format, int Version, Guid InstanceId,
     Guid OperationId, Guid JournalId, string ExtensionId, long Revision, bool IsInstalled,
     ExtensionPackageIdentity Package, string TargetPath, PhysicalObjectIdentity ParentIdentity,
-    BlobReference Source, BlobReference PhysicalResult, ArchivedFileTree Payload);
+    BlobReference Source, BlobReference PhysicalResult, ArchivedFileTree Payload)
+{
+    internal string RecordedTargetPath { get; } = TargetPath;
+}
 
 internal sealed class InstalledFootprintCodec(RuntimeInstance instance, PayloadApplyRoots roots,
     ContractReader contracts)
@@ -32,8 +35,9 @@ internal sealed class InstalledFootprintCodec(RuntimeInstance instance, PayloadA
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         using var strict = StrictJson.Parse(bytes);
         var value = JsonSerializer.Deserialize<ExtensionInstalledFootprint>(bytes, Options) ?? throw Invalid();
-        Validate(value);
         if (!JsonElement.DeepEquals(strict.RootElement, JsonSerializer.SerializeToElement(value, Options))) throw Invalid();
+        value = value with { TargetPath = roots.InstalledTarget(value.TargetPath, value.ExtensionId, value.ParentIdentity) };
+        Validate(value);
         return Freeze(value);
     }
 
@@ -51,7 +55,8 @@ internal sealed class InstalledFootprintCodec(RuntimeInstance instance, PayloadA
             footprint.ExtensionId != saved.ExtensionId || footprint.Revision != saved.Revision ||
             footprint.IsInstalled != saved.IsInstalled || footprint.Package != saved.Package ||
             footprint.JournalId != saved.JournalId || original.JournalId != saved.JournalId ||
-            footprint.OperationId != original.OperationId || footprint.TargetPath != original.TargetPath ||
+            footprint.OperationId != original.OperationId || footprint.RecordedTargetPath != original.RecordedTargetPath ||
+            footprint.TargetPath != original.TargetPath ||
             footprint.ParentIdentity != original.ParentIdentity || original.ExtensionSource != originalPlanSource ||
             footprint.Source != originalPlanSource || footprint.PhysicalResult != physical.Intent.Artifact ||
             physical.Record.Stage != ExtensionPhysicalCodec.Sequence(original)[^1] || footprint.IsInstalled != (original.Action != PayloadAction.Remove))

@@ -22,9 +22,7 @@ internal static class PayloadPreparedBinding
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, journal.PlanPath));
         var codec = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots);
         reference = new(journal.PlanPath, new FileInfo(path).Length, journal.PlanDigest);
-        var plan = verifyContents ? codec.Read(reference) : codec.ReadStructure(reference);
-        RequireRegistered(plan, reference, journal);
-        return plan;
+        return verifyContents ? codec.Read(reference, journal) : codec.ReadRegistered(reference, journal, out _);
     }
 
     internal static void RequireRegistered(FrozenPayloadApply plan, BlobReference reference, RegisteredJournal journal)

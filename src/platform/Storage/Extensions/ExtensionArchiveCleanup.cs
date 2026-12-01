@@ -135,7 +135,7 @@ internal sealed class ExtensionArchiveCleanup(RuntimeInstance instance, StateDat
         if (registered is not { Kind: JournalKind.ExtensionApply, Phase: JournalPhase.Committed }) throw Invalid();
         var full = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath));
         var reference = new BlobReference(registered.PlanPath, new FileInfo(full).Length, registered.PlanDigest);
-        var plan = new PayloadPlanCodec(instance, contracts, _blobs, roots).ReadStructure(reference, out var source);
+        var plan = new PayloadPlanCodec(instance, contracts, _blobs, roots).ReadRegistered(reference, registered, out var source);
         if (plan.Kind != registered.Kind || plan.OperationId != registered.OperationId || plan.JournalId != producer ||
             !plan.ResourceKeys.SequenceEqual(registered.ResourceKeys) || source is null) throw Invalid();
         return (plan, source);

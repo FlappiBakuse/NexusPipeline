@@ -18,11 +18,25 @@ public sealed record PayloadApplyRoots
         this.HostPayloadRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.TrimEndingDirectorySeparator(HostPayloadRoot));
         this.ExtensionPayloadRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.TrimEndingDirectorySeparator(ExtensionPayloadRoot));
     }
+
+    internal string InstalledTarget(string recorded, string extensionId, PhysicalObjectIdentity parent)
+    {
+        if (string.IsNullOrEmpty(extensionId) || Path.GetFileName(recorded) != extensionId ||
+            PhysicalPathPolicy.NormalizeSyntax(recorded) != recorded)
+            throw new IOException("payload_target_not_owned");
+        var current = PhysicalPathPolicy.NormalizeSyntax(Path.Combine(ExtensionPayloadRoot, extensionId));
+        // A same-volume rename preserves the identity of the extension directory.
+        // Never open the historical path; a different object may now occupy it.
+        if (current != recorded && PhysicalObjectIdentity.Read(ExtensionPayloadRoot) != parent)
+            throw new IOException("payload_target_not_owned");
+        return current;
+    }
 }
 public sealed record FrozenPayloadApply(Guid InstanceId, Guid OperationId, Guid JournalId, JournalKind Kind,
     PayloadAction Action, string? ExtensionId, string TargetPath, PhysicalObjectIdentity ParentIdentity,
     ArchivedFileTree Before, ArchivedFileTree Candidate, IReadOnlyList<string> ResourceKeys)
 {
+    internal string RecordedTargetPath { get; } = TargetPath;
     public BlobReference? ExtensionSource { get; init; }
     public BlobReference? MaintenanceSource { get; init; }
 }
@@ -61,12 +75,14 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         finally { foreach (var input in sourceFiles) input.Dispose(); }
     }
 
-    public FrozenPayloadApply Read(BlobReference reference)
+    public FrozenPayloadApply Read(BlobReference reference) => Read(reference, null);
+
+    internal FrozenPayloadApply Read(BlobReference reference, RegisteredJournal? journal)
     {
         var sourceFiles = new List<FileStream>();
         try
         {
-            var plan = ReadStructure(reference, sourceFiles, out var source);
+            var plan = ReadStructure(reference, sourceFiles, out var source, journal);
             foreach (var blob in ContentInputs(plan, source)) blobs.Verify(blob);
             if (source.Maintenance is { } maintenance)
                 foreach (var sourceInput in UpdateSourceCodec.References(maintenance)) blobs.Verify(sourceInput);
@@ -83,7 +99,7 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         return source.Package is { } package ? [package.Archive] : [];
     }
 
-    internal FrozenPayloadApply ReadStructure(BlobReference reference) => ReadStructure(reference, out _);
+    internal FrozenPayloadApply ReadStructure(BlobReference reference) => ReadStructure(reference, null, out _);
 
     internal FrozenPayloadApply ReadStructure(BlobReference reference, out ExtensionPayloadSource? source)
     {
@@ -92,18 +108,28 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         return plan;
     }
 
-    private FrozenPayloadApply ReadStructure(BlobReference reference, List<FileStream>? sourceFiles, out VerifiedSource verified)
+    internal FrozenPayloadApply ReadRegistered(BlobReference reference, RegisteredJournal journal, out ExtensionPayloadSource? source)
+    {
+        var plan = ReadStructure(reference, null, out var verified, journal);
+        source = verified.Extension;
+        return plan;
+    }
+
+    private FrozenPayloadApply ReadStructure(BlobReference reference, List<FileStream>? sourceFiles, out VerifiedSource verified,
+        RegisteredJournal? journal = null)
     {
         if (reference.SizeBytes > StrictJson.MaximumBytes || reference.RelativePath != $"blobs/plans/{reference.Sha256}.json")
             throw new IOException("payload_plan_reference_invalid");
         using var input = blobs.OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
-        return Decode(bytes, out verified, sourceFiles);
+        var plan = Decode(bytes, out verified, sourceFiles, journal: journal);
+        if (journal is not null) PayloadPreparedBinding.RequireRegistered(plan, reference, journal);
+        return plan;
     }
 
     private FrozenPayloadApply Decode(ReadOnlyMemory<byte> bytes, out VerifiedSource source,
-        List<FileStream>? sourceFiles = null, VerifiedSource? previouslyRead = null)
+        List<FileStream>? sourceFiles = null, VerifiedSource? previouslyRead = null, RegisteredJournal? journal = null)
     {
         var wire = contracts.Read<PayloadApplyPlan>(bytes, "payload-apply-plan.schema.json");
         var identities = Array.AsReadOnly(wire.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
@@ -117,6 +143,9 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
             MaintenanceSource = wire.MaintenanceSource is null ? null : new(wire.MaintenanceSource.RelativePath,
                 wire.MaintenanceSource.SizeBytes, wire.MaintenanceSource.Sha256)
         };
+        if (journal is { Kind: JournalKind.ExtensionApply, Phase: JournalPhase.Committed } &&
+            plan.Kind == journal.Kind && plan.JournalId == journal.JournalId && plan.OperationId == journal.OperationId)
+            plan = plan with { TargetPath = roots.InstalledTarget(plan.TargetPath, plan.ExtensionId!, plan.ParentIdentity) };
         source = Validate(plan, sourceFiles, previouslyRead);
         return plan;
     }

@@ -155,7 +155,7 @@ public sealed class BlobReferenceIndex
             else if (journal.Kind is JournalKind.UpdateApply or JournalKind.ExtensionApply)
             {
                 if (_payloadRoots is null) throw new IOException("blob_reference_payload_roots_unavailable");
-                var plan = new PayloadPlanCodec(_instance, _contracts, _blobs, _payloadRoots).ReadStructure(reference, out var extensionSource);
+                var plan = new PayloadPlanCodec(_instance, _contracts, _blobs, _payloadRoots).ReadRegistered(reference, journal, out var extensionSource);
                 if (plan.JournalId != journal.JournalId || plan.OperationId != journal.OperationId || plan.Kind != journal.Kind || !plan.ResourceKeys.SequenceEqual(journal.ResourceKeys))
                     throw new IOException("blob_reference_plan_unbound");
                 if (journal.Kind != JournalKind.ExtensionApply || journal.Phase != JournalPhase.Committed)

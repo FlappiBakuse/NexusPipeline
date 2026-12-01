@@ -22,7 +22,8 @@ public sealed record LocalExtensionCandidate(string CandidateId, string Extensio
 }
 public sealed record LocalExtensionNotice(Guid BatchId, IReadOnlyList<string> Removed,
     IReadOnlyList<string> Waiting, IReadOnlyList<string> Installed);
-public sealed record LocalExtensionSnapshot(IReadOnlyList<LocalExtensionCandidate> Items, LocalExtensionNotice? Notice, bool Scanning);
+public sealed record LocalExtensionSnapshot(IReadOnlyList<LocalExtensionCandidate> Items, LocalExtensionNotice? Notice,
+    bool Scanning, long DirectoryRevision);
 public sealed record LocalExtensionApply(Guid OperationId, string Status);
 
 [SupportedOSPlatform("windows")]
@@ -46,7 +47,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDataba
         var (removed, waiting) = runtime.ReadExternalRemovals();
         var notice = removed.Length + waiting.Length + _installed.Count == 0 ? null :
             new LocalExtensionNotice(_batch, removed, waiting, _installed.Order(StringComparer.Ordinal).ToArray());
-        return new(_items, notice, _starting || _scan is { IsCompleted: false });
+        return new(_items, notice, _starting || _scan is { IsCompleted: false }, database.DomainSequence(DatabaseDomain.Extensions));
     }
 
     internal Task<LocalExtensionSnapshot> ScanAsync()

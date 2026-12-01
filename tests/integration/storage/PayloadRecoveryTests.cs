@@ -14,6 +14,27 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class PayloadRecoveryTests
 {
+    [Fact(DisplayName = "A Sealed No Effect Extension Receipt Can Be Read By Its Original Operation After A Directory Move")]
+    public void ReadsMovedNoEffectReceipt()
+    {
+        using var fixture = PayloadTestFixture.Create(JournalKind.ExtensionApply, PayloadAction.Install);
+        var accepted = fixture.Accept();
+        Assert.Equal(JournalRecoveryResult.NotExecuted, fixture.Recover());
+        var oldRoot = fixture.Roots.ExtensionPayloadRoot;
+        var moved = oldRoot + "-moved";
+        Directory.Move(oldRoot, moved);
+        try
+        {
+            var roots = new PayloadApplyRoots(fixture.Roots.HostPayloadRoot, moved);
+            var lookup = new PayloadAcceptanceLookup(fixture.Instance, fixture.Database, new(), roots);
+            var source = new PayloadSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.ExtensionSource!);
+            var replay = lookup.ReadAccepted(fixture.Plan.OperationId, "local", ExtensionApplyRequest.FromSource(source));
+            Assert.Equal(accepted.Plan, replay!.Plan);
+            Assert.Equal(accepted.JournalId, replay.JournalId);
+        }
+        finally { Directory.Move(moved, oldRoot); }
+    }
+
     [Theory(DisplayName = "Prepared Payload Recovery Seals Entry And Commits No Effects Without Changing The Original Site")]
     [InlineData(JournalKind.UpdateApply, PayloadAction.Upgrade)]
     [InlineData(JournalKind.ExtensionApply, PayloadAction.Install)]

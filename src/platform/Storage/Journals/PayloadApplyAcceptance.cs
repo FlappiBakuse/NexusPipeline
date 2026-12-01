@@ -62,7 +62,7 @@ public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractRea
             var original = new RecoveryJournalRegistry(database).ReadJournal(result.JournalId);
             var full = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, original.PlanPath));
             var reference = new BlobReference(original.PlanPath, new FileInfo(full).Length, original.PlanDigest);
-            _ = codec.Read(reference);
+            _ = codec.Read(reference, original);
             return new(result.Acceptance, original.JournalId, reference);
         }
         observer?.Reached(PayloadPersistencePoint.AcceptanceCommitted, registered.JournalId, 1, JournalPhase.Prepared);

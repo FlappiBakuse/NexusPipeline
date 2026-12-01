@@ -110,7 +110,7 @@ internal sealed class WorkCleanupService(RuntimeInstance instance, StateDatabase
             last.CandidateObjects.IsEmpty ? "empty" : bound.Restoration[0].Record.RetireCandidate ? "spent" : "candidate";
         var proof = new ExtensionWorkProof(ExtensionWorkCodec.ProofFormat, 1, instance.InstanceId, bound.Plan.OperationId,
             journalId, reference, bound.Latest.Revision, Convert.ToHexStringLower(SHA256.HashData(bound.Latest.Export())),
-            terminal, layout, ExtensionWorkspacePath.For(bound.Plan), bound.Plan.ParentIdentity,
+            terminal, layout, ExtensionWorkspacePath.For(bound.Plan.RecordedTargetPath, bound.Plan.OperationId), bound.Plan.ParentIdentity,
             last.WorkspaceIdentity ?? throw Invalid(), WorkNodeDerivation.Derive(bound, layout));
         return codec.ReadProof(codec.PersistProof(proof));
     }

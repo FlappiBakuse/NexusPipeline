@@ -21,7 +21,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
 {
     private readonly bool _ownsLease = true;
     internal readonly ContractReader Contracts = new();
-    internal readonly ECDsa Signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    internal readonly ECDsa Signer;
     internal readonly RuntimeInstance Instance;
     internal readonly StateDatabase Database;
     internal readonly InstanceLease Lease;
@@ -35,12 +35,12 @@ internal sealed class ExtensionCatalogFixture : IDisposable
 
     internal ExtensionCatalogFixture(long stableFloor = 1, long developFloor = 1, bool useHostTestTrust = false)
     {
+        Signer = new CatalogSigningKey(useHostTestTrust);
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ??
             throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(Contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         Database = StateDatabase.CreateFresh(Instance); Lease = InstanceLease.Acquire(Instance, Contracts);
         Index.PublishVerified(0, 1, []); Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
-        if (useHostTestTrust) Signer.ImportPkcs8PrivateKey(UpdateSourceSeed.TestSigningKey(), out _);
         Verifier = NewVerifier(Signer.ExportSubjectPublicKeyInfo(), stableFloor, developFloor);
         Store = NewStore(Verifier);
     }
@@ -48,6 +48,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
     internal ExtensionCatalogFixture(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
         RecoveryIndex index, ResourceLeaseManager resources, HostLifecycle lifecycle)
     {
+        Signer = new CatalogSigningKey();
         Instance = instance; Database = database; Lease = lease;
         Index = index; Resources = resources; Lifecycle = lifecycle;
         _ownsLease = false;

@@ -1,11 +1,12 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -14,6 +15,56 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class InstalledActivationTests
 {
+    [Fact(DisplayName = "A Moved Extension Target Requires Its Recorded Parent Identity And Original Entry Name")]
+    public void MatchesMovedDirectoryIdentity()
+    {
+        var path = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        var old = Path.Combine(path, "before");
+        var current = Path.Combine(path, "after");
+        Directory.CreateDirectory(old);
+        var identity = PhysicalObjectIdentity.Read(old);
+        Directory.Move(old, current);
+        Directory.CreateDirectory(old);
+        try
+        {
+            var roots = new PayloadApplyRoots(path, current);
+            var recorded = Path.Combine(old, "fixture-plugin");
+            Assert.Equal(Path.Combine(current, "fixture-plugin"), roots.InstalledTarget(recorded, "fixture-plugin", identity));
+            Assert.Throws<IOException>(() => roots.InstalledTarget(recorded, "fixture-plugin", PhysicalObjectIdentity.Read(old)));
+            Assert.Throws<IOException>(() => roots.InstalledTarget(recorded, "different-plugin", identity));
+        }
+        finally { Directory.Delete(path, recursive: true); }
+    }
+
+    [Fact(DisplayName = "A Committed Installation Follows Its Original Directory But Rejects A Replacement Parent")]
+    public async Task ReadsMovedInstallation()
+    {
+        using var fixture = new InstallRuntimeFixture(savedEnabled: false);
+        _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+        var context = fixture.Package.Catalog;
+        var before = fixture.Binding().Read(fixture.Accepted.JournalId);
+        var previous = fixture.Roots.ExtensionPayloadRoot;
+        var current = previous + "-moved";
+        Directory.Move(previous, current);
+        try
+        {
+            var roots = new PayloadApplyRoots(fixture.Roots.HostPayloadRoot, current);
+            var reader = new ExtensionInstalledEvidence(context.Instance, context.Database, context.Contracts, roots);
+            var moved = reader.ReadCurrent("fixture-plugin")!;
+            Assert.Equal(before.PlanReference, moved.Operation.PlanReference);
+            Assert.Equal(before.Commit, moved.Operation.Commit);
+            Assert.Equal(Path.Combine(current, "fixture-plugin"), moved.Footprint.TargetPath);
+            Assert.Equal(moved.Footprint.TargetPath, moved.Operation.Plan.TargetPath);
+            Directory.Move(current, previous);
+            Directory.CreateDirectory(current);
+            try { Assert.Throws<IOException>(() => reader.ReadCurrent("fixture-plugin")); }
+            finally { Directory.Delete(current); }
+        }
+        finally { if (Directory.Exists(current)) Directory.Move(current, previous); }
+    }
+
     [Theory(DisplayName = "The Actual Installed Loader Can Activate The Original Version After A Newer Head Or Entry Removal")]
     [InlineData(false)]
     [InlineData(true)]
@@ -89,7 +140,7 @@ public sealed class InstalledActivationTests
         using var fixture = new InstallRuntimeFixture(savedEnabled: false);
         _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
         fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose(); Enable(fixture);
-        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = new CatalogSigningKey();
         var revoked = fixture.Package.Catalog.NewStore(fixture.Package.Catalog.NewVerifier(other.ExportSubjectPublicKeyInfo()));
         await Assert.ThrowsAnyAsync<Exception>(async () => await Service(fixture, revoked).ActivateAsync("fixture-plugin", default));
         var before = fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan);

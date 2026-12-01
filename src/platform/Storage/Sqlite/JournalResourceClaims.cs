@@ -93,7 +93,7 @@ internal static class JournalResourceClaims
             {
                 var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
                 var reference = new BlobReference(journal.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, journal.PlanPath)).Length, journal.PlanDigest);
-                var payload = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadStructure(reference, out var source);
+                var payload = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadRegistered(reference, journal, out var source);
                 if (payload.ExtensionSource is null || source is null) throw new IOException("extension_payload_source_required");
                 if (source.Claims.Length != actual.Count || source.Claims.Any(claim =>
                     !actual.TryGetValue(claim.ResourceKey, out var mode) || mode != claim.Mode))

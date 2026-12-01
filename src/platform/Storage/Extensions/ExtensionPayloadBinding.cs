@@ -38,7 +38,7 @@ internal sealed class ExtensionPayloadBinding(RuntimeInstance instance, StateDat
         var reference = originalPlan ?? new(registered.PlanPath,
             new FileInfo(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath))).Length,
             registered.PlanDigest);
-        var plan = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadStructure(reference, out var source);
+        var plan = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadRegistered(reference, registered, out var source);
         if (plan.OperationId != registered.OperationId || plan.JournalId != registered.JournalId ||
             plan.Kind != registered.Kind || !plan.ResourceKeys.SequenceEqual(registered.ResourceKeys) ||
             plan.ExtensionSource is null || source is null) throw Invalid();

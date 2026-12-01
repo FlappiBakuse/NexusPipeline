@@ -4,6 +4,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Platform.Extensions;
+using Windows.Security.Cryptography;
+using Windows.Security.Cryptography.Core;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -11,6 +14,29 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class CatalogTrustTests
 {
+    [Fact(DisplayName = "The Fixed Catalog Fixture Signs For The Configured Test Host Trust")]
+    public void SignsForConfiguredHost()
+    {
+        using var fixture = new ExtensionCatalogFixture(useHostTestTrust: true);
+        var bytes = fixture.Signed();
+        var verifier = new ExtensionCatalogVerifier(fixture.Contracts, ExtensionReleaseTrust.Configured()!.Policy);
+        var catalog = verifier.Verify(bytes.Pointer, bytes.Catalog, bytes.Signature, ExtensionStoreChannel.Stable);
+        Assert.Equal("fixture-only", catalog.KeyId);
+    }
+
+    [Fact(DisplayName = "Catalog Trust Requires A Complete P256 SubjectPublicKeyInfo")]
+    [SupportedOSPlatform("windows10.0.10240")]
+    public void RejectsInvalidPublicKeys()
+    {
+        using var fixture = new ExtensionCatalogFixture();
+        var spki = fixture.Signer.ExportSubjectPublicKeyInfo();
+        Assert.Throws<IOException>(() => fixture.NewVerifier([..spki, 0]));
+        var provider = AsymmetricKeyAlgorithmProvider.OpenAlgorithm(AsymmetricAlgorithmNames.EcdsaP384Sha384);
+        var wrongKey = provider.CreateKeyPair(384).ExportPublicKey(CryptographicPublicKeyBlobType.X509SubjectPublicKeyInfo);
+        CryptographicBuffer.CopyToByteArray(wrongKey, out var encoded);
+        Assert.Throws<IOException>(() => fixture.NewVerifier(encoded));
+    }
+
     [Theory(DisplayName = "Original Bytes Current Key And Strict Wire All Remain Required")]
     [InlineData("byte")]
     [InlineData("signed-byte")]
