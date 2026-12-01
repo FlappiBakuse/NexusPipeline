@@ -4,7 +4,7 @@ const openCredentials = editor => editor.getByRole('button', { name: '游戏自�
 const backToTask = editor => editor.getByRole('button', { name: '返回上级', exact: true }).click();
 
 function faults(page) {
-  const ledger = { writes: [], queries: [], committedResponseLost: false };
+  const ledger = { writes: [], queries: [], committedResponseLost: false, refreshFailed: false };
   let phase = 'lost-write';
   const pattern = '**/control/v1/extensions/game-checkin/frontend/*/invoke/*';
   const handler = async route => {
@@ -16,25 +16,29 @@ function faults(page) {
         const response = await route.fetch();
         const reply = await response.json();
         ledger.committedResponseLost = response.ok() && reply.ok === true;
+        phase = 'offline';
         await route.abort('connectionreset'); return;
       }
     }
     if (operation === 'read-publication') {
-      ledger.queries.push({ operationId: body.input.publicationOperationId, writeIdentity: body.operationId ?? null });
-      if (phase === 'offline') { await route.abort('connectionreset'); return; }
+      ledger.queries.push({ operationId: body.input.publicationOperationId, writeIdentity: body.operationId ?? null, phase });
+      if (phase === 'offline') { phase = 'not-observed'; await route.abort('connectionreset'); return; }
       if (phase === 'not-observed') {
         const response = await route.fetch();
         const reply = await response.json();
         assert.equal(reply.ok, true);
-        await route.fulfill({ response, json: { ...reply, value: { committed: false } } }); return;
+        phase = 'refresh-fails';
+        await route.fulfill({ response, json: { ...reply, value: { ...reply.value, committed: false, revision: null } } }); return;
       }
     }
-    if (operation === 'read-state' && phase === 'refresh-fails') {
+    if (operation === 'read-state' && phase === 'refresh-fails' && ledger.queries.at(-1)?.phase === 'refresh-fails') {
+      ledger.refreshFailed = true;
+      phase = 'recovered';
       await route.abort('connectionreset'); return;
     }
     await route.continue();
   };
-  return { ledger, setPhase: value => { phase = value; },
+  return { ledger,
     install: () => page.route(pattern, handler), release: () => page.unroute(pattern, handler) };
 }
 
@@ -45,31 +49,19 @@ async function reconcile(page, platform, state, fault, checks) {
   await editor.getByRole('textbox', { name: '任务名称', exact: true }).fill('Publication retained draft');
   await openCredentials(editor);
   const secret = editor.locator(`nexus-text-input[aria-label=${JSON.stringify(platform.name + ' 凭据')}] input`);
-  await secret.fill('account_id=10001; cookie_token=nexus-controlled-fixture');
+  await secret.fill('account_id_v2=10001; cookie_token_v2=nexus-controlled-fixture');
   await backToTask(editor);
-  const save = editor.getByRole('button', { name: '保存', exact: true });
-  const check = editor.getByRole('button', { name: '检查保存结果', exact: true });
-  await save.click(); await check.waitFor();
+  const save = editor.locator('nexus-button[data-action=save] button');
+  await save.click();
+  await editor.getByRole('button', { name: '正在确认…', exact: true }).waitFor();
   assert.equal(fault.ledger.committedResponseLost, true);
   assert.equal(await save.isDisabled(), true);
   assert.equal(await secret.inputValue(), '');
   assert.equal(await editor.getByRole('textbox', { name: '任务名称', exact: true }).inputValue(), 'Publication retained draft');
   checks.push('lost committed save response freezes the original write and clears submitted credential plaintext');
-  fault.setPhase('offline');
-  await check.click();
-  await editor.getByText('保存结果仍待确认，请稍后检查。', { exact: true }).waitFor();
-  fault.setPhase('not-observed');
-  await check.click();
-  await editor.getByText('保存结果仍待确认，请保留草稿并稍后检查。', { exact: true }).waitFor();
-  assert.equal(await save.isDisabled(), true);
-  fault.setPhase('refresh-fails');
-  await check.click();
-  await editor.getByText('已提交，刷新失败，请再次检查。', { exact: true }).waitFor();
-  const queryCount = fault.ledger.queries.length;
-  fault.setPhase('recovered');
-  await check.click(); await editor.waitFor({ state: 'detached' });
-  assert.equal(queryCount, 3);
-  assert.equal(fault.ledger.queries.length, queryCount);
+  await editor.waitFor({ state: 'detached' });
+  assert.deepEqual(fault.ledger.queries.map(query => query.phase), ['offline', 'not-observed', 'refresh-fails']);
+  assert.equal(fault.ledger.refreshFailed, true);
   assert.equal(fault.ledger.writes.length, 1);
   assert.ok(fault.ledger.writes[0].operationId);
   assert.ok(fault.ledger.queries.every(item => item.operationId === fault.ledger.writes[0].operationId && item.writeIdentity === null));
@@ -121,7 +113,7 @@ async function translatedRows(page, checks) {
   await editor.getByRole('button', { name: 'Automatic game check-in', exact: true }).click();
   for (const platform of ['Miyoushe', 'HoYoLAB', 'Skland', 'SKPORT', 'Kuro community', 'Tajiduo'])
     await editor.getByRole('combobox', { name: platform + ' Check-in games', exact: true }).waitFor();
-  await editor.getByRole('button', { name: 'Back to task', exact: true }).click();
+  await editor.getByRole('button', { name: 'Back', exact: true }).click();
   await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
   await editor.waitFor({ state: 'detached' });
   await page.locator('a[href="#/settings"]').first().click();

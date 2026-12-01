@@ -28,11 +28,27 @@ internal sealed class BindingEditorService(RuntimeInstance instance, StateDataba
 {
     private readonly ConfigurationRevisionStore _revisions = new(instance, database, contracts);
 
+    internal BindingEditorOpen? ReadOpen(string subject, BindingEditorSelection selection)
+    {
+        if (controller.BindingCommandInFlight(selection.SessionId)) return null;
+        var status = controller.ReadAcceptedSource(selection.SessionId, subject, SelectionDigest(selection), selection.Draft);
+        if (status is null or { Phase: ConfigurationEditPhase.Prepared }) return null;
+        if ((status.ExpectedBindingRevision != selection.ExpectedBindingRevision && selection.Draft is null) ||
+            status.Resources.Any(item => item.Address.BindingId != selection.BindingId))
+            throw new NexusPipeline.Core.Operations.OperationConflictException();
+        return status.Phase == ConfigurationEditPhase.Editing
+            ? new(status, [], null, controller.CanResumeBinding(status.SessionId))
+            : new(null, [], "configuration_editor_open_interrupted");
+    }
+
+    private static string SelectionDigest(BindingEditorSelection selection) =>
+        Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(selection)));
+
     internal async Task<BindingEditorOpen> OpenAsync(string subject, BindingEditorSelection selection, Action current,
         CancellationToken cancellation)
     {
         current();
-        var digest = Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(selection)));
+        var digest = SelectionDigest(selection);
         if (controller.ReadAcceptedSource(selection.SessionId, subject, digest, selection.Draft) is { } replay)
             return new(replay, [], null, controller.CanResumeBinding(replay.SessionId));
         if (selection.CandidateId is null && controller.ReadActiveBinding(selection.BindingId, subject, selection.Draft) is { } active)

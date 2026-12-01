@@ -68,14 +68,7 @@ export async function writeHostSecret(
   } catch (reason) {
     if (reason instanceof ControlFailure && reason.uncertain) {
       state.pending!.state = 'unknown';
-      state.error = '秘密变更结果待确认。';
-      for (const delay of [0, 200, 800, 2000]) {
-        if (delay) await new Promise<void>(resolve => setTimeout(resolve, delay));
-        if (store.editors.signal.aborted || !state.pending) break;
-        await inspectHostSecret(store, instance, field, store.editors.signal);
-      }
-      if (!state.pending) return true;
-      if (!state.error) state.error = '秘密变更结果待确认。';
+      state.error = '';
     } else {
       state.pending = null;
       state.error = reason instanceof Error ? reason.message : '秘密保存失败';
@@ -113,6 +106,7 @@ export async function inspectHostSecret(
     if (operation.status !== 'completed' || (field === 'control-bearer' && !operation.isDurable)) return;
     const result = await readStatus(store.client, field, signal);
     signal.throwIfAborted();
+    if (!store.can('secrets.status') || store.state.capabilities?.instanceId !== instance) return;
     if (result.revision <= pending.revision) throw new Error('secret_operation_revision_unbound');
     accept(store, instance, field, pending.id, result);
   } catch (reason) {
@@ -199,7 +193,7 @@ async function changeValue(
       } catch {
         /* Preserve the HTTP failure if its response body is unavailable. */
       }
-      throw new ControlFailure(response.status, code, undefined, operationId);
+      throw new ControlFailure(response.status, code, undefined, operationId, response.status >= 500);
     }
     try {
       const result = objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536))));

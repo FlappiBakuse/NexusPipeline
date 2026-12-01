@@ -15,14 +15,33 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
     public AutomationCatalog Read() => new AutomationDefinitionStore(database).Read();
     public long ReadRevision() => new AutomationDefinitionStore(database).ReadRevision();
 
+    internal AutomationDeclarations ReadDeclarations(Guid[] queues, Guid[] scripts) =>
+        AutomationDeclarationRows.Read(database, queues, scripts);
+
+    internal AutomationChangeResult Reorder(Guid operationId, string subject, AutomationReorder reorder, DateTimeOffset acceptedAt,
+        Action requireWrite)
+    {
+        VerifyInstance();
+        reorder.Validate();
+        var store = new AutomationDefinitionStore(database);
+        var operation = AutomationDefinitionStore.ReorderIdentity(operationId, subject, reorder);
+        var (existing, extensions) = store.ReadReorderInputs(operation, reorder.Kind);
+        if (existing is not null) return existing;
+        var claims = extensions.Select(id => new ResourceClaim("extension:" + id, ResourceClaimMode.Reference))
+            .Append(new("automation:definitions", ResourceClaimMode.Mutation)).ToArray();
+        using var lease = Acquire(operation, claims);
+        if (store.ReadRevision() != reorder.ExpectedCatalogRevision)
+            return store.Lookup(operation) ?? throw new AutomationConflictException();
+        using var listings = SpecializedScriptPolicy.Capture(instance, database, contracts, payloadRoots, extensions);
+        return store.CommitReorder(operation, reorder, acceptedAt, listings, requireWrite);
+    }
+
     public AutomationChangeResult? ReadAccepted(OperationIdentity operation, AutomationChanges changes)
         => ReadAccepted(operation, changes, null);
 
     internal AutomationChangeResult? ReadAccepted(OperationIdentity operation, AutomationChanges changes, IReadOnlyList<Guid>? drafts)
     {
-        instanceLease.VerifyHeld(instance);
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
-            throw new IOException("automation_service_instance_unbound");
+        VerifyInstance();
         return new AutomationDefinitionStore(database).Lookup(operation, changes, drafts);
     }
 
@@ -32,9 +51,7 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
     internal AutomationChangeResult Change(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt,
         IReadOnlyList<Guid>? ids, BindingDrafts? drafts)
     {
-        instanceLease.VerifyHeld(instance);
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
-            throw new IOException("automation_service_instance_unbound");
+        VerifyInstance();
         var store = new AutomationDefinitionStore(database);
         var existing = store.Lookup(operation, changes, ids);
         if (existing is not null) return existing;
@@ -42,9 +59,7 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
             new ResourceClaim("extension:" + script.ExtensionId, ResourceClaimMode.Reference))
             .Append(new("automation:definitions", ResourceClaimMode.Mutation));
         if (ids is not null) claims = claims.Concat(drafts!.Claims(ids, operation.SubjectId));
-        var admission = instanceLease.PublishExecution(() => resources.TryAcquire(operation.OperationId, claims.Distinct().ToArray()));
-        using var lease = admission.Lease ?? throw new AutomationDefinitionException(admission.Denial == ResourceLeaseDenial.Conflict
-            ? "automation_resource_conflict" : "automation_host_unavailable");
+        using var lease = Acquire(operation, claims.Distinct().ToArray());
         try
         {
             AutomationChangeResult result;
@@ -69,5 +84,19 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
                 { index.BlockUnknown("automation_cleanup_reconciliation_required"); }
             throw;
         }
+    }
+
+    private void VerifyInstance()
+    {
+        instanceLease.VerifyHeld(instance);
+        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
+            throw new IOException("automation_service_instance_unbound");
+    }
+
+    private ResourceOperationLease Acquire(OperationIdentity operation, ResourceClaim[] claims)
+    {
+        var admission = instanceLease.PublishExecution(() => resources.TryAcquire(operation.OperationId, claims));
+        return admission.Lease ?? throw new AutomationDefinitionException(admission.Denial == ResourceLeaseDenial.Conflict
+            ? "automation_resource_conflict" : "automation_host_unavailable");
     }
 }

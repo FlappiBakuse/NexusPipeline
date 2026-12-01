@@ -1,7 +1,8 @@
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import QueueFields from '../../apps/web/src/pages/QueueFields.vue';
 import PluginsPage from '../../apps/web/src/pages/PluginsPage.vue';
 import { createLocalPlugins, localPluginsKey } from '../../apps/web/src/pages/local-plugins';
+import { usePluginBrowser } from '../../apps/web/src/pages/plugin-catalog';
 import { createStore } from '../../apps/web/src/app/store';
 import { ControlClient } from '../../apps/web/src/control/client';
 import type { AutomationBundle, ControlHostSettingsValues } from '../../apps/web/src/control/wire.generated';
@@ -93,7 +94,55 @@ export async function pageLoadingContract(fixture: HTMLElement, check: (value: u
   } finally { queue.unmount(); mount.remove(); store.dispose(); }
   await pluginEnable(fixture, check);
   await pluginScan(fixture, check);
+  await pluginRevisionRefresh(fixture, check);
   await queueNotificationChoices(fixture, check);
+}
+
+async function pluginRevisionRefresh(fixture: HTMLElement, check: (value: unknown, name: string) => void): Promise<void> {
+  const extensionId = 'cached-plugin', installedReads: number[] = [];
+  const installed = { extensionId, installedRevision: 1, isInstalled: true, desiredEnabled: true,
+    activationId: null, unavailableReason: null, capabilities: [] };
+  const other = { ...installed, extensionId: 'unopened-plugin' };
+  const published = { extensionId, artifactName: extensionId, packageVersion: '2.0.0', kind: 'managed-code',
+    minHostVersion: '1.0.0', sdkVersion: '1.0.0', artifactBytes: 1, artifactUrl: 'https://example.invalid/plugin.zip',
+    artifactSha256: 'b'.repeat(64), manifestSha256: 'c'.repeat(64) };
+  const catalog = { identity: { channel: 'stable', generationId: 'fixture', sequence: 1, sha256: 'd'.repeat(64) },
+    publishedAt: '2026-01-01', entries: [published] };
+  const store = createStore(new ControlClient(location.origin, async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/control/v1/extensions') return Response.json({ items: [installed, other], hasReleaseTrust: true });
+    if (pathname.endsWith('/catalog/stable')) return Response.json(catalog);
+    if (pathname.endsWith('/' + extensionId + '/details')) {
+      const isLocal = !pathname.includes('/catalog/');
+      if (isLocal) installedReads.push(installed.installedRevision);
+      const prior = isLocal && installed.installedRevision === 1;
+      const packageVersion = prior ? '1.0.0' : '2.0.0';
+      return Response.json({ extensionId, packageVersion, documents: {}, artifactSha256: prior ? 'a'.repeat(64) : published.artifactSha256,
+        installedRevision: installed.installedRevision, manifest: { ...published, format: 'nexus.extension.manifest', version: 1,
+          packageVersion, displayName: extensionId } });
+    }
+    throw Error('Unexpected plugin revision read: ' + pathname);
+  }));
+  store.state.capabilities = { instanceId: 'plugin-revision-fixture', hostVersion: '2.0.0', capabilities: ['extensions.read'] };
+  let browser!: ReturnType<typeof usePluginBrowser>;
+  const holder = document.createElement('section'); fixture.append(holder);
+  const app = createApp({ setup() {
+    browser = usePluginBrowser(store, () => true, ref([]), () => 0);
+    return () => null;
+  } });
+  app.mount(holder);
+  try {
+    await browser.load();
+    browser.view.value = 'store';
+    await nextTick();
+    check(browser.selected.value?.update, 'the repository shows the available update for the cached installed revision');
+    installed.installedRevision = 2;
+    await browser.load();
+    check(!browser.selected.value?.update && installedReads.join(',') === '1,2',
+      'the repository refreshes changed installed details and clears the completed update');
+    await browser.load();
+    check(installedReads.join(',') === '1,2', 'the repository keeps the fresh detail and leaves unopened packages lazy');
+  } finally { app.unmount(); store.dispose(); holder.remove(); }
 }
 
 async function pluginScan(fixture: HTMLElement, check: (value: unknown, name: string) => void): Promise<void> {
@@ -101,7 +150,7 @@ async function pluginScan(fixture: HTMLElement, check: (value: unknown, name: st
   const paths: string[] = [];
   const historyPath = '/control/v1/extensions/operations?offset=0&limit=50';
   const localPath = '/control/v1/extensions/local';
-  const localSnapshot = { items: [], scanning: false, notice: null };
+  const localSnapshot = { items: [], scanning: false, notice: null, directoryRevision: 0 };
   const client = new ControlClient(location.origin, async (input, init) => {
     const { pathname, search } = new URL(String(input));
     const path = pathname + search;
@@ -161,10 +210,16 @@ async function pluginScan(fixture: HTMLElement, check: (value: unknown, name: st
       'plugin reads resume once after the scan without an error toast');
     const scanStyle = appearance(button()!);
     button()!.click();
+    for (let i = 0; i < 50 && (count(localPath + '/scan') < 2 || button()?.disabled); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    check(!store.state.error && count(localPath + '/scan') === 2 && count(historyPath) === 2 && count('/control/v1/extensions') === 1,
+      'an unchanged footer scan reuses installed plugins and history');
+    localSnapshot.directoryRevision++;
+    button()!.click();
     for (let i = 0; i < 50 && (count(historyPath) < 3 || button()?.disabled); i++)
       await new Promise(resolve => setTimeout(resolve, 10));
-    check(!store.state.error && count(localPath + '/scan') === 2 && count(historyPath) === 3 && count('/control/v1/extensions') === 2,
-      'the footer scan refreshes installed plugins and history once');
+    check(count(localPath + '/scan') === 3 && count(historyPath) === 3 && count('/control/v1/extensions') === 2,
+      'a changed installed revision refreshes the plugin list and history once');
     holder.querySelectorAll<HTMLButtonElement>('.plugin-tab')[1]!.click();
     await nextTick();
     const refresh = button()!;
@@ -248,12 +303,15 @@ async function pluginEnable(fixture: HTMLElement, check: (value: unknown, name: 
     loseReconcile = true;
     button('启用插件')!.click();
     await catalogRequested.promise;
-    await wait(() => button('读取操作结果'));
-    check(button('读取操作结果'), 'the original operation can be inspected while repository reading is active');
-    button('读取操作结果')!.click();
-    await wait(() => !holder.textContent?.includes(t('读取操作结果')));
+    const pendingKey = 'extensions/plugin-enable-fixture';
+    await wait(() => !store.dirty.has(pendingKey));
+    check(!store.dirty.has(pendingKey) && item.activationId && !holder.textContent?.includes(t('读取操作结果')) &&
+      requests.filter(value => value === 'POST /control/v1/extensions/reconcile').length === 2,
+      'the lost response is resolved automatically while the repository is loading, without another write');
     check(catalogSignal && !catalogSignal.aborted, 'adopting the verified directory preserves the live repository request');
     releaseCatalog.resolve();
+    await wait(() => button('禁用插件'));
+    check(button('禁用插件'), 'the verified enabled state is actionable after repository loading finishes');
     await wait(() => button('插件仓库'));
     button('插件仓库')!.click();
     await wait(() => holder.textContent?.includes('Repository Candidate'));

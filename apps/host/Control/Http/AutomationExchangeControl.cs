@@ -12,6 +12,13 @@ internal sealed class AutomationExchangeControl(ControlAuthentication authority,
 {
     internal void Map(WebApplication app)
     {
+        app.MapGet("/control/v1/automation/import/result/{operationId}", (HttpContext context, string operationId) =>
+        {
+            var request = authority.Require(context, ControlCapability.OperationsRead);
+            var query = Query(context, "requestDigest");
+            var result = exchange.ReadImport(request, ControlQueryValues.Id(operationId), query.Digest("requestDigest"));
+            return result is null ? Results.NotFound() : Results.Json(result, NotificationUseCases.Json);
+        });
         app.MapPost("/control/v1/automation/import/{action}", async (HttpContext context, string action) =>
         {
             if (action is not ("preview" or "apply")) throw new ControlRequestException(404, "control_not_found");
@@ -32,6 +39,7 @@ internal sealed class AutomationExchangeControl(ControlAuthentication authority,
             using var bundle = StrictJson.Parse(export.ExportBundle());
             return Results.Json(new { bundle = bundle.RootElement.Clone(), export.Attachments }, NotificationUseCases.Json);
         }).WithMetadata(ControlRequestLimits.ResponseStream);
+        app.MapGet("/control/v1/automation/export/files", WriteTemplateFiles).WithMetadata(ControlRequestLimits.ResponseStream);
         app.MapGet("/control/v1/automation/export/{assetId}/original", async (HttpContext context, string assetId) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationExchange);
@@ -46,6 +54,35 @@ internal sealed class AutomationExchangeControl(ControlAuthentication authority,
             await export.CopyAttachmentToAsync(id, context.Response.Body, context.RequestAborted);
         }).WithMetadata(ControlRequestLimits.ResponseStream);
     }
+    private async Task WriteTemplateFiles(HttpContext context)
+    {
+        var request = authority.Require(context, ControlCapability.AutomationExchange);
+        var query = Query(context, "revision", "templateScriptId");
+        long revision = query.LongInteger("revision", -1);
+        var script = ControlQueryValues.Id(query.Text("templateScriptId") ?? "");
+        using var export = exchange.Export(request, revision, script);
+        var boundary = Guid.NewGuid().ToString("N");
+        var response = context.Response;
+        var token = context.RequestAborted;
+        response.ContentType = $"multipart/form-data; boundary={boundary}";
+        async Task BeginFile(string id, string type) => await response.WriteAsync(
+            $"--{boundary}\r\nContent-Disposition: form-data; name=\"{id}\"; filename=\"{id}\"\r\nContent-Type: {type}\r\n\r\n", token);
+        await BeginFile("bundle", "application/json");
+        await response.Body.WriteAsync(export.ExportBundle(), token);
+        await response.WriteAsync("\r\n", token);
+        foreach (var attachment in export.Attachments)
+        {
+            request.Require(ControlCapability.AutomationExchange);
+            exchange.RequireRevision(revision);
+            await BeginFile(attachment.Id.ToString("D"), "application/octet-stream");
+            await export.CopyAttachmentToAsync(attachment.Id, response.Body, token);
+            await response.WriteAsync("\r\n", token);
+        }
+        exchange.RequireRevision(revision);
+        request.Require(ControlCapability.AutomationExchange);
+        await response.WriteAsync($"--{boundary}\r\nContent-Disposition: form-data; name=\"complete\"\r\n\r\n1\r\n--{boundary}--\r\n", token);
+    }
+
     private static ControlQueryValues Query(HttpContext context, params string[] names)
     { var query = new ControlQueryValues(context.Request.Query, names); query.Validate(1024); return query; }
 }

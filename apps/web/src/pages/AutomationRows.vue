@@ -4,7 +4,7 @@ import type { AutomationEntity, ScriptDraft, UserDraft } from '../app/automation
 import { loadedExtensionIcon } from '../control/extension-icons';
 import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle } from '../control/wire.generated';
-import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
+import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 import AccountAvatar from './AccountAvatar.vue';
 import { locale, t } from '../app/locale';
 import { completionLabels } from './execution-plan';
@@ -21,6 +21,8 @@ const props = defineProps<{
   store: AutomationStore;
   visible: boolean;
   locked: boolean;
+  committing?: boolean;
+  feedback?: { id: string; action: 'move' | 'avatar' | 'remove'; label: string };
   summaries: ReadonlyMap<string, AccountSummary>;
   summaryNow: number;
 }>();
@@ -28,10 +30,15 @@ const emit = defineEmits<{
   edit: [row: Row];
   global: [row: Row];
   remove: [row: Row];
-  reorder: [ids: string[]];
+  reorder: [ids: string[], itemId: string];
   avatar: [user: AutomationBundle['users'][number], revision: number, catalogRevision: number];
   error: [message: string];
 }>();
+const controlsLocked = computed(() => props.locked && !props.committing);
+const ids = computed(() => props.rows.map(row => row.id));
+const badgeSurface = computed(() => ('automation.' + props.kind + '.badges') as
+  'automation.scripts.badges' | 'automation.users.badges' | 'automation.queues.badges');
+const hasBadgeSurface = useSurfaceAvailability(() => badgeSurface.value);
 const bindingCounts = computed(() => {
   const counts = new Map<string, number>();
   for (const binding of props.bundle.bindings) counts.set(binding.userId, (counts.get(binding.userId) || 0) + 1);
@@ -49,6 +56,18 @@ const avatars = computed(() => {
   }));
 });
 const scriptExtensions = computed(() => new Map(props.scriptCatalog?.map(item => [item.extensionId, item])));
+// The catalog receipt preserves unchanged rows. Include each input rendered outside the row itself.
+function rowDependencies(row: Row): unknown[] {
+  const shared = [row, props.kind, locale.value, controlsLocked.value, props.store.can('automation.delete'),
+    hasBadgeSurface.value, hasBadgeSurface.value && props.visible, props.feedback?.id === row.id ? props.feedback : undefined];
+  if (isUser(row)) {
+    const summary = props.summaries.get(row.id);
+    return [...shared, props.store.can('automation.write'), props.store.state.automation?.catalogRevision,
+      revisions.value.get(row.id), bindingCounts.value.get(row.id), summary, summary?.nextRunAt && props.summaryNow];
+  }
+  if ('scriptIds' in row) return [...shared, avatars.value.get(row.id), props.bundle.schedules];
+  return [...shared, avatars.value.get(row.id), !!props.scriptCatalog, row.extensionId && scriptExtensions.value.get(row.extensionId)];
+}
 function scriptTypeBadge(script: ScriptDraft): Badge {
   if (script.kind === 'generic') return { label: t('通用脚本'), tone: 'neutral' };
   if (!props.scriptCatalog) return { label: t('专项脚本'), tone: 'neutral' };
@@ -130,29 +149,33 @@ async function openSummary(row: Row): Promise<void> {
   <nexus-sortable-list
     class="automation-rows"
     :class="kind"
-    :ids.prop="rows.map((item) => item.id)"
+    :ids.prop="ids"
     :disabled.prop="locked"
-    @nexus-reorder="emit('reorder', $event.detail.ids)"
+    :inert="committing"
+    @nexus-reorder="emit('reorder', $event.detail.ids, $event.detail.itemId)"
   >
-    <article v-for="row in rows" :key="row.id" :data-item-id="row.id" class="automation-row">
-      <nexus-drag-handle :item-id="row.id" :label="t('拖动或使用方向键排序')" :disabled.prop="locked" />
-      <AccountAvatar
-        v-if="kind === 'users' && isUser(row)"
-        :user="row"
-        :disabled="locked || !store.can('automation.write')"
-        :revision="revisions.get(row.id) || 0"
-        :catalog-revision="store.state.automation?.catalogRevision || 0"
-        @change="(user, revision, catalogRevision) => emit('avatar', user, revision, catalogRevision)"
-        @error="emit('error', $event)"
-      />
+    <article v-for="row in rows" :key="row.id" v-memo="rowDependencies(row)" :data-item-id="row.id" class="automation-row">
+      <nexus-drag-handle :item-id="row.id" :label="t('拖动或使用方向键排序')" :disabled.prop="controlsLocked" />
+      <div v-if="kind === 'users' && isUser(row)" class="avatar-feedback">
+        <AccountAvatar
+          :user="row"
+          :disabled="controlsLocked || !store.can('automation.write')"
+          :revision="revisions.get(row.id) || 0"
+          :catalog-revision="store.state.automation?.catalogRevision || 0"
+          @change="(user, revision, catalogRevision) => emit('avatar', user, revision, catalogRevision)"
+          @error="emit('error', $event)"
+        />
+        <span v-if="feedback?.id === row.id && feedback.action === 'avatar'" class="row-feedback avatar-status">{{ feedback.label }}</span>
+      </div>
       <span v-else class="script-avatar" aria-hidden="true">
         <img v-if="avatars.get(row.id)" :src="avatars.get(row.id)" alt="" />
         <template v-else>{{ initial(row.name) }}</template>
       </span>
       <div class="row-main">
         <h2 class="entity-card-name">{{ row.name }}</h2>
+        <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="row-feedback">{{ feedback.label }}</span>
         <div class="row-meta">
-          <button v-if="kind === 'users'" class="summary-link" :disabled="locked" @click="openSummary(row)">
+          <button v-if="kind === 'users'" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
             <nexus-badge :label="t('专项任务') + ' · ' + t(summaries.has(row.id) ? summaryLabels[summaries.get(row.id)!.summaryReason] : '不可读取')"
               :tone="tones[summaries.get(row.id)?.summaryTone || 'muted']" />
           </button>
@@ -165,13 +188,8 @@ async function openSummary(row: Row): Promise<void> {
             :tone="badge.tone"
           />
           <ExtensionOutlet
-            :target="
-              kind === 'users'
-                ? 'automation.users.badges'
-                : kind === 'scripts'
-                  ? 'automation.scripts.badges'
-                  : 'automation.queues.badges'
-            "
+            v-if="hasBadgeSurface"
+            :target="badgeSurface"
             :store="store"
             :visible="visible"
             :entity-id="row.id"
@@ -179,13 +197,13 @@ async function openSummary(row: Row): Promise<void> {
         </div>
       </div>
       <div class="entity-card-actions">
-        <nexus-icon-button :icon="kind === 'users' ? 'user' : 'edit'" :disabled.prop="locked"
+        <nexus-icon-button :icon="kind === 'users' ? 'user' : 'edit'" :disabled.prop="controlsLocked"
           :label="t(kind === 'users' ? '用户管理' : kind === 'scripts' ? '编辑脚本' : '编辑队列')" @click="emit('edit', row)" />
         <nexus-icon-button v-if="kind === 'users'" icon="settings" :label="t('全局管理')"
-          :disabled.prop="locked" @click="emit('global', row)" />
+          :disabled.prop="controlsLocked" @click="emit('global', row)" />
         <nexus-icon-button icon="trash" class="danger-action"
           :label="t(kind === 'users' ? '删除用户' : kind === 'scripts' ? '删除脚本' : '删除队列')"
-          :disabled.prop="locked || !store.can('automation.delete')"
+          :disabled.prop="controlsLocked || !store.can('automation.delete')"
           @click="emit('remove', row)"
         />
       </div>
@@ -194,10 +212,11 @@ async function openSummary(row: Row): Promise<void> {
 </template>
 
 <style scoped>
-.automation-rows {
-  display: grid;
-  gap: 14px;
-}
+.automation-rows { display: block; }
+.avatar-feedback { position: relative; }
+.avatar-status { position: absolute; inset-block-start: 100%; inset-inline-start: 0; white-space: nowrap; }
+.row-feedback { color: var(--muted); font-size: 12px; }
+.automation-row + .automation-row { margin-block-start: 14px; }
 .automation-row {
   border: 1px solid var(--border);
   border-radius: var(--nx-radius-lg);
@@ -208,6 +227,10 @@ async function openSummary(row: Row): Promise<void> {
   align-items: center;
   padding: 12px;
   box-shadow: var(--nx-surface-shadow);
+}
+.automation-row:nth-child(n + 20) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 56px;
 }
 nexus-drag-handle {
   flex: none;

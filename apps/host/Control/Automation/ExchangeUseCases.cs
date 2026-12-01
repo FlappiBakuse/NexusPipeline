@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Serialization;
@@ -28,23 +29,34 @@ internal sealed class ExchangeUseCases(AutomationDefinitionService definitions, 
             if (replay is not null) return replay;
         }
         var parsed = codec.Decode(input, roots, revision);
-        AutomationUseCases.RequireLocalDeclarations(request, definitions.Read(), parsed.Definitions);
+        AutomationUseCases.RequireLocalDeclarations(request, parsed.Definitions, definitions.ReadDeclarations);
         request.Require(ControlCapability.AutomationExchange);
         if (action == "apply")
             return imports.Apply(operation, request.SubjectId, input, roots, revision,
                 root.GetProperty("previewDigest").GetString()!, files, CancellationToken.None);
         var preview = imports.Preview(operation, input, roots, revision);
         return new { preview.OperationId, preview.InputDigest, preview.PreviewDigest, preview.ExpectedRevision,
-            preview.CanApply, preview.Paths, preview.Problems };
+            requestDigest = imports.PreviewRequestDigest(preview, request.SubjectId, roots), preview.CanApply, preview.Paths, preview.Problems };
     }
+    internal AutomationImportResult? ReadImport(AuthenticatedControlRequest request, Guid operation, string digest)
+    {
+        request.Require(ControlCapability.AutomationExchange);
+        request.Require(ControlCapability.OperationsRead);
+        return imports.ReadResult(operation, request.SubjectId, digest);
+    }
+    internal void RequireRevision(long revision)
+    {
+        if (definitions.ReadRevision() != revision) throw new NexusPipeline.Core.Automation.AutomationConflictException();
+    }
+
     internal PreparedAutomationExport Export(AuthenticatedControlRequest request, long revision, Guid? template)
     {
         request.Require(ControlCapability.AutomationExchange);
-        if (definitions.Read().Revision != revision) throw new NexusPipeline.Core.Automation.AutomationConflictException();
+        RequireRevision(revision);
         var prepared = imports.PrepareExport(DateTimeOffset.UtcNow, template);
         try
         {
-            if (definitions.Read().Revision != revision) throw new NexusPipeline.Core.Automation.AutomationConflictException();
+            RequireRevision(revision);
             request.Require(ControlCapability.AutomationExchange);
             return prepared;
         }

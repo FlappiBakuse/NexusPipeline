@@ -33,7 +33,6 @@ public sealed class CompletionDeclarationTests
         }
         var original = new AutomationAdapterResource("settings", 0, "", 1, ConfigurationSyntax.Json, Access("north"));
         script = script with { AdapterResources = [original] };
-        catalog = catalog with { Scripts = [script] };
         var access = Access(change == "selector" ? "south" : "north");
         if (change == "order") access = access with { Read = [access.Read[1], access.Read[0]] };
         if (change == "descendants") access = access with { Write = [access.Write[0] with { Descendants = true }] };
@@ -42,9 +41,16 @@ public sealed class CompletionDeclarationTests
         var command = new AutomationChanges(catalog.Revision, [], [script with { AdapterResources = [updated] }], [], [], [], [], []);
         var remote = new AuthenticatedControlRequest(ControlOrigin.Remote, "declaration-fixture", null, () => new(true, true));
         var local = new AuthenticatedControlRequest(ControlOrigin.Local, "declaration-fixture", null, () => new(true, true));
-        if (allowed) AutomationUseCases.RequireLocalDeclarations(remote, catalog, command);
-        else Assert.Throws<UnauthorizedAccessException>(() => AutomationUseCases.RequireLocalDeclarations(remote, catalog, command));
-        AutomationUseCases.RequireLocalDeclarations(local, catalog, command);
+        AutomationDeclarations Read(Guid[] queues, Guid[] scripts)
+        {
+            Assert.Empty(queues);
+            Assert.Equal(script.Id, Assert.Single(scripts));
+            return new(new Dictionary<Guid, AutomationCompletionAction>(),
+                new Dictionary<Guid, System.Collections.Immutable.ImmutableArray<AutomationAdapterResource>> { [script.Id] = [original] });
+        }
+        if (allowed) AutomationUseCases.RequireLocalDeclarations(remote, command, Read);
+        else Assert.Throws<UnauthorizedAccessException>(() => AutomationUseCases.RequireLocalDeclarations(remote, command, Read));
+        AutomationUseCases.RequireLocalDeclarations(local, command, (_, _) => throw new InvalidOperationException());
     }
 
     [Theory(DisplayName = "Real Automation Changes Require Local Authority Only To Introduce Or Change A Non None Completion Action")]

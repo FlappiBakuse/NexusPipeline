@@ -95,6 +95,7 @@ export interface LocalExtensionCandidate {
 export interface LocalExtensionSnapshot {
   items: LocalExtensionCandidate[];
   scanning: boolean;
+  directoryRevision: number;
   notice: { batchId: string; removed: string[]; waiting: string[]; installed: string[] } | null;
 }
 
@@ -118,7 +119,9 @@ export function localExtensionSnapshot(value: unknown): LocalExtensionSnapshot {
   if (items.length > 256 || new Set(items.map(item => item.candidateId)).size !== items.length)
     throw new TypeError('extension_local_snapshot_invalid');
   const notice = row.notice == null ? null : objectValue(row.notice);
-  return { items, scanning: booleanValue(row.scanning), notice: notice && {
+  const directoryRevision = integerValue(row.directoryRevision);
+  if (directoryRevision < 0) throw new TypeError('extension_local_snapshot_invalid');
+  return { items, scanning: booleanValue(row.scanning), directoryRevision, notice: notice && {
     batchId: stringValue(notice.batchId), removed: arrayValue(notice.removed, stringValue),
     waiting: arrayValue(notice.waiting, stringValue), installed: arrayValue(notice.installed, stringValue)
   } };

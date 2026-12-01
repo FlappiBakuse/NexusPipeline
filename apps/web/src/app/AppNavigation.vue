@@ -139,6 +139,7 @@ onBeforeUnmount(() => {
         </div>
         <button
           class="theme-toggle"
+          :aria-busy="themeBusy"
           :disabled="themeBusy || !!store.interfaceChange.pending || !store.can('settings.write')"
           :aria-label="t('切换主题')"
           @click="emit('theme')"
@@ -171,6 +172,7 @@ onBeforeUnmount(() => {
         <span class="topbar-product">{{ t('NexusPipeline 枢链') }}</span>
         <button
           class="theme-toggle"
+          :aria-busy="themeBusy"
           :disabled="themeBusy || !!store.interfaceChange.pending || !store.can('settings.write')"
           :aria-label="t('切换主题')"
           @click="emit('theme')"

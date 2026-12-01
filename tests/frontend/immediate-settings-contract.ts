@@ -102,9 +102,15 @@ async function proxyCompletion(check: Check): Promise<void> {
     await nextTick();
     check(patches.length === 0 && address.getAttribute('aria-invalid') === 'true' &&
       holder.querySelector('#settings-proxy-address-error'), 'invalid proxy addresses get field feedback before any settings write');
-    address.value = 'http://127.0.0.1:7890'; address.dispatchEvent(new Event('change', { bubbles: true }));
+    const correctedAddress = 'http://127.0.0.1:7890';
+    address.value = correctedAddress;
+    address.dispatchEvent(new Event('input', { bubbles: true }));
     await nextTick();
-    check(patches.length === 1 && value.value.proxy.mode === 'http' && value.value.proxy.url === address.value,
+    check(patches.length === 0 && address.value === correctedAddress && !address.hasAttribute('aria-invalid'),
+      'typing a correction keeps the edited proxy address and clears the error before saving');
+    address.dispatchEvent(new Event('change', { bubbles: true }));
+    await nextTick();
+    check(patches.length === 1 && value.value.proxy.mode === 'http' && value.value.proxy.url === correctedAddress,
       'a completed proxy address immediately saves the mode and address together');
     username.value = 'saved-proxy-user'; username.dispatchEvent(new Event('change', { bubbles: true }));
     await nextTick();

@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { ConfigurationStore } from '../app/store-ports';
-import { extensionList, extensionDetails, type ExtensionState, type ExtensionDetails } from '../control/extensions';
+import { extensionList, type ExtensionState, type ExtensionDetails } from '../control/extensions';
+import { readAdapterDetails } from './adapter-details';
 
 export function useAdapterAvailability(
   store: ConfigurationStore,
@@ -16,6 +17,7 @@ export function useAdapterAvailability(
       extension.value?.isInstalled === true &&
       extension.value?.desiredEnabled === true &&
       !!extension.value?.activationId &&
+      !extension.value?.unavailableReason &&
       Number(extension.value?.installedRevision) > 0
   );
   let owner: AbortController | undefined;
@@ -40,8 +42,7 @@ export function useAdapterAvailability(
         extension.value =
           result.items.find((item) => item.extensionId === id) || null;
         if (!available.value) unavailable();
-        else details.value = await store.client.read('/control/v1/extensions/' + encodeURIComponent(id) + '/details',
-          value => extensionDetails(value, id), current.signal);
+        else details.value = await readAdapterDetails(store, extension.value!, current.signal);
       } catch (error) {
         if (!current.signal.aborted) unavailable(error);
       } finally {

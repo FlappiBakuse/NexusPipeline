@@ -15,15 +15,22 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
         new(operationId, subjectId, Digest(changes), "automation.change");
     internal static OperationIdentity DraftIdentity(Guid operationId, string subject, AutomationChanges changes, IReadOnlyList<Guid> drafts) =>
         new(operationId, subject, Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new { changes, drafts }))), "automation.change");
+    internal static OperationIdentity ReorderIdentity(Guid operationId, string subject, AutomationReorder reorder) =>
+        new(operationId, subject, Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(reorder))), "automation.reorder");
 
     public AutomationCatalog Read()
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = Configuration.BindingConfigurationSource.Read(database, connection, transaction, AutomationRows.Read(connection, transaction));
-        VerifyRoots(result.Roots);
+        var result = VerifySnapshot(connection, transaction, AutomationRows.Read(connection, transaction));
         transaction.Commit();
         return result;
+    }
+
+    internal AutomationCatalog VerifySnapshot(SqliteConnection connection, SqliteTransaction transaction, AutomationCatalog catalog)
+    {
+        VerifyRoots(catalog.Roots);
+        return Configuration.BindingConfigurationSource.Read(database, connection, transaction, catalog);
     }
 
     // The source lease re-checks its definitions on every read, so it needs the revision without materializing the catalog.
@@ -53,9 +60,58 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
         var expected = drafts is null ? Identity(operation.OperationId, operation.SubjectId, changes)
             : DraftIdentity(operation.OperationId, operation.SubjectId, changes, drafts);
         if (operation != expected) throw new OperationConflictException();
+        return Lookup(operation);
+    }
+
+    internal AutomationChangeResult? Lookup(OperationIdentity operation)
+    {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        return OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId);
+        return Lookup(connection, transaction, operation);
+    }
+
+    private static AutomationChangeResult? Lookup(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity operation) =>
+        OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId);
+
+    internal (AutomationChangeResult? Accepted, string[] Extensions) ReadReorderInputs(OperationIdentity operation, AutomationDefinitionKind kind)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var accepted = Lookup(connection, transaction, operation);
+        if (accepted is not null || kind != AutomationDefinitionKind.Script) return (accepted, []);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT DISTINCT extension_id FROM automation.automations WHERE extension_id IS NOT NULL LIMIT 4097;";
+        using var reader = command.ExecuteReader();
+        var ids = new List<string>();
+        while (reader.Read())
+        {
+            if (ids.Count == 4096) throw new IOException("automation_persisted_limit");
+            ids.Add(reader.GetString(0));
+        }
+        return (null, [.. ids]);
+    }
+
+    internal AutomationChangeResult CommitReorder(OperationIdentity operation, AutomationReorder reorder, DateTimeOffset acceptedAt,
+        SpecializedScriptPolicy.Listings? listings, Action requireWrite)
+    {
+        if (operation != ReorderIdentity(operation.OperationId, operation.SubjectId, reorder)) throw new OperationConflictException();
+        using var notifications = Notifications.PreparedNotificationSelections.Capture(database);
+        return database.Write((connection, transaction) =>
+        {
+            var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
+            if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
+            var before = AutomationRows.Read(connection, transaction);
+            var next = reorder.Apply(before);
+            _ = VerifySnapshot(connection, transaction, before);
+            if (reorder.Kind == AutomationDefinitionKind.Script)
+                SpecializedScriptPolicy.RequireReorderInside(connection, transaction, before.Scripts, listings);
+            notifications.RequireCurrentInside(connection, transaction);
+            BoundedJson.RequireSize(next);
+            requireWrite();
+            AutomationRowWriter.Reorder(connection, transaction, reorder, before, next.Revision);
+            return Complete(connection, transaction, operation.OperationId, next.Revision);
+        });
     }
 
     internal AutomationChangeResult CommitImport(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt)
@@ -68,10 +124,50 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
         Action<SqliteConnection, SqliteTransaction, AutomationCatalog>? publish = null)
     {
         VerifySavedRoots(changes);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Notifications | DatabaseDomain.Content))
+        var usersOnly = operation.Kind == "automation.change" && publish is null && ChangesOnlyUsers(changes);
+        var domains = DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration;
+        if (!usersOnly) domains |= DatabaseDomain.Notifications | DatabaseDomain.Content;
+        bool skipPreflight;
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: domains))
         using (var transaction = DatabaseConnections.BeginRead(connection))
+        {
             if (OperationRows.ReadExisting(connection, transaction, operation) is not null) return ReadResult(connection, transaction, operation.OperationId);
-        var current = Read();
+            skipPreflight = usersOnly && !Configuration.BindingConfigurationSource.HasCurrent(connection, transaction);
+        }
+        var current = skipPreflight ? null : Read();
+        if (current is not null) ValidatePreflight(current, changes);
+        using var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
+        if (current is not null) notificationSelections.RequireChanges(current, changes);
+        using var retirement = AutomationAssetRetirement.Prepare(database, operation, changes);
+        var result = database.Write((connection, transaction) =>
+        {
+            var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
+            if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
+            var before = AutomationRows.Read(connection, transaction);
+            // A configuration publication can create a binding source without advancing the catalog revision.
+            if (skipPreflight) _ = VerifySnapshot(connection, transaction, before);
+            else VerifyRoots(before.Roots);
+            var next = AutomationEdits.Apply(before, changes);
+            notificationSelections.RequireChangesInside(connection, transaction, before, changes);
+            _ = BoundedJson.Serialize(next);
+            retirement?.RetireOwners(connection, transaction);
+            AutomationRowWriter.Write(connection, transaction, before, next);
+            publish?.Invoke(connection, transaction, before);
+            return Complete(connection, transaction, operation.OperationId, next.Revision);
+        });
+        if (result.IsNew) retirement?.MaterializeInitials();
+        return result;
+    }
+
+    private static bool ChangesOnlyUsers(AutomationChanges changes)
+    {
+        static bool Empty<T>(ImmutableArray<T> items) => !items.IsDefault && items.IsEmpty;
+        return !changes.Users.IsDefaultOrEmpty && Empty(changes.Roots) && Empty(changes.Scripts) && Empty(changes.Bindings) &&
+            Empty(changes.Queues) && Empty(changes.Schedules) && Empty(changes.Removed);
+    }
+
+    private static void ValidatePreflight(AutomationCatalog current, AutomationChanges changes)
+    {
         foreach (var updated in changes.Scripts)
         {
             if (!current.Bindings.Any(binding => binding.ScriptId == updated.Id && binding.Source is not null)) continue;
@@ -86,27 +182,13 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
             catch (TimeZoneNotFoundException) { throw new AutomationDefinitionException("automation_time_zone_unavailable"); }
             catch (InvalidTimeZoneException) { throw new AutomationDefinitionException("automation_time_zone_unavailable"); }
         }
-        using var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
-        notificationSelections.RequireChanges(current, changes);
-        using var retirement = AutomationAssetRetirement.Prepare(database, operation, changes);
-        var result = database.Write((connection, transaction) =>
-        {
-            var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
-            if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
-            var before = AutomationRows.Read(connection, transaction);
-            VerifyRoots(before.Roots);
-            var next = AutomationEdits.Apply(before, changes);
-            notificationSelections.RequireChangesInside(connection, transaction, before, changes);
-            _ = BoundedJson.Serialize(next);
-            retirement?.RetireOwners(connection, transaction);
-            AutomationRowWriter.Write(connection, transaction, before, next);
-            publish?.Invoke(connection, transaction, before);
-            AutomationRowWriter.Row(connection, transaction, "INSERT INTO automation.automation_mutations VALUES($0,$1);", operation.OperationId, next.Revision);
-            AutomationRowWriter.Row(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation.OperationId);
-            return ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
-        });
-        if (result.IsNew) retirement?.MaterializeInitials();
-        return result;
+    }
+
+    private static AutomationChangeResult Complete(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, long revision)
+    {
+        AutomationRowWriter.Row(connection, transaction, "INSERT INTO automation.automation_mutations VALUES($0,$1);", operationId, revision);
+        AutomationRowWriter.Row(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operationId);
+        return ReadResult(connection, transaction, operationId) with { IsNew = true };
     }
 
     internal static AutomationChangeResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)

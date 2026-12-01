@@ -212,6 +212,24 @@ public sealed class ConfigurationEditStore
     internal static string ProjectedDigest(Guid sessionId, long revision, string? confirmedCandidateId) =>
         Digest(new { sessionId, revision, confirmedCandidateId });
 
+    internal ConfigurationEditStatus? ReadResumed(Guid sessionId, Guid nextId, string subject, long revision)
+    {
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true,
+            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var prior = ConfigurationEditRows.Read(connection, transaction, sessionId, subject);
+        var next = ConfigurationEditRows.Read(connection, transaction, nextId, subject);
+        if (prior is null || next is null || next.Phase == ConfigurationEditPhase.Prepared) return null;
+        using var command = ConfigurationEditRows.Command(connection, transaction, nextId);
+        command.CommandText = "SELECT source_request_digest FROM configuration.configuration_edit_sessions WHERE session_id=$session;";
+        if (prior.Phase != ConfigurationEditPhase.Cancelled || prior.Revision != revision + 1 ||
+            next.IsDraft != prior.IsDraft || next.ExpectedBindingRevision != prior.ExpectedBindingRevision ||
+            !next.Resources.Select(item => item.Address).SequenceEqual(prior.Resources.Select(item => item.Address)) ||
+            command.ExecuteScalar() as string != ProjectedDigest(sessionId, revision, nextId.ToString("D")))
+            throw new OperationConflictException();
+        return next;
+    }
+
     internal ConfigurationBatchResult? LookupProjectedSave(OperationIdentity operation, Guid sessionId)
     {
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true,

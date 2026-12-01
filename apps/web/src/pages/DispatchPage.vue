@@ -7,6 +7,7 @@ import { t, registerMessages } from '../app/locale';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
 import DispatchActivity from './DispatchActivity.vue';
 import { executionPreview, executionRun, type ExecutionPreview, type ActiveRun } from '../control/execution';
+import { observationLabel, usePendingObservation } from './pending-observation';
 import { ExecutionCommands } from './execution-commands';
 import ExecutionPlan from './ExecutionPlan.vue';
 import type { PlanTargetKind } from './execution-plan';
@@ -20,6 +21,11 @@ const busy = ref(false);
 let planOwner: AbortController | undefined;
 const commands = new ExecutionCommands(props.store);
 const pending = computed(() => commands.state.pending);
+const observation = usePendingObservation({
+  key: () => pending.value?.id || '', visible: () => props.visible,
+  allowed: () => props.store.can('operations.read'), busy: () => commands.state.sending,
+  read: checkOperation, event: () => props.store.state.events
+});
 const confirmation = ref<ActiveRun>();
 const active = ref<ActiveRun[]>([]);
 const pendingStop = computed(() => pending.value?.kind === 'cancel' ? pending.value.target : undefined);
@@ -161,7 +167,9 @@ async function cancel(): Promise<void> {
 }
 async function checkOperation(): Promise<void> {
   targetHint.value = '';
+  const kind = pending.value?.kind;
   if (await commands.inspect()) {
+    props.store.state.notice = t(kind === 'start' ? '运行请求已受理，正在等待宿主结果。' : '已提交停止请求；请等待宿主确认停止与配置恢复。');
     confirmation.value = undefined;
     refreshActive();
   }
@@ -253,19 +261,19 @@ onBeforeUnmount(() => {
         @click="explain"
       />
       <nexus-button
-        :label="t(targetKind === 'queue' ? '执行队列' : '执行脚本')"
+        :label="pending?.kind === 'start' ? (observation === 'idle' ? t('正在提交…') : observationLabel(observation)) : t(targetKind === 'queue' ? '执行队列' : '执行脚本')"
+        :busy.prop="pending?.kind === 'start' && (commands.state.sending || observation === 'checking')"
         tone="info"
         :disabled.prop="busy || !!pending || !store.can('execution.start')"
         @click="runSelected"
       />
-      <button v-if="pending && !commands.state.sending" @click="checkOperation">{{ t('查询操作状态') }}</button>
     </div>
   </section>
   <template v-if="visible">
     <nexus-toast v-if="!commands.state.sending && actionError" class="dispatch-hint"
       :tone="pending ? 'warning' : 'danger'" :message.prop="t(actionError)"
       @nexus-close="targetHint = commands.state.error = ''" />
-    <nexus-toast v-else-if="pending && !commands.state.sending" tone="warning" :message.prop="t('写入结果待确认，请先核实原操作。')" />
+    <nexus-toast v-else-if="pending && !commands.state.sending" tone="warning" :message.prop="observationLabel(observation)" />
     <nexus-toast v-else-if="!pending && readError" tone="danger" :message.prop="t(readError)" />
   </template>
   <nexus-modal
@@ -293,8 +301,9 @@ onBeforeUnmount(() => {
     :open.prop="visible"
     :title="t('取消运行')"
     :message="t('当前任务将被终止；如果这是调度队列，后续任务也不会继续执行。确定取消吗？')"
-    :confirm-label="t('取消运行')"
-    :busy.prop="commands.state.sending"
+    :confirm-label.prop.camel="pending?.kind === 'cancel' ? (commands.state.sending ? t('正在取消…') : observationLabel(observation)) : t('取消运行')"
+    :busy.prop="pending?.kind === 'cancel' && (commands.state.sending || observation === 'checking')"
+    :confirm-disabled.prop.camel="pending?.kind === 'cancel'"
     tone="danger"
     @nexus-confirm="cancel"
     @nexus-cancel="confirmation = undefined"

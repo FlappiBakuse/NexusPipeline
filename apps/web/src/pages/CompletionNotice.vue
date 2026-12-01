@@ -100,14 +100,11 @@ async function cancelCompletion(): Promise<void> {
     !props.store.can('completion.local')
   )
     return;
-  if (await commands.cancel(id)) await checkCompletion();
+  if (await commands.cancel(id)) await readCompletion();
   else
     completionError.value = cancellationPending.value
-      ? '取消结果待确认；请读取 Host 状态，勿重复发送。'
+      ? '取消结果待确认，页面将自动更新。'
       : commands.state.error;
-}
-async function checkCompletion(): Promise<void> {
-  await readCompletion();
 }
 
 let clock: ReturnType<typeof setInterval> | undefined;
@@ -163,12 +160,11 @@ onBeforeUnmount(() => {
     <p v-if="completion.failureCode">{{ completion.failureCode }}</p>
     <button
       v-if="completion.canCancel && store.can('completion.local')"
-      :disabled="cancelling || !!cancellationPending"
+      :aria-busy="cancelling" :disabled="cancelling || !!cancellationPending"
       @click="cancelCompletion"
     >
-      {{ t('取消系统操作') }}
+      {{ t(cancelling ? '正在取消…' : cancellationPending ? '结果待确认' : '取消系统操作') }}
     </button>
-    <button v-if="cancellationPending" @click="checkCompletion">{{ t('读取状态确认取消结果') }}</button>
   </section>
   <nexus-toast v-if="visible && completionError" :tone="cancellationPending ? 'warning' : 'danger'"
     :message.prop="t(completionError)" />

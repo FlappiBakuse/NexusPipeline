@@ -92,7 +92,7 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
             : AutomationDefinitionStore.DraftIdentity(command.OperationId, request.SubjectId, command.Changes, candidateIds);
         var prior = definitions.ReadAccepted(identity, command.Changes, candidateIds);
         if (prior is not null) return Result(prior);
-        RequireLocalDeclarations(request, definitions.Read(), command.Changes);
+        RequireLocalDeclarations(request, command.Changes, definitions.ReadDeclarations);
         request.Require(ControlCapability.AutomationWrite);
         if (candidateIds is not null && drafts!.Claims(candidateIds, identity.SubjectId)
                 .Contains(new ResourceClaim("secrets:fields", ResourceClaimMode.Mutation)))
@@ -101,23 +101,32 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
         return Result(result);
     }
 
-    internal static void RequireLocalDeclarations(AuthenticatedControlRequest request, AutomationCatalog current, AutomationChanges changes)
+    internal object Reorder(AuthenticatedControlRequest request, AutomationControlReorder command)
     {
-        var queues = current.Queues.ToDictionary(item => item.Id);
-        foreach (var queue in changes.Queues)
-            if (queue.CompletionAction != AutomationCompletionAction.None &&
-                (!queues.TryGetValue(queue.Id, out var previous) || previous.CompletionAction != queue.CompletionAction))
-                request.Require(ControlCapability.CompletionLocal);
+        request.Require(ControlCapability.AutomationWrite);
+        return Result(definitions.Reorder(command.OperationId, request.SubjectId, command.Reorder, DateTimeOffset.UtcNow,
+            () => request.Require(ControlCapability.AutomationWrite)));
+    }
+
+    internal static void RequireLocalDeclarations(AuthenticatedControlRequest request, AutomationChanges changes,
+        Func<Guid[], Guid[], AutomationDeclarations> read)
+    {
         if (request.Origin == ControlOrigin.Local) return;
-        var old = current.Scripts.ToDictionary(item => item.Id);
+        var queues = changes.Queues.Where(item => item.CompletionAction != AutomationCompletionAction.None).ToArray();
+        var removedScripts = changes.Removed.Where(item => item.Kind == AutomationDefinitionKind.Script).Select(item => item.Id).ToArray();
+        if (queues.Length == 0 && changes.Scripts.IsEmpty && removedScripts.Length == 0) return;
+        var current = read(queues.Select(item => item.Id).Distinct().ToArray(),
+            changes.Scripts.Select(item => item.Id).Concat(removedScripts).Distinct().ToArray());
+        foreach (var queue in queues)
+            if (!current.QueueActions.TryGetValue(queue.Id, out var previous) || previous != queue.CompletionAction)
+                request.Require(ControlCapability.CompletionLocal);
         foreach (var script in changes.Scripts)
         {
-            old.TryGetValue(script.Id, out var prior);
-            var previous = prior?.AdapterResources ?? [];
+            var previous = current.ScriptResources.GetValueOrDefault(script.Id, []);
             if (!SameAccess(previous, script.AdapterResources)) request.Require(ControlCapability.AutomationDeclare);
         }
-        foreach (var removed in changes.Removed.Where(item => item.Kind == AutomationDefinitionKind.Script))
-            if (old.TryGetValue(removed.Id, out var script) && !script.AdapterResources.IsEmpty)
+        foreach (var removed in removedScripts)
+            if (current.ScriptResources.TryGetValue(removed, out var resources) && !resources.IsEmpty)
                 request.Require(ControlCapability.AutomationDeclare);
     }
 

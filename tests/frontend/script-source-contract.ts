@@ -13,14 +13,14 @@ const candidate = { candidateId: 'first', title: 'First', executable: 'app.exe',
 
 export async function scriptSourceContract(): Promise<string[]> {
   const checks: string[] = [];
-  for (const mode of ['ready', 'readonly', 'empty', 'diagnostics-only', 'details-failure', 'cancelled'] as const) {
+  for (const mode of ['ready', 'readonly', 'empty', 'diagnostics-only', 'revision-changed', 'details-failure', 'cancelled'] as const) {
     const calls: string[] = [], emitted: Script[] = [];
     let queried = false, release: (() => void) | undefined;
     const client = new ControlClient(location.origin, async (input, init) => {
       const path = new URL(String(input)).pathname; calls.push(path);
       if (path === '/control/v1/extensions') return json({ hasReleaseTrust: true, items: [{ extensionId: 'maaend',
         installedRevision: 3, isInstalled: true, desiredEnabled: true, activationId: 'active', unavailableReason: null, capabilities: [] }] });
-      if (path.endsWith('/details')) return mode === 'diagnostics-only' ? json({ extensionId: 'maaend',
+      if (path.endsWith('/details')) return mode === 'diagnostics-only' || mode === 'revision-changed' ? json({ extensionId: 'maaend', installedRevision: mode === 'revision-changed' ? 4 : 3,
         packageVersion: '1.0.0', documents: {}, diagnosticLocales: { 'zh-CN': { fixture_diagnostic: '未找到可用配置文件。' } },
         manifest: { extensionId: 'maaend', format: 'nexus.extension.manifest',
           version: 1, displayName: 'MaaEnd', artifactName: 'MaaEnd', minHostVersion: '0.18.0', packageVersion: '1.0.0',
@@ -31,7 +31,7 @@ export async function scriptSourceContract(): Promise<string[]> {
       return json({ rootPath: request.rootPath, installedRevision: 3, discovery: {
         format: 'nexus.script.source', version: 1, direction: 'response', operationId: request.operationId, extensionId: 'maaend',
         candidates: mode === 'empty' || mode === 'diagnostics-only' ? [] : [candidate, { ...candidate, candidateId: 'second', executable: 'second.exe' }],
-        diagnostics: mode === 'details-failure' || mode === 'diagnostics-only' ? ['fixture_diagnostic'] : [] } });
+        diagnostics: mode === 'details-failure' || mode === 'diagnostics-only' || mode === 'revision-changed' ? ['fixture_diagnostic'] : [] } });
     });
     const store = createStore(client);
     store.state.capabilities = { instanceId: 'source-fixture', hostVersion: '0.18.0',
@@ -59,6 +59,10 @@ export async function scriptSourceContract(): Promise<string[]> {
       } else if (mode === 'details-failure') {
         check(calls.some(path => path.endsWith('/details')) && !emitted.length && !paths.executable,
           'diagnostic details failure retains its error gate and does not publish a candidate', checks);
+      } else if (mode === 'revision-changed') {
+        check(!emitted.length && !paths.executable &&
+          mount.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message.includes('extension_details_revision_changed'),
+          'a changed extension revision prevents applying discovery from the old installation', checks);
       } else if (mode === 'empty') {
         check(!emitted.length && !!mount.querySelector('nexus-toast') && !paths.executable,
           'empty discovery retains its warning without publishing an invalid selection', checks);

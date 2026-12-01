@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ControlClient, ControlFailure } from '../../apps/web/src/control/client';
 import { executionPreview, executionStep } from '../../apps/web/src/control/execution';
 import { attemptFacts, historyImage, recordRow, recordPage } from '../../apps/web/src/control/records';
 import { extensionMetadata, titleLocales } from '../../apps/web/src/control/extension-metadata';
@@ -64,5 +65,19 @@ export async function run(): Promise<string[]> {
   assert.equal(historyImage({ ...image, outcome: 'captured' }, facts.runId, facts.attemptId).outcome, 'captured');
   assert.throws(() => historyImage({ ...image, outcome: 'pending' }, facts.runId, facts.attemptId));
   cases.push('history capture outcomes keep unavailable receipts distinct from actual images');
+  const id = crypto.randomUUID();
+  for (const [status, uncertain] of [[500, true], [503, true], [409, false], [403, false]] as const) {
+    let sends = 0;
+    const client = new ControlClient('http://localhost', async () => {
+      sends++;
+      return Response.json({ code: 'fixture_failure' }, { status });
+    });
+    await assert.rejects(client.write('/control/v1/settings', {}, value => value, id),
+      error => error instanceof ControlFailure && error.uncertain === uncertain && error.operationId === id);
+    assert.equal(sends, 1);
+    await assert.rejects(client.read('/control/v1/settings', value => value),
+      error => error instanceof ControlFailure && !error.uncertain);
+    cases.push('write and read outcomes preserve their distinct authority after HTTP ' + status);
+  }
   return cases;
 }

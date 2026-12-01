@@ -44,8 +44,9 @@ export async function runControls({ root, modules, browser, runtime, output, chr
     launched = await chromium.launch({ executablePath: browser, headless: true });
     const page = await launched.newPage({ viewport: { width: 1280, height: 900 } }); page.setDefaultTimeout(15000);
     page.on('pageerror', error => errors.push(String(error)));
-    await page.goto('http://127.0.0.1:' + address.port + '/');
-    await page.waitForFunction(() => !!globalThis.nexusUiTests);
+    await page.goto('http://127.0.0.1:' + address.port + '/', { waitUntil: 'commit' });
+    // Vite transforms the fixture's module graph on the first request.
+    await page.waitForFunction(() => !!globalThis.nexusUiTests, undefined, { timeout: 60000 });
     const call = name => page.evaluate(async name => await globalThis.nexusUiTests[name](), name);
     const addChecks = (name, checks) => {
       if (!Array.isArray(checks) || !checks.length) throw new Error('Missing browser checks: ' + name);

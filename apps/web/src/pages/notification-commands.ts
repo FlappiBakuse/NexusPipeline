@@ -3,7 +3,7 @@ import { ControlFailure, integerValue, objectValue, type ControlClient } from '.
 import type { ControlNotificationCommandInput, ControlNotificationCommandSecret, ControlNotificationCommand } from '../control/wire.generated';
 import { copyDraft } from '../app/draft-copy';
 import { reactive } from 'vue';
-import { secretFields, type SecretField, type SecretState, notificationCatalog, secretStates } from './notification-types';
+import { secretFields, type NotificationCatalog, type SecretField, type SecretState, notificationCatalog, secretStates } from './notification-types';
 import type { EditorDraftStore } from '../app/editor-drafts';
 
 export interface NotificationSession extends Record<string, unknown> {
@@ -14,10 +14,10 @@ export interface NotificationSession extends Record<string, unknown> {
   taskId: string;
   pending: string;
   pendingAction: 'save' | 'test' | '';
+  verifiedSave?: string;
   busy: boolean;
   error: string;
   notice: string;
-  completed: boolean;
   conflict: boolean;
 }
 export class NotificationCommands {
@@ -44,15 +44,15 @@ export class NotificationCommands {
     this.session.pendingAction = '';
     this.port.markDirty(this.dirty());
   }
-  private finishSaved(): void {
-    if (!this.port.current()) return;
+  private finishSaved(): boolean {
+    if (!this.port.current()) return false;
     this.credentials.clear();
     this.session.baseline = JSON.stringify(this.session.draft);
     this.clearPending();
     this.port.removeDraft();
-    this.session.completed = true;
+    return true;
   }
-  async save(): Promise<void> {
+  async save(): Promise<NotificationCatalog | undefined> {
     if (
       !this.port.current() ||
       this.session.busy ||
@@ -72,8 +72,8 @@ export class NotificationCommands {
       const secrets = this.credentials.edits();
       this.session.pending = id;
       this.session.pendingAction = 'save';
-      await this.port.save(this.target(id), input, secrets);
-      this.finishSaved();
+      const saved = await this.port.save(this.target(id), input, secrets);
+      if (this.finishSaved()) return saved;
     } catch (reason) {
       this.session.error = reason instanceof Error ? reason.message : '保存失败；草稿已保留';
       if (reason instanceof ControlFailure && reason.status === 409) this.session.conflict = true;
@@ -110,25 +110,36 @@ export class NotificationCommands {
       this.session.busy = false;
     }
   }
-  async checkPending(): Promise<void> {
+  async checkPending(): Promise<NotificationCatalog | false> {
     const { pending, pendingAction } = this.session;
     if (!pending || !pendingAction || this.session.busy || !this.port.can('operations.read'))
-      return;
+      return false;
     this.session.busy = true;
     try {
-      if (await this.port.checkOperation(pending, pendingAction)) {
-        if (pendingAction === 'save') this.finishSaved();
+      if ((this.session.verifiedSave === pending || await this.port.checkOperation(pending, pendingAction)) &&
+          this.port.current() && this.port.can('operations.read') && this.session.pending === pending) {
+        if (pendingAction === 'save') {
+          this.session.verifiedSave = pending;
+          if (!this.port.can('notifications.read')) return false;
+          const catalog = await this.port.readCatalog(this.port.signal);
+          if (!this.port.current() || this.session.pending !== pending || !this.port.can('notifications.read') ||
+              catalog.revision < this.session.catalogRevision + 1) return false;
+          if (catalog.revision === this.session.catalogRevision + 1 &&
+              catalog.tasks.find(task => task.id === this.session.taskId)?.revision !== this.session.taskRevision + 1) return false;
+          return this.finishSaved() ? catalog : false;
+        }
         else {
           this.clearPending();
           this.session.notice = '已确认测试请求送入队列。';
           this.session.error = '';
         }
-      } else this.session.notice = '通知操作仍在处理，请稍后查询。';
+      } else this.session.notice = '结果待确认';
     } catch {
       this.session.error = '无法确认原通知操作；草稿与操作 ID 已保留。';
     } finally {
       this.session.busy = false;
     }
+    return false;
   }
 }
 
@@ -236,7 +247,7 @@ interface NotificationTarget {
 }
 
 type EditorAction = 'save' | 'test';
-type EditorCapability = 'notifications.write' | 'notifications.test' | 'operations.read';
+type EditorCapability = 'notifications.read' | 'notifications.write' | 'notifications.test' | 'operations.read';
 const route = '/control/v1/notifications';
 
 function command(action: EditorAction, target: NotificationTarget): ControlNotificationCommand {
@@ -258,9 +269,11 @@ export function notificationEditorPort(
   const { client, state, drafts, dirty } = store;
   const key = 'notification/editor/' + instanceId + '/' + draftName;
   const memory = () => store.editors.target(instanceId, 'notification', draftName);
-  const current = () => state.capabilities?.instanceId === instanceId && !store.editors.signal.aborted;
+  const editorSignal = store.editors.signal;
+  const authority = client.authoritySignal;
+  const current = () => state.capabilities?.instanceId === instanceId && !editorSignal.aborted && !authority.aborted;
   return {
-    current,
+    current, signal: authority,
     get drafts() { return memory(); },
     can: (capability: EditorCapability) => current() && store.can(capability),
     readDraft: () => drafts.get(key),
@@ -292,6 +305,7 @@ export function notificationEditorPort(
         const task = saved.tasks.find((item) => item.id === target.taskId);
         if (saved.revision !== target.expectedCatalogRevision + 1 || task?.revision !== target.expectedTaskRevision + 1)
           throw new TypeError('notification_save_result_unbound');
+        return saved;
       }, target.operationId);
     },
     testSaved(target: NotificationTarget) {
@@ -302,7 +316,7 @@ export function notificationEditorPort(
       }, target.operationId);
     },
     async checkOperation(id: string, action: EditorAction): Promise<boolean> {
-      const operation = await client.read('/control/v1/operations/' + id, objectValue);
+      const operation = await client.read('/control/v1/operations/' + id, objectValue, authority);
       const expected = action === 'save' ? 'notification.task.save' : 'notification.saved-test';
       if (operation.operationId !== id || operation.kind !== expected)
         throw Error('通知操作类型不匹配；草稿已保留。');

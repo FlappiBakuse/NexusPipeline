@@ -4,11 +4,13 @@ import { t } from '../app/locale';
 import type { ConfigurationStore } from '../app/store-ports';
 import FormSelect from '../components/FormSelect';
 import { ControlFailure, objectValue } from '../control/client';
+import { automationOutcomeUnknown } from '../control/automation';
 import type { ExtensionDetails } from '../control/extensions';
 import { createIdentity } from '../control/identity';
 import AdapterDiagnostics from './AdapterDiagnostics.vue';
 import { adapterCommand, adapterResult, adapterSelection, type AdapterResult, type AdapterSource } from './adapter-contracts';
 import { configurationDrafts } from './configuration-drafts';
+import { observationLabel, usePendingObservation } from './pending-observation';
 import './configuration-messages';
 
 const props = defineProps<{ store: ConfigurationStore; bindingId: string; source?: AdapterSource;
@@ -19,7 +21,7 @@ const key = 'configuration/adapter/' + instance + '/' + bindingId;
 const bindingScope = configurationDrafts(store, bindingId);
 const scope = bindingScope.child('adapter');
 const write = scope.retain('state', () => {
-  const state = reactive({ pending: '', busy: false, note: '', error: '' });
+  const state = reactive({ pending: null as { id: string; authority: AbortSignal } | null, busy: false, note: '', error: '' });
   scope.guardCancel(() => !state.pending);
   scope.onSettled(() => store.dirty.delete(key));
   return state;
@@ -39,6 +41,11 @@ const reading = ref('');
 const note = ref('');
 const error = ref('');
 let owner: AbortController | undefined;
+const currentWrite = (operation: NonNullable<typeof write.pending>) => !scope.signal.aborted &&
+  !operation.authority.aborted && operation.id === write.pending?.id && instance === store.state.capabilities?.instanceId;
+const observation = usePendingObservation({ key: () => write.pending && currentWrite(write.pending) ? write.pending.id : '',
+  visible: () => props.visible, allowed: () => readAllowed.value && store.can('operations.read'),
+  busy: () => write.busy, read: observeRepair, event: () => store.state.events?.mutationSequence });
 
 watch(() => write.pending, pending => {
   if (pending) store.dirty.add(key);
@@ -99,7 +106,7 @@ function repairIssue(reason: unknown): string {
 }
 
 function complete(changed: boolean): void {
-  write.pending = '';
+  write.pending = null;
   invalidate();
   write.note = changed ? '修复已应用。' : '无实际更改。';
   if (!scope.signal.aborted) bindingScope.changed();
@@ -111,16 +118,17 @@ async function apply(): Promise<void> {
     !current || current.source !== props.source || !chosen) return;
   const { selection, result, source } = current;
   const digest = result.proposalDigest;
+  const operation = { id: selection.operationId, authority: store.client.authoritySignal };
   write.busy = true;
-  write.pending = selection.operationId;
+  write.pending = operation;
   write.note = write.error = '';
   try {
     const saved = await store.client.write('/control/v1/adapters/applyRepair', adapterCommand('applyRepair', selection, chosen, digest),
-      row => adapterResult(row, 'applyRepair', selection, chosen, digest, source.overview.scriptRevision), selection.operationId);
-    complete(saved.hasChanges === true);
+      row => adapterResult(row, 'applyRepair', selection, chosen, digest, source.overview.scriptRevision), operation.id, operation.authority);
+    if (currentWrite(operation)) complete(saved.hasChanges === true);
   } catch (reason) {
-    if (!(reason instanceof ControlFailure && reason.uncertain)) {
-      write.pending = '';
+    if (currentWrite(operation) && !automationOutcomeUnknown(reason)) {
+      write.pending = null;
       previewed.value = false;
       write.error = repairIssue(reason);
     }
@@ -129,21 +137,12 @@ async function apply(): Promise<void> {
   }
 }
 
-async function checkPending(): Promise<void> {
-  const id = write.pending;
-  if (!id || write.busy || !store.can('operations.read') || instance !== store.state.capabilities?.instanceId) return;
-  write.busy = true;
-  write.note = write.error = '';
-  try {
-    const result = await store.client.read('/control/v1/operations/' + id, objectValue);
-    if (result.operationId === id && result.kind === 'configuration.save' && result.status === 'completed')
-      complete(true);
-    else write.note = '操作仍在处理中。';
-  } catch (reason) {
-    write.error = repairIssue(reason);
-  } finally {
-    write.busy = false;
-  }
+async function observeRepair(): Promise<void> {
+  const operation = write.pending;
+  if (!operation || !currentWrite(operation)) return;
+  const result = await store.client.read('/control/v1/operations/' + operation.id, objectValue, operation.authority);
+  if (currentWrite(operation) && result.operationId === operation.id && result.kind === 'configuration.save' && result.status === 'completed')
+    complete(true);
 }
 
 function candidateLabel(resourceId: string, editCount: number): string {
@@ -162,8 +161,8 @@ onBeforeUnmount(() => {
       <h4>{{ t('配置修复') }}</h4>
       <button type="button" :disabled="!ready || !!reading" @click="inspect('propose')">{{ t('查找修复候选') }}</button>
     </header>
-    <div v-if="proposal?.result.candidates.length" class="repair-result">
-      <label>
+    <div v-if="proposal?.result.candidates.length || write.pending" class="repair-result">
+      <label v-if="proposal?.result.candidates.length">
         {{ t('选择修复候选') }}
         <FormSelect v-model.number="candidateIndex" :disabled="!ready || !!reading">
           <option v-for="item in proposal.result.candidates" :key="item.index" :value="item.index">
@@ -172,14 +171,14 @@ onBeforeUnmount(() => {
         </FormSelect>
       </label>
       <div class="repair-actions">
-        <button type="button" :disabled="!ready || !!reading || !candidate || !repairAllowed" @click="inspect('previewRepair')">{{ t('预览修复') }}</button>
-        <button type="button" class="primary" :disabled="!ready || !!reading || !previewed || !repairAllowed" @click="apply">{{ t('应用修复') }}</button>
+        <button v-if="proposal?.result.candidates.length" type="button" :disabled="!ready || !!reading || !candidate || !repairAllowed" @click="inspect('previewRepair')">{{ t('预览修复') }}</button>
+        <button type="button" class="primary" :disabled="!ready || !!reading || !previewed || !repairAllowed"
+          :aria-busy="(write.busy || observation === 'checking') || undefined" @click="apply">
+          {{ write.busy ? t('正在应用…') : write.pending ? observationLabel(observation) : t('应用修复') }}
+        </button>
       </div>
     </div>
     <AdapterDiagnostics :items="proposal?.result.diagnostics" :details="details" />
-    <div v-if="write.pending" class="repair-actions">
-      <button type="button" :disabled="write.busy || !store.can('operations.read')" @click="checkPending">{{ t('查询操作状态') }}</button>
-    </div>
     <p v-if="reading || note || error" role="status">
       <template v-if="previewed && candidate">{{ candidateLabel(candidate.resourceId, candidate.editCount) }} · </template>
       {{ t(reading === 'propose' ? '正在查找修复候选…' : reading ? '正在预览修复…' : error || note) }}
@@ -187,7 +186,7 @@ onBeforeUnmount(() => {
     <template v-if="visible && !write.busy">
       <nexus-toast v-if="write.error" :tone="write.pending ? 'warning' : 'danger'" :message.prop="t(write.error)" />
       <nexus-toast v-else-if="write.note" tone="info" :message.prop="t(write.note)" />
-      <nexus-toast v-else-if="write.pending" tone="warning" :message.prop="t('修复操作待确认，请先查询操作状态。')" />
+      <p v-else-if="write.pending" role="status">{{ observationLabel(observation) }}</p>
     </template>
   </section>
 </template>

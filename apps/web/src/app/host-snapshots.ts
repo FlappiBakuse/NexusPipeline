@@ -1,5 +1,7 @@
 import { ControlClient, ControlFailure } from '../control/client';
-import { automation, settings, status } from '../control/models';
+import { automation, settings, status, type AutomationSnapshot } from '../control/models';
+import type { ControlAutomationChange, ControlAutomationReorder } from '../control/wire.generated';
+import { acceptedCatalogRevision } from '../control/automation';
 import { interfaceSnapshot } from '../control/interface';
 import type { EventSnapshot } from '../control/event-feed';
 import type { HostState } from './host-state';
@@ -34,6 +36,7 @@ export class HostSnapshots {
   private readonly committed = { settings: 0, status: 0 };
   private readonly pending = new Map<Domain, PendingSnapshot>();
   private generation = new AbortController();
+  private catalogReceipt?: { revision: number; generation: AbortController; authority: AbortSignal; settled: Promise<void> };
 
   constructor(
     private readonly client: ControlClient,
@@ -87,6 +90,7 @@ export class HostSnapshots {
     if (!newStream && snapshot.sequence === this.state.revision) return { accepted: true, newStream: false };
     this.client.invalidatePrepared();
     this.stream = snapshot.streamId;
+    this.state.eventStreamId = snapshot.streamId;
     this.state.revision = snapshot.sequence;
     this.state.events = snapshot.state;
     if (newStream) {
@@ -106,7 +110,7 @@ export class HostSnapshots {
       work.push(this.join(request, signal));
       return request.ticket;
     };
-    if (plan.automation) add('automation', target?.catalog, (ticket, owner) => this.readAutomation(ticket, owner));
+    if (plan.automation) add('automation', target?.catalog, (ticket, owner) => this.readAutomation(ticket, owner, target?.catalog));
     if (plan.settings) issued.settings = add('settings', target?.settings, (ticket, owner) => this.readSettings(ticket, owner));
     if (plan.status) issued.status = add('status', target?.mutation, (ticket, owner) => this.readStatus(ticket, owner, target?.mutation));
     if (plan.interface) add('interface', target?.appearance, (ticket, owner) => this.readInterface(ticket, owner));
@@ -117,6 +121,53 @@ export class HostSnapshots {
 
   async refresh(signal?: AbortSignal): Promise<void> {
     await this.read({ automation: true, settings: true, status: true, interface: true }, signal);
+  }
+
+  async writeCatalog(body: ControlAutomationChange | ControlAutomationReorder, authority: AbortSignal): Promise<void> {
+    const baseline = this.state.automation, access = this.state.capabilities, generation = this.generation;
+    const reorder = body.format === 'nexus.control.automation-reorder';
+    const path = reorder ? '/control/v1/automation/reorder' : '/control/v1/automation/change';
+    const write = this.client.write(path, body, value => acceptedCatalogRevision(value, body), body.operationId, authority);
+    const rename = !reorder && body.users.length === 1 && body.users[0]!.expectedRevision > 0 &&
+      !body.roots.length && !body.scripts.length && !body.bindings.length && !body.queues.length && !body.schedules.length && !body.removed.length;
+    if ((!reorder && !rename) || !baseline || baseline.catalogRevision !== body.expectedCatalogRevision ||
+        !access?.capabilities.includes('automation.read')) { await write; return; }
+    const work = write.then(accepted => {
+      authority.throwIfAborted();
+      if (!baseline || baseline.catalogRevision !== body.expectedCatalogRevision || this.state.automation !== baseline ||
+          this.state.capabilities !== access || !access?.capabilities.includes('automation.read') ||
+          this.generation !== generation || (revision(this.state.events?.catalogRevision) ?? 0) > accepted) return;
+      if (body.format === 'nexus.control.automation-reorder') {
+        this.publishOrder(baseline, body, accepted);
+      } else {
+        const change = body.users[0]!, row = baseline.bundle.users.find(user => user.id === change.value.id);
+        const previous = baseline.revisions.find(item => item.kind === 'user' && item.id === change.value.id);
+        if (!row || previous?.revision !== change.expectedRevision ||
+            JSON.stringify({ ...row, name: change.value.name }) !== JSON.stringify(change.value)) return;
+        this.state.automation = { ...baseline, catalogRevision: accepted, bundle: { ...baseline.bundle,
+          users: baseline.bundle.users.map(user => user === row ? { ...row, name: change.value.name } : user) },
+          revisions: baseline.revisions.map(item => item === previous ? { ...previous, revision: previous.revision + 1 } : item) };
+      }
+    });
+    const receipt = { revision: body.expectedCatalogRevision + 1, authority, generation, settled: work.then(() => {}, () => {}) };
+    this.catalogReceipt = receipt;
+    try { await work; } finally { if (this.catalogReceipt === receipt) this.catalogReceipt = undefined; }
+  }
+
+  private publishOrder(baseline: AutomationSnapshot, body: ControlAutomationReorder, accepted: number): void {
+    const field = ({ script: 'scripts', user: 'users', queue: 'queues' } as const)[body.kind];
+    const rows = baseline.bundle[field];
+    const byId = new Map(rows.map(row => [row.id, row] as const));
+    const members = new Set(body.ids);
+    const revisions = baseline.revisions.filter(row => row.kind === body.kind);
+    if (members.size !== rows.length || members.size !== body.ids.length || revisions.length !== members.size ||
+        !body.ids.every(id => byId.has(id)) || !revisions.every(row => members.has(row.id))) return;
+    const reordered = body.ids.map((id, order) => {
+      const row = byId.get(id)!;
+      return row.order === order ? row : { ...row, order };
+    });
+    this.state.automation = { ...baseline, catalogRevision: accepted, bundle: { ...baseline.bundle, [field]: reordered },
+      revisions: baseline.revisions.map(row => row.kind === body.kind ? { ...row, revision: row.revision + 1 } : row) };
   }
 
   async refreshCatalog(accepted: number, signal?: AbortSignal): Promise<void> {
@@ -150,6 +201,7 @@ export class HostSnapshots {
     this.committed.settings = 0;
     this.committed.status = 0;
     this.stream = '';
+    this.state.eventStreamId = '';
     this.statusMutation = -1;
     this.runtimeSettingsRevision = -1;
     this.state.revision = 0;
@@ -206,7 +258,14 @@ export class HostSnapshots {
     }
   }
 
-  private async readAutomation(ticket: number, signal?: AbortSignal): Promise<void> {
+  private async readAutomation(ticket: number, signal: AbortSignal, target?: number): Promise<void> {
+    const receipt = this.catalogReceipt;
+    if (receipt && receipt.revision === target && receipt.generation === this.generation &&
+        receipt.authority === this.client.authoritySignal) {
+      // A feed notification can beat the response for our own write. A failed or superseded write still needs the read.
+      await abortable(receipt.settled, signal);
+      if ((this.state.automation?.catalogRevision ?? -1) >= receipt.revision) return;
+    }
     const value = await this.client.read('/control/v1/automation', automation, signal);
     signal?.throwIfAborted();
     if (

@@ -44,7 +44,40 @@ internal static class AutomationRowWriter
             "DELETE FROM automation.automation_paths WHERE automation_id=$0;");
         Delete(connection, transaction, "users", "user_id", before.Users.Select(value => value.Id), next.Users.Select(value => value.Id));
         Delete(connection, transaction, "automation_roots", "root_id", before.Roots.Select(value => value.Id), next.Roots.Select(value => value.Id));
-        if (Row(connection, transaction, "UPDATE automation.automation_catalog_state SET revision=$0 WHERE singleton=1 AND revision=$1;", next.Revision, before.Revision) != 1)
+        AdvanceCatalog(connection, transaction, before.Revision, next.Revision);
+    }
+
+    internal static void Reorder(SqliteConnection connection, SqliteTransaction transaction, AutomationReorder reorder,
+        AutomationCatalog before, long revision)
+    {
+        var (table, id, order, prior) = reorder.Kind switch
+        {
+            AutomationDefinitionKind.Script => ("automations", "automation_id", "script_order", before.Scripts.Select(item => (item.Id, item.Order))),
+            AutomationDefinitionKind.User => ("users", "user_id", "user_order", before.Users.Select(item => (item.Id, item.Order))),
+            AutomationDefinitionKind.Queue => ("queues", "queue_id", "queue_order", before.Queues.Select(item => (item.Id, item.Order))),
+            _ => throw new AutomationDefinitionException("automation_reorder_invalid")
+        };
+        var current = prior.ToDictionary(item => item.Id, item => item.Order);
+        var moved = new Dictionary<Guid, int>();
+        for (var index = 0; index < reorder.Ids.Length; index++)
+        {
+            var member = reorder.Ids[index];
+            if (current[member] != index) moved.Add(member, index);
+        }
+        // Apply has verified complete membership in this transaction. All revisions still advance once.
+        var updated = Row(connection, transaction, $"""
+            UPDATE automation.{table} AS member SET revision=revision+1
+            WHERE member.{id} NOT IN (SELECT key FROM json_each($0));
+            UPDATE automation.{table} AS member SET revision=revision+1, {order}=desired.value
+            FROM json_each($0) AS desired WHERE member.{id}=desired.key;
+            """, JsonSerializer.Serialize(moved));
+        if (updated != reorder.Ids.Length) throw new AutomationConflictException();
+        AdvanceCatalog(connection, transaction, reorder.ExpectedCatalogRevision, revision);
+    }
+
+    private static void AdvanceCatalog(SqliteConnection connection, SqliteTransaction transaction, long previous, long next)
+    {
+        if (Row(connection, transaction, "UPDATE automation.automation_catalog_state SET revision=$0 WHERE singleton=1 AND revision=$1;", next, previous) != 1)
             throw new AutomationConflictException();
     }
 

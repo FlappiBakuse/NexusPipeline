@@ -104,16 +104,21 @@ export class ControlClient {
       this.restarting = false;
     }
   }
-  async response(path: string, signal?: AbortSignal): Promise<Response> {
+  async response(path: string, signal?: AbortSignal, knownDigest?: string): Promise<Response> {
     if (!path.startsWith('/control/v1/') || path.includes('..') || path.includes('\\'))
       throw new Error('control_path_invalid');
     const url = new URL(path, this.origin);
     const headers = this.headers();
+    if (knownDigest !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(knownDigest)) throw new TypeError('control_digest_invalid');
+      headers.set('If-None-Match', '"' + knownDigest + '"');
+    }
     const response = await readTransport(() => this.send(url, {
       headers,
       cache: 'no-store',
       ...(signal ? { signal } : {})
     }), signal);
+    if (response.status === 304 && knownDigest && response.headers.get('ETag') === '"' + knownDigest + '"') return response;
     if (!response.ok) throw await this.failure(response);
     return response;
   }
@@ -130,7 +135,7 @@ export class ControlClient {
       try {
         const response = await this.send(new URL(path, this.origin), { method: 'POST', headers, body: file,
           cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) });
-        if (!response.ok) throw await this.failure(response, operationId);
+        if (!response.ok) throw await this.failure(response, operationId, true);
         return JSON.parse(new TextDecoder().decode(await boundedBytes(response, 1048576)));
       } catch (error) {
         if (error instanceof ControlFailure && error.status !== 0) throw error;
@@ -160,7 +165,7 @@ export class ControlClient {
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline
       };
       const response = await (isWrite ? this.send(url, init) : readTransport(() => this.send(url, init), signal));
-      if (!response.ok) throw await this.failure(response, operationId);
+      if (!response.ok) throw await this.failure(response, operationId, isWrite);
       if (response.status === 204) return null;
       const text = new TextDecoder().decode(await boundedBytes(response, 16 * 1024 * 1024, signal));
       try {
@@ -179,17 +184,18 @@ export class ControlClient {
       throw new ControlFailure(0, 'write_outcome_unknown', undefined, operationId, true, { cause: error });
     }
   }
-  private async failure(response: Response, operationId?: string): Promise<ControlFailure> {
+  private async failure(response: Response, operationId?: string, isWrite = false): Promise<ControlFailure> {
+    const uncertain = isWrite && response.status >= 500;
     try {
       const value = objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536))));
       return new ControlFailure(
         response.status,
         stringValue(value.code),
         optionalString(value.correlationId),
-        operationId
+        operationId, uncertain
       );
     } catch {
-      return new ControlFailure(response.status, 'control_request_failed', undefined, operationId);
+      return new ControlFailure(response.status, 'control_request_failed', undefined, operationId, uncertain);
     }
   }
 }

@@ -294,6 +294,15 @@ export interface ControlAutomationImportRootsItem {
   readonly path: string;
 }
 
+export interface ControlAutomationReorder {
+  readonly format: "nexus.control.automation-reorder";
+  readonly version: 1;
+  readonly operationId: string;
+  readonly expectedCatalogRevision: number;
+  readonly kind: "script" | "user" | "queue";
+  readonly ids: ReadonlyArray<string>;
+}
+
 export interface ControlEmulatorDiscover {
   readonly format: "nexus.control.emulator-discover";
   readonly version: 1;

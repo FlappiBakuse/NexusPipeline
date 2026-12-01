@@ -1,0 +1,24 @@
+{
+  "post": {
+    "operationId": "readNativeBindingEditorResult",
+    "description": "Read-only observation of an owned native binding editor command. Requires configuration.native.open and operations.read. Send action and the original command members as request. For save, resume and cancel, also send the original sessionId. The reply contains operationId, action and the original result projection.",
+    "parameters": [
+      {"name": "operationId", "in": "path", "required": true, "schema": {"$ref": "../schemas/common.schema.json#/$defs/uuid"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+      "type": "object", "additionalProperties": false, "required": ["action", "request"],
+      "properties": {
+        "action": {"enum": ["open", "save", "resume", "cancel"]},
+        "request": {"type": "object"},
+        "sessionId": {"$ref": "../schemas/common.schema.json#/$defs/uuid"}
+      }
+    }}}},
+    "responses": {
+      "200": {"description": "An owned result, including the session and any options, inspection, resume state or draft candidate recorded by the command."},
+      "400": {"description": "Invalid command identity or request members."},
+      "403": {"description": "Capability or origin denied."},
+      "404": {"description": "The subject has no matching result yet."},
+      "409": {"description": "The original command identity or revision does not match."}
+    }
+  }
+}

@@ -11,6 +11,8 @@ const props = defineProps<{
   disabled: boolean;
   locale: InterfaceValues['locale'];
   localeDisabled: boolean;
+  feedback?: '' | 'waiting' | 'saving';
+  localeFeedback?: '' | 'waiting' | 'saving';
 }>();
 const emit = defineEmits<{
   patch: [value: Partial<ControlHostSettingsValues>];
@@ -18,11 +20,25 @@ const emit = defineEmits<{
   'proxy-inactive': [];
 }>();
 type Values = ControlHostSettingsValues;
+const activeField = ref('');
+const feedback = computed(() => activeField.value === 'interfaceLocale' ? props.localeFeedback : props.feedback);
+watch(feedback, value => { if (!value) activeField.value = ''; });
+function status(field: string): string {
+  return activeField.value === field && feedback.value ? t(feedback.value === 'saving' ? '保存中…' : '结果待确认') : '';
+}
+function submit(field: string, value: Partial<Values>): void {
+  activeField.value = field;
+  emit('patch', value);
+}
+function changeLocale(value: InterfaceValues['locale']): void {
+  activeField.value = 'interfaceLocale';
+  emit('locale', value);
+}
 function service(value: Partial<Values['service']>): void {
-  emit('patch', { service: { ...props.value.service, ...value } });
+  submit(Object.keys(value)[0]!, { service: { ...props.value.service, ...value } });
 }
 function desktop(value: Partial<Values['desktop']>): void {
-  emit('patch', { desktop: { ...props.value.desktop, ...value } });
+  submit(Object.keys(value)[0]!, { desktop: { ...props.value.desktop, ...value } });
 }
 const proxyInput = ref<Values['proxy']>();
 const proxyValue = computed(() => proxyInput.value || props.value.proxy);
@@ -43,6 +59,10 @@ function validProxyAddress(value: string | null): boolean {
   const url = URL.parse(value);
   return !!url?.hostname && !url.username && !url.password;
 }
+function editProxyAddress(url: string): void {
+  proxyInput.value = { ...proxyValue.value, url: url || null };
+  proxyAddressInvalid.value = false;
+}
 function proxy(value: Partial<Values['proxy']>): void {
   if (props.disabled || (!value.mode && proxyDisabled.value)) return;
   const next = value.mode && value.mode !== 'http'
@@ -54,10 +74,10 @@ function proxy(value: Partial<Values['proxy']>): void {
     return;
   }
   proxyAddressInvalid.value = false;
-  emit('patch', { proxy: next });
+  submit(Object.keys(value)[0]!, { proxy: next });
 }
 function updates(value: Partial<Values['updates']>): void {
-  emit('patch', { updates: { ...props.value.updates, ...value } });
+  submit(Object.keys(value)[0]!, { updates: { ...props.value.updates, ...value } });
 }
 </script>
 
@@ -66,14 +86,14 @@ function updates(value: Partial<Values['updates']>): void {
     <template v-if="category === 'service'">
       <nexus-switch-list>
         <nexus-switch-setting
-          :title="t('开机自启')"
+          :title="[t('开机自启'), status('autoStart')].filter(Boolean).join(' · ')"
           :description="t('注册到当前用户启动项')"
           :value.prop="value.autoStart"
           :disabled.prop="disabled"
-          @nexus-change="emit('patch', { autoStart: $event.detail.value })"
+          @nexus-change="submit('autoStart', { autoStart: $event.detail.value })"
         />
         <nexus-switch-setting
-          :title="t('登录自启动时显示客户端')"
+          :title="[t('登录自启动时显示客户端'), status('openOnStartup')].filter(Boolean).join(' · ')"
           :description="
             t(
               '登录自启动时显示桌面客户端；轻量模式下也决定首次启动是否打开网页。关闭后仍可双击或通过托盘打开。'
@@ -86,17 +106,17 @@ function updates(value: Partial<Values['updates']>): void {
       </nexus-switch-list>
       <div class="columns three">
         <label>
-          {{ t('历史保留天数') }}
+          {{ t('历史保留天数') }} <small v-if="status('historyRetentionDays')" role="status">{{ status('historyRetentionDays') }}</small>
           <FormNumber
             :disabled="disabled"
             :model-value="value.historyRetentionDays"
             :min="1"
             :max="180"
-            @update:model-value="$event !== null && emit('patch', { historyRetentionDays: $event })"
+            @update:model-value="$event !== null && submit('historyRetentionDays', { historyRetentionDays: $event })"
           />
         </label>
         <label v-help="t('填写 0 或 1024–65535；0 由系统分配端口。端口修改在重启后生效，日志级别即时生效。')">
-          <span class="field-help-caption"><span>{{ t('Web 端口') }}</span></span>
+          <span class="field-help-caption"><span>{{ t('Web 端口') }} <small v-if="status('webPort')" role="status">{{ status('webPort') }}</small></span></span>
           <FormNumber
             :disabled="disabled"
             :model-value="value.service.webPort"
@@ -107,11 +127,11 @@ function updates(value: Partial<Values['updates']>): void {
           />
         </label>
         <label>
-          {{ t('日志级别') }}
+          {{ t('日志级别') }} <small v-if="status('logLevel')" role="status">{{ status('logLevel') }}</small>
           <FormSelect
             :disabled="disabled"
             :model-value="value.logLevel"
-            @update:model-value="emit('patch', { logLevel: $event })"
+            @update:model-value="submit('logLevel', { logLevel: $event })"
           >
             <option value="debug">{{ t('调试') }}</option>
             <option value="info">{{ t('信息') }}</option>
@@ -123,22 +143,22 @@ function updates(value: Partial<Values['updates']>): void {
       </div>
       <div class="columns">
         <label>
-          {{ t('界面语言') }}
+          {{ t('界面语言') }} <small v-if="status('interfaceLocale')" role="status">{{ status('interfaceLocale') }}</small>
           <FormSelect
             :model-value="locale"
             :disabled="disabled || localeDisabled"
-            @update:model-value="emit('locale', $event)"
+            @update:model-value="changeLocale($event)"
           >
             <option value="zh-CN">简体中文</option>
             <option value="en-US">English</option>
           </FormSelect>
         </label>
         <label v-help="t('控制 CLI、托盘、通知和后台日志；界面语言单独设置。')">
-          <span class="field-help-caption"><span>{{ t('宿主语言') }}</span></span>
+          <span class="field-help-caption"><span>{{ t('宿主语言') }} <small v-if="status('locale')" role="status">{{ status('locale') }}</small></span></span>
           <FormSelect
             :disabled="disabled"
             :model-value="value.locale"
-            @update:model-value="emit('patch', { locale: $event })"
+            @update:model-value="submit('locale', { locale: $event })"
           >
             <option value="zhCn">简体中文</option>
             <option value="enUs">English</option>
@@ -149,7 +169,7 @@ function updates(value: Partial<Values['updates']>): void {
     <template v-else-if="category === 'remote'">
       <nexus-switch-list>
         <nexus-switch-setting
-          :title="t('远程访问')"
+          :title="[t('远程访问'), status('allowRemoteAccess')].filter(Boolean).join(' · ')"
           :description="t('绑定所有网卡，API 需要访问令牌；本地 127.0.0.1 请求豁免') + '\n' + t('其他设备请使用本机局域网 IP 与实际 Web 端口，并提供访问令牌。localhost 与 0.0.0.0 用于本机地址或监听配置。')"
           :value.prop="value.service.allowRemoteAccess"
           :disabled.prop="disabled"
@@ -159,14 +179,14 @@ function updates(value: Partial<Values['updates']>): void {
       <slot name="token" />
       <nexus-switch-list>
         <nexus-switch-setting
-          :title="t('启用 MCP 服务')"
+          :title="[t('启用 MCP 服务'), status('mcpEnabled')].filter(Boolean).join(' · ')"
           :description="t('重启后监听本机 MCP 端点')"
           :value.prop="value.service.mcpEnabled"
           :disabled.prop="disabled"
           @nexus-change="service({ mcpEnabled: $event.detail.value })"
         />
         <nexus-switch-setting
-          :title="t('允许 MCP 写入与执行')"
+          :title="[t('允许 MCP 写入与执行'), status('mcpWriteEnabled')].filter(Boolean).join(' · ')"
           :description="t('默认关闭。开启后允许修改配置、运行任务和发送测试通知。')"
           :value.prop="value.service.mcpWriteEnabled"
           :disabled.prop="disabled"
@@ -174,7 +194,7 @@ function updates(value: Partial<Values['updates']>): void {
         />
       </nexus-switch-list>
       <label v-help="t('MCP 使用本机独立端口；监听与工具权限变更需重启服务，端口冲突会使 MCP 不可用。')">
-        <span class="field-help-caption"><span>{{ t('MCP 端口') }}</span></span>
+        <span class="field-help-caption"><span>{{ t('MCP 端口') }} <small v-if="status('mcpPort')" role="status">{{ status('mcpPort') }}</small></span></span>
         <FormNumber
           :disabled="disabled"
           :model-value="value.service.mcpPort"
@@ -186,7 +206,7 @@ function updates(value: Partial<Values['updates']>): void {
     </template>
     <div v-else-if="category === 'proxy'" class="proxy-fields">
       <label v-help="t('下载、更新和宿主 HTTP 请求使用代理，回环地址直连；SMTP 不使用此 HTTP 代理。')">
-        <span class="field-help-caption"><span>{{ t('代理模式') }}</span></span>
+        <span class="field-help-caption"><span>{{ t('代理模式') }} <small v-if="status('mode')" role="status">{{ status('mode') }}</small></span></span>
         <FormSelect
           :disabled="disabled"
           :model-value="proxyValue.mode"
@@ -198,7 +218,7 @@ function updates(value: Partial<Values['updates']>): void {
         </FormSelect>
       </label>
       <label v-help="t('代理地址需包含 http:// 或 https://。')">
-        <span class="field-help-caption"><span>{{ t('代理地址') }}</span></span>
+        <span class="field-help-caption"><span>{{ t('代理地址') }} <small v-if="status('url')" role="status">{{ status('url') }}</small></span></span>
         <input
           :disabled="proxyDisabled"
           :value="proxyValue.url || ''"
@@ -207,7 +227,7 @@ function updates(value: Partial<Values['updates']>): void {
           :aria-invalid="proxyAddressInvalid ? 'true' : undefined"
           :aria-describedby="proxyAddressInvalid ? 'settings-proxy-address-error' : undefined"
           placeholder="http://127.0.0.1:7890"
-          @input="proxyAddressInvalid = false"
+          @input="editProxyAddress(($event.target as HTMLInputElement).value)"
           @change="proxy({ url: ($event.target as HTMLInputElement).value || null })"
         />
         <small v-if="proxyAddressInvalid" id="settings-proxy-address-error" class="proxy-address-error">
@@ -215,7 +235,7 @@ function updates(value: Partial<Values['updates']>): void {
         </small>
       </label>
       <label>
-        {{ t('用户名') }}
+        {{ t('用户名') }} <small v-if="status('userName')" role="status">{{ status('userName') }}</small>
         <input
           :disabled="proxyDisabled"
           :value="proxyValue.userName"
@@ -229,21 +249,21 @@ function updates(value: Partial<Values['updates']>): void {
     <template v-else-if="category === 'updates'">
       <nexus-switch-list>
         <nexus-switch-setting
-          :title="t('定期检查更新')"
+          :title="[t('定期检查更新'), status('checkEnabled')].filter(Boolean).join(' · ')"
           :description="t('服务启动约 5 秒后首次检查，此后每次自动检查完成后间隔 12 小时')"
           :value.prop="value.updates.checkEnabled"
           :disabled.prop="disabled"
           @nexus-change="updates({ checkEnabled: $event.detail.value })"
         />
         <nexus-switch-setting
-          :title="t('闲时自动更新')"
+          :title="[t('闲时自动更新'), status('autoApplyEnabled')].filter(Boolean).join(' · ')"
           :description="t('发现新版本后自动下载；运行期间在安全闲时应用，启动时先更新再启动。')"
           :value.prop="value.updates.autoApplyEnabled"
           :disabled.prop="disabled"
           @nexus-change="updates({ autoApplyEnabled: $event.detail.value })"
         />
         <nexus-switch-setting
-          :title="t('插件自动更新')"
+          :title="[t('插件自动更新'), status('pluginAutoUpdateEnabled')].filter(Boolean).join(' · ')"
           :description="t('启动时检查并下载；运行期间定期下载，闲时安全重启应用。')"
           :value.prop="value.updates.pluginAutoUpdateEnabled"
           :disabled.prop="disabled"
@@ -252,7 +272,7 @@ function updates(value: Partial<Values['updates']>): void {
       </nexus-switch-list>
       <div class="columns">
         <label>
-          {{ t('更新渠道') }}
+          {{ t('更新渠道') }} <small v-if="status('channel')" role="status">{{ status('channel') }}</small>
           <FormSelect
             :disabled="disabled"
             :model-value="value.updates.channel"
@@ -263,7 +283,7 @@ function updates(value: Partial<Values['updates']>): void {
           </FormSelect>
         </label>
         <label v-help="t('留空时使用默认 GitHub 更新源。')">
-          <span class="field-help-caption"><span>{{ t('镜像源地址') }}</span></span>
+          <span class="field-help-caption"><span>{{ t('镜像源地址') }} <small v-if="status('sourceUrl')" role="status">{{ status('sourceUrl') }}</small></span></span>
           <input
             :disabled="disabled"
             :value="value.updates.sourceUrl || ''"

@@ -222,6 +222,45 @@ public sealed class ConfigurationEditController : IDisposable
     internal bool CanResumeBinding(Guid sessionId) => _sessions.TryGetValue(sessionId, out var state) &&
         state.Binding is not null && state.Stopped is not null && !state.Restored;
 
+    internal bool BindingCommandInFlight(Guid sessionId) => _sessions.TryGetValue(sessionId, out var state) && state.Gate.CurrentCount == 0;
+
+    internal ConfigurationEditStatus? ReadBindingSave(Guid operationId, string subject, Guid sessionId, long revision,
+        string? confirmedCandidate, out Guid? draftCandidate)
+    {
+        draftCandidate = null;
+        var session = Read(sessionId, subject);
+        if (session is null || session.CompletionOperationId != operationId) return null;
+        if (session.Revision != revision + 1) throw new OperationConflictException();
+        var digest = ConfigurationEditStore.ProjectedDigest(sessionId, revision, confirmedCandidate);
+        if (session.IsDraft)
+        {
+            if (session.Phase != ConfigurationEditPhase.Cancelled || !Drafts.HasStagedResult(operationId, subject, sessionId, digest)) return null;
+            draftCandidate = operationId;
+        }
+        else if (session.Phase != ConfigurationEditPhase.Saved) return null;
+        else if (IsBindingProfile(session))
+        {
+            if (_store.LookupProjectedSave(new(operationId, subject, digest, "configuration.edit.save-binding"), sessionId) is null)
+                return null;
+        }
+        else if (confirmedCandidate is not null) throw new OperationConflictException();
+        return session;
+    }
+
+    internal ConfigurationEditStatus? ReadBindingCancel(Guid operationId, string subject, Guid sessionId, long revision)
+    {
+        _instanceLease.VerifyHeld(_instance);
+        var cancel = new ConfigurationEditCancel(sessionId, revision);
+        return _store.LookupCancel(ConfigurationEditStore.CancelIdentity(operationId, subject, cancel), cancel);
+    }
+
+    internal ConfigurationEditStatus? ReadBindingResume(Guid operationId, string subject, Guid sessionId, long revision)
+    {
+        _instanceLease.VerifyHeld(_instance);
+        if (BindingCommandInFlight(sessionId) || BindingCommandInFlight(operationId)) return null;
+        return _store.ReadResumed(sessionId, operationId, subject, revision);
+    }
+
     public async Task<BindingEditorSave> SaveBindingAsync(Guid operationId, string subject, Guid sessionId, long revision,
         string? confirmedCandidateId, DateTimeOffset acceptedAt)
     {

@@ -46,6 +46,16 @@ public sealed class BindingDrafts : IDisposable
         }
     }
 
+    internal bool HasStagedResult(Guid id, string subject, Guid sessionId, string digest)
+    {
+        lock (_gate)
+        {
+            if (!_candidates.TryGetValue(id, out var value) || _clock.GetElapsedTime(value.LastTouched) >= IdleLimit) return false;
+            if (value.Subject != subject || value.Session != sessionId || value.Digest != digest) throw new OperationConflictException();
+            return true;
+        }
+    }
+
     internal void Stage(Guid id, string subject, Guid session, string digest, DraftBindingIdentity owner, ConfigurationRevisionBatch batch,
         DraftProjectSecrets? secrets = null, DraftProjectContract? project = null)
     {

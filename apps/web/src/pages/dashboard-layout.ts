@@ -10,7 +10,7 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
   const defaults = () => [...contributions(), ...dashboardDefaults];
   const owner = shallowRef<ReturnType<typeof interfaceSettings>>();
   const preview = shallowRef<Layout>();
-  const state = reactive({ editing: false, saving: false, error: '', notice: '' });
+  const state = reactive({ editing: false, saving: false });
   let instance = '';
   function commands() {
     if (!store.state.interface) throw Error('布局读取未完成。');
@@ -47,7 +47,7 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     const writer = commands(); writer.observe(store.state.interface!);
     if (writer.state.pending) { await writer.resume(); if (writer.state.pending) return; }
     preview.value = { dashboardCards: [...selected()], dashboardAvailableCards: [...available()] };
-    state.editing = true; state.error = ''; state.notice = '';
+    state.editing = true;
   }
   async function save(): Promise<void> {
     const value = preview.value;
@@ -60,13 +60,13 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     } catch (reason) { store.report(reason); }
     finally { state.saving = false; }
   }
-  const { editing, error, notice } = toRefs(state);
+  const { editing } = toRefs(state);
   return {
     layout: computed(() => store.state.interface),
     layoutCards: computed(() => state.editing ? selected() : null),
     layoutAvailableCards: computed(() => state.editing ? available() : []),
-    layoutOpen: editing, layoutBusy: computed(() => state.saving || owner.value?.state.unknown || false),
-    layoutError: computed(() => error.value || owner.value?.state.error || ''), layoutNotice: notice,
+    layoutOpen: editing, layoutSaving: toRefs(state).saving, layoutBusy: computed(() => state.saving || owner.value?.state.unknown || false),
+    layoutError: computed(() => owner.value?.state.error || ''),
     cards: computed(selected), beginLayout: begin, cancelLayout: close, saveLayout: save,
     readLayout: async () => { try { const latest = await store.inspectInterface(); commands().observe(latest); } catch (reason) { store.report(reason); } },
     changeLayout: (cards: DashboardCard[]) => change(cards),

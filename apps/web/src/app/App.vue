@@ -31,7 +31,8 @@ registerMessages({
   '部分界面准备失败，可重新准备。': 'Some interface preparation failed. Retry preparation.',
   '与宿主的连接已中断，请重新连接。': 'Connection to the Host was lost. Reconnect to continue.',
   查询界面设置原操作: 'Check original interface change',
-  '界面设置结果待确认，请查询原操作。': 'Interface change outcome is unknown. Check the original operation.'
+  '写入结果待确认，返回原页面后将自动确认。': 'Return to the original page to resume automatic confirmation.',
+  '界面设置结果待确认，页面将自动更新。': 'Waiting for confirmation. The interface will update automatically.'
 });
 const client = new ControlClient();
 const { exitMessage, exitFailed } = useDesktopExit(client);
@@ -99,7 +100,7 @@ const { preparing, surfacesReady, failed: preparationFailed, coreFailed, stage: 
 const installingExtensions = computed(() => !!store.state.capabilities && surfacesReady.value &&
   !coreFailed.value && store.state.events?.initialExtensions === 'installing');
 const operationMessage = computed(() => store.state.uncertainOperation
-  ? '写入结果待确认，请返回原操作查询状态。'
+  ? '写入结果待确认，返回原页面后将自动确认。'
   : store.state.error === 'initial_extensions_pending' && installingExtensions.value ? ''
     : store.state.error === 'connection_lost' ? '与宿主的连接已中断，请重新连接。' : store.state.error);
 const prepareInterface = preparation.prepare;
@@ -300,8 +301,8 @@ onBeforeUnmount(() => {
   <nexus-toast
     v-if="themeNotice"
     class="theme-notice"
+    :persistent.prop="true"
     :message.prop="themeNotice"
     tone="neutral"
-    @nexus-close="themeNotice = ''"
   />
 </template>

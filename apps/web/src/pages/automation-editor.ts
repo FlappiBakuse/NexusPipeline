@@ -3,16 +3,16 @@ import { computed, ref, type Ref } from 'vue';
 import type { AutomationStore } from '../app/store-ports';
 import { initialValue, schemaAt } from '../control/schema';
 import type { AutomationDraft } from '../app/automation-draft';
-import type { AutomationBundle, ControlAutomationChange, ControlAutomationImport, ControlProjectCommand } from '../control/wire.generated';
+import type { AutomationBundle, ControlAutomationChange, ControlAutomationReorder, ControlAutomationImport, ControlProjectCommand } from '../control/wire.generated';
 import { copyDraft } from '../app/draft-copy';
 import { accountDraft, accountKey, clearAccountDraft, canCancelAccount, replaceAccountBindings, accountChanges, validAccountLimits } from './account-draft';
 import { hookPathKey, prepareHooks } from './hook-paths';
 import { scriptPathKey, scriptPaths, prepareScript } from './script-paths';
 import { templateKey, previewTemplate } from './script-template';
-import { scriptSourceKey, hasSourceSelection, saveSourceSelection } from './script-source';
+import { scriptSourceKey, hasSourceSelection, readSourceSelection, saveSourceSelection } from './script-source';
 import { draftPresentation } from '../app/draft-presentation';
 import { ControlFailure, objectValue } from '../control/client';
-import { acceptedCatalogRevision, automationImportState } from '../control/automation';
+import { acceptedCatalogRevision, automationImportResultPath, automationImportState, automationOutcomeUnknown } from '../control/automation';
 import { validateForm } from '../components/form-validation';
 
 export type EntityKind = 'scripts' | 'users' | 'queues';
@@ -226,7 +226,7 @@ export class AutomationEditor {
       key = this.draftKey.value;
     if (!this.store.editors.target(this.instance || '', this.activeKind.value, id).canCancel() ||
         this.activeKind.value === 'users' && !canCancelAccount(this.store, id)) {
-      this.session.error = '原操作尚未完成，请保留草稿并稍后查询。';
+      this.session.error = '操作结果待确认，草稿已保留。';
       return;
     }
     this.store.drafts.delete(key);
@@ -257,8 +257,13 @@ export type AutomationAction = {
   name?: string;
   target: string;
   kind: 'scripts' | 'users' | 'queues';
-  body: ControlAutomationChange | ControlAutomationImport;
+  body: ControlAutomationChange | ControlAutomationReorder | ControlAutomationImport;
   sourceSelection?: ControlProjectCommand;
+  authority?: AbortSignal;
+  requestDigest?: string;
+  catalogReady?: boolean;
+  isolated?: boolean;
+  sourceRejected?: boolean;
   candidates?: readonly string[];
   definitionCommitted?: boolean;
   sourcePending?: boolean;
@@ -287,9 +292,8 @@ export function automationSession(store: AutomationStore, page: string): Automat
   return store.drafts.get(key) as unknown as AutomationSession;
 }
 
-const sourcePending = '定义已提交，所选配置等待处理。';
-const sourceUnknown = '定义已提交，所选配置结果待确认。';
-const sourceStatus = (action: AutomationAction) => action.sourceSelection ? sourceUnknown : sourcePending;
+const sourcePending = '定义已保存，请保存所选配置。';
+const sourceUnknown = '定义已保存，正在确认所选配置。';
 
 export class AutomationCommands {
   private readonly instanceId: string | undefined;
@@ -302,45 +306,58 @@ export class AutomationCommands {
     this.instanceId = store.state.capabilities?.instanceId;
   }
 
-  private current(): boolean {
-    return this.store.state.capabilities?.instanceId === this.instanceId;
+  private current(action?: AutomationAction): boolean {
+    return this.store.state.capabilities?.instanceId === this.instanceId &&
+      (!action || !action.authority?.aborted && this.session.pending?.id === action.id);
+  }
+
+  get observationKey(): string {
+    const pending = this.session.pending;
+    if (!pending || !this.current(pending) || pending.isolated ||
+      pending.catalogReady && pending.sourcePending && !pending.sourceSelection) return '';
+    return pending.id;
+  }
+
+  get canObserve(): boolean {
+    const action = this.session.pending;
+    if (!action) return false;
+    if (!action.definitionCommitted)
+      return this.store.can('operations.read') &&
+        (action.action !== 'import' || this.store.can('automation.exchange'));
+    if (!action.catalogReady) return this.store.can('automation.read');
+    return this.store.can('operations.read') && this.store.can('configuration.read');
   }
 
   async commit(action: AutomationAction): Promise<AutomationAction | null> {
     if (!this.current() || this.session.pending) return null;
     const body = copyDraft(action.body);
     const authority = this.store.client.authoritySignal;
-    const pending = { ...action, body, sourcePending: hasSourceSelection(this.store, action) };
-    this.session.pending = pending;
+    this.session.pending = { ...action, body, authority, sourcePending: hasSourceSelection(this.store, action) };
+    const pending = this.session.pending;
     this.session.error = '';
     this.session.notice = '';
     this.store.dirty.add('automation-pending/' + action.id);
     try {
       if (body.format === 'nexus.control.automation-import') {
-        if (!(await this.confirmImport(pending, authority))) return null;
+        const state = await this.store.client.write('/control/v1/automation/import/apply', body,
+          value => automationImportState(value, body), body.operationId, authority);
+        if (!this.current(pending) || !this.adoptImport(pending, state)) return null;
+      } else if (body.format === 'nexus.control.automation-reorder' || !pending.candidates?.length) {
+        await this.store.writeCatalog(body, authority);
       } else {
-        const candidates = pending.candidates?.length ? [...pending.candidates] : undefined;
         await this.store.client.write(
-          candidates ? '/control/v1/automation/change-drafts' : '/control/v1/automation/change',
-          candidates ? { change: body, candidates } : body,
+          '/control/v1/automation/change-drafts', { change: body, candidates: [...pending.candidates] },
           value => acceptedCatalogRevision(value, body), body.operationId, authority
         );
       }
-      if (!this.current() || authority.aborted) return null;
+      if (!this.current(pending)) return null;
       pending.definitionCommitted = true;
-      return await this.finish(pending, authority);
+      if (!(await this.refresh(pending, authority))) return null;
+      if (pending.sourcePending) return await this.writeSource(pending, authority);
+      return this.finish(pending);
     } catch (reason) {
-      if (!this.current() || authority.aborted) return null;
-      if (reason instanceof ControlFailure && !reason.uncertain && !pending.definitionCommitted) {
-        this.session.pending = null;
-        this.store.dirty.delete('automation-pending/' + action.id);
-      }
-      if (this.resumeSource(pending, reason))
-        this.session.error = '实例已保存，所选配置未保存；请修正草稿后重试。';
-      else if (pending.definitionCommitted && pending.sourcePending)
-        this.session.error = sourceStatus(pending);
-      else if (!this.session.pending)
-        this.session.error = reason instanceof Error ? reason.message : '保存失败，草稿仍在。';
+      if (this.current(pending) && !automationOutcomeUnknown(reason) && !pending.definitionCommitted)
+        this.release(pending, reason instanceof Error ? reason.message : '保存失败，草稿仍在。');
       return null;
     } finally {
       this.session.saving = false;
@@ -349,88 +366,97 @@ export class AutomationCommands {
 
   async check(): Promise<AutomationAction | null> {
     const pending = this.session.pending;
-    if (!pending || this.session.saving || !this.current()) return null;
-    const authority = this.store.client.authoritySignal;
-    const refreshOnly = pending.definitionCommitted && !pending.sourcePending;
-    if (!refreshOnly && !this.store.can('operations.read')) return null;
-    this.session.saving = true;
-    this.session.error = '';
-    this.session.notice = '';
-    try {
-      if (!refreshOnly) {
-        if (!(await this.completed(pending, authority))) return null;
-        if (pending.body.format === 'nexus.control.automation-import' && !pending.definitionCommitted &&
-          !(await this.confirmImport(pending, authority))) return null;
-        pending.definitionCommitted = true;
+    if (!pending || this.session.saving || !this.observationKey || !this.canObserve) return null;
+    const authority = pending.authority!;
+    const body = pending.body;
+    if (!pending.definitionCommitted) {
+      if (body.format === 'nexus.control.automation-import') {
+        const state = await this.store.client.read(automationImportResultPath(pending.id, pending.requestDigest!),
+          value => automationImportState(value, body), authority);
+        if (!this.current(pending) || !this.adoptImport(pending, state)) return null;
+      } else {
+        const state = await this.store.client.read('/control/v1/operations/' + pending.id, objectValue, authority);
+        const kind = body.format === 'nexus.control.automation-reorder' ? 'automation.reorder' : 'automation.change';
+        if (!this.current(pending) || state.operationId !== pending.id || state.kind !== kind || state.status !== 'completed')
+          return null;
       }
-      return await this.finish(pending, authority);
+      pending.definitionCommitted = true;
+    }
+    if (!pending.catalogReady && !(await this.refresh(pending, authority))) return null;
+    if (pending.sourcePending) {
+      if (!pending.sourceSelection) { this.session.error = sourcePending; return null; }
+      if (!this.canObserve) return null;
+      if (!(await readSourceSelection(this.store, pending.sourceSelection, authority))) return null;
+    }
+    return this.current(pending) ? this.finish(pending) : null;
+  }
+
+  async continueSource(): Promise<AutomationAction | null> {
+    const pending = this.session.pending;
+    if (!pending || !this.current(pending) || this.session.saving || !pending.sourcePending ||
+      !pending.catalogReady || pending.sourceSelection || !this.store.can('configuration.edit')) return null;
+    pending.sourceRejected = false;
+    this.session.saving = true;
+    try { return await this.writeSource(pending, pending.authority!); }
+    finally { this.session.saving = false; }
+  }
+
+  editSource(): void {
+    const pending = this.session.pending, catalog = this.store.state.automation;
+    if (!pending?.key || !pending.sourceRejected || !catalog || !this.current(pending)) return;
+    const revision = catalog.revisions.find(item => item.kind === 'script' && item.id === pending.target)?.revision;
+    if (revision === undefined) return;
+    this.session.catalogs[pending.key] = catalog.catalogRevision;
+    this.session.revisions[pending.key] = revision;
+    this.release(pending, '定义已保存，请调整所选配置后保存。');
+  }
+
+  private async writeSource(action: AutomationAction, authority: AbortSignal): Promise<AutomationAction | null> {
+    try {
+      await saveSourceSelection(this.store, action, () => this.current(action), authority);
+      return this.current(action) ? this.finish(action) : null;
     } catch (reason) {
-      if (!this.current() || authority.aborted) return null;
-      this.session.error = this.resumeSource(pending, reason)
-        ? '实例已保存，所选配置未保存；请修正草稿后重试。'
-        : pending.definitionCommitted && pending.sourcePending
-          ? sourceStatus(pending) : '尚无法确认操作结果；草稿已保留，原命令仍被锁定。';
+      if (!this.current(action)) return null;
+      if (!automationOutcomeUnknown(reason)) {
+        action.sourceSelection = undefined;
+        action.sourceRejected = true;
+        this.session.error = '定义已保存，所选配置未保存。';
+      } else this.session.error = action.sourceSelection ? sourceUnknown : sourcePending;
       return null;
-    } finally {
-      this.session.saving = false;
     }
   }
 
-  private async confirmImport(action: AutomationAction, authority: AbortSignal): Promise<boolean> {
-    const body = action.body;
-    if (body.format !== 'nexus.control.automation-import') throw new TypeError('automation_import_result_invalid');
-    // A status check replays only the frozen request after the original operation is known to exist.
-    const state = await this.store.client.write('/control/v1/automation/import/apply', body,
-      value => automationImportState(value, body), body.operationId, authority);
-    if (!this.current() || authority.aborted || this.session.pending?.id !== action.id) return false;
+  private adoptImport(action: AutomationAction, state: ReturnType<typeof automationImportState>): boolean {
     if (state === 'published') return true;
-    if (state === 'cancelled') {
-      this.session.pending = null;
-      this.store.dirty.delete('automation-pending/' + action.id);
-      this.session.error = '导入未执行，草稿已保留。';
-    } else if (state === 'quarantined') this.session.error = '导入已隔离，草稿已保留。';
-    else this.session.notice = '操作仍在处理，请稍后再查询。';
+    if (state === 'cancelled') this.release(action, '导入未执行，草稿已保留。');
+    if (state === 'quarantined') {
+      action.isolated = true;
+      this.session.error = '导入已隔离，草稿已保留。';
+    }
     return false;
   }
 
-  private async completed(action: AutomationAction, authority: AbortSignal): Promise<boolean> {
-    const state = await this.store.client.read('/control/v1/operations/' + action.id, objectValue, authority);
-    if (!this.current() || authority.aborted || this.session.pending?.id !== action.id) return false;
-    const kind = action.action === 'import' ? 'automation.import' : 'automation.change';
-    if (state.operationId !== action.id || state.kind !== kind)
-      throw new Error('操作类型不匹配，需人工核对。');
-    if (state.status === 'completed') return true;
-    this.session.notice = '操作仍在处理，请稍后再查询。';
-    return false;
-  }
-
-  private resumeSource(action: AutomationAction, reason: unknown): boolean {
-    if (!(reason instanceof ControlFailure) || reason.uncertain || !action.definitionCommitted ||
-        !action.sourceSelection || !action.key || !this.current()) return false;
-    const catalog = this.store.state.automation;
-    const revision = catalog?.revisions.find(item => item.kind === 'script' && item.id === action.target)?.revision;
-    if (!catalog || revision === undefined) return false;
-    this.session.catalogs[action.key] = catalog.catalogRevision;
-    this.session.revisions[action.key] = revision;
-    this.session.pending = null;
+  private release(action: AutomationAction, error: string): void {
+    this.session.error = error;
     this.store.dirty.delete('automation-pending/' + action.id);
+    this.session.pending = null;
+  }
+
+  private async refresh(action: AutomationAction, authority: AbortSignal): Promise<boolean> {
+    const body = action.body;
+    const expected = (body.format === 'nexus.control.automation-import' ? body.expectedRevision : body.expectedCatalogRevision) + 1;
+    try { await this.store.refreshCatalog(expected, authority); }
+    catch {
+      if (this.current(action)) this.session.error = '已提交，等待刷新。';
+      return false;
+    }
+    if (!this.current(action)) return false;
+    action.catalogReady = true;
+    this.session.error = '';
     return true;
   }
 
-  private async finish(action: AutomationAction, authority: AbortSignal): Promise<AutomationAction | null> {
-    const body = action.body;
-    const expected = (body.format === 'nexus.control.automation-change' ? body.expectedCatalogRevision : body.expectedRevision) + 1;
-    const current = () => this.current() && !authority.aborted && this.session.pending?.id === action.id;
-    try { await this.store.refreshCatalog(expected, authority); }
-    catch {
-      if (current())
-        this.session.error = action.sourcePending ? sourceStatus(action) : '已提交，等待刷新。';
-      return null;
-    }
-    if (!current()) return null;
-    if (action.sourcePending)
-      await saveSourceSelection(this.store, action, current);
-    if (!current()) return null;
+  private finish(action: AutomationAction): AutomationAction {
     this.completedView(action);
     if ((action.action === 'save' || action.action === 'import') && action.key) {
       draftPresentation(this.store.editors.target(this.instanceId || '', action.kind, action.target).child('host-form'), true).saved();
@@ -450,7 +476,7 @@ export class AutomationCommands {
         this.store.drafts.delete('script-template/' + action.target);
         this.store.drafts.delete(scriptSourceKey(action.target));
       }
-      this.session.notice = '项目已保存。';
+      this.session.notice = action.action === 'import' ? '导入已完成，目录已刷新。' : '项目已保存。';
     } else if (action.action === 'remove') {
       if (action.key) {
         this.store.dirty.delete(action.key);
@@ -520,7 +546,7 @@ export class AutomationSave {
       const template = this.store.drafts.get(templateKey(id))?.bundle as AutomationBundle | undefined;
       session.saving = true;
       if (kind === 'scripts' && template) {
-        const body = await previewTemplate(
+        const { body, requestDigest } = await previewTemplate(
           this.store,
           value as AutomationBundle['scripts'][number],
           roots,
@@ -530,6 +556,7 @@ export class AutomationSave {
         await this.commands.commit({
           id: body.operationId,
           action: 'import',
+          requestDigest,
           key,
           name: entityTitles.scripts,
           body,

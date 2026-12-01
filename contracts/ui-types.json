@@ -10,7 +10,7 @@
     "DateRange": {"from": "date|null", "to": "date|null"},
     "Change<T>": {"value": "T", "source": "UiChangeSource"},
     "ToggleDetail": {"expanded": "boolean", "source": "UiActivationSource"},
-    "ReorderDetail": {"ids": "readonly string[]", "source": "UiActivationSource"},
+    "ReorderDetail": {"ids": "readonly string[]", "itemId": "string", "source": "UiActivationSource"},
     "ScheduleChangeDetail": {"weekdays": "readonly number[]", "time": "HH:mm|string-empty", "enabled": "boolean"},
     "ActionDetail": {"actionId": "string", "source": "UiActivationSource"},
     "CloseDetail": {"reason": "button|escape|backdrop|owner"},

@@ -3,34 +3,57 @@ import { fieldHelp as vHelp } from '../components/field-help';
 import { createIdentity } from '../control/identity';
 import { computed, ref, watch } from 'vue';
 import type { AutomationStore } from '../app/store-ports';
-import { arrayValue, ControlFailure, integerValue, objectValue, stringValue } from '../control/client';
+import { arrayValue, integerValue, objectValue, stringValue } from '../control/client';
 import type { AutomationBundle, ControlAutomationImport } from '../control/wire.generated';
 import { t } from '../app/locale';
 import { desktop } from '../app/desktop';
 import { providePathPicker } from './editor-path-picker';
+import { automationImportResultPath, automationImportState, automationOutcomeUnknown } from '../control/automation';
+import { observationLabel, usePendingObservation } from './pending-observation';
 import './automation-messages';
 
 type Mapping = { id: string; name: string; path: string };
 type Preview = {
   operationId: string;
   previewDigest: string;
+  requestDigest: string;
   expectedRevision: number;
   canApply: boolean;
   paths: Record<string, unknown>[];
   problems: Record<string, unknown>[];
 };
-const props = defineProps<{ store: AutomationStore; file?: File; visible: boolean }>();
-const emit = defineEmits<{ applied: [] }>();
+const props = defineProps<{ store: AutomationStore; file?: File; visible: boolean; observing: boolean }>();
+const emit = defineEmits<{ applied: []; pendingChange: [pending: boolean] }>();
 const bundle = ref<AutomationBundle | null>(null);
 const fileName = ref('');
 const roots = ref<Mapping[]>([]);
 const attachments = ref<Mapping[]>([]);
 const preview = ref<Preview | null>(null);
 const operationId = ref('');
-const pendingApply = ref('');
+type ImportReceipt = Pick<ControlAutomationImport, 'operationId' | 'expectedRevision'> & {
+  requestDigest: string;
+  authority: AbortSignal;
+  published?: boolean;
+  isolated?: boolean;
+};
+const pendingApply = ref<ImportReceipt>();
+const applying = ref(false);
+const instance = props.store.state.capabilities?.instanceId;
 const busy = ref(false);
 const error = ref('');
 const notice = ref('');
+const isCurrent = (receipt: ImportReceipt) => receipt.operationId === pendingApply.value?.operationId &&
+  !receipt.authority.aborted && instance === props.store.state.capabilities?.instanceId;
+const observation = usePendingObservation({
+  key: () => pendingApply.value && isCurrent(pendingApply.value) && !pendingApply.value.isolated ? pendingApply.value.operationId : '',
+  visible: () => props.observing, busy: () => applying.value,
+  allowed: () => pendingApply.value?.published ? props.store.can('automation.read') :
+    props.store.can('operations.read') && props.store.can('automation.exchange'),
+  read: observeApply, event: () => props.store.state.events?.mutationSequence
+});
+const pendingLabel = computed(() => pendingApply.value?.published && observation.value === 'checking'
+  ? t('正在更新页面…') : observationLabel(observation.value));
+watch(() => !!pendingApply.value, value => emit('pendingChange', value), { flush: 'sync' });
 const choosePath = providePathPicker(() => props.visible, () => props.visible, reason => props.store.report(reason));
 const ready = computed(
   () =>
@@ -133,8 +156,12 @@ async function inspect(): Promise<void> {
       objectValue,
       operationId.value
     );
+    if (row.operationId !== operationId.value || row.expectedRevision !== props.store.state.automation?.catalogRevision ||
+        !/^[a-f0-9]{64}$/.test(stringValue(row.previewDigest)) || !/^[a-f0-9]{64}$/.test(stringValue(row.requestDigest)))
+      throw new TypeError('导入预览与当前草稿不匹配。');
     preview.value = {
       operationId: stringValue(row.operationId),
+      requestDigest: stringValue(row.requestDigest),
       previewDigest: stringValue(row.previewDigest),
       expectedRevision: integerValue(row.expectedRevision),
       canApply: row.canApply === true,
@@ -151,61 +178,61 @@ async function inspect(): Promise<void> {
   }
 }
 async function apply(): Promise<void> {
-  if (
-    !preview.value?.canApply ||
-    !bundle.value ||
-    busy.value ||
-    pendingApply.value ||
-    !props.store.can('automation.exchange')
-  )
-    return;
-  busy.value = true;
-  error.value = '';
+  if (!preview.value?.canApply || !bundle.value || busy.value || applying.value ||
+      pendingApply.value || !props.store.can('automation.exchange')) return;
+  const body = command('apply');
+  applying.value = true;
+  pendingApply.value = { operationId: body.operationId, expectedRevision: body.expectedRevision,
+    requestDigest: preview.value.requestDigest, authority: props.store.client.authoritySignal };
+  const receipt = pendingApply.value;
+  error.value = notice.value = '';
   try {
-    await props.store.client.write(
-      '/control/v1/automation/import/apply',
-      command('apply'),
-      objectValue,
-      operationId.value
-    );
-    pendingApply.value = operationId.value;
-    notice.value = '导入已受理。';
-    await finishApply();
+    const state = await props.store.client.write('/control/v1/automation/import/apply', body,
+      value => automationImportState(value, body), body.operationId, receipt.authority);
+    if (isCurrent(receipt)) await adopt(receipt, state);
   } catch (reason) {
-    if (reason instanceof ControlFailure && reason.uncertain) pendingApply.value = operationId.value;
-    error.value = pendingApply.value
-      ? '导入结果待确认；请查询状态，勿重复应用。'
-      : reason instanceof Error
-        ? reason.message
-        : '导入失败；草稿与预览已保留。';
+    if (isCurrent(receipt) && !automationOutcomeUnknown(reason) && !receipt.published) {
+      pendingApply.value = undefined;
+      error.value = reason instanceof Error ? reason.message : '导入失败；草稿与预览已保留。';
+    }
   } finally {
-    busy.value = false;
+    applying.value = false;
   }
 }
-async function finishApply(): Promise<void> {
-  await props.store.refresh();
+
+async function observeApply(): Promise<void> {
+  const receipt = pendingApply.value;
+  if (!receipt || !isCurrent(receipt)) return;
+  if (receipt.published) { await finishApply(receipt); return; }
+  const state = await props.store.client.read(automationImportResultPath(receipt.operationId, receipt.requestDigest),
+    value => automationImportState(value, receipt), receipt.authority);
+  if (isCurrent(receipt)) await adopt(receipt, state);
+}
+
+async function adopt(receipt: ImportReceipt, state: ReturnType<typeof automationImportState>): Promise<void> {
+  if (state === 'accepted') return;
+  if (state === 'quarantined') {
+    receipt.isolated = true;
+    error.value = '导入已隔离，草稿已保留。';
+    return;
+  }
+  if (state === 'cancelled') {
+    pendingApply.value = undefined;
+    preview.value = null;
+    error.value = '导入未执行，草稿已保留。';
+    return;
+  }
+  receipt.published = true;
+  await finishApply(receipt);
+}
+
+async function finishApply(receipt: ImportReceipt): Promise<void> {
+  await props.store.refreshCatalog(receipt.expectedRevision + 1, receipt.authority);
+  if (!isCurrent(receipt)) return;
   emit('applied');
   preview.value = null;
-  pendingApply.value = '';
+  pendingApply.value = undefined;
   error.value = '';
-}
-async function checkApply(): Promise<void> {
-  if (!pendingApply.value || busy.value) return;
-  busy.value = true;
-  error.value = '';
-  try {
-    const state = await props.store.client.read('/control/v1/operations/' + pendingApply.value, objectValue);
-    if (state.operationId !== pendingApply.value || state.kind !== 'automation.import')
-      throw new Error('操作类型不匹配，需人工核对。');
-    if (state.status === 'completed') {
-      await finishApply();
-      notice.value = '导入已完成，目录已刷新。';
-    } else notice.value = '导入仍在处理，请稍后再查询。';
-  } catch {
-    error.value = '尚无法确认导入结果；草稿与预览已保留，原命令仍被锁定。';
-  } finally {
-    busy.value = false;
-  }
 }
 </script>
 
@@ -268,12 +295,10 @@ async function checkApply(): Promise<void> {
         </button>
         <button
           :disabled="!preview?.canApply || busy || !!pendingApply || !store.can('automation.exchange')"
+          :aria-busy="(applying || observation === 'checking') || undefined"
           @click="apply"
         >
-          {{ t('应用已核对预览') }}
-        </button>
-        <button v-if="pendingApply" :disabled="busy || !store.can('operations.read')" @click="checkApply">
-          {{ t('查询操作状态并刷新') }}
+          {{ applying ? t('正在导入…') : pendingApply && !error ? pendingLabel : t('应用已核对预览') }}
         </button>
       </div>
       <div v-if="preview" class="preview" data-surface="raised">
@@ -291,6 +316,7 @@ async function checkApply(): Promise<void> {
     </template>
     <nexus-toast v-if="error" :tone="pendingApply ? 'warning' : 'danger'" :message.prop="t(error)" />
     <nexus-toast v-else-if="notice" tone="info" :message.prop="t(notice)" />
+    <p v-else-if="pendingApply && !applying" role="status">{{ pendingLabel }}</p>
   </section>
 </template>
 

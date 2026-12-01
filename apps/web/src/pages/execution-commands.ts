@@ -107,15 +107,18 @@ export class ExecutionCommands {
     this.state.sending = true;
     this.state.error = '';
     try {
-      const result = await this.store.client.read('/control/v1/operations/' + command.id, objectValue);
+      const signal = this.store.client.authoritySignal;
+      const result = await this.store.client.read('/control/v1/operations/' + command.id, objectValue, signal);
+      if (signal.aborted || !this.store.can('operations.read')) return false;
       const kinds =
         command.kind === 'start' ? ['execution.start'] : ['execution.cancel', 'execution.retry.cancel'];
       if (result.operationId !== command.id || !kinds.includes(String(result.kind)))
         throw new Error('execution_operation_unbound');
       if (!['accepted', 'completed'].includes(String(result.status))) return false;
       return this.finish(command);
-    } catch {
-      if (this.current()) this.state.error = '无法确认原运行操作，请稍后再次查询。';
+    } catch (reason) {
+      if (this.current() && reason instanceof Error && reason.message === 'execution_operation_unbound')
+        this.state.error = reason.message;
       return false;
     } finally {
       this.state.sending = false;

@@ -41,12 +41,16 @@ export class InstalledTransport implements FrontendTransport {
     const body = { context, input, ...(draft ? { draftBinding: draft.read() } : {}), ...(operationId ? { operationId } : {}) };
     const result = operationId ? await this.client.write(path, body, value => value, operationId, active) :
       await this.client.query(path, body, value => value, active);
+    active.throwIfAborted();
     if (draft && (action === 'select' || action === 'result') && result && typeof result === 'object' && 'candidateId' in result && result.candidateId) {
       const submitted = operationId || objectValue(input).operationId;
-      if (result.candidateId !== submitted || typeof submitted !== 'string') throw new Error('project_operation_invalid');
+      const receipt = objectValue(result);
+      if (receipt.candidateId !== submitted || receipt.operationId !== submitted || typeof submitted !== 'string' ||
+          receipt.outcome !== 'staged' || receipt.revision !== 1 || receipt.found !== true || receipt.pending !== false)
+        throw Object.assign(new Error('project_operation_invalid'), { uncertain: action === 'select' });
       if (projectDraft(context, this.extensionId) === draft) draft.stage(submitted);
     }
-    active.throwIfAborted(); if (operationId) this.notify(); return result;
+    if (operationId) this.notify(); return result;
   }
 
   image(operation: string, assetId: string, signal: AbortSignal): Promise<FrontendImage> {

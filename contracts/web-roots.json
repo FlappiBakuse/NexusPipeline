@@ -4,6 +4,7 @@
   "types": [
     "automation-bundle.schema.json",
     "control-automation-change.schema.json",
+    "control-automation-reorder.schema.json",
     "control-automation-import.schema.json",
     "control-emulator-discover.schema.json",
     "control-extension-apply.schema.json",

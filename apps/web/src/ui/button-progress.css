@@ -1,0 +1,16 @@
+button[aria-busy="true"]::before {
+  content: '';
+  display: inline-block;
+  width: .85em;
+  height: .85em;
+  margin-inline-end: .45em;
+  vertical-align: -.08em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: nexus-button-spin .8s linear infinite;
+}
+@keyframes nexus-button-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy="true"]::before { animation-duration: 6s; }
+}

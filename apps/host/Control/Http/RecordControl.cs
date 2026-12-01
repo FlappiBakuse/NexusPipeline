@@ -84,8 +84,10 @@ internal sealed class RecordControl(ControlAuthentication authority, RecordUseCa
         {
             var request = authority.Require(context, ControlCapability.LogsRead);
             var query = Query(context, "snapshotSha256", "invocationOrdinal");
-            return Results.Stream(useCases.LogOriginal(request, Key(runId, attemptId, stepId, role) with { InvocationOrdinal = Invocation(query) }, query.Digest("snapshotSha256")),
-                "application/octet-stream", "original.log", enableRangeProcessing: false);
+            var digest = query.Digest("snapshotSha256");
+            var original = useCases.LogOriginal(request, Key(runId, attemptId, stepId, role) with { InvocationOrdinal = Invocation(query) }, digest);
+            return Results.Stream(original, "application/octet-stream", "original.log", enableRangeProcessing: false,
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{digest}\""));
         }).WithMetadata(ControlRequestLimits.ResponseStream);
         app.MapGet(prefix + "/parts/{index}", (HttpContext context, string runId, string attemptId, string stepId, string role, string index) =>
         {

@@ -1,6 +1,6 @@
 import type { AutomationBundle, AutomationTarget, AutomationBindingPolicyOverrides, ControlAutomationChange, ControlAutomationImport,
   AutomationPathsPortablePath, ConfigurationSelectorAccess } from './wire.generated';
-import { arrayValue, booleanValue, boundedInteger, dateValue, enumValue, integerValue, objectValue, stringValue } from './client';
+import { arrayValue, booleanValue, boundedInteger, ControlFailure, dateValue, enumValue, integerValue, objectValue, stringValue } from './client';
 
 type Script = AutomationBundle['scripts'][number];
 type Binding = AutomationBundle['bindings'][number];
@@ -9,14 +9,14 @@ const optional = <T>(row: Record<string, unknown>, key: string, decode: (value: 
   row[key] === undefined ? {} : { [key]: decode(row[key]) };
 const days = (value: unknown) => boundedInteger(value, -1, 36500);
 
-export function acceptedCatalogRevision(value: unknown, change: ControlAutomationChange): number {
+export function acceptedCatalogRevision(value: unknown, change: Pick<ControlAutomationChange, 'operationId' | 'expectedCatalogRevision'>): number {
   const result = objectValue(value), catalog = integerValue(result.catalogRevision);
   if (result.operationId !== change.operationId || catalog !== change.expectedCatalogRevision + 1 || typeof result.isNew !== 'boolean')
     throw new TypeError('automation_result_invalid');
   return catalog;
 }
 
-export function automationImportState(value: unknown, command: ControlAutomationImport) {
+export function automationImportState(value: unknown, command: Pick<ControlAutomationImport, 'operationId' | 'expectedRevision'>) {
   const result = objectValue(value), state = enumValue(result.state, ['accepted', 'published', 'cancelled', 'quarantined']);
   const catalog = result.catalogRevision == null ? null : integerValue(result.catalogRevision);
   if (result.operationId !== command.operationId || typeof result.isNew !== 'boolean' ||
@@ -25,6 +25,16 @@ export function automationImportState(value: unknown, command: ControlAutomation
     ((state === 'accepted' || state === 'quarantined') && catalog !== null))
     throw new TypeError('automation_import_result_invalid');
   return state;
+}
+
+export function automationImportResultPath(operationId: string, requestDigest: string): string {
+  if (!/^[a-f0-9]{64}$/.test(requestDigest)) throw new TypeError('automation_import_result_invalid');
+  return '/control/v1/automation/import/result/' + operationId + '?requestDigest=' + requestDigest;
+}
+
+export function automationOutcomeUnknown(reason: unknown): boolean {
+  return reason instanceof ControlFailure && (reason.uncertain || reason.status >= 500 ||
+    reason.code === 'resource_unavailable' || reason.code === 'control_request_failed');
 }
 function daily(value: unknown): number {
   const result = boundedInteger(value, -1, 9999);

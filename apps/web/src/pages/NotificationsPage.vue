@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { observationLabel, usePendingObservation } from './pending-observation';
 import { createIdentity } from '../control/identity';
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { ControlFailure, objectValue } from '../control/client';
 import type { ControlNotificationCommand } from '../control/wire.generated';
@@ -21,6 +22,7 @@ import {
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 const catalog = ref<NotificationCatalog | null>(null);
 const loading = ref(false);
+const loadError = ref('');
 const editor = ref(false);
 const choosing = ref(false);
 const editing = ref<NotificationTask | null>(null);
@@ -42,6 +44,12 @@ const session = reactive(
 props.store.drafts.set(sessionKey, session as unknown as Record<string, unknown>);
 let readOwner: AbortController | undefined;
 const isCurrent = (): boolean => props.store.state.capabilities?.instanceId === instanceId;
+const publishedRevision = computed(() => {
+  const value = props.store.state.events?.notificationCatalogRevision;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+});
+const needsRefresh = (): boolean => publishedRevision.value !== null &&
+  (catalog.value?.revision ?? -1) < publishedRevision.value;
 watch(
   () => session.pending,
   (pending) => {
@@ -63,47 +71,81 @@ watch(
   },
   { immediate: true }
 );
-onBeforeUnmount(() => readOwner?.abort());
-watch(() => props.store.state.preparationRevision, () => {
-  if (props.visible && !editor.value && !session.pending) void load();
+onMounted(() => window.addEventListener('online', refreshIfNeeded));
+onBeforeUnmount(() => {
+  window.removeEventListener('online', refreshIfNeeded);
+  readOwner?.abort();
 });
-watch(editor, (open, previous) => {
-  if (!open && previous && props.visible && !session.pending) void load();
+watch([() => props.store.state.eventStreamId, publishedRevision], ([stream], [previous]) => {
+  if (previous && stream !== previous) {
+    readOwner?.abort();
+    editor.value = false;
+    catalog.value = null;
+  }
+  refreshIfNeeded();
+});
+watch(() => props.store.can('notifications.read'), (allowed) => {
+  if (!allowed) {
+    readOwner?.abort();
+    catalog.value = null;
+  } else if (props.visible && !editor.value) void load();
 });
 
 async function load(): Promise<void> {
   readOwner?.abort();
-  if (!props.visible || !isCurrent()) return;
+  if (!props.visible || !isCurrent() || !props.store.can('notifications.read')) return;
   const owner = new AbortController();
+  const authority = props.store.client.authoritySignal;
+  const signal = AbortSignal.any([owner.signal, authority]);
   readOwner = owner;
   loading.value = true;
+  loadError.value = '';
   try {
-    const result = await props.store.client.read(
-      '/control/v1/notifications',
-      notificationCatalog,
-      owner.signal
-    );
-    owner.signal.throwIfAborted();
-    if (!isCurrent()) return;
-    catalog.value = result;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await props.store.client.read('/control/v1/notifications', notificationCatalog, signal);
+      signal.throwIfAborted();
+      if (!isCurrent() || !props.store.can('notifications.read')) return;
+      adoptCatalog(result);
+      if (!needsRefresh()) return;
+    }
+    throw new Error('notification_catalog_not_current');
   } catch (reason) {
-    if (!owner.signal.aborted && isCurrent()) {
-      session.error = reason instanceof Error ? reason.message : '通知任务加载失败';
+    if (!owner.signal.aborted && !authority.aborted && isCurrent()) {
+      if (reason instanceof ControlFailure && reason.status === 403) catalog.value = null;
+      loadError.value = reason instanceof Error ? reason.message : '通知任务加载失败';
     }
   } finally {
     if (readOwner === owner) loading.value = false;
   }
 }
+function refreshIfNeeded(): void {
+  if (props.visible && !editor.value && !session.pending && needsRefresh()) void load();
+}
+function adoptCatalog(result: NotificationCatalog): void {
+  if (!isCurrent() || !props.store.can('notifications.read')) return;
+  if (!catalog.value || result.revision >= catalog.value.revision) catalog.value = result;
+}
+function closeEditor(result?: NotificationCatalog): void {
+  if (!editor.value) return;
+  if (result) adoptCatalog(result);
+  editor.value = false;
+  if (!result && !session.pending) void load();
+  else refreshIfNeeded();
+}
+function openEditor(): void {
+  readOwner?.abort();
+  editor.value = true;
+}
 function openNew(value: NotificationChannel): void {
   choosing.value = false;
   channel.value = value;
   editing.value = null;
-  editor.value = true;
+  openEditor();
 }
 function openEdit(task: NotificationTask): void {
   channel.value = task.kind === 'smtp' ? 'smtp' : task.configuration.webhookKind;
   editing.value = task;
-  editor.value = true;
+  openEditor();
 }
 async function command(
   action: 'delete' | 'reorder',
@@ -139,7 +181,7 @@ async function command(
       body.operationId
     );
     session.pending = null;
-    if (isCurrent()) catalog.value = saved;
+    adoptCatalog(saved);
     session.notice = '通知任务已更新。';
     return true;
   } catch (reason) {
@@ -150,6 +192,7 @@ async function command(
     return false;
   } finally {
     session.busy = false;
+    refreshIfNeeded();
   }
 }
 async function checkPending(): Promise<void> {
@@ -158,35 +201,55 @@ async function checkPending(): Promise<void> {
   session.busy = true;
   session.error = session.notice = '';
   try {
-    const result = await props.store.client.read('/control/v1/operations/' + body.operationId, objectValue);
+    const authority = props.store.client.authoritySignal;
+    const current = () => isCurrent() && !authority.aborted && session.pending?.operationId === body.operationId &&
+      props.store.can('operations.read') && props.store.can('notifications.read');
+    if (session.verifiedId !== body.operationId) {
+      const result = await props.store.client.read('/control/v1/operations/' + body.operationId, objectValue, authority);
     const kind = body.action === 'delete' ? 'notification.task.delete' : 'notification.catalog.reorder';
     if (result.operationId !== body.operationId || result.kind !== kind) throw Error('通知操作类型不匹配。');
-    if (result.status === 'completed') {
-      session.pending = null;
-      session.error = '';
-      session.notice = '原通知操作已确认完成。';
-      await load();
-    } else session.notice = '原通知操作仍在处理，请稍后查询。';
+      if (!current() || result.status !== 'completed') return;
+      session.verifiedId = body.operationId;
+    }
+    const revision = body.expectedCatalogRevision + 1;
+    const latest = catalog.value && catalog.value.revision >= revision ? catalog.value :
+      await props.store.client.read('/control/v1/notifications', notificationCatalog, authority);
+    if (!current() || latest.revision < revision) return;
+    if (latest.revision === revision && (body.action === 'delete' ? latest.tasks.some(task => task.id === body.taskId) :
+      !body.order || latest.tasks.some((task, i) => task.id !== body.order![i]) || latest.tasks.length !== body.order.length)) return;
+    adoptCatalog(latest);
+    session.pending = null;
+    session.verifiedId = '';
+    session.notice = '原通知操作已确认完成。';
   } catch {
-    session.error = '无法确认原通知操作；操作 ID 已保留，勿重复发送。';
+    // Keep the receipt and current catalog until both reads agree.
   } finally {
     session.busy = false;
   }
 }
+const observation = usePendingObservation({
+  key: () => session.pending?.operationId || '', visible: () => props.visible && isCurrent(),
+  allowed: () => props.store.can('operations.read') && props.store.can('notifications.read'),
+  busy: () => session.busy, read: checkPending, event: () => publishedRevision.value
+});
+
 async function remove(): Promise<void> {
   const task = deleting.value;
   if (!task) return;
-  deleting.value = null;
-  await command('delete', { taskId: task.id, expectedTaskRevision: task.revision });
+  const saved = await command('delete', { taskId: task.id, expectedTaskRevision: task.revision });
+  if (saved || session.pending) deleting.value = null;
 }
-async function reorder(ids: string[]): Promise<void> {
+async function reorder(ids: string[], itemId: string): Promise<void> {
+  const order = new Set(ids);
   if (
     !catalog.value ||
     ids.length !== catalog.value.tasks.length ||
-    new Set(ids).size !== ids.length ||
-    ids.some((id) => !catalog.value!.tasks.some((task) => task.id === id))
+    order.size !== ids.length || !order.has(itemId) ||
+    catalog.value.tasks.some(task => !order.has(task.id))
   )
     return;
+  if (session.busy || session.pending || catalog.value.tasks.every((task, i) => task.id === ids[i])) return;
+  session.movedId = itemId;
   await command('reorder', { order: ids });
 }
 </script>
@@ -206,7 +269,6 @@ async function reorder(ids: string[]): Promise<void> {
       >
         {{ t('添加通知任务') }}
       </button>
-        <button v-if="session.pending" :disabled="session.busy || !store.can('operations.read')" @click="checkPending">{{ t('查询操作状态') }}</button>
   </PageActions>
     <ModalTransition v-if="choosing">
       <nexus-modal :open.prop="visible" :title="t('添加通知任务')" @nexus-close="choosing = false">
@@ -223,9 +285,9 @@ async function reorder(ids: string[]): Promise<void> {
       </nexus-modal>
     </ModalTransition>
     <template v-if="visible && !editor">
-      <nexus-toast v-if="session.error" :tone="session.pending ? 'warning' : 'danger'" :message.prop="t(session.error)" />
+      <nexus-toast v-if="session.error || loadError" :tone="session.pending ? 'warning' : 'danger'" :message.prop="t(session.error || loadError)" />
       <nexus-toast v-else-if="session.notice" :message.prop="t(session.notice)" @nexus-close="session.notice = ''" />
-      <nexus-toast v-else-if="session.pending && !session.busy" tone="warning" :message.prop="t('写入结果待确认，请先核实原操作。')" />
+      <nexus-toast v-else-if="session.pending && !session.busy" tone="warning" :message.prop="observationLabel(observation)" />
     </template>
     <nexus-spinner v-if="loading && !catalog" :label="t('通知任务加载中…')" />
     <nexus-sortable-list
@@ -234,7 +296,7 @@ async function reorder(ids: string[]): Promise<void> {
       :aria-label="t('通知任务')"
       :ids.prop="catalog.tasks.map((task) => task.id)"
       :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
-      @nexus-reorder="reorder($event.detail.ids)"
+      @nexus-reorder="reorder($event.detail.ids, $event.detail.itemId)"
     >
       <article v-for="task in catalog.tasks" :key="task.id" class="task" :data-item-id="task.id">
         <nexus-drag-handle
@@ -245,6 +307,8 @@ async function reorder(ids: string[]): Promise<void> {
         <span class="avatar" aria-hidden="true">{{ task.name.slice(0, 1) }}</span>
         <div class="copy">
           <h2 class="entity-card-name">{{ task.name }}</h2>
+          <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)"
+            role="status">{{ observation === 'idle' ? t(session.pending.action === 'reorder' ? '正在保存顺序…' : '删除中…') : observationLabel(observation) }}</p>
           <div class="badges">
             <nexus-badge :label="task.kind === 'smtp' ? 'SMTP' : 'Webhook'" />
             <nexus-badge
@@ -278,8 +342,8 @@ async function reorder(ids: string[]): Promise<void> {
         :task="editing"
         :channel="channel"
         :catalog-revision="catalog.revision"
-        @close="editor = false"
-        @saved="editor = false"
+        @close="closeEditor()"
+        @saved="closeEditor"
       />
     </ModalTransition>
     <ModalTransition>
@@ -289,6 +353,7 @@ async function reorder(ids: string[]): Promise<void> {
         :title="t('删除通知任务')"
         :message="t('删除「{name}」会清除其发送凭据。引用它的配置将无法再通过该任务发送通知。').replace('{name}', () => deleting!.name)"
         tone="danger"
+        :busy.prop="session.busy" :confirm-label.prop.camel="session.busy ? t('删除中…') : t('确认')"
         @nexus-confirm="remove"
         @nexus-cancel="deleting = null"
         @nexus-close="deleting = null"

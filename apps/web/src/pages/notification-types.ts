@@ -7,6 +7,8 @@ import { arrayValue, integerValue, objectValue, stringValue } from '../control/c
 
 export interface NotificationPageSession {
   pending: ControlNotificationCommand | null;
+  verifiedId?: string;
+  movedId?: string;
   busy: boolean;
   error: string;
   notice: string;

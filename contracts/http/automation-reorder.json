@@ -1,0 +1,28 @@
+{
+  "post": {
+    "operationId": "reorderAutomationDefinitions",
+    "description": "Requires automation.write. Assigns zero-based order from the complete list of IDs for one definition kind, and advances the catalog and each member revision once. The same request and operation ID replay the original result.",
+    "requestBody": {
+      "required": true,
+      "content": {"application/json": {"schema": {"$ref": "../schemas/control-automation-reorder.schema.json"}}}
+    },
+    "responses": {
+      "200": {
+        "description": "Committed or replayed sort result.",
+        "content": {"application/json": {"schema": {
+          "type": "object", "additionalProperties": false,
+          "required": ["operationId", "catalogRevision", "isNew"],
+          "properties": {
+            "operationId": {"$ref": "../schemas/common.schema.json#/$defs/uuid"},
+            "catalogRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            "isNew": {"type": "boolean"}
+          }
+        }}}
+      },
+      "400": {"description": "Invalid request or list membership."},
+      "403": {"description": "Capability or origin denied."},
+      "409": {"description": "Revision, operation identity or resource conflict."},
+      "413": {"description": "Request exceeds the Control body bound."}
+    }
+  }
+}

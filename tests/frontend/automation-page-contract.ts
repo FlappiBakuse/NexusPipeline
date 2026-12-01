@@ -3,7 +3,7 @@ import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createStore } from '../../apps/web/src/app/store';
 import PageActions from '../../apps/web/src/components/PageActions.vue';
 import FormSelect from '../../apps/web/src/components/FormSelect';
-import { ControlClient } from '../../apps/web/src/control/client';
+import { ControlClient, ControlFailure } from '../../apps/web/src/control/client';
 import type { AutomationBundle, ControlAutomationChange } from '../../apps/web/src/control/wire.generated';
 import AutomationPage from '../../apps/web/src/pages/AutomationPage.vue';
 import BindingEditorDialog from '../../apps/web/src/pages/BindingEditorDialog.vue';
@@ -29,6 +29,35 @@ function mountPage(parent: HTMLElement, store: Store, kind: 'users' | 'scripts' 
   app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }));
   app.mount(holder);
   return { holder, actions, dispose: () => { app.unmount(); store.dispose(); holder.remove(); actions.remove(); } };
+}
+
+async function pendingOrder(parent: HTMLElement, check: Check) {
+  const store = createStore(new ControlClient(location.origin));
+  store.state.capabilities = { instanceId: 'pending-order', hostVersion: 'fixture', capabilities: ['automation.read', 'automation.write'] };
+  const queues: AutomationBundle['queues'] = ['First', 'Second'].map((name, order) => ({
+    id: crypto.randomUUID(), name, order, scriptIds: [], completionAction: 'none', notifyEnabled: false, notificationTaskIds: []
+  }));
+  store.state.automation = { catalogRevision: 5, roots: [], bundle: { ...emptyBundle, queues },
+    revisions: queues.map(({ id }) => ({ id, kind: 'queue', revision: 3 })) };
+  const baseline = store.state.automation, reply = Promise.withResolvers<never>();
+  let writes = 0;
+  store.client.write = async () => { writes++; return reply.promise; };
+  const { holder, dispose } = mountPage(parent, store, 'queues');
+  try {
+    const list = holder.querySelector<HTMLElement>('.automation-rows')!;
+    const send = () => list.dispatchEvent(new CustomEvent('nexus-reorder', {
+      detail: { ids: queues.map(q => q.id).reverse(), itemId: queues[0]!.id, source: 'keyboard' }
+    }));
+    send(); await settle();
+    check(list.inert && list.firstElementChild?.getAttribute('data-item-id') === queues[1]!.id &&
+      store.state.automation === baseline && baseline.bundle.queues[0] === queues[0] &&
+      list.lastElementChild?.textContent?.includes('正在保存顺序') && !list.firstElementChild?.textContent?.includes('正在保存顺序'),
+      'pending reorder shows the locked drop position and retains the confirmed catalog');
+    send();
+    reply.reject(new ControlFailure(409, 'automation_conflict')); await settle();
+    check(!list.inert && writes === 1 && list.firstElementChild?.getAttribute('data-item-id') === queues[0]!.id &&
+      store.state.automation === baseline, 'a refused reorder restores confirmed positions before unlocking');
+  } finally { dispose(); }
 }
 
 async function accountSave(parent: HTMLElement, check: Check) {
@@ -136,7 +165,8 @@ async function accountFailure(parent: HTMLElement, check: Check) {
     const save = modal.querySelector<HTMLButtonElement>('button[type=submit]')!;
     save.click();
     await settle();
-    check(!feedback().length, 'saving an account does not announce an unknown outcome while the write is in flight');
+    check(!feedback().length && save.getAttribute('aria-busy') === 'true',
+      'saving an account shows activity on the submit button during the write');
     response.resolve(Response.json({ code: 'fixture_rejected' }, { status: 409 }));
     await settle();
     check(feedback().length === 1 && feedback()[0]?.dataset.tone === 'danger' && !store.state.error,
@@ -146,9 +176,9 @@ async function accountFailure(parent: HTMLElement, check: Check) {
     await settle();
     response.reject(new TypeError('transport_lost'));
     await settle();
-    check(feedback().length === 1 && feedback()[0]?.dataset.tone === 'warning' && !store.state.uncertainOperation &&
-      [...modal.querySelectorAll('button')].some(button => button.textContent?.includes('查询操作状态')),
-      'a lost account response yields one warning and keeps its original operation available for inspection');
+    check(!feedback().length && !store.state.uncertainOperation && save.disabled &&
+      save.textContent?.includes('等待读取权限') && !modal.textContent?.includes('查询操作状态'),
+      'a lost account response keeps its original operation locked and pauses confirmation for read access');
   } finally { dispose(); }
 }
 
@@ -220,26 +250,28 @@ async function accountDelete(parent: HTMLElement, check: Check) {
 }
 
 async function bindingEditorFailure(parent: HTMLElement, check: Check) {
-  const requests: { path: string; body: string }[] = [];
+  const requests: { path: string; body: string; method: string }[] = [];
   const bindingId = crypto.randomUUID(), userId = crypto.randomUUID(), scriptId = crypto.randomUUID();
   const candidateId = crypto.randomUUID();
   const revision = ref(1), candidate = ref(candidateId);
   let sessionId = '', launches = 0;
   const store = createStore(new ControlClient(location.origin, async (url, init) => {
     const path = new URL(String(url)).pathname, body = String(init?.body);
-    requests.push({ path, body });
-    if (path.endsWith('/cancel')) return Response.json({ sessionId, revision: 8, phase: 'cancelled' });
+    requests.push({ path, body, method: init?.method || 'GET' });
+    if (path.endsWith('/cancel')) return Response.json({ sessionId, revision: 8, phase: 'cancelled',
+      completionOperationId: JSON.parse(body).operationId });
     if (requests.length === 1) {
       sessionId = JSON.parse(body).sessionId;
       launches++;
       throw new TypeError('transport_lost');
     }
-    if (path !== requests[0]!.path || body !== requests[0]!.body)
+    if (!path.endsWith('/results/' + sessionId) || init?.method !== 'POST' || JSON.parse(body).action !== 'open')
       return Response.json({ code: 'operation_conflict' }, { status: 409 });
-    return Response.json({ session: { sessionId, revision: 7, phase: 'editing' }, options: [] });
+    return Response.json({ operationId: sessionId, action: 'open', result: {
+      session: { sessionId, revision: 7, phase: 'editing' }, options: [], canResume: false } });
   }));
   store.state.capabilities = { instanceId: 'binding-editor-fixture', hostVersion: '0.18.0',
-    capabilities: ['configuration.native.open'] };
+    capabilities: ['configuration.native.open', 'operations.read'] };
   const holder = document.createElement('section');
   parent.append(holder);
   const app = createApp({ render: () => h(BindingEditorDialog, {
@@ -250,34 +282,36 @@ async function bindingEditorFailure(parent: HTMLElement, check: Check) {
   app.mount(holder);
   try {
     await settle();
-    const feedback = holder.querySelectorAll('nexus-toast:popover-open');
-    const retry = [...holder.querySelectorAll('button')].find(button => button.textContent?.includes('查询操作状态'));
-    check(feedback.length === 1 && (feedback[0] as HTMLElement)?.dataset.tone === 'warning' &&
-      !holder.querySelector('p[role=status]') && !!retry,
-      'an uncertain editor open presents one warning toast and keeps the query action');
     revision.value = 2;
     candidate.value = crypto.randomUUID();
     await settle();
-    retry?.click();
-    await settle();
-    check(requests.length === 2 && requests[1]?.path === requests[0]?.path && requests[1]?.body === requests[0]?.body &&
-      launches === 1 && !!sessionId && JSON.parse(requests[0]!.body).draftCandidateId === candidateId,
-      'an accepted editor open replays the same route and bytes after parent revision and draft changes');
+    check(requests.length === 2 && requests[1]?.path.endsWith('/results/' + sessionId) && launches === 1 &&
+      JSON.parse(requests[1]!.body).request.draftCandidateId === candidateId &&
+      !holder.textContent?.includes('查询操作状态'),
+      'an uncertain editor open observes the frozen request without launching the editor again');
     const cancel = [...holder.querySelectorAll('button')].find(button => button.textContent?.trim() === '取消');
     cancel?.click();
     await settle();
     check(requests[2]?.path.endsWith('/' + sessionId + '/cancel') && JSON.parse(requests[2]!.body).expectedSessionRevision === 7,
-      'the replay attaches the original result and its revision to the editor');
+      'the read-only result attaches the original session and revision to the editor');
   } finally { app.unmount(); store.dispose(); holder.remove(); }
 }
 
 async function activeBindingRemoval(parent: HTMLElement, check: Check) {
-  const { store, writes } = draftFixture(route => {
-    if (route.endsWith('/session/cancel')) return Response.json({ sessionId: 'session', revision: 2, phase: 'cancelled' });
-    if (route.endsWith('/session/save-binding')) return Response.json({
-      session: { sessionId: 'session', revision: 2, phase: 'saved' }, draftCandidate: 'prepared-configuration'
-    });
-    if (route.endsWith('/prepared-configuration/discard')) return Response.json({});
+  let sessionId = '', stagedId = '';
+  const { store, writes } = draftFixture((route, options) => {
+    if (route.endsWith('/editor/open-binding')) {
+      sessionId = JSON.parse(String(options?.body)).sessionId;
+      return Response.json({ session: { sessionId, revision: 1, phase: 'editing' }, options: [], canResume: false });
+    }
+    if (route.endsWith('/' + sessionId + '/cancel') || route.endsWith('/' + sessionId + '/save-binding')) {
+      const { operationId, expectedSessionRevision } = JSON.parse(String(options?.body));
+      const cancelled = { sessionId, revision: expectedSessionRevision + 1, phase: 'cancelled', completionOperationId: operationId };
+      if (route.endsWith('/cancel')) return Response.json(cancelled);
+      stagedId = operationId;
+      return Response.json({ session: cancelled, draftCandidate: stagedId, canResume: false });
+    }
+    if (stagedId && route.endsWith('/' + stagedId + '/discard')) return Response.json({ discarded: true });
   });
   store.state.capabilities!.capabilities.push('automation.write');
   const script = { id: 'script', name: 'Native fixture', kind: 'specialized', extensionId: 'fixture' } as Script;
@@ -289,7 +323,9 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
   };
   const { holder, dispose } = mountPage(parent, store, 'users');
   const press = (root: Element, text: string) => {
-    [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === text)!.click();
+    const button = [...root.querySelectorAll('button')].find(item => item.textContent?.trim() === text);
+    if (!button) throw new Error('Binding fixture action is unavailable: ' + text);
+    button.click();
   };
   try {
     holder.querySelector('.entity-card-actions nexus-icon-button')!.shadowRoot!.querySelector('button')!.click();
@@ -332,7 +368,7 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
     press(resumed, '取消');
     await settle();
     check(writes.filter(route => route.endsWith('/editor/open-binding')).length === 1 &&
-      writes.some(route => route.endsWith('/session/cancel')), 'reopening the retained binding can cancel the original session');
+      writes.some(route => route.endsWith('/' + sessionId + '/cancel')), 'reopening the retained binding can cancel the original session');
     account.querySelector<HTMLButtonElement>('.edit-configuration')!.click();
     await settle();
     const staged = [...holder.querySelectorAll('nexus-modal')].find(modal => modal !== account)!;
@@ -343,13 +379,13 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
     const release = managed.guardCancel(() => false);
     press(account, '放弃配置草稿');
     await settle();
-    check(!managed.signal.aborted && !writes.some(route => route.endsWith('/prepared-configuration/discard')),
+    check(!!stagedId && !managed.signal.aborted && !writes.some(route => route.endsWith('/' + stagedId + '/discard')),
       'discarding a staged draft waits for the managed editor to settle');
     release();
     press(account, '放弃配置草稿');
     await settle();
     check(account.contains(row) && managed.signal.aborted &&
-      writes.some(route => route.endsWith('/prepared-configuration/discard')),
+      writes.some(route => route.endsWith('/' + stagedId + '/discard')) && !writes.some(route => route.includes('/results/')),
       'discarding a staged configuration keeps the binding and releases its candidate and managed editor state');
     press(account, '返回上级');
     await settle();
@@ -516,6 +552,7 @@ export async function automationPageContract(parent: HTMLElement, check: Check):
   await queueAvatar(parent, check);
   const failures: string[] = [];
   const record: Check = (value, name) => { if (value) check(value, name); else failures.push(name); };
+  await pendingOrder(parent, record);
   await accountSave(parent, record);
   await scriptBadges(parent, record);
   await scriptCreation(parent, record);

@@ -10,6 +10,7 @@ import './ui/theme.css';
 import './styles/workspace.css';
 import './styles/app-shell.css';
 import './styles/painted-controls.css';
+import './ui/button-progress.css';
 import './styles/disclosure.css';
 registerElements();
 createApp(App)

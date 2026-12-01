@@ -118,6 +118,10 @@ class ControlAutomationTests(unittest.TestCase):
         status, original = self.host.request(address, path + "/original?snapshotSha256=" + main["snapshotSha256"])
         self.assertEqual(200, status)
         self.assertIn(b"0.18.0", original)
+        tag = '"' + main["snapshotSha256"] + '"'
+        route = path + "/original?snapshotSha256=" + main["snapshotSha256"]
+        self.assertEqual((304, b""), self.host.request(address, route, headers={"If-None-Match": tag}))
+        self.assertEqual((200, original), self.host.request(address, route, headers={"If-None-Match": '"' + "0" * 64 + '"'}))
         status, description = self.host.request(address, path + "/description")
         self.assertEqual(200, status)
         described = json.loads(description)

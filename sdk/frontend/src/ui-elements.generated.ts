@@ -50,6 +50,7 @@ export interface ToggleDetail {
 
 export interface ReorderDetail {
   readonly ids: readonly string[];
+  readonly itemId: string;
   readonly source: UiActivationSource;
 }
 
@@ -215,6 +216,9 @@ export interface NexusSortableListProperties {
 
 export interface NexusConfirmDialogProperties {
   open: boolean;
+  busy: boolean;
+  confirmDisabled: boolean;
+  confirmLabel: string;
   title: string;
   message: string;
   tone: "neutral" | "warning" | "danger";
@@ -822,12 +826,18 @@ export const uiElementDefinitions = {
   "nexus-confirm-dialog": {
     "properties": {
       "open": "boolean",
+      "busy": "boolean",
+      "confirmDisabled": "boolean",
+      "confirmLabel": "string",
       "title": "string",
       "message": "string",
       "tone": "neutral|warning|danger"
     },
     "defaults": {
       "open": false,
+      "busy": false,
+      "confirmDisabled": false,
+      "confirmLabel": "",
       "tone": "neutral",
       "title": "",
       "message": ""

@@ -122,7 +122,7 @@ async function load(date: string, page = 1): Promise<void> {
     windows.value.delete(date);
     windows.value.set(date, state);
     while (windows.value.size > 8) {
-      const victim = [...windows.value.keys()].find((key) => key !== date && !visibleDates.has(key));
+      const victim = [...windows.value.keys()].find((key) => key !== date && (!expanded.value.has(key) || !visibleDates.has(key)));
       if (!victim) break;
       owners.get(victim)?.abort();
       windows.value.delete(victim);
@@ -138,8 +138,11 @@ function toggle(date: string): void {
   const next = new Set(expanded.value);
   if (next.has(date)) {
     next.delete(date);
-    owners.get(date)?.abort();
-    windows.value.delete(date);
+    if (owners.has(date)) {
+      owners.get(date)!.abort();
+      owners.delete(date);
+      windows.value.delete(date);
+    }
   } else next.add(date);
   expanded.value = next;
   if (next.has(date)) void load(date);

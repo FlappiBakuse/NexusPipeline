@@ -1,5 +1,8 @@
 import contextlib
 import http.client
+import hashlib
+from email.parser import BytesParser
+from email.policy import default
 import json
 import os
 import re
@@ -112,8 +115,13 @@ class ControlCompositionTests(unittest.TestCase):
         self.assertEqual(200, status)
         self.assertTrue(preview["canApply"])
         apply = command | dict(action="apply", previewDigest=preview["previewDigest"])
+        result_path = "/control/v1/automation/import/result/" + command["operationId"] + "?requestDigest="
+        self.assertEqual(404, self.host.request(target["address"], result_path + preview["requestDigest"])[0])
         self.assertEqual(202, self.post(target["address"], "/control/v1/automation/import/apply", apply)[0])
-        self.assertEqual(202, self.post(target["address"], "/control/v1/automation/import/apply", apply)[0])
+        result = self.get(target["address"], result_path + preview["requestDigest"])
+        self.assertEqual((command["operationId"], "published", 1, False),
+                         (result["operationId"], result["state"], result["catalogRevision"], result["isNew"]))
+        self.assertEqual(409, self.host.request(target["address"], result_path + "0" * 64)[0])
         saved = self.get(target["address"], "/control/v1/automation")
         self.assertEqual(1, len(saved["bundle"]["scripts"]))
         name = saved["bundle"]["scripts"][0]["name"]
@@ -127,6 +135,57 @@ class ControlCompositionTests(unittest.TestCase):
         self.assertEqual(saved["bundle"]["scripts"][0]["id"], envelope["body"]["id"])
         resolved = self.get(target["address"], "/control/v1/automation/resolve?kind=script&value=" + envelope["body"]["id"])
         self.assertEqual(envelope["body"], resolved)
+
+    def test_exports_frozen_template_files(self):
+        """One authorized response carries every byte of the selected template or fails as a whole."""
+        _, started = self.host.start(self.host.scope / "source")
+        helper = automation_control.ControlAutomationTests(methodName="runTest")
+        helper.host = self.host
+        _, (_, script, _, _) = helper.seed(started["address"])
+        manifest = self.get(started["address"], "/control/v1/automation/export?revision=1&templateScriptId=" + script)["bundle"]
+        for count in (0, 1, 8):
+            with self.subTest(count=count):
+                _, target = self.host.start(self.host.scope / ("target-" + str(count)))
+                address = target["address"]
+                files, attachments, contents = [], [], {}
+                for i in range(count):
+                    name = f"asset-{i}.bin"
+                    data = bytes([0, 255, i, 10, 13]) * 43
+                    file = self.host.scope / name
+                    file.write_bytes(data)
+                    identity = str(uuid.uuid4())
+                    contents["attachments/" + name] = data
+                    attachments.append(dict(id=identity, path="attachments/" + name, sizeBytes=len(data),
+                                            sha256=hashlib.sha256(data).hexdigest()))
+                    files.append(dict(id=identity, path=str(file)))
+                body = dict(format="nexus.control.automation-import", version=1, action="preview",
+                            operationId=str(uuid.uuid4()), expectedRevision=0, previewDigest="0" * 64,
+                            bundle=manifest | dict(attachments=attachments), attachments=files,
+                            roots=[dict(id=r["id"], path=str(self.host.executable.parent)) for r in manifest["roots"]])
+                status, preview = self.post(address, "/control/v1/automation/import/preview", body)
+                self.assertEqual((200, True), (status, preview.get("canApply")), preview)
+                status, receipt = self.post(address, "/control/v1/automation/import/apply",
+                                            body | dict(action="apply", previewDigest=preview["previewDigest"]))
+                self.assertEqual(202, status, receipt)
+                observed = self.get(address, "/control/v1/automation/import/result/" + body["operationId"] +
+                                    "?requestDigest=" + preview["requestDigest"])
+                self.assertEqual(("published", 1, receipt["journalId"]),
+                                 (observed["state"], observed["catalogRevision"], observed["journalId"]))
+                self.assertFalse(observed["isNew"])
+                catalog = self.get(address, "/control/v1/automation")
+                selected = catalog["bundle"]["scripts"][0]["id"]
+                route = "/control/v1/automation/export/files?templateScriptId=" + selected + "&revision="
+                self.assertEqual(409, self.host.request(address, route + "0")[0])
+                with urllib.request.urlopen(address + route + str(catalog["catalogRevision"]), timeout=15) as response:
+                    prefix = ("Content-Type: " + response.headers["Content-Type"] + "\r\n\r\n").encode("ascii")
+                    multipart = BytesParser(policy=default).parsebytes(prefix + response.read())
+                parts = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                         for part in multipart.iter_parts()}
+                self.assertEqual(count + 2, len(parts))
+                self.assertEqual(b"1", parts["complete"])
+                bundle = json.loads(parts["bundle"])
+                self.assertEqual(selected, bundle["scripts"][0]["id"])
+                self.assertEqual(contents, {a["path"]: parts[a["id"]] for a in bundle["attachments"]})
 
     def test_preserves_authority(self):
         """actual host snapshot resync and missing media owner never create authority or durable effects."""

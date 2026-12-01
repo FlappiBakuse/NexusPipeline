@@ -18,6 +18,7 @@ internal static class AutomationAdapterCodec
     internal static string Encode(ImmutableArray<AutomationAdapterResource> value) => JsonSerializer.Serialize(value, Options);
     internal static ImmutableArray<AutomationAdapterResource> Decode(string text)
     {
+        if (text == "[]") return [];
         try
         {
             using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(text));

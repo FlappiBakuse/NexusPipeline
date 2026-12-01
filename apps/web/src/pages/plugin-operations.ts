@@ -75,15 +75,50 @@ export class PluginOperations {
     installed: ExtensionState | undefined,
     catalog: ExtensionCatalog | null
   ): Promise<void> {
+    await this.applyCommand(item, action, installed, catalog, this.store.client.authoritySignal, true);
+  }
+
+  async upgradeAll(items: readonly { candidate: CatalogEntry; installed: ExtensionState }[],
+    catalog: ExtensionCatalog, visible: () => boolean): Promise<void> {
+    const authority = this.store.client.authoritySignal;
+    const ready = () => this.current() && !authority.aborted && visible() && this.store.can('extensions.write');
+    let started = false;
+    try {
+      for (const item of items) {
+        if (!ready()) break;
+        if (started) await this.store.refreshSettings(undefined, authority);
+        if (!ready()) break;
+        started = true;
+        if (!await this.applyCommand(item.candidate, 'upgrade', item.installed, catalog, authority, false)) break;
+      }
+    } catch (reason) {
+      if (this.current() && !authority.aborted) this.failed(reason);
+    } finally {
+      if (started && this.current() && !authority.aborted) {
+        try { await this.store.refresh(authority); }
+        catch (reason) { if (!authority.aborted) this.store.report(reason); }
+      }
+    }
+  }
+
+  private async applyCommand(
+    item: CatalogEntry | ExtensionState,
+    action: 'install' | 'upgrade' | 'remove',
+    installed: ExtensionState | undefined,
+    catalog: ExtensionCatalog | null,
+    authority: AbortSignal,
+    refresh: boolean
+  ): Promise<boolean> {
     const saved = this.store.state.settings?.saved;
     if (
       !this.current() ||
+      authority.aborted ||
       !saved ||
       this.state.busy ||
       this.state.pending ||
       !this.store.can('extensions.write')
     )
-      return;
+      return false;
     const body: ControlExtensionApply = {
       format: 'nexus.control.extension-apply',
       version: 1,
@@ -120,14 +155,15 @@ export class PluginOperations {
             throw new TypeError('extension_acceptance_unbound');
           return stringValue(row.journalId);
         },
-        body.operationId
+        body.operationId, authority
       );
       this.state.pending!.journalId = accepted;
-      await this.inspectApply(this.state.pending!);
+      return await this.inspectApply(this.state.pending!, authority, refresh);
     } catch (reason) {
       if (!(reason instanceof ControlFailure && reason.uncertain) && !this.state.pending?.journalId)
         this.state.pending = null;
       this.failed(reason);
+      return false;
     } finally {
       this.state.busy = false;
       this.mark();
@@ -166,10 +202,9 @@ export class PluginOperations {
       this.mark();
     }
   }
-  private async inspectApply(pending: PluginCommand): Promise<void> {
+  private async inspectApply(pending: PluginCommand, authority: AbortSignal, refresh = true): Promise<boolean> {
     const body = pending.apply;
     const operationId = pending.local?.operationId ?? body!.operationId;
-    const authority = this.store.client.authoritySignal;
     const result = await this.store.client.read(
       '/control/v1/extensions/operations/' + operationId,
       objectValue, authority
@@ -184,8 +219,8 @@ export class PluginOperations {
     )
       throw new TypeError('extension_operation_unbound');
     if (operation.status !== 'completed') {
-      this.state.error = '插件操作尚未完成，请稍后读取结果。';
-      return;
+      this.state.error = '结果待确认';
+      return false;
     }
     if (
       result.phase !== 'committed' ||
@@ -200,7 +235,7 @@ export class PluginOperations {
       )
         throw new TypeError('extension_revision_unbound');
     }
-    if (authority.aborted || this.state.pending !== pending) return;
+    if (authority.aborted || this.state.pending !== pending) return false;
     this.finish(
       result.outcome === 'originalRestored'
         ? '插件操作未完成，原版本已恢复。'
@@ -208,7 +243,8 @@ export class PluginOperations {
           ? '插件操作未执行。'
           : '插件操作已完成。'
     );
-    if (this.current()) await this.store.refresh();
+    if (refresh && this.current()) await this.store.refresh(authority);
+    return result.outcome === 'installed' || result.outcome === 'removed';
   }
   async enable(item: ExtensionState): Promise<ExtensionDirectory | undefined> {
     const saved = this.store.state.settings?.saved;
@@ -320,7 +356,7 @@ export class PluginOperations {
     const authority = this.store.client.authoritySignal;
     this.state.busy = true;
     try {
-      if (pending.kind === 'apply' || pending.kind === 'local') await this.inspectApply(pending);
+      if (pending.kind === 'apply' || pending.kind === 'local') await this.inspectApply(pending, authority);
       else {
         if (pending.kind === 'setting') {
           const operation = await this.store.client.read(

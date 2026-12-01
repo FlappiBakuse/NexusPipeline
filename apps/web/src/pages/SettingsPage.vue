@@ -6,6 +6,7 @@ import type { InterfaceCategory } from '../control/interface';
 import { ControlFailure } from '../control/client';
 import { restartService } from './service-restart';
 import { validateForm } from '../components/form-validation';
+import { observationLabel } from './pending-observation';
 import { useSettingsSecrets } from './settings-secret-state';
 import { useSettingsSession } from './settings-session';
 import { useSettingsView, useSettingsCategories } from './settings-view';
@@ -51,14 +52,18 @@ function preserveTokenFocus(event: PointerEvent): void {
   // An explicit pointer action takes precedence over submitting the field on blur.
   if (document.activeElement?.id === 'settings-access-token') event.preventDefault();
 }
+const tokenAction = ref<'generate' | 'clear'>();
 async function generateToken(): Promise<void> {
   if (tokenDisabled.value) return;
-  secrets.generateToken();
-  await secrets.saveToken();
+  tokenAction.value = 'generate';
+  try { secrets.generateToken(); await secrets.saveToken(); }
+  finally { tokenAction.value = undefined; }
 }
 async function clearToken(): Promise<void> {
   if (tokenDisabled.value) return;
-  await secrets.clearToken();
+  tokenAction.value = 'clear';
+  try { await secrets.clearToken(); }
+  finally { tokenAction.value = undefined; }
 }
 async function setPassword(value: string): Promise<void> {
   if (!value || passwordDisabled.value) return;
@@ -93,7 +98,7 @@ async function restart(): Promise<void> {
     <section v-if="store.state.settings?.restartReasons.length" class="warning restart-notice">
       <p role="status">{{ t('有改动需要重启服务后生效。') }}</p>
       <button type="button" class="primary" :disabled="restarting || !store.can('maintenance.write')"
-        @click="restart">{{ t('重启服务') }}</button>
+        :aria-busy="restarting" @click="restart">{{ t(restarting ? '正在重启…' : '重启服务') }}</button>
     </section>
     <nav class="categories" :aria-label="t('设置类别')">
       <template v-for="item in categories" :key="item.id">
@@ -132,6 +137,8 @@ async function restart(): Promise<void> {
           :disabled="!canEdit"
           :locale="view.state.values.locale"
           :locale-disabled="view.state.unknown"
+          :feedback="host.session.unknown ? 'waiting' : host.session.busy ? 'saving' : ''"
+          :locale-feedback="view.state.unknown ? 'waiting' : view.state.busy ? 'saving' : ''"
           @patch="host.patch(item.id, $event)"
           @proxy-inactive="secrets.cancelSecret"
           @locale="view.setLocale"
@@ -154,11 +161,11 @@ async function restart(): Promise<void> {
                     @focus="secrets.revealToken"
                     @blur="secrets.blurToken"
                   />
-                  <button type="button" :disabled="tokenDisabled" @pointerdown="preserveTokenFocus" @click="generateToken">
-                    {{ t('生成令牌') }}
+                  <button type="button" :disabled="tokenDisabled" @pointerdown="preserveTokenFocus" :aria-busy="tokenAction === 'generate' && secrets.tokenBusy" @click="generateToken">
+                    {{ t(tokenAction === 'generate' && secrets.tokenBusy ? '正在生成…' : '生成令牌') }}
                   </button>
-                  <button type="button" class="danger" :disabled="tokenDisabled" @pointerdown="preserveTokenFocus" @click="clearToken">
-                    {{ t('清空令牌') }}
+                  <button type="button" class="danger" :disabled="tokenDisabled" @pointerdown="preserveTokenFocus" :aria-busy="tokenAction === 'clear' && secrets.tokenBusy" @click="clearToken">
+                    {{ t(tokenAction === 'clear' && secrets.tokenBusy ? '清空中…' : '清空令牌') }}
                   </button>
                 </div>
               </div>
@@ -182,13 +189,7 @@ async function restart(): Promise<void> {
 
               <nexus-toast v-if="visible && secrets.tokenError" tone="danger" :message.prop="t(secrets.tokenError)" />
               <button v-if="secrets.tokenError && !secrets.tokenReady" type="button" @click="secrets.loadToken">{{ t('重试') }}</button>
-              <button
-                v-if="secrets.tokenUnknownId"
-                :disabled="secrets.tokenBusy"
-                @click="secrets.inspectTokenOperation"
-              >
-                {{ t('查询令牌操作') }}
-              </button>
+              <p v-if="secrets.tokenUnknownId || secrets.tokenBusy && !tokenAction" role="status">{{ secrets.tokenUnknownId ? observationLabel(secrets.tokenObservation) : t('保存中…') }}</p>
               <nexus-toast v-if="visible && !secrets.tokenError && secrets.tokenOperationStatus" tone="info" :message.prop="t(secrets.tokenOperationStatus)" />
             </div>
           </template>
@@ -207,13 +208,7 @@ async function restart(): Promise<void> {
               />
               <nexus-toast v-if="visible && secrets.secretError" tone="danger" :message.prop="t(secrets.secretError)" />
               <button v-if="secrets.secretError && !secrets.secretReady" type="button" @click="secrets.loadSecret">{{ t('重试') }}</button>
-              <button
-                v-if="secrets.secretUnknownId"
-                :disabled="secrets.secretBusy"
-                @click="secrets.inspectSecretOperation"
-              >
-                {{ t('查询密码原操作') }}
-              </button>
+              <span v-if="secrets.secretBusy || secrets.secretUnknownId" role="status">{{ secrets.secretUnknownId ? observationLabel(secrets.secretObservation) : t('保存中…') }}</span>
             </label>
           </template>
           <template #updates>

@@ -62,10 +62,27 @@ class ControlConfigurationTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
         self.assertEqual(dict(fixture=False), json.loads(target.read_bytes()))
-        finish = dict(format="nexus.control.native-editor-finish", version=1, operationId=str(uuid.uuid4()),
-                      expectedSessionRevision=opened["revision"])
-        status, saved = helper.post(address, "/control/v1/configuration/editor/" + session + "/save", finish)
+        open_id = str(uuid.uuid4())
+        attach = dict(sessionId=open_id, bindingId=binding, expectedBindingRevision=1, expectedScriptRevision=2)
+        result_path = "/control/v1/configuration/editor/results/"
+        status, _ = helper.post(address, result_path + open_id, dict(action="open", request=attach))
+        self.assertEqual(404, status)
+        status, attached = helper.post(address, "/control/v1/configuration/editor/open-binding", attach)
+        self.assertEqual((200, session), (status, attached["session"]["sessionId"]))
+        status, observed = helper.post(address, result_path + open_id, dict(action="open", request=attach))
+        self.assertEqual((200, open_id, "open", attached), (status, observed["operationId"], observed["action"], observed["result"]))
+        status, _ = helper.post(address, result_path + open_id, dict(action="open", request=attach | dict(expectedScriptRevision=3)))
+        self.assertEqual(409, status)
+        self.assertEqual(dict(fixture=False), json.loads(target.read_bytes()))
+        finish = dict(operationId=str(uuid.uuid4()), expectedSessionRevision=opened["revision"])
+        status, saved = helper.post(address, "/control/v1/configuration/editor/" + session + "/save",
+                                    finish | dict(format="nexus.control.native-editor-finish", version=1))
         self.assertEqual(200, status, saved)
+        self.assertEqual(original, target.read_bytes())
+        status, observed = helper.post(address, result_path + finish["operationId"], dict(action="save", sessionId=session, request=finish))
+        self.assertEqual((200, "save", saved["session"], False, None),
+                         (status, observed["action"], observed["result"]["session"],
+                          observed["result"]["canResume"], observed["result"]["draftCandidate"]))
         self.assertEqual(original, target.read_bytes())
         status, replay = helper.post(address, "/control/v1/configuration/editor/begin", begin)
         self.assertEqual(200, status, replay)

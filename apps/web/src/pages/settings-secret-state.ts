@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch, type Ref } from 'vue';
 import type { AppStore } from '../app/store';
+import { usePendingObservation } from './pending-observation';
 import { readStatus, readValue, type LocalField, hostSecretSession, inspectHostSecret, writeHostSecret } from './host-secret-session';
 
 interface Owner {
@@ -59,13 +60,13 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
   const secretReadable = computed(() => !!proxy.value.status?.isReadable),
     tokenReadable = computed(() => !!bearer.value.status?.isReadable);
   const secretUnknownId = computed(() =>
-    proxy.value.pending?.state === 'unknown' ? proxy.value.pending.id : ''
+    proxy.value.pending && proxy.value.pending.state !== 'sending' ? proxy.value.pending.id : ''
   );
   const tokenUnknownId = computed(() =>
-    bearer.value.pending?.state === 'unknown' ? bearer.value.pending.id : ''
+    bearer.value.pending && bearer.value.pending.state !== 'sending' ? bearer.value.pending.id : ''
   );
-  const secretBusy = computed(() => !!proxy.value.pending && proxy.value.pending.state !== 'unknown');
-  const tokenBusy = computed(() => !!bearer.value.pending && bearer.value.pending.state !== 'unknown');
+  const secretBusy = computed(() => proxy.value.pending?.state === 'sending');
+  const tokenBusy = computed(() => bearer.value.pending?.state === 'sending');
   const secretError = computed(() => proxy.value.error),
     tokenError = computed(() => bearer.value.error);
   const tokenOperationStatus = computed(() => bearer.value.operationStatus);
@@ -257,8 +258,14 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
     if (!current(read) || !owner.store.can('secrets.status')) return;
     await inspectHostSecret(owner.store, read.instanceId, field, read.signal);
   }
-  const inspectTokenOperation = () => inspect('control-bearer'),
-    inspectSecretOperation = () => inspect('proxy-password');
+  function observe(field: LocalField) {
+    return usePendingObservation({
+      key: () => state(field).pending?.id || '', visible: () => owner.visible,
+      allowed: () => owner.store.can('secrets.status'), busy: () => state(field).pending?.state === 'sending',
+      read: () => inspect(field)
+    });
+  }
+  const tokenObservation = observe('control-bearer'), secretObservation = observe('proxy-password');
   watch(
     () => [owner.visible, instanceId()] as const,
     ([visible, identity]) => {
@@ -302,8 +309,8 @@ export function useSettingsSecrets(owner: Owner, notice: Ref<string>) {
     clearToken,
     saveToken,
     blurToken,
-    inspectTokenOperation,
-    inspectSecretOperation,
+    tokenObservation,
+    secretObservation,
     editSecret,
     editToken,
     cancelSecret,

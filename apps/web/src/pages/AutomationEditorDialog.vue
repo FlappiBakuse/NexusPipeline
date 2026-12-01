@@ -27,13 +27,19 @@ const props = defineProps<{
   visible: boolean;
   model: AutomationEditor;
   session: AutomationSession;
+  confirming?: boolean;
+  pendingLabel?: string;
+  sourceAction?: boolean;
+  exchangePending?: boolean;
   scriptType?: ExtensionState;
 }>();
 const emit = defineEmits<{
   close: [];
   import: [file: File];
   configure: [id: string];
-  inspect: [];
+  saveSource: [];
+  editSource: [];
+  showExchange: [];
   save: [form: HTMLElement | undefined];
 }>();
 const form = ref<HTMLElement>();
@@ -213,7 +219,7 @@ onBeforeUnmount(() => {
         :store="store"
         :script="draft as AutomationBundle['scripts'][number]"
         :existing="existing"
-        :locked="saving || !!pending"
+        :locked="saving || !!pending || !!exchangePending"
         @import="emit('import', $event)"
         @error="error = $event"
     />
@@ -221,10 +227,10 @@ onBeforeUnmount(() => {
       <template v-if="visible">
         <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
         <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
-        <nexus-toast v-else-if="pending && !saving" tone="warning" :message.prop="t('操作结果待确认；请查询状态，勿重复提交。')" />
+        <p v-else-if="pending && !saving" role="status">{{ pendingLabel }}</p>
       </template>
       <form novalidate :id="'automation-editor-' + kind" @submit.prevent="submitEditor">
-        <fieldset :disabled="saving || !!pending" :inert="saving || !!pending" class="editor-fields">
+        <fieldset :disabled="saving || !!pending || exchangePending" :inert="saving || !!pending || exchangePending" class="editor-fields">
           <QueueFields
             v-if="bundle && activeKind === 'queues'"
             :model-value="draft as AutomationBundle['queues'][number]"
@@ -289,18 +295,21 @@ onBeforeUnmount(() => {
     <div slot="footer" class="editor-actions" :class="{ 'account-actions': activeKind === 'users' && existing }">
       <button v-if="bindingId" type="button" @click="returnToAccount">{{ t('返回上级') }}</button>
       <template v-else>
-      <button v-if="pending" type="button"
-        :disabled="saving || (!pending.definitionCommitted || pending.sourcePending) && !store.can('operations.read')" @click="emit('inspect')">
-        {{ t(!pending.definitionCommitted ? '查询操作状态并刷新' : pending.sourcePending ? '继续处理所选配置' : '刷新已提交结果') }}
-      </button>
-      <button type="button" :disabled="saving || !!pending" @click="model.discard()">{{ t('取消') }}</button>
+      <button type="button" :disabled="saving || !!pending || exchangePending" @click="model.discard()">{{ t('取消') }}</button>
+      <button v-if="pending?.sourceRejected" type="button" :disabled="saving || !store.can('automation.write')"
+        @click="emit('editSource')">{{ t('调整所选配置') }}</button>
+      <button v-if="exchangePending" type="button" class="primary" @click="emit('showExchange')">{{ t('打开导入预览') }}</button>
+      <button v-else-if="sourceAction" type="button" class="primary" :aria-busy="saving || undefined"
+        :disabled="saving || !store.can('configuration.edit')" @click="emit('saveSource')">{{ t(saving ? '保存中…' : '保存所选配置') }}</button>
       <button
+        v-else
         class="primary"
         type="submit"
         :form="'automation-editor-' + kind"
         :disabled="saving || !!pending || scriptUnavailable || !store.can('automation.write')"
+        :aria-busy="(saving || confirming) || undefined"
       >
-        {{ t(saving ? '保存中…' : '保存') }}
+        {{ saving ? t('保存中…') : pending ? pendingLabel : t('保存') }}
       </button>
       </template>
     </div>

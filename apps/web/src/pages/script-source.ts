@@ -41,17 +41,19 @@ export function hasSourceSelection(store: AutomationStore, action: AutomationAct
     !!(action.sourceSelection || store.drafts.get(scriptSourceKey(action.target))?.selection);
 }
 
-export async function saveSourceSelection(store: AutomationStore, action: AutomationAction, current: () => boolean): Promise<void> {
+export async function saveSourceSelection(store: AutomationStore, action: AutomationAction, current: () => boolean, authority: AbortSignal): Promise<void> {
   if (!hasSourceSelection(store, action)) return;
   const draft = store.drafts.get(scriptSourceKey(action.target));
   if (!store.can('configuration.edit')) throw new Error('需要配置编辑权限才能保存所选实例。');
   if (!action.sourceSelection) {
     const context = await store.client.query('/control/v1/projects/context', {
       format: 'nexus.control.project-command', version: 1, action: 'context', scriptId: action.target
-    }, objectValue);
+    }, objectValue, authority);
     if (!current()) throw new Error('script_source_owner_changed');
+    const change = action.body.format === 'nexus.control.automation-change' &&
+      action.body.scripts.find(item => item.value.id === action.target);
     if (context.scriptId !== action.target || context.extensionId !== draft?.extensionId ||
-        typeof context.scriptRevision !== 'number' || typeof context.selectionRevision !== 'number' ||
+        !change || context.scriptRevision !== change.expectedRevision + 1 || typeof context.selectionRevision !== 'number' ||
         typeof context.providerId !== 'string') throw new TypeError('script_source_context_invalid');
     action.sourceSelection = {
       format: 'nexus.control.project-command', version: 1, action: 'select', operationId: createIdentity(),
@@ -66,5 +68,16 @@ export async function saveSourceSelection(store: AutomationStore, action: Automa
     if (result.operationId !== command.operationId || result.revision !== command.expectedSelectionRevision! + 1)
       throw new TypeError('script_source_selection_invalid');
     return result;
-  }, command.operationId);
+  }, command.operationId, authority);
+}
+
+export async function readSourceSelection(store: AutomationStore, command: ControlProjectCommand, authority: AbortSignal): Promise<boolean> {
+  return store.client.query('/control/v1/projects/result', { ...command, action: 'result' }, value => {
+    const result = objectValue(value);
+    if (result.operationId !== command.operationId) throw new TypeError('script_source_selection_invalid');
+    if (result.found === false && result.pending === true && result.outcome === 'pending') return false;
+    if (result.outcome === 'committed' && result.found === true && result.pending === false &&
+      result.revision === command.expectedSelectionRevision! + 1) return true;
+    throw new TypeError('script_source_selection_invalid');
+  }, authority);
 }

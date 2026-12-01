@@ -23,6 +23,7 @@ const json = (value: unknown): Response => new Response(JSON.stringify(value), {
 
 function fixture() {
   let revision = 1, saved = structuredClone(values), writeId = '', malformed = false, wrongProof = false, wrongAction = false;
+  let applyId = 'sample', refreshes = 0, settingsReads = 0;
   let hold: (() => void) | undefined, held = false, reconcileUnknown = false, reconcileComplete = true;
   const requests: { path: string; body: any }[] = [];
   const installed = { extensionId: 'sample', installedRevision: 1, isInstalled: true, desiredEnabled: true,
@@ -36,11 +37,12 @@ function fixture() {
     }
     if (path.endsWith('/extensions/apply')) {
       writeId = body.operationId;
+      applyId = body.command.extensionId;
       if (held) await new Promise<void>(resolve => { hold = resolve; });
       return json(malformed ? { operationId: writeId } : { operationId: writeId, journalId: 'journal', status: 'accepted' });
     }
     if (path.includes('/extensions/operations/')) return json({ operation: { operationId: wrongProof ? crypto.randomUUID() : writeId,
-      kind: 'extension.apply', status: 'completed', initialJournalId: 'journal' }, extensionId: 'sample',
+      kind: 'extension.apply', status: 'completed', initialJournalId: 'journal' }, extensionId: applyId,
       action: wrongAction ? 'remove' : 'upgrade', phase: 'committed', outcome: 'installed', resultInstalledRevision: 2, resultIsInstalled: true });
     if (path === '/control/v1/settings') {
       writeId = body.operationId; revision++; saved = body.values; installed.desiredEnabled = saved.extensions[0]!.enabled;
@@ -63,8 +65,11 @@ function fixture() {
     state.settings = { saved: { revision, values: structuredClone(saved) } };
     return state.settings.saved;
   };
-  const store = { client, state, drafts, dirty, can: () => true, report: () => {}, refresh, refreshSettings: refresh } as unknown as AppStore;
-  return { store, requests, installed, mode: (value: { malformed?: boolean; wrongProof?: boolean; wrongAction?: boolean; held?: boolean;
+  const store = { client, state, drafts, dirty, can: () => true, report: () => {},
+    refresh: async () => { refreshes++; await refresh(); },
+    refreshSettings: async () => { settingsReads++; return refresh(); } } as unknown as AppStore;
+  return { store, requests, installed, counts: () => ({ refreshes, settingsReads }),
+    mode: (value: { malformed?: boolean; wrongProof?: boolean; wrongAction?: boolean; held?: boolean;
     reconcileUnknown?: boolean; reconcileComplete?: boolean }) => {
     malformed = value.malformed ?? malformed; wrongProof = value.wrongProof ?? wrongProof; wrongAction = value.wrongAction ?? wrongAction;
     held = value.held ?? held; reconcileUnknown = value.reconcileUnknown ?? reconcileUnknown; reconcileComplete = value.reconcileComplete ?? reconcileComplete;
@@ -130,6 +135,22 @@ export async function run(): Promise<string[]> {
   fifth.mode({ wrongProof: false }); await local.inspect();
   check(!local.state.pending && fifth.requests.length === 1 && fifth.store.dirty.size === 0,
     'Local approval checks the original committed result without repeating its write');
+  const sixth = fixture(), batch = new PluginOperations(sixth.store);
+  const secondCandidate = { ...candidate, extensionId: 'sample-two' };
+  const upgrades = [{ candidate, installed: sixth.installed },
+    { candidate: secondCandidate, installed: { ...sixth.installed, extensionId: secondCandidate.extensionId } }];
+  const source = { ...catalog, entries: [candidate, secondCandidate] };
+  await batch.upgradeAll(upgrades, source, () => true);
+  assert.deepEqual(sixth.requests.map(request => request.body.command.extensionId), ['sample', 'sample-two']);
+  assert.deepEqual(sixth.counts(), { refreshes: 1, settingsReads: 1 });
+  assert.notEqual(sixth.requests[0]!.body.operationId, sixth.requests[1]!.body.operationId);
+  check(!batch.state.pending && !batch.state.error, 'An upgrade batch confirms each operation and refreshes all host domains only at the end');
+  const seventh = fixture(), interrupted = new PluginOperations(seventh.store);
+  seventh.mode({ wrongProof: true });
+  await interrupted.upgradeAll(upgrades, source, () => true);
+  assert.deepEqual(seventh.counts(), { refreshes: 1, settingsReads: 0 });
+  check(seventh.requests.length === 1 && !!interrupted.state.pending,
+    'An unresolved upgrade stops the batch with the original operation still available');
   const client = new ControlClient('http://127.0.0.1', async () => json({ operationId: body.operationId, saved: { revision: 2, values: {} } }));
   await assert.rejects(client.write('/control/v1/settings', body, value => savedSettings(value, body), body.operationId),
     (error: unknown) => error instanceof ControlFailure && error.uncertain && error.operationId === body.operationId);

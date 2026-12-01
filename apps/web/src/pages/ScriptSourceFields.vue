@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle, ScriptSource, ScriptSourceCandidate } from '../control/wire.generated';
-import { extensionList, extensionDetails, type ExtensionDetails } from '../control/extensions';
+import { extensionList, type ExtensionDetails } from '../control/extensions';
 import { createIdentity } from '../control/identity';
 import { scriptPaths } from './script-paths';
 import { readSource, selectSource, scriptSourceKey } from './script-source';
+import { readAdapterDetails } from './adapter-details';
 import { locale, t, registerMessages } from '../app/locale';
 import OkwwAccountPreview from './OkwwAccountPreview.vue';
 registerMessages({
@@ -32,7 +33,7 @@ let owner: AbortController | undefined;
 const identity = () => [props.store.state.capabilities?.instanceId, props.modelValue.id,
   props.modelValue.extensionId, paths.value.root].join('\n');
 const discoveryScope = () => JSON.stringify([identity(), props.store.state.events?.extensionGeneration,
-  props.store.can('configuration.read'), props.store.can('automation.declare')]);
+  props.store.can('configuration.read'), props.store.can('automation.declare'), props.store.can('extensions.read')]);
 watch([identity, discoveryScope], ([key], [previous]) => {
   owner?.abort(); owner = undefined;
   candidates.value = []; busy.value = false; note.value = ''; diagnosticDetails.value = undefined;
@@ -64,9 +65,8 @@ async function discover(): Promise<void> {
     }, value => readSource(value, operationId, extensionId, root, extension.installedRevision), operation.signal);
     if (!current()) return;
     accountPreview.value = result.accountPreview;
-    const details = !paths.value.executable && result.diagnostics?.length ? await props.store.client.read(
-      '/control/v1/extensions/' + encodeURIComponent(extensionId) + '/details',
-      value => extensionDetails(value, extensionId), operation.signal) : undefined;
+    const details = !paths.value.executable && result.diagnostics?.length
+      ? await readAdapterDetails(props.store, extension, operation.signal) : undefined;
     if (!current()) return;
     diagnosticDetails.value = details;
     candidates.value = result.candidates!;

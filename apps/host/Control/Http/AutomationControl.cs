@@ -53,6 +53,13 @@ internal sealed class AutomationControl(ControlAuthentication authority, Automat
             var command = codec.ReadParsed(body.Root);
             return Results.Json(useCases.Change(request, command), NotificationUseCases.Json);
         });
+        app.MapPost("/control/v1/automation/reorder", async (HttpContext context) =>
+        {
+            var request = authority.Require(context, ControlCapability.AutomationWrite);
+            new ControlQueryValues(context.Request.Query).Validate();
+            using var body = await ControlRequestBody.ReadAsync(context);
+            return Results.Json(useCases.Reorder(request, codec.ReadReorder(body.Root)), NotificationUseCases.Json);
+        });
         app.MapPost("/control/v1/automation/change-drafts", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationWrite);

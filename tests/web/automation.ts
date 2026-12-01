@@ -19,6 +19,54 @@ export async function run(): Promise<string[]> {
     assert.equal(automationSession(store, 'users').notice, 'user notice');
     assert.equal(automationSession(store, 'queues').notice, 'retained');
     const cases = ['queue owner survives page reattachment and stays separate from users'];
+    const reordered = fixture();
+    reordered.store.state.capabilities!.capabilities.push('automation.read');
+    try {
+      const before = reordered.store.state.automation!;
+      const original = before.bundle.queues[0]!;
+      const id = crypto.randomUUID();
+      const second = { ...original, id, order: 1 };
+      before.bundle = { ...before.bundle, queues: [original, second] };
+      before.revisions.push({ kind: 'queue', id, revision: 7 });
+      const operationId = crypto.randomUUID();
+      const calls: string[] = [];
+      reordered.store.client.write = async (path, _body, decode) => {
+        calls.push(path);
+        return decode({ operationId, catalogRevision: 2, isNew: true });
+      };
+      reordered.store.refreshCatalog = async () => { assert.equal(reordered.store.state.automation?.catalogRevision, 2); };
+      await reordered.commands.commit({ id: operationId, kind: 'queues', action: 'move', target: '', body: {
+        format: 'nexus.control.automation-reorder', version: 1, operationId, expectedCatalogRevision: 1,
+        kind: 'queue', ids: [id, original.id]
+      } });
+      assert.deepEqual(calls, ['/control/v1/automation/reorder']);
+      const after = reordered.store.state.automation!;
+      assert.equal(after.bundle.queues.find(q => q.id === id)?.order, 0);
+      assert.equal(after.revisions.find(r => r.id === id)?.revision, 8);
+      assert.equal(after.revisions.find(r => r.id === original.id)?.revision, 2);
+      assert.equal(before.revisions.find(r => r.id === id)?.revision, 7);
+      assert.equal(after.bundle.schedules, before.bundle.schedules);
+      cases.push('committed reorder advances all member revisions and retains unrelated collections');
+    } finally { reordered.store.dispose(); }
+    const rename = fixture();
+    try {
+      const baseline = rename.store.state.automation!, user = { id: crypto.randomUUID(), name: 'Before', order: 0 };
+      baseline.bundle.users.push(user);
+      baseline.revisions.push({ kind: 'user', id: user.id, revision: 4 });
+      rename.store.state.capabilities!.capabilities.push('automation.read');
+      const body = { ...rename.store.command(), expectedCatalogRevision: 1, users: [{ expectedRevision: 4, value: { ...user, name: 'After' } }] };
+      rename.store.client.write = async (_path, _body, decode) => decode({ operationId: body.operationId, catalogRevision: 2, isNew: true });
+      await rename.store.writeCatalog(body, rename.store.client.authoritySignal);
+      assert.equal(rename.store.state.automation?.bundle.users[0]?.name, 'After');
+      assert.equal(rename.store.state.automation?.revisions.find(r => r.id === user.id)?.revision, 5);
+      assert.equal(rename.store.state.automation?.bundle.scripts, baseline.bundle.scripts);
+      assert.equal(user.name, 'Before');
+      rename.store.state.automation = baseline;
+      rename.store.state.events = { catalogRevision: 3 };
+      await rename.store.writeCatalog(body, rename.store.client.authoritySignal);
+      assert.equal(rename.store.state.automation, baseline);
+      cases.push('account rename publishes the confirmed name and yields to newer catalog events');
+    } finally { rename.store.dispose(); }
     const reopened = fixture();
     reopened.editor.edit(reopened.queue);
     reopened.editor.editing.value = false;
@@ -82,7 +130,7 @@ export async function run(): Promise<string[]> {
       confirmed.editor.edit(confirmed.queue);
       const draft = confirmed.editor.draftKey.value;
       confirmed.editor.draft.value = { ...confirmed.editor.draft.value, name: 'Already saved' };
-      confirmed.store.state.capabilities!.capabilities = ['automation.write'];
+      confirmed.store.state.capabilities!.capabilities = ['automation.write', 'automation.read'];
       const refresh = confirmed.store.refreshCatalog;
       confirmed.store.refreshCatalog = async () => { throw new Error('snapshots_unavailable'); };
       confirmed.store.client.read = async () => { throw new Error('confirmed writes need no status read'); };

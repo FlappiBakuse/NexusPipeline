@@ -1,4 +1,6 @@
-export const controlStyles = `
+import buttonProgress from './button-progress.css?inline';
+
+export const controlStyles = buttonProgress + `
 :host{display:inline-flex;min-width:0;vertical-align:middle;color:var(--nx-color-text,#e9edf5);font:inherit}
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 button,input,textarea{appearance:none;font:inherit;color:inherit}input[type=number]{appearance:textfield}input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{appearance:none;margin:0}

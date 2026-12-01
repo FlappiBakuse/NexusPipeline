@@ -66,6 +66,16 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
     public PreparedAutomationExport PrepareExport(DateTimeOffset createdAt, Guid? templateScriptId = null) =>
         new AutomationExportService(instance, contracts, database).Prepare(createdAt, templateScriptId);
 
+    public string PreviewRequestDigest(AutomationImportPreview preview, string subjectId,
+        IReadOnlyDictionary<Guid, string> selectedRoots) => AssetPreparationAcceptance.Identity(preview.OperationId, subjectId,
+            preview.InputDigest, preview.PreviewDigest, preview.ExpectedRevision, selectedRoots).RequestDigest;
+
+    public AutomationImportResult? ReadResult(Guid operationId, string subjectId, string requestDigest)
+    {
+        instanceLease.VerifyHeld(instance);
+        return Lookup(new(operationId, subjectId, requestDigest, "automation.import"), ownedOnly: true);
+    }
+
     private AutomationImportResult CommitDefinitions(OperationIdentity operation, AutomationImportPreview preview)
     {
         var held = new List<IDisposable>();
@@ -78,10 +88,11 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         finally { for (var ordinal = held.Count - 1; ordinal >= 0; ordinal--) held[ordinal].Dispose(); }
     }
 
-    private AutomationImportResult? Lookup(OperationIdentity operation)
+    private AutomationImportResult? Lookup(OperationIdentity operation, bool ownedOnly = false)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
         using var transaction = DatabaseConnections.BeginRead(connection);
+        if (ownedOnly && OperationRows.ReadOwned(connection, transaction, operation.OperationId, operation.SubjectId) is null) return null;
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
         using var command = connection.CreateCommand();
         command.Transaction = transaction;

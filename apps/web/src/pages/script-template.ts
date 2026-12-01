@@ -79,7 +79,7 @@ export async function previewTemplate(
   preparedRoots: ControlAutomationChange['roots'],
   template: AutomationBundle,
   expectedRevision: number
-): Promise<ControlAutomationImport> {
+): Promise<{ body: ControlAutomationImport; requestDigest: string }> {
   const used = new Set([
     script.rootId,
     script.executable.rootId,
@@ -132,9 +132,10 @@ export async function previewTemplate(
     result.operationId !== command.operationId ||
     result.expectedRevision !== expectedRevision ||
     typeof result.previewDigest !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(result.previewDigest)
+    !/^[a-f0-9]{64}$/.test(result.previewDigest) || typeof result.requestDigest !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(result.requestDigest)
   )
     throw new Error('导入预览与当前草稿不匹配。');
   if (result.canApply !== true) throw new Error('导入路径核对未通过，请检查路径。');
-  return { ...command, action: 'apply', previewDigest: result.previewDigest };
+  return { body: { ...command, action: 'apply', previewDigest: result.previewDigest }, requestDigest: result.requestDigest };
 }

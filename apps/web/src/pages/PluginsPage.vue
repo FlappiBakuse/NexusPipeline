@@ -5,6 +5,7 @@ import { confirmAction } from '../app/confirmation';
 import { locale, t } from '../app/locale';
 import { usePluginBrowser, compatiblePlugin, pluginRowId, type PluginRow } from './plugin-catalog';
 import { localPluginsKey } from './local-plugins';
+import { observationLabel, usePendingObservation } from './pending-observation';
 import { PluginOperations } from './plugin-operations';
 import { usePluginHistory } from './plugin-history';
 import PluginDetails from '../components/PluginDetails.vue';
@@ -14,9 +15,11 @@ import './plugin-messages';
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 const local = inject(localPluginsKey)!;
 const scanPending = ref(true);
+const initialScanDone = ref(false);
+const upgrading = ref(false);
 const installing = computed(() => props.store.state.events?.initialExtensions === 'installing');
 const startupReady = computed(() => props.store.state.events !== null && !installing.value);
-const readsVisible = () => props.visible && startupReady.value && !scanPending.value;
+const readsVisible = () => props.visible && startupReady.value && initialScanDone.value && !upgrading.value;
 const localRevision = () => local.revision.value;
 const browser = usePluginBrowser(props.store, readsVisible, local.items, localRevision),
   owner = new PluginOperations(props.store);
@@ -38,7 +41,7 @@ const {
 } = browser;
 const session = owner.state;
 const confirming = ref(false);
-const locked = computed(() => !startupReady.value || scanPending.value || busy.value || session.busy || !!session.pending);
+const locked = computed(() => !startupReady.value || scanPending.value || upgrading.value || busy.value || session.busy || !!session.pending);
 const canManage = computed(() => props.store.can('extensions.write'));
 const canScan = computed(() => local.available.value && canManage.value);
 const hasFooterActions = computed(() => view.value === 'store' || canScan.value);
@@ -146,22 +149,36 @@ async function enableLocal(row: PluginRow): Promise<void> {
 async function inspect(retry = false): Promise<void> {
   const localOperation = session.pending?.kind === 'local';
   const directory = await (retry ? owner.retry() : owner.inspect());
-  if (localOperation) {
-    if (!session.pending) {
-      await scanLocal();
-      if (!local.error.value) return;
-    }
-    await local.refresh();
-  }
+  if (localOperation && !session.pending) await local.refresh();
   if (directory) await browser.adoptDirectory(directory);
   else if (props.visible && !session.pending) await browser.load();
 }
+const observation = usePendingObservation({
+  key: () => {
+    const command = session.pending;
+    return command?.local?.operationId || command?.apply?.operationId || command?.setting?.operationId || '';
+  },
+  visible: () => props.visible && !session.retryable, allowed: () => props.store.can('operations.read'),
+  busy: () => session.busy || upgrading.value, read: () => inspect(),
+  event: () => props.store.state.events?.extensionGeneration
+});
+function activeButton(action: string): boolean {
+  const command = session.pending;
+  return !!command && command.extensionId === selected.value?.extensionId &&
+    !session.retryable && (session.busy || observation.value === 'checking') &&
+    (command.apply?.command.action === action || command.kind === action || action === 'setting' && command.kind === 'reconcile');
+}
 const updates = computed(() => browser.rows.value.filter((row) => row.update && compatible(row)));
 async function updateAll(): Promise<void> {
-  if (locked.value || !canManage.value) return;
-  for (const row of updates.value) {
-    await apply(row, 'upgrade');
-    if (session.pending || session.error || !props.visible) break;
+  const source = catalog.value;
+  if (locked.value || !canManage.value || !source) return;
+  const items = updates.value;
+  upgrading.value = true;
+  try {
+    await owner.upgradeAll(items.map(row => ({ candidate: row.candidate!, installed: row.installed! })), source,
+      () => props.visible && catalog.value?.identity.sha256 === source.identity.sha256 && items.every(compatible));
+  } finally {
+    upgrading.value = false;
   }
 }
 const selectedHistory = computed(() => history.value.filter((item) => item.extensionId === selected.value?.extensionId));
@@ -178,6 +195,7 @@ function scanLocal(onEntry = false): Promise<void> {
   })().finally(() => {
     localWork = undefined;
     scanPending.value = false;
+    initialScanDone.value = true;
   });
   return localWork;
 }
@@ -219,8 +237,7 @@ async function backToList(): Promise<void> {
     >
       {{ t('插件仓库') }}
     </button>
-    <button v-if="session.pending" type="button" :disabled="session.busy || !store.can('operations.read')" @click="inspect()">{{ t('读取操作结果') }}</button>
-    <button v-if="session.pending && session.retryable" :disabled="session.busy || !canManage" @click="inspect(true)">{{ t('重试应用') }}</button>
+    <button v-if="session.pending && session.retryable" :disabled="session.busy || !canManage" :aria-busy="session.busy" @click="inspect(true)">{{ t('重试应用') }}</button>
   </PageActions>
   <Teleport :to="descriptionTarget || 'body'" :disabled="!descriptionTarget">
     <span v-if="visible && view === 'store'">{{ t('浏览官方插件并管理安装版本。') }}</span>
@@ -228,7 +245,7 @@ async function backToList(): Promise<void> {
   <template v-if="visible">
     <nexus-toast v-if="session.error && !session.errorExtensionId" :tone="session.pending ? 'warning' : 'danger'" :message.prop="t(session.error)" />
     <nexus-toast v-else-if="session.notice" :message.prop="t(session.notice)" @nexus-close="session.notice = ''" />
-    <nexus-toast v-else-if="session.pending && !session.busy" tone="warning" :message.prop="t('原操作尚待确认，请先读取结果。')" />
+    <nexus-toast v-else-if="session.pending && !session.busy" tone="warning" :message.prop="observationLabel(observation)" />
     <nexus-toast v-else-if="!session.pending && error" tone="danger" :message.prop="t(error)" />
     <nexus-toast v-if="local.error.value" tone="danger" :message.prop="t(local.error.value)" @nexus-close="local.error.value = ''" />
   </template>
@@ -311,40 +328,40 @@ async function backToList(): Promise<void> {
         <template #actions>
           <template v-if="selected.local">
             <button v-if="(selected.local.state === 'pendingApproval' || selected.local.state === 'pendingUpdate') && canEnable"
-              class="primary" type="button" :disabled="locked || local.busy.value" @click="enableLocal(selected)">
-              {{ t(selected.local.state === 'pendingUpdate' ? '更新插件' : '启用插件') }}
+              class="primary" type="button" :disabled="locked || local.busy.value" :aria-busy="activeButton('local')" @click="enableLocal(selected)">
+              {{ t(activeButton('local') ? '正在应用…' : selected.local.state === 'pendingUpdate' ? '更新插件' : '启用插件') }}
             </button>
           </template>
           <template v-else-if="view === 'installed'">
             <button
               v-if="selected.installed?.isUnofficial || selected.installed?.unavailableReason === 'extension_files_changed'"
               :disabled="locked || !canManage"
-              @click="apply(selected, 'remove')"
+              :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
             >
-              {{ t('卸载插件') }}
+              {{ t(activeButton('remove') ? '正在卸载…' : '卸载插件') }}
             </button>
             <button
               :disabled="locked || !canManage || !store.can('settings.write')"
-              @click="enable(selected)"
+              :aria-busy="activeButton('setting')" @click="enable(selected)"
             >
-              {{ t(selected.installed?.desiredEnabled ? '禁用插件' : '启用插件') }}
+              {{ t(activeButton('setting') ? '正在应用…' : selected.installed?.desiredEnabled ? '禁用插件' : '启用插件') }}
             </button>
           </template>
           <template v-else>
             <button
               v-if="selected.installed"
               :disabled="locked || !canManage"
-              @click="apply(selected, 'remove')"
+              :aria-busy="activeButton('remove')" @click="apply(selected, 'remove')"
             >
-              {{ t('卸载插件') }}
+              {{ t(activeButton('remove') ? '正在卸载…' : '卸载插件') }}
             </button>
             <button
               v-if="!selected.installed || selected.update"
               class="primary"
               :disabled="locked || !canManage || !compatible(selected)"
-              @click="apply(selected, selected.installed ? 'upgrade' : 'install')"
+              :aria-busy="activeButton(selected.installed ? 'upgrade' : 'install')" @click="apply(selected, selected.installed ? 'upgrade' : 'install')"
             >
-              {{ t(selected.installed ? '更新插件' : '安装插件') }}
+              {{ t(activeButton('upgrade') ? '正在更新…' : activeButton('install') ? '正在安装…' : selected.installed ? '更新插件' : '安装插件') }}
             </button>
           </template>
         </template>
@@ -369,7 +386,7 @@ async function backToList(): Promise<void> {
         <small v-if="view === 'store'">{{ t('目录更新时间') }}：{{ catalog?.publishedAt || t('未提供') }}</small>
         <div>
           <template v-if="view === 'store'">
-            <button class="primary" :disabled="locked || !canManage || !updates.length" @click="updateAll">
+            <button class="primary" :disabled="locked || !canManage || !updates.length" :aria-busy="upgrading" @click="updateAll">
               {{ t('更新所有插件') }}
             </button>
             <button type="button" :disabled="locked || !canManage" :aria-busy="busy" @click="browser.load(true)">

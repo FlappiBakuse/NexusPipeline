@@ -3,14 +3,15 @@ import { computed as computedAvailability, inject as injectRegistry, onBeforeUnm
 import type { SurfaceId as AvailableSurface } from '@nexuspipeline/extension-sdk';
 import { registryKey as availabilityRegistryKey } from './frontend-registry';
 
-export function useSurfaceAvailability(target: AvailableSurface, extensionId: () => string | undefined) {
+export function useSurfaceAvailability(target: AvailableSurface | (() => AvailableSurface), extensionId?: () => string | undefined) {
   const registry = injectRegistry(availabilityRegistryKey);
   const revision = ref(0);
   const unsubscribe = registry?.subscribe(() => { revision.value++; });
   onBeforeUnmount(() => unsubscribe?.());
   return computedAvailability(() => {
     void revision.value;
-    return registry?.listSurfaces(target).some(entry => entry.extensionId === extensionId()) ?? false;
+    const entries = registry?.listSurfaces(typeof target === 'function' ? target() : target);
+    return extensionId ? !!entries?.some(entry => entry.extensionId === extensionId()) : !!entries?.length;
   });
 }
 </script>

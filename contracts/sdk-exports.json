@@ -47,6 +47,7 @@
     "control-adapter-command.schema.json",
     "control-automation-change.schema.json",
     "control-automation-import.schema.json",
+    "control-automation-reorder.schema.json",
     "control-cli-response.schema.json",
     "control-configuration-import.schema.json",
     "control-configuration-value.schema.json",

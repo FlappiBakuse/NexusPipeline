@@ -25,6 +25,7 @@ export function createLocalPlugins(store: AppStore) {
   let authority: AbortSignal | undefined;
   let instance = '';
   let published = '';
+  let candidates = '';
   let waitingForRemoval = false;
 
   function enqueue(key: string, kind: NoticeKind, names: string[]): void {
@@ -62,10 +63,14 @@ export function createLocalPlugins(store: AppStore) {
       'discovered', discovered.map(item => item.name));
     for (const item of discovered) seen.add(instance + '/candidate/' + item.discoveryId);
     if (notice) enqueueNewNames(prefix, 'installed', notice.installed);
-    items.value = snapshot.items;
-    const committed = notice && (notice.removed.length || notice.installed.length)
-      ? JSON.stringify([notice.batchId, notice.removed, notice.installed]) : '';
-    if (committed !== published || (scanning.value && !snapshot.scanning)) revision.value++;
+    const inventory = JSON.stringify(snapshot.items);
+    if (inventory !== candidates) {
+      candidates = inventory;
+      items.value = snapshot.items;
+    }
+    const committed = JSON.stringify([snapshot.directoryRevision, notice?.batchId,
+      notice?.removed, notice?.waiting, notice?.installed]);
+    if (committed !== published) revision.value++;
     published = committed;
     scanning.value = snapshot.scanning;
     waitingForRemoval = !!notice?.waiting.length;
@@ -80,6 +85,7 @@ export function createLocalPlugins(store: AppStore) {
     items.value = [];
     queue.value = [];
     published = '';
+    candidates = '';
     waitingForRemoval = false;
   }
 
@@ -132,7 +138,6 @@ export function createLocalPlugins(store: AppStore) {
         const snapshot = await store.client.write(path + '/scan', {}, localExtensionSnapshot, undefined, signal);
         signal.throwIfAborted();
         accept(snapshot);
-        revision.value++;
       } catch (reason) {
         if (signal.aborted) return;
         error.value = reason instanceof Error ? reason.message : '扫描本地插件失败。';

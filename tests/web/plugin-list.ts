@@ -50,7 +50,7 @@ export async function run(): Promise<string[]> {
   const candidate = { candidateId: 'a'.repeat(64), discoveryId: 'a'.repeat(64), extensionId: 'local-fixture-plugin', name: 'Local plugin',
     summary: 'Local test package', kind: 'managed-code', packageVersion: '1.0.0', minHostVersion: '1.0.0',
     relativePath: 'fixture.zip', capabilities: [], state: 'pendingApproval', reason: null };
-  const snapshot = { items: [candidate], scanning: false,
+  const snapshot = { items: [candidate], scanning: false, directoryRevision: 0,
     notice: { batchId: 'startup', removed: ['Removed plugin'], waiting: [], installed: [] } };
   let response = snapshot, remote = false, scans = 0;
   const authoritySignal = new AbortController().signal;
@@ -73,15 +73,21 @@ export async function run(): Promise<string[]> {
   assert.equal(local.toast.value?.kind, 'discovered');
   local.closeToast();
   await local.refresh();
+  const firstRevision = local.revision.value;
+  const firstItems = local.items.value;
   await local.scan();
   assert.equal(scans, 1);
   assert.equal(local.toast.value, undefined);
+  assert.equal(local.revision.value, firstRevision);
+  assert.equal(local.items.value, firstItems);
   response = { ...snapshot, items: [{ ...candidate, candidateId: 'b'.repeat(64) }] };
   await local.scan();
   assert.equal(local.toast.value, undefined);
-  response = { ...snapshot, items: [{ ...candidate, candidateId: 'c'.repeat(64), discoveryId: 'c'.repeat(64) }] };
+  assert.equal(local.revision.value, firstRevision);
+  response = { ...snapshot, directoryRevision: 1, items: [{ ...candidate, candidateId: 'c'.repeat(64), discoveryId: 'c'.repeat(64) }] };
   await local.scan();
   assert.equal(local.toast.value?.kind, 'discovered');
+  assert.equal(local.revision.value, firstRevision + 1);
   remote = true;
   await local.refresh();
   await local.scan();

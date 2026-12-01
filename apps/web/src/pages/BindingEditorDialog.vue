@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue';
-import { arrayValue, ControlFailure, integerValue, objectValue, stringValue, type Decoder } from '../control/client';
+import { arrayValue, booleanValue, ControlFailure, enumValue, integerValue, objectValue, stringValue } from '../control/client';
+import { automationOutcomeUnknown } from '../control/automation';
+import { observationLabel, usePendingObservation } from './pending-observation';
 import { createIdentity } from '../control/identity';
 import type { AutomationStore } from '../app/store-ports';
 import { registerMessages, t } from '../app/locale';
@@ -16,6 +18,10 @@ registerMessages({
   '点击「继续编辑」重新打开脚本程序，或取消本次修改。':
     'Select Continue editing to reopen the script program, or cancel this edit.',
   '继续编辑': 'Continue editing',
+  '打开中…': 'Opening…',
+  '正在继续编辑…': 'Resuming editing…',
+  '编辑器打开已中断，可重新打开。': 'Opening the editor was interrupted. You can reopen it.',
+  '继续编辑已中断，可重新打开编辑器。': 'Resuming was interrupted. You can reopen the editor.',
   '保存并绑定此配置': 'Save and bind this configuration',
   '将绑定更换为以下配置。请确认保存。': 'The binding will switch to the configuration below. Confirm to save.',
   '只能保留一个配置。请移除多余配置后再保存。': 'Only one configuration can be kept. Remove the extra configurations before saving.',
@@ -47,6 +53,8 @@ type Pending = Readonly<{
   route: string;
   body: Readonly<Record<string, unknown>>;
   draft: boolean;
+  sessionId?: string;
+  authority: AbortSignal;
 }>;
 const managed = useSurfaceAvailability('automation.binding.editor', () => props.extensionId);
 const configuration = configurationDrafts(props.store, props.bindingId);
@@ -59,14 +67,27 @@ const state = scope.retain('session', () => {
   scope.guardCancel(() => !value.session && !value.pending && !value.busy);
   return value;
 });
+const current = (operation: Pending) => !operation.authority.aborted && !scope.signal.aborted &&
+  state.pending?.id === operation.id;
+const observation = usePendingObservation({
+  key: () => state.pending && current(state.pending) ? state.pending.id : '',
+  visible: () => props.visible && !managed.value,
+  allowed: () => props.store.can('operations.read') && props.store.can('configuration.native.open'),
+  busy: () => state.busy,
+  read: observe,
+  event: () => props.store.state.events?.mutationSequence
+});
 const awaitingResult = computed(() => !!state.pending && !state.busy);
+const confirming = computed(() => awaitingResult.value && observation.value === 'checking');
 const recovering = computed(() => ['configuration_original_lost', 'configuration_recovery_pending'].includes(state.issue));
-const feedback = computed(() => awaitingResult.value ? t('操作结果待确认；请查询状态，勿重复提交。') :
+const feedback = computed(() => awaitingResult.value ? observationLabel(observation.value) :
   state.issue && state.issue !== 'configuration_editor_confirm_replacement' ? message(state.issue) : '');
 
 function readSession(value: unknown) {
   const row = objectValue(value);
-  return { id: stringValue(row.sessionId), revision: integerValue(row.revision), phase: stringValue(row.phase).toLowerCase() };
+  return { id: stringValue(row.sessionId), revision: integerValue(row.revision),
+    phase: enumValue(stringValue(row.phase).toLowerCase(), ['prepared', 'editing', 'saved', 'cancelled']),
+    completionOperationId: row.completionOperationId == null ? undefined : stringValue(row.completionOperationId) };
 }
 
 function readOptions(value: unknown) {
@@ -85,6 +106,8 @@ function message(code: string): string {
     configuration_editor_existing_profile_required: '请先在脚本程序中创建一套配置，再重新打开编辑。',
     configuration_editor_program_required: '请检查脚本目录与上游程序是否完整。',
     configuration_editor_local_required: '请在 Host 本机打开脚本程序。',
+    configuration_editor_open_interrupted: '编辑器打开已中断，可重新打开。',
+    configuration_editor_resume_interrupted: '继续编辑已中断，可重新打开编辑器。',
     configuration_original_lost: '脚本实例配置丢失。请在脚本程序中重新创建配置，或导入可用的备份。',
     configuration_recovery_pending: '此脚本实例的配置还在恢复。请在设置中的诊断查看原因。'
   };
@@ -107,56 +130,98 @@ function open(candidate?: string): void {
 
 function submit(action: Pending['action'], id: string, route: string, body: Record<string, unknown>): void {
   if (state.pending || state.busy) return;
-  void send(Object.freeze({ action, id, route, body: Object.freeze(body), draft: !!props.draftBinding }));
+  const sessionId = action === 'open' ? undefined : state.session?.id;
+  void send(Object.freeze({ action, id, route, body: Object.freeze(body), draft: !!props.draftBinding,
+    sessionId, authority: props.store.client.authoritySignal }));
+}
+
+function decode(operation: Pending, value: unknown) {
+  const { action, id, sessionId, body } = operation;
+  const row = objectValue(value);
+  if (action === 'open') {
+    const session = row.session == null ? null : readSession(row.session);
+    if (session && session.phase !== 'editing') throw new TypeError('native_editor_result_invalid');
+    return { session, options: readOptions(row.options), canResume: booleanValue(row.canResume),
+      issue: row.issue == null ? '' : stringValue(row.issue), draftCandidate: undefined };
+  }
+  if (action === 'save') {
+    const session = readSession(row.session);
+    const inspection = row.inspection == null ? null : objectValue(row.inspection);
+    const draftCandidate = row.draftCandidate == null ? undefined : stringValue(row.draftCandidate);
+    const expected = Number(body.expectedSessionRevision);
+    if (session.id !== sessionId || (inspection
+      ? session.phase !== 'editing' || session.revision !== expected || draftCandidate !== undefined
+      : session.revision !== expected + 1 || session.completionOperationId !== id ||
+        (operation.draft ? session.phase !== 'cancelled' || draftCandidate !== id : session.phase !== 'saved' || !!draftCandidate)))
+      throw new TypeError('native_editor_result_invalid');
+    return { session, canResume: booleanValue(row.canResume), draftCandidate,
+      issue: inspection?.issue == null ? '' : stringValue(inspection.issue), options: inspection ? readOptions(inspection.options) : [] };
+  }
+  const session = readSession(row);
+  if (action === 'resume') {
+    if (session.id !== id || (session.phase !== 'editing' && session.phase !== 'cancelled'))
+      throw new TypeError('native_editor_result_invalid');
+    if (session.phase === 'cancelled') return { session: null, canResume: false, options: [],
+      issue: 'configuration_editor_resume_interrupted', draftCandidate: undefined };
+  } else if (session.id !== sessionId || session.phase !== 'cancelled' ||
+    session.revision !== Number(body.expectedSessionRevision) + 1) throw new TypeError('native_editor_result_invalid');
+  return { session, canResume: false, options: [], issue: '', draftCandidate: undefined };
+}
+
+function adopt(operation: Pending, result: ReturnType<typeof decode>): void {
+  if (!current(operation)) return;
+  state.session = result.session;
+  state.canResume = result.canResume;
+  state.options = result.options;
+  state.issue = result.issue;
+  state.candidate = '';
+  state.pending = null;
+  if (result.draftCandidate) emit('draftCandidate', result.draftCandidate);
+  if (state.session && ['saved', 'cancelled'].includes(state.session.phase)) {
+    const saved = state.session.phase === 'saved';
+    state.session = null;
+    if (saved) { configuration.changed(); emit('changed'); }
+    emit('close');
+  }
 }
 
 async function send(operation: Pending): Promise<void> {
-  if (state.busy || state.pending && state.pending !== operation) return;
-  state.busy = true; state.pending = operation; state.issue = '';
-  const write = <T>(decode: Decoder<T>) =>
-    props.store.client.write(operation.route, operation.body, decode, operation.id);
+  if (state.busy || state.pending) return;
+  state.busy = true; state.pending = operation;
+  if (operation.action === 'open') state.issue = '';
   try {
-    if (operation.action === 'open') {
-      const result = await write(value => {
-        const response = objectValue(value);
-        return { session: response.session == null ? null : readSession(response.session), canResume: response.canResume === true,
-          options: readOptions(response.options), issue: response.issue == null ? '' : stringValue(response.issue) };
-      });
-      Object.assign(state, result);
-      state.candidate = '';
-    } else if (operation.action === 'save') {
-      const result = await write(value => {
-        const response = objectValue(value);
-        const inspection = response.inspection == null ? null : objectValue(response.inspection);
-        return { session: readSession(response.session), canResume: response.canResume === true,
-          draftCandidate: response.draftCandidate,
-          inspection: inspection && { issue: stringValue(inspection.issue), options: readOptions(inspection.options) } };
-      });
-      state.session = result.session;
-      state.canResume = result.canResume;
-      if (result.inspection) Object.assign(state, result.inspection);
-      if (typeof result.draftCandidate === 'string') emit('draftCandidate', result.draftCandidate);
-    } else {
-      state.session = await write(readSession);
-      if (operation.action === 'resume') { state.canResume = false; state.options = []; }
-    }
-    state.pending = null;
-    if (state.session && ['saved', 'cancelled'].includes(state.session.phase)) {
-      const saved = state.session.phase === 'saved';
-      state.session = null; state.canResume = false; state.options = [];
-      if (saved) {
-        if (!operation.draft) configuration.changed();
-        emit('changed');
-      }
-      emit('close');
-    }
+    adopt(operation, await props.store.client.write(operation.route, operation.body,
+      value => decode(operation, value), operation.id, operation.authority));
   } catch (error) {
-    if (!(error instanceof ControlFailure && error.uncertain)) state.pending = null;
+    if (!current(operation) || automationOutcomeUnknown(error)) return;
+    state.pending = null;
     if (operation.action === 'save' && error instanceof ControlFailure && error.code === 'configuration_draft_missing') {
       state.session = null; state.canResume = false; state.options = [];
     }
     state.issue = error instanceof Error ? error.message : '操作失败，请重试。';
   } finally { state.busy = false; }
+}
+
+async function observe(): Promise<void> {
+  const operation = state.pending;
+  if (!operation || !current(operation)) return;
+  const result = await props.store.client.query(base + 'results/' + operation.id,
+    { action: operation.action, sessionId: operation.sessionId, request: operation.body }, value => {
+      const response = objectValue(value);
+      if (response.operationId !== operation.id || response.action !== operation.action)
+        throw new TypeError('native_editor_result_invalid');
+      return decode(operation, response.result);
+    }, operation.authority);
+  adopt(operation, result);
+}
+
+function busyFor(action: Pending['action']): boolean {
+  return state.pending?.action === action && (state.busy || confirming.value);
+}
+function actionLabel(action: Pending['action'], label: string): string {
+  if (state.pending?.action !== action) return t(label);
+  if (!state.busy) return observationLabel(observation.value);
+  return t({ open: '打开中…', save: '保存中…', cancel: '正在取消…', resume: '正在继续编辑…' }[action]);
 }
 
 function finish(action: Exclude<Pending['action'], 'open'>, candidate?: string): void {
@@ -182,9 +247,9 @@ watch(() => [props.visible, managed.value] as const, ([visible]) => {
       :entity-id="bindingId" :extension-ids="extensionId ? [extensionId] : []" :draft-binding="draftBinding"
       @draft-candidate="emit('draftCandidate', $event)" />
     <template v-else>
-      <nexus-spinner v-if="state.busy && !state.session" :label="t('正在打开脚本程序…')" />
       <p v-if="visible && recovering" role="alert">{{ feedback }}</p>
-      <nexus-toast v-else-if="visible && feedback" :tone="awaitingResult ? 'warning' : 'danger'" :message.prop="feedback" />
+      <p v-else-if="visible && awaitingResult" role="status">{{ feedback }}</p>
+      <nexus-toast v-else-if="visible && !state.busy && feedback" tone="danger" :message.prop="feedback" />
       <fieldset v-if="!state.session && state.options.length && !state.pending" data-surface="raised">
         <legend>{{ t('请选择要绑定的配置。') }}</legend>
         <div v-for="option in state.options" :key="option.id">
@@ -200,17 +265,22 @@ watch(() => [props.visible, managed.value] as const, ([visible]) => {
         <ul v-if="state.options.length"><li v-for="option in state.options" :key="option.id">{{ option.title }}</li></ul>
       </template>
     </template>
-      <button v-if="state.pending && awaitingResult" slot="footer" type="button" @click="send(state.pending)">{{ t('查询操作状态并刷新') }}</button>
-      <template v-else-if="state.session">
-        <button slot="footer" type="button" :disabled="state.busy" @click="finish('cancel')">{{ t('取消') }}</button>
-        <button v-if="state.canResume" slot="footer" type="button" :disabled="state.busy" @click="finish('resume')">{{ t('继续编辑') }}</button>
-        <button v-if="state.issue === 'configuration_editor_confirm_replacement'" slot="footer" type="button" class="primary" :disabled="state.busy"
-          @click="finish('save', state.options[0]?.id)">{{ t(draftBinding ? '保留到草稿' : '保存并绑定此配置') }}</button>
-        <button v-else-if="!state.canResume" slot="footer" type="button" class="primary" :disabled="state.busy"
-          @click="finish('save')">{{ t(draftBinding ? '保留到草稿' : '保存') }}</button>
+      <template v-if="state.session">
+        <button slot="footer" type="button" :disabled="!!state.pending" :aria-busy="busyFor('cancel') || undefined"
+          @click="finish('cancel')">{{ actionLabel('cancel', '取消') }}</button>
+        <button v-if="state.canResume || state.pending?.action === 'resume'" slot="footer" type="button"
+          :disabled="!!state.pending" :aria-busy="busyFor('resume') || undefined"
+          @click="finish('resume')">{{ actionLabel('resume', '继续编辑') }}</button>
+        <button v-if="state.issue === 'configuration_editor_confirm_replacement'" slot="footer" type="button" class="primary"
+          :disabled="!!state.pending" :aria-busy="busyFor('save') || undefined"
+          @click="finish('save', state.options[0]?.id)">{{ actionLabel('save', draftBinding ? '保留到草稿' : '保存并绑定此配置') }}</button>
+        <button v-else-if="!state.canResume" slot="footer" type="button" class="primary"
+          :disabled="!!state.pending" :aria-busy="busyFor('save') || undefined"
+          @click="finish('save')">{{ actionLabel('save', draftBinding ? '保留到草稿' : '保存') }}</button>
       </template>
-      <button v-else-if="state.options.length" slot="footer" type="button" class="primary" :disabled="state.busy || !state.candidate"
-        @click="open(state.candidate)">{{ t('打开编辑器') }}</button>
-      <button v-else-if="state.issue && !managed" slot="footer" type="button" :disabled="state.busy" @click="open()">{{ t('重试') }}</button>
+      <button v-else-if="state.options.length || state.pending?.action === 'open'" slot="footer" type="button" class="primary"
+        :disabled="!!state.pending || !state.candidate" :aria-busy="busyFor('open') || undefined"
+        @click="open(state.candidate)">{{ actionLabel('open', '打开编辑器') }}</button>
+      <button v-else-if="state.issue && !managed" slot="footer" type="button" @click="open()">{{ t('打开编辑器') }}</button>
   </nexus-modal>
 </template>

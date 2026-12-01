@@ -9,9 +9,11 @@ interface HistoryLogPart {
 }
 const textSegmentLimit = 131072;
 
+export type HistoryTranscript = { digest: string; segments: readonly string[] };
+
 export async function readHistoryLog(
-  client: ControlClient, runId: string, attemptId: string, log: HistoryLog, signal: AbortSignal
-): Promise<readonly string[]> {
+  client: ControlClient, runId: string, attemptId: string, log: HistoryLog, signal: AbortSignal, cached?: HistoryTranscript
+): Promise<HistoryTranscript> {
   const { stepId, role, invocationOrdinal } = log.key;
   const base = '/control/v1/records/' + runId + '/attempts/' + attemptId + '/logs/' +
     encodeURIComponent(stepId) + '/' + encodeURIComponent(role);
@@ -27,9 +29,10 @@ export async function readHistoryLog(
   query.set('snapshotSha256', digest);
   const size = boundedInteger(description.recordedBytes, 0, 64 * 1024 * 1024);
   const parts = readLogParts(description.parts, size);
-  const response = await client.response(base + '/original?' + query, signal);
+  const response = await client.response(base + '/original?' + query, signal, cached?.digest === digest ? digest : undefined);
   signal.throwIfAborted();
-  return await decodeLog(response, parts, size, signal);
+  if (response.status === 304 && cached) return cached;
+  return { digest, segments: await decodeLog(response, parts, size, signal) };
 }
 
 function readLogParts(value: unknown, size: number): HistoryLogPart[] {

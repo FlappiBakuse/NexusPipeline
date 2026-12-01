@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ConfigurationStore } from '../app/store-ports';
 import { locale, t } from '../app/locale';
 import { objectValue } from '../control/client';
-import { extensionDetails, extensionList, type ExtensionDetails } from '../control/extensions';
+import { extensionList, type ExtensionDetails } from '../control/extensions';
 import { taskTitle } from '../control/extension-metadata';
 import { createIdentity } from '../control/identity';
 import AdapterDiagnostics from './AdapterDiagnostics.vue';
@@ -11,6 +11,7 @@ import AdapterEditorPanel from './AdapterEditorPanel.vue';
 import TaskCards from './TaskCards.vue';
 import TaskSummary from './TaskSummary.vue';
 import { configurationDrafts } from './configuration-drafts';
+import { readAdapterDetails } from './adapter-details';
 import { configurationOverview, type ConfigurationOverview, adapterCommand, adapterResult, adapterSelection, adapterTasks, type AdapterResult, type AdapterSource, type AdapterTask } from './adapter-contracts';
 import './configuration-messages';
 
@@ -76,19 +77,18 @@ async function savedPlan(value: ConfigurationOverview, current: AbortController,
   const { extensionId, resources } = value;
   if (!extensionId) throw new Error('adapter_source_unbound');
   const signal = current.signal;
-  const installed = await props.store.client.read('/control/v1/extensions', extensionList, signal);
+  const installed = await props.store.readEditorDirectory('extensions', extensionList, signal);
   if (!isCurrent()) return {};
   const extension = installed.items.find(item => item.extensionId === extensionId);
-  if (!extension?.isInstalled || !extension.desiredEnabled || !extension.activationId || extension.installedRevision < 1)
+  if (!extension?.isInstalled || !extension.desiredEnabled || !extension.activationId || extension.unavailableReason || extension.installedRevision < 1)
     return { issue: '扩展未安装或未启用，专项配置不可用。' };
   if (!resources.length || resources.some(item => !item.isSaved || item.revision < 1 || item.shape === 'missing' || item.fileCount < 1))
     return { issue: missing };
   if (resources.every(item => item.syntax === null)) return { issue: '请在项目配置编辑器中查看此项目的任务。' };
   const verified = { overview: value, installedRevision: extension.installedRevision };
   const selection = adapterSelection(verified, createIdentity());
-  void props.store.client.read('/control/v1/extensions/' + encodeURIComponent(extensionId) + '/details',
-    row => extensionDetails(row, extensionId), signal).then(metadata => {
-    if (isCurrent() && metadata.installedRevision === extension.installedRevision) details.value = metadata;
+  void readAdapterDetails(props.store, extension, signal).then(metadata => {
+    if (isCurrent()) details.value = metadata;
   }).catch(() => {});
   try {
     const discovered = await props.store.client.query('/control/v1/adapters/discover', adapterCommand('discover', selection),
@@ -112,10 +112,11 @@ async function load(prepared?: ConfigurationOverview): Promise<void> {
     return;
   }
   const current = new AbortController();
+  const authority = props.store.client.authoritySignal;
   owner = current;
   const key = visibleKey.value;
   let revision = mutation();
-  const isCurrent = () => owner === current && !current.signal.aborted && visibleKey.value === key;
+  const isCurrent = () => owner === current && !current.signal.aborted && !authority.aborted && visibleKey.value === key;
   const id = props.bindingId, draft = props.draft;
   loading.value = true;
   try {

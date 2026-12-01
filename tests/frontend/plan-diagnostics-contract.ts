@@ -32,8 +32,16 @@ async function downloadOwnershipContract(fixture: HTMLElement, check: Check): Pr
     else originalClick.call(this);
   };
   const id = 'fixture-script', asset = 'fixture-attachment.txt', contents = '检验 🚀 exact content\n'.repeat(60000);
-  const script = { id, kind: 'generic' } as AutomationBundle['scripts'][number];
-  const bundle = { format: 'nexus.automation.bundle', version: 1, exportKind: 'scriptTemplate', scripts: [script] };
+  const script: AutomationBundle['scripts'][number] = { id, name: 'Template', kind: 'generic', rootId: 'root',
+    executable: { rootId: 'root', relative: 'fixture.exe' }, arguments: [], configurationPaths: [], logPaths: [],
+    limits: { maximumAttempts: 1, stallTimeoutSeconds: 0, totalTimeoutSeconds: 0 },
+    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] }, updateConfigurationAtFinish: false, adapterResources: [] };
+  const payload = new Blob([contents]);
+  const bundle: AutomationBundle = { format: 'nexus.automation.bundle', version: 1, exportKind: 'scriptTemplate',
+    bundleId: crypto.randomUUID(), createdAt: new Date().toISOString(), scripts: [script], bindings: [], users: [], queues: [], schedules: [],
+    roots: [{ id: 'root', name: 'Fixture', kind: 'script' }],
+    attachments: [{ id: 'attachment', path: 'attachments/' + asset, sha256: 'a'.repeat(64), sizeBytes: payload.size }] };
+  let exports = 0;
   const pendingSupport = Promise.withResolvers<Response>();
   let supports = 0, supportSignal: AbortSignal | null | undefined;
   const store = createStore(new ControlClient(location.origin, async (input, options) => {
@@ -46,20 +54,22 @@ async function downloadOwnershipContract(fixture: HTMLElement, check: Check): Pr
       supportSignal = options?.signal;
       return pendingSupport.promise;
     }
-    if (url.pathname.endsWith('/export')) {
+    if (url.pathname.endsWith('/export/files')) {
       if (url.searchParams.get('revision') !== '1' || url.searchParams.get('templateScriptId') !== id) throw Error('unbound export');
-      return Response.json({ bundle, attachments: [{ id: 'attachment', packagePath: asset, sha256: 'a'.repeat(64) }] });
+      const parts = new FormData();
+      parts.append('bundle', new Blob([JSON.stringify(bundle)], { type: 'application/json' }), 'bundle');
+      parts.append('attachment', payload, 'attachment');
+      if (++exports === 1) parts.append('complete', '1');
+      return new Response(parts);
     }
-    if (url.pathname.endsWith('/export/attachment/original') && url.searchParams.get('sourceSha256') === 'a'.repeat(64))
-      return new Response(contents);
     throw new Error('Unexpected download request');
   }));
   store.state.capabilities = { instanceId: 'downloads', hostVersion: 'fixture', capabilities: ['control.doctor.read', 'automation.exchange'] };
   store.state.automation = { catalogRevision: 1 } as never;
   const holder = document.createElement('section'); fixture.append(holder);
-  const visible = ref(true);
+  const visible = ref(true), exportError = ref('');
   const app = createApp({ render: () => h('div', [h(SettingsDiagnostics, { store, visible: visible.value }),
-    h(ScriptActions, { store, script, existing: true, locked: false })]) });
+    h(ScriptActions, { store, script, existing: true, locked: false, onError: (message: string) => { exportError.value = message; } })]) });
   const click = (name: string) => [...holder.querySelectorAll('button')].find(item => item.textContent?.trim() === name)!.click();
   const wait = async (condition: () => unknown) => {
     for (let attempt = 0; attempt < 150 && !condition(); attempt++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -74,6 +84,9 @@ async function downloadOwnershipContract(fixture: HTMLElement, check: Check): Pr
       'diagnostic and template download delivery retains all original content and names');
     await wait(() => !retained.size);
     check(!retained.size, `completed download buffers release their object URLs promptly (${retained.size} retained)`);
+    click('导出');
+    await wait(() => !!exportError.value);
+    check(exports === 2 && !!exportError.value && deliveries.length === 3, 'incomplete export delivers no files');
     click('导出脱敏诊断包');
     await wait(() => supports === 2);
     visible.value = false;

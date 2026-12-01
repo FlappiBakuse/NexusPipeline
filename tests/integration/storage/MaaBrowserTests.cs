@@ -37,7 +37,7 @@ public sealed class MaaBrowserTests
         source.Dispose();
     }
 
-    [Fact(DisplayName = "The Original Maa And MaaS Packages Mount The Full Binding Editor In The Actual Authenticated App And Save Host Owned Drafts Without Writing Upstream")]
+    [Fact(DisplayName = "The Original MaaFramework Package Mounts The Full Binding Editor In The Actual Authenticated App And Saves Host Owned Drafts Without Writing Upstream")]
     public async Task EditsInstalledProject()
     {
         using var driver = new BuiltExtensionInputs("maa-framework", "NEXUS_PACKAGED_MAA_RECEIPT");
@@ -49,7 +49,7 @@ public sealed class MaaBrowserTests
         // so its five compile rounds do not fit the shared 90 s script budget.
         await FrontendBrowserTests.RunAsync(driver, "NEXUS_MAA_BROWSER_SCRIPT", denyNetwork: true, remoteAccess: true, additional: [consumer], seed: catalog =>
         {
-            source = new(configuration: true, file: true, catalog: catalog, configurationName: "config/mxu.json");
+            source = new(configuration: true, file: true, catalog: catalog, configurationName: "config/mxu.json", extensionId: "maa-framework");
             Seed(source);
             original = File.ReadAllBytes(source.ConfigurationFile!);
             var definitions = new AutomationDefinitionStore(catalog.Database).Read();

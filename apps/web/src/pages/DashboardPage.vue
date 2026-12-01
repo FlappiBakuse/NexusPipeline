@@ -40,9 +40,8 @@ const {
   layoutCards,
   layoutAvailableCards,
   layoutOpen,
-  layoutBusy,
+  layoutBusy, layoutSaving,
   layoutError,
-  layoutNotice,
   cards,
   readLayout,
   beginLayout,
@@ -172,7 +171,7 @@ watch(statisticsVisible, (visible) => {
 });
 onMounted(() => {
   layoutTimer = setInterval(() => {
-    if (props.visible && !layoutCards.value) void readLayout();
+    if (props.visible && !layoutCards.value && (!layout.value || props.store.state.feedError || !props.store.state.events)) void readLayout();
   }, 60000);
   armDayBoundary();
 });
@@ -202,7 +201,6 @@ onBeforeUnmount(() => {
     </PageActions>
     <nexus-toast v-if="visible && layoutError" tone="danger" :message.prop="t(layoutError)" />
     <nexus-toast v-if="visible && statisticsVisible && summaryError" tone="danger" :message.prop="t(summaryError)" />
-    <nexus-toast v-if="layoutNotice" :message.prop="t(layoutNotice)" @nexus-close="layoutNotice = ''" />
     <CompletionNotice :store="store" :visible="visible" />
     <nexus-spinner v-if="!layout && layoutBusy" :label="t('正在读取卡片布局…')" />
     <div v-if="layout" class="dashboard-grid">
@@ -266,9 +264,9 @@ onBeforeUnmount(() => {
           <button
             class="primary"
             :disabled="layoutBusy || !store.can('settings.write')"
-            @click="saveLayout"
+            :aria-busy="layoutSaving" @click="saveLayout"
           >
-            {{ t('保存') }}
+            {{ t(layoutSaving ? '保存中…' : layoutBusy ? '结果待确认' : '保存') }}
           </button>
         </div>
       </nexus-modal>

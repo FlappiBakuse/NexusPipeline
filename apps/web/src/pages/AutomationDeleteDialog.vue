@@ -4,7 +4,8 @@ import ModalTransition from '../components/ModalTransition.vue';
 import { t } from '../app/locale';
 import type { EntityKind } from './automation-editor';
 
-const props = defineProps<{ target: { name: string } | null; kind: EntityKind; visible: boolean }>();
+const props = defineProps<{ target: { name: string } | null; kind: EntityKind; visible: boolean;
+  saving: boolean; confirming: boolean; pending: boolean; pendingLabel: string; error: string }>();
 const emit = defineEmits<{ confirm: [name?: string]; cancel: [] }>();
 const input = ref('');
 watch(() => props.target, () => { input.value = ''; });
@@ -15,28 +16,28 @@ const consequences = {
   queues: '删除「{name}」也会移除该队列的定时计划。'
 };
 const message = computed(() => t(consequences[props.kind]).replace('{name}', () => props.target?.name ?? ''));
-const matches = computed(() => !!props.target && input.value === props.target.name);
+const matches = computed(() => props.kind !== 'users' || !!props.target && input.value === props.target.name);
 </script>
 
 <template>
   <ModalTransition>
-    <nexus-modal v-if="target && kind === 'users'" :open.prop="visible" :title="t(titles.users)" @nexus-close="emit('cancel')">
+    <nexus-modal v-if="target" :open.prop="visible" :locked.prop="saving" :title="t(titles[kind])" @nexus-close="emit('cancel')">
       <div class="account-confirmation">
         <p>{{ message }}</p>
-        <label>
+        <label v-if="kind === 'users'">
           {{ t('输入完整用户名以确认删除') }}
-          <input v-model="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <input v-model="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" :disabled="pending" />
         </label>
+        <p v-if="error || pending && !saving" role="status">{{ error ? t(error) : pendingLabel }}</p>
       </div>
       <div slot="footer" class="confirmation-actions">
-        <button type="button" autofocus @click="emit('cancel')">{{ t('取消') }}</button>
-        <button type="button" class="danger" :disabled="!matches"
-          @click="matches && emit('confirm', input)">{{ t('确认删除') }}</button>
+        <button type="button" autofocus :disabled="saving" @click="emit('cancel')">{{ t(pending ? '关闭' : '取消') }}</button>
+        <button type="button" class="danger" :disabled="!matches || saving || pending"
+          :aria-busy="(saving || confirming) || undefined" @click="matches && emit('confirm', input)">
+          {{ saving ? t('删除中…') : pending ? pendingLabel : t('确认删除') }}
+        </button>
       </div>
     </nexus-modal>
-    <nexus-confirm-dialog v-else-if="target" :open.prop="visible" :title="t(titles[kind])"
-      :message="message" tone="danger" @nexus-confirm="emit('confirm')"
-      @nexus-cancel="emit('cancel')" @nexus-close="emit('cancel')" />
   </ModalTransition>
 </template>
 

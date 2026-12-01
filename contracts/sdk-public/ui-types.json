@@ -36,6 +36,7 @@
     },
     "ReorderDetail": {
       "ids": "readonly string[]",
+      "itemId": "string",
       "source": "UiActivationSource"
     },
     "ScheduleChangeDetail": {

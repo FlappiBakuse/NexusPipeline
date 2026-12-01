@@ -2,12 +2,18 @@
   "name": "nexus-confirm-dialog",
   "properties": {
     "open": "boolean",
+    "busy": "boolean",
+    "confirmDisabled": "boolean",
+    "confirmLabel": "string",
     "title": "string",
     "message": "string",
     "tone": "neutral|warning|danger"
   },
   "defaults": {
     "open": false,
+    "busy": false,
+    "confirmDisabled": false,
+    "confirmLabel": "",
     "tone": "neutral",
     "title": "",
     "message": ""

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { RecordsStore } from '../app/store-ports';
 import { attemptTitle } from './history-format';
-import { readHistoryLog } from './history-log';
+import { readHistoryLog, type HistoryTranscript } from './history-log';
 import VirtualHistoryList from '../components/VirtualHistoryList.vue';
 import { t } from '../app/locale';
 import ScriptLogPanel from '../components/ScriptLogPanel.vue';
@@ -62,6 +62,10 @@ function selectGroup(id: string): void {
   selectedId.value = id;
   roleSelection.value = 'all';
 }
+// Only retain roles from the currently expanded invocation. The Host reauthorizes and verifies each reuse.
+const transcriptsByRole = new Map<string, HistoryTranscript>();
+let transcriptScope = '';
+let transcriptAuthority: AbortSignal | undefined;
 let owner: AbortController | undefined;
 function showLog(): void {
   const moveFocus = trigger.value === document.activeElement;
@@ -84,6 +88,11 @@ async function load(): Promise<void> {
   const logs = sources.value;
   const fingerprint = request.value;
   busy.value = !!fingerprint;
+  const authority = props.store.client.authoritySignal;
+  const scope = JSON.stringify([props.runId, props.attemptId, selected.value?.id, props.store.state.capabilities]);
+  if (!fingerprint || scope !== transcriptScope || transcriptAuthority !== authority) transcriptsByRole.clear();
+  transcriptScope = scope;
+  transcriptAuthority = authority;
   if (!fingerprint) {
     if (disclosure.value === 'opening') showLog();
     return;
@@ -91,18 +100,21 @@ async function load(): Promise<void> {
   const controller = new AbortController();
   owner = controller;
   try {
+    const signal = AbortSignal.any([authority, controller.signal]);
     const transcripts = await Promise.allSettled(logs.map(log =>
-      readHistoryLog(props.store.client, props.runId, props.attemptId, log, controller.signal)));
-    if (controller.signal.aborted || request.value !== fingerprint) return;
+      readHistoryLog(props.store.client, props.runId, props.attemptId, log, signal, transcriptsByRole.get(log.key.role))));
+    if (signal.aborted || request.value !== fingerprint) return;
     const output: string[] = [], failures: string[] = [];
     for (const [index, transcript] of transcripts.entries()) {
       if (transcript.status === 'rejected') {
         const role = logs[index]!.key.role as keyof typeof scriptLogRoleLabels;
+        transcriptsByRole.delete(role);
         const reason = transcript.reason;
         failures.push(t(scriptLogRoleLabels[role]) + ' · ' + t(reason instanceof Error ? reason.message : String(reason)));
         continue;
       }
-      const segments = transcript.value.filter(Boolean);
+      transcriptsByRole.set(logs[index]!.key.role, transcript.value);
+      const segments = transcript.value.segments.filter(Boolean);
       if (!segments.length) continue;
       if (needsLogSeparator(output.at(-1) ?? '', segments[0]!)) output.push('\n');
       output.push(...segments);
@@ -126,7 +138,7 @@ watch([() => props.runId, () => props.attemptId], () => {
   selectedId.value = '';
   roleSelection.value = 'all';
 });
-watch(request, load);
+watch([request, () => props.store.state.capabilities], load);
 onBeforeUnmount(() => owner?.abort());
 </script>
 

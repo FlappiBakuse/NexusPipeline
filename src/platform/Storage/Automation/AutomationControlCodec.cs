@@ -7,6 +7,7 @@ using NexusPipeline.Platform.Serialization;
 namespace NexusPipeline.Platform.Storage.Automation;
 
 public sealed record AutomationControlChange(Guid OperationId, AutomationChanges Changes);
+internal sealed record AutomationControlReorder(Guid OperationId, AutomationReorder Reorder);
 
 public sealed class AutomationControlCodec(ContractReader contracts)
 {
@@ -20,6 +21,14 @@ public sealed class AutomationControlCodec(ContractReader contracts)
     {
         contracts.RequireParsedSchema(root, "control-automation-change.schema.json");
         return Decode(root);
+    }
+
+    internal AutomationControlReorder ReadReorder(JsonElement root)
+    {
+        contracts.RequireParsedSchema(root, "control-automation-reorder.schema.json");
+        var kind = Enum.Parse<AutomationDefinitionKind>(root.GetProperty("kind").GetString()!, true);
+        return new(Id(root.GetProperty("operationId")),
+            new(root.GetProperty("expectedCatalogRevision").GetInt64(), kind, Read(root, "ids", Id)));
     }
 
     private static AutomationControlChange Decode(JsonElement root)

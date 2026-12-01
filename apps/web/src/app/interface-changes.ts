@@ -87,7 +87,7 @@ export class InterfaceChanges {
       if (change.pending?.id === id) {
         if (reason instanceof ControlFailure && reason.uncertain) {
           change.pending.state = 'unknown';
-          change.error = '界面设置结果待确认，请查询原操作。';
+          change.error = '界面设置结果待确认，页面将自动更新。';
         } else {
           change.pending = null;
         }

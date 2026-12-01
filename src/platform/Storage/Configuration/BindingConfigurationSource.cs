@@ -13,6 +13,13 @@ internal static class BindingConfigurationSource
 {
     internal const string ResourceId = "$script-source";
 
+    internal static bool HasCurrent(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT 1 FROM configuration.configuration_current WHERE resource_id=$0 LIMIT 1;", ResourceId);
+        return command.ExecuteScalar() is not null;
+    }
+
     internal static ConfigurationContractStamp Contract(AutomationScript script) => new(1,
         Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new {
             script.Id, script.RootId, script.ExtensionId, script.Executable, script.AdapterResources

@@ -20,14 +20,15 @@ export function draftFixture(respond?: (route: string, options: RequestInit | un
     if (route === '/control/v1/extensions') return Response.json({ hasReleaseTrust: false,
       items: [{ extensionId: 'fixture', installedRevision: 1, isInstalled: true, desiredEnabled: true,
         activationId: 'active', unavailableReason: null, capabilities: [] }] });
-    if (route.endsWith('/fixture/details')) return Response.json({ extensionId: 'fixture', packageVersion: '0.5.0',
+    if (route.endsWith('/fixture/details')) return Response.json({ extensionId: 'fixture', packageVersion: '0.5.0', installedRevision: 1,
       manifest: { format: 'nexus.extension.manifest', version: 1, extensionId: 'fixture', displayName: 'Fixture',
         artifactName: 'Fixture', minHostVersion: '0.18.0', packageVersion: '0.5.0', kind: 'data-specialized' },
       documents: {}, diagnosticLocales: {} });
     if (route.endsWith('/editor/open-binding'))
-      return Response.json({ session: { sessionId: 'session', revision: 1, phase: 'editing' }, options: [] });
+      return Response.json({ session: { sessionId: 'session', revision: 1, phase: 'editing' }, options: [], canResume: false });
     if (route.endsWith('/session/save-binding'))
-      return Response.json({ session: { sessionId: 'session', revision: 2, phase: 'saved' } });
+      return Response.json({ session: { sessionId: 'session', revision: 2, phase: 'saved',
+        completionOperationId: JSON.parse(String(options?.body)).operationId }, canResume: false });
     if (route.startsWith('/control/v1/operations/')) return Response.json({ operationId: route.split('/').pop(),
       kind: 'configuration.save', status: 'completed' });
     return Response.json({ code: 'configuration_fixture_unavailable' }, { status: 403 });

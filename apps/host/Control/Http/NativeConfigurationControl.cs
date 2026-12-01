@@ -1,8 +1,12 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Operations;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Configuration;
@@ -13,8 +17,11 @@ namespace NexusPipeline.Host.Control.Http;
 internal sealed class NativeConfigurationControl(ControlAuthentication authority, NativeEditorService service,
     BindingEditorService bindings, ConfigurationEditController edits, ContractReader contracts)
 {
+    private readonly MemoryCache _receipts = new(new MemoryCacheOptions { SizeLimit = 256 });
+
     internal void Map(WebApplication app)
     {
+        app.MapPost("/control/v1/configuration/editor/results/{operationId}", ReadBindingResult);
         app.MapGet("/control/v1/configuration/editor/{sessionId}", (HttpContext context, string sessionId) =>
         {
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
@@ -42,19 +49,10 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
             var root = body.Root;
-            ControlRequestBody.RequireMembers(root, "sessionId", "bindingId", "expectedBindingRevision", "expectedScriptRevision", "candidateId", "draft", "draftCandidateId");
-            var scriptRevision = Revision(root, "expectedScriptRevision");
-            var draft = ReadDraft(root, scriptRevision);
-            var selection = new BindingEditorSelection(Identity(root, "sessionId"), Identity(root, "bindingId"),
-                draft is null ? Revision(root, "expectedBindingRevision") : DraftRevision(root), scriptRevision, Candidate(root))
-            {
-                Draft = draft,
-                DraftCandidateId = root.TryGetProperty("draftCandidateId", out var prior) ? ControlRequestBody.Uuid(prior) : null
-            };
+            var selection = ReadOpenSelection(root);
             var opened = await bindings.OpenAsync(request.SubjectId, selection,
                 () => request.Require(ControlCapability.NativeConfigurationOpen), context.RequestAborted);
-            return Results.Json(new { session = opened.Session is { } status ? Public(status) : null, opened.Options, opened.Issue, opened.CanResume },
-                NotificationUseCases.Json);
+            return Record(request, "open", selection.SessionId, null, root, OpenResult(opened));
         });
         app.MapPost("/control/v1/configuration/editor/{sessionId}/save-binding", async (HttpContext context, string sessionId) =>
         {
@@ -62,10 +60,11 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
             ControlRequestBody.RequireMembers(body.Root, "operationId", "expectedSessionRevision", "candidateId");
             var id = ControlQueryValues.Id(sessionId);
-            var result = await edits.SaveBindingAsync(Identity(body.Root, "operationId"), request.SubjectId, id,
+            var operation = Identity(body.Root, "operationId");
+            var result = await edits.SaveBindingAsync(operation, request.SubjectId, id,
                 Revision(body.Root, "expectedSessionRevision"), Candidate(body.Root), DateTimeOffset.UtcNow);
-            return Results.Json(new { session = Public(edits.Read(id, request.SubjectId)!), result.Inspection, result.CanResume, result.DraftCandidate },
-                NotificationUseCases.Json);
+            return Record(request, "save", operation, id, body.Root,
+                SaveResult(edits.Read(id, request.SubjectId)!, result.Inspection, result.CanResume, result.DraftCandidate));
         });
         app.MapPost("/control/v1/configuration/editor/drafts/{draftId}/discard", (HttpContext context, string draftId) =>
         {
@@ -78,9 +77,10 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
             ControlRequestBody.RequireMembers(body.Root, "expectedSessionRevision", "nextSessionId");
-            var status = await edits.ResumeBindingAsync(request.SubjectId, ControlQueryValues.Id(sessionId),
-                Revision(body.Root, "expectedSessionRevision"), Identity(body.Root, "nextSessionId"));
-            return Results.Json(Public(status), NotificationUseCases.Json);
+            var id = ControlQueryValues.Id(sessionId);
+            var next = Identity(body.Root, "nextSessionId");
+            var status = await edits.ResumeBindingAsync(request.SubjectId, id, Revision(body.Root, "expectedSessionRevision"), next);
+            return Record(request, "resume", next, id, body.Root, Public(status));
         });
         app.MapPost("/control/v1/configuration/editor/{sessionId}/{action}", async (HttpContext context, string sessionId, string action) =>
         {
@@ -93,10 +93,96 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             var id = ControlQueryValues.Id(sessionId);
             request.Require(ControlCapability.NativeConfigurationOpen);
             if (action == "cancel")
-                return Results.Json(Public(await edits.CancelAsync(operation, request.SubjectId, id, revision, DateTimeOffset.UtcNow)), NotificationUseCases.Json);
+                return Record(request, "cancel", operation, id, body.Root,
+                    Public(await edits.CancelAsync(operation, request.SubjectId, id, revision, DateTimeOffset.UtcNow)));
             var saved = await edits.SaveAsync(operation, request.SubjectId, id, revision, DateTimeOffset.UtcNow);
             return Results.Json(new { saved.OperationId, saved.IsNew, session = Public(edits.Read(id, request.SubjectId)!) }, NotificationUseCases.Json);
         });
+    }
+
+    private async Task<IResult> ReadBindingResult(HttpContext context, string operationId)
+    {
+        var request = authority.Require(context, ControlCapability.OperationsRead);
+        request.Require(ControlCapability.NativeConfigurationOpen);
+        Query(context);
+        using var body = await ControlRequestBody.ReadAsync(context, 8192);
+        ControlRequestBody.RequireMembers(body.Root, "action", "sessionId", "request");
+        var id = ControlQueryValues.Id(operationId);
+        if (!body.Root.TryGetProperty("action", out var actionMember) || actionMember.ValueKind != JsonValueKind.String ||
+            !body.Root.TryGetProperty("request", out var original) || original.ValueKind != JsonValueKind.Object)
+            throw new ControlRequestException(400, "request_shape_invalid");
+        var action = actionMember.GetString();
+        object? result;
+        if (action == "open")
+        {
+            var selection = ReadOpenSelection(original);
+            if (selection.SessionId != id || body.Root.TryGetProperty("sessionId", out _)) throw new OperationConflictException();
+            result = ReadReceipt(request, action, id, null, original) ??
+                (bindings.ReadOpen(request.SubjectId, selection) is { } opened ? OpenResult(opened) : null);
+        }
+        else if (action is "save" or "resume" or "cancel")
+        {
+            var session = Identity(body.Root, "sessionId");
+            var revision = Revision(original, "expectedSessionRevision");
+            if (action == "save") ControlRequestBody.RequireMembers(original, "operationId", "expectedSessionRevision", "candidateId");
+            if (action == "resume") ControlRequestBody.RequireMembers(original, "nextSessionId", "expectedSessionRevision");
+            if (action == "cancel") contracts.RequireParsedSchema(original, "control-native-editor-finish.schema.json");
+            if (Identity(original, action == "resume" ? "nextSessionId" : "operationId") != id || id == session)
+                throw new OperationConflictException();
+            result = ReadReceipt(request, action, id, session, original) ?? ReadFinish(request.SubjectId, action, id, session, revision,
+                action == "save" ? Candidate(original) : null);
+        }
+        else throw new ControlRequestException(400, "request_action_invalid");
+        request.Require(ControlCapability.OperationsRead);
+        request.Require(ControlCapability.NativeConfigurationOpen);
+        return result is null ? Results.NotFound() : Results.Json(new { operationId = id, action, result }, NotificationUseCases.Json);
+    }
+
+    private object? ReadFinish(string subject, string action, Guid operation, Guid session, long revision, string? candidate)
+    {
+        if (action == "save")
+            return edits.ReadBindingSave(operation, subject, session, revision, candidate, out var draftCandidate) is { } saved
+                ? SaveResult(saved, null, false, draftCandidate) : null;
+        var status = action == "resume" ? edits.ReadBindingResume(operation, subject, session, revision) :
+            edits.ReadBindingCancel(operation, subject, session, revision);
+        return status is null ? null : Public(status);
+    }
+
+    private IResult Record(AuthenticatedControlRequest request, string action, Guid id, Guid? session, JsonElement body, object result)
+    {
+        _receipts.Set((request.SubjectId, id), new Receipt(action, session, Digest(body), result),
+            new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(30) });
+        return Results.Json(result, NotificationUseCases.Json);
+    }
+
+    private object? ReadReceipt(AuthenticatedControlRequest request, string action, Guid id, Guid? session, JsonElement body)
+    {
+        if (!_receipts.TryGetValue((request.SubjectId, id), out Receipt? receipt) || receipt is null) return null;
+        if (receipt.Action != action || receipt.Session != session || receipt.Digest != Digest(body)) throw new OperationConflictException();
+        return receipt.Result;
+    }
+
+    private static string Digest(JsonElement value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value.GetRawText())));
+    private sealed record Receipt(string Action, Guid? Session, string Digest, object Result);
+
+    private static object OpenResult(BindingEditorOpen result) => new {
+        session = result.Session is { } status ? Public(status) : null, result.Options, result.Issue, result.CanResume
+    };
+
+    private static object SaveResult(ConfigurationEditStatus status, BindingEditorInspection? inspection, bool canResume, Guid? draftCandidate) =>
+        new { session = Public(status), inspection, canResume, draftCandidate };
+
+    private static BindingEditorSelection ReadOpenSelection(JsonElement root)
+    {
+        ControlRequestBody.RequireMembers(root, "sessionId", "bindingId", "expectedBindingRevision", "expectedScriptRevision", "candidateId", "draft", "draftCandidateId");
+        var scriptRevision = Revision(root, "expectedScriptRevision");
+        var draft = ReadDraft(root, scriptRevision);
+        return new(Identity(root, "sessionId"), Identity(root, "bindingId"),
+            draft is null ? Revision(root, "expectedBindingRevision") : DraftRevision(root), scriptRevision, Candidate(root))
+        {
+            Draft = draft,
+            DraftCandidateId = root.TryGetProperty("draftCandidateId", out var prior) ? ControlRequestBody.Uuid(prior) : null
+        };
     }
     private static object Public(ConfigurationEditStatus value) => new
     {

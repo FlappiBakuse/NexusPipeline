@@ -13,10 +13,12 @@ public sealed class AutomationExportService(RuntimeInstance instance, ContractRe
             throw new IOException("automation_export_instance_unbound");
         AutomationCatalog catalog;
         IReadOnlyList<ExportSource> sources;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             catalog = AutomationRows.Read(connection, transaction);
+            // Verify stored binding sources in this snapshot; only portable definitions belong in the exported bundle.
+            _ = new AutomationDefinitionStore(database).VerifySnapshot(connection, transaction, catalog);
             var scripts = templateScriptId is { } selected ? catalog.Scripts.Where(value => value.Id == selected) : catalog.Scripts;
             sources = ReadSources(connection, transaction, scripts.Select(value => value.Id).ToArray());
             transaction.Commit();

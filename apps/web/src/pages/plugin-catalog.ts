@@ -55,10 +55,12 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
       const installation = installed.value.find((item) => item.extensionId === extensionId);
       const state = installation?.isInstalled ? installation : undefined;
       const candidate = catalog.value?.entries.find((item) => item.extensionId === extensionId);
+      const cached = localDetails.get(extensionId);
+      const installedDetails = cached?.installedRevision === state?.installedRevision ? cached : undefined;
       const details =
         view.value === 'store'
-          ? catalogDetails.get(extensionId) || localDetails.get(extensionId)
-          : localDetails.get(extensionId);
+          ? catalogDetails.get(extensionId) || installedDetails
+          : installedDetails;
       const metadata = view.value === 'store' ? candidate?.metadata : state?.metadata;
       const text = metadata && metadataText(metadata, locale.value);
       return {
@@ -72,7 +74,7 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
         installation,
         candidate,
         details,
-        update: !!state && upgradeAvailable(localDetails.get(extensionId), candidate, channel.value)
+        update: !!state && upgradeAvailable(installedDetails, candidate, channel.value)
       };
     });
     if (view.value === 'store') return known;
@@ -112,7 +114,8 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
     signal.throwIfAborted();
     if (value.installedRevision !== state.installedRevision)
       throw new TypeError('extension_details_revision_changed');
-    if (current()) localDetails.set(state.extensionId, value);
+    if (current() && installed.value.some(item => item.isInstalled && item.extensionId === state.extensionId &&
+        item.installedRevision === state.installedRevision)) localDetails.set(state.extensionId, value);
   }
   async function select(extensionId: string): Promise<void> {
     selectedId.value = extensionId;
@@ -187,6 +190,11 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
       controller.signal.throwIfAborted();
       if (!current()) return;
       if (!hasReleaseTrust) next = null;
+      if (next) {
+        await Promise.allSettled(staleLocalDetails().map(item => readLocal(item, controller.signal)));
+        controller.signal.throwIfAborted();
+        if (!current()) return;
+      }
       if (catalog.value?.identity.sha256 !== next?.identity.sha256) catalogDetails.clear();
       catalog.value = next;
       if (!selected.value) selectedId.value = filtered.value[0] ? pluginRowId(filtered.value[0]) : '';
@@ -208,12 +216,22 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
     for (const id of localDetails.keys()) if (!live.has(id)) localDetails.delete(id);
   }
 
+  function staleLocalDetails(): ExtensionState[] {
+    return installed.value.filter(item => {
+      const detail = localDetails.get(item.extensionId);
+      return item.isInstalled && !!detail && detail.installedRevision !== item.installedRevision;
+    });
+  }
+
   async function adoptDirectory(list: ExtensionDirectory): Promise<void> {
     if (!visible() || !current()) return;
     const acquiredTrust = !hasReleaseTrust && list.hasReleaseTrust;
     observeInstalled(list);
     if (!list.hasReleaseTrust) { catalog.value = null; catalogDetails.clear(); }
-    if (acquiredTrust && !busy.value) { await load(false, list); return; }
+    if (list.hasReleaseTrust && !busy.value && (acquiredTrust || staleLocalDetails().length)) {
+      await load(false, list);
+      return;
+    }
     if (!selected.value) selectedId.value = filtered.value[0] ? pluginRowId(filtered.value[0]) : '';
     if (selectedId.value) await select(selectedId.value);
   }

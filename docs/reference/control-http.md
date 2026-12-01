@@ -35,11 +35,12 @@ MCP 工具列表与实际调用均复核当前启用和写权限，两个开关�
 |---|---|---|
 | 状态、诊断、操作查询 | status、doctor、support、operation、capabilities；操作结果绑定主体 | 对应只读工具；支持包不开放 |
 | 自动化定义与日程 | automation、scheduling、resolve、automation-change；删除共用定义事务 | 只读定义和日程 |
+| 自动化排序 | Web 调用 `POST /control/v1/automation/reorder`，要求 `automation.write` | 不开放 |
 | 脚本根目录核验 | Web 调用 `POST /control/v1/automation/scripts/root`；CLI 未单列命令 | 不开放 |
-| 新格式模板与交换 | automation-export、automation-attachment、automation-import-preview/apply | 不开放 |
+| 新格式模板与交换 | automation-export、automation-attachment、automation-import-preview/apply/result | 不开放 |
 | 执行预演、启动、取消 | execution-preview/start/cancel；受理返回原 operation/run/attempt 身份 | 预演只读；启动和取消须写权限 |
 | 通用配置值与文件 | configuration-resources/files/original/value-preview/value-apply、configuration-import；binding resources 汇总只读资源身份与当前修订 | 仅资源清单 |
-| 原生配置编辑与专项修复 | configuration-editor-begin/save/cancel、adapter-*。账号原生编辑使用 `configuration/editor/open-binding`、`save-binding`、`resume-binding`，沿用本机权限 | 不开放 |
+| 原生配置编辑与专项修复 | configuration-editor-begin/save/cancel、adapter-*。账号原生编辑使用 `configuration/editor/open-binding`、`save-binding`、`resume-binding` 和 `results/{operationId}` | 不开放 |
 | 历史、日志、图片 | records、record-summary/detail、record-attempts/logs/images 及原文；内容退役仅本机 | 受限只读查询，不开放任意删除 |
 | 通知任务 | notifications、notification-save/delete/reorder/limit/test；凭据限声明字段 | 写权限开启后允许对应通知操作；不开放通用秘密读取 |
 | 宿主与服务设置 | settings、service-settings、interface preferences 普通读取和写入可由已认证远程调用 | 不开放 |
@@ -49,6 +50,19 @@ MCP 工具列表与实际调用均复核当前启用和写权限，两个开关�
 | 事件、实时预览 | events-snapshot/events；media-open/frame/close 绑定实际运行与授权主体，允许已认证远程预览 | 不开放实时预览 |
 | 桌面与系统完成动作 | 固定本机授权入口；pending/cancel 提供本机倒计时与撤销；CLI 可撤销完成动作，不能伪造桌面确认 | 不开放 |
 | 宿主维护更新 | maintenance-feed/refresh/prepare/operation/start/cancel；查询绑定原主体，写入仅本机 | 不开放 |
+
+状态事件与恢复快照在 `control.status.read` 和 `notifications.read` 下发布已提交的 `notificationCatalogRevision`，供客户端按当前修订刷新通知目录。
+
+自动化排序使用 `nexus.control.automation-reorder` v1，携带 `operationId`、`expectedCatalogRevision`、`kind` 和按目标顺序排列的完整 `ids`。
+`kind` 可为 `script`、`user` 或 `queue`。提交推进目录修订和该类全部成员的实体修订各一次，成功返回 `operationId`、`catalogRevision` 和 `isNew`。
+原主体重发原请求得到原修订及 `isNew=false`，通用操作查询以 `automation.reorder` 标识该操作。
+
+导入预览中的 `requestDigest` 绑定原输入、根目录映射及目录修订。`GET /control/v1/automation/import/result/{operationId}?requestDigest=…`
+要求 `automation.exchange` 与 `operations.read`，只读返回原主体的受理、发布、取消或隔离状态。发布结果携带目录修订。
+
+`POST /control/v1/configuration/editor/results/{operationId}` 要求 `configuration.native.open` 与 `operations.read`。
+请求携带 `action` 与原 `request`，保存、继续编辑和取消还携带原 `sessionId`。结果含原操作身份和视图所需的会话、候选及恢复信息。
+Host 直接读取所属记录，未形成会话的候选和选择要求随本次 Host 生命周期保留。
 
 脚本根目录核验要求 `automation.read`。请求为 `nexus.control.script-root` v1 和 `rootPath`；
 响应回传 `rootPath` 与 `isDirectory`。该入口只检查 Host 上的目录，不创建目录、读取脚本配置或运行程序。

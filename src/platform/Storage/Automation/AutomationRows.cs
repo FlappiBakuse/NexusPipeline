@@ -15,9 +15,10 @@ internal static class AutomationRows
         var paths = ReadPaths(connection, transaction);
         var roots = Rows(connection, transaction, "SELECT root_id,revision,name,kind,path FROM automation.automation_roots ORDER BY root_id LIMIT 129;",
             row => new AutomationRoot(Id(row, 0), row.GetInt64(1), row.GetString(2), (AutomationRootKind)row.GetInt32(3), row.GetString(4)), 128);
+        var scriptText = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
         var scripts = Rows(connection, transaction, "SELECT automation_id,revision,name,kind,root_id,extension_id,arguments_json,maximum_attempts,stall_timeout_seconds,total_timeout_seconds,judgement_language,success_keywords_json,failure_keywords_json,judgement_script,update_configuration_at_finish,target_json,adapter_resources_json," +
             "script_order" + " FROM automation.automations ORDER BY script_order,automation_id LIMIT 4097;",
-            row => Script(row, paths));
+            row => Script(row, paths, scriptText));
         var users = Rows(connection, transaction, "SELECT user_id,revision,name,user_order,binding_overrides_json," +
             "notes,avatar" + " FROM automation.users ORDER BY user_order,user_id LIMIT 4097;",
             row => new AutomationUser(Id(row, 0), row.GetInt64(1), row.GetString(2), row.GetInt32(3)) { BindingOverrides = AutomationPolicyCodec.Decode(row.GetString(4)), Notes = row.GetString(5), Avatar = UserAvatar.Require(row.GetString(6)) });
@@ -36,7 +37,7 @@ internal static class AutomationRows
                 queueItems.GetValueOrDefault(Id(row, 0), []), (AutomationCompletionAction)row.GetInt32(3)) { Order = row.GetInt32(8), ScheduleEnabled = Flag(row, 9), SuccessDependencies = AutomationPolicyCodec.DecodeDependencies(row.GetString(7)), RunOnStartup = Flag(row, 4), NotifyEnabled = Flag(row, 5), NotificationTaskIds = NotificationIds(row, 6) });
         var schedules = Rows(connection, transaction, "SELECT schedule_id,revision,queue_id,enabled,time_zone_id,weekdays_json,local_minute," +
             "schedule_order" + " FROM automation.schedules ORDER BY schedule_order,schedule_id LIMIT 4097;",
-            row => new AutomationSchedule(Id(row, 0), row.GetInt64(1), Id(row, 2), row.GetInt64(3) == 1, row.GetString(4), Array<int>(row, 5), row.GetInt32(6)) { Order = row.GetInt32(7) });
+            row => new AutomationSchedule(Id(row, 0), row.GetInt64(1), Id(row, 2), row.GetInt64(3) == 1, row.GetString(4), Array<int>(row.GetString(5)), row.GetInt32(6)) { Order = row.GetInt32(7) });
         var revision = Rows(connection, transaction, "SELECT revision FROM automation.automation_catalog_state WHERE singleton=1;", row => row.GetInt64(0), 1).Single();
         var result = new AutomationCatalog(revision, roots, scripts, users, bindings, queues, schedules);
         AutomationCatalogPolicy.Validate(result);
@@ -56,14 +57,15 @@ internal static class AutomationRows
         return hook;
     }
 
-    private static AutomationScript Script(SqliteDataReader row, Dictionary<(Guid Id, int Role), ImmutableArray<AutomationPath>> paths)
+    private static AutomationScript Script(SqliteDataReader row, Dictionary<(Guid Id, int Role), ImmutableArray<AutomationPath>> paths,
+        Dictionary<string, ImmutableArray<string>> textArrays)
     {
         var id = Id(row, 0);
         if (!paths.TryGetValue((id, 0), out var executable) || executable.Length != 1) throw new IOException("automation_executable_path_unbound");
         return new(id, row.GetInt64(1), row.GetString(2), (AutomationKind)row.GetInt32(3), Id(row, 4),
-            row.IsDBNull(5) ? null : row.GetString(5), executable[0], Array<string>(row, 6), paths.GetValueOrDefault((id, 1), []),
+            row.IsDBNull(5) ? null : row.GetString(5), executable[0], TextArray(row, 6, textArrays), paths.GetValueOrDefault((id, 1), []),
             paths.GetValueOrDefault((id, 2), []), new(row.GetInt32(7), row.GetInt32(8), row.GetInt32(9)),
-            new((AutomationJudgementLanguage)row.GetInt32(10), Array<string>(row, 11), Array<string>(row, 12), row.IsDBNull(13) ? null : row.GetString(13))) { UpdateConfigurationAtFinish = row.GetBoolean(14), Target = AutomationTargetCodec.Decode(row.IsDBNull(15) ? null : row.GetString(15)),
+            new((AutomationJudgementLanguage)row.GetInt32(10), TextArray(row, 11, textArrays), TextArray(row, 12, textArrays), row.IsDBNull(13) ? null : row.GetString(13))) { UpdateConfigurationAtFinish = row.GetBoolean(14), Target = AutomationTargetCodec.Decode(row.IsDBNull(15) ? null : row.GetString(15)),
                 Order = row.GetInt32(17), AdapterResources = AutomationAdapterCodec.Decode(row.GetString(16)) };
     }
 
@@ -97,7 +99,9 @@ internal static class AutomationRows
 
     private static ImmutableArray<Guid> NotificationIds(SqliteDataReader row, int index)
     {
-        using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(row.GetString(index)));
+        var text = row.GetString(index);
+        if (text == "[]") return [];
+        using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(text));
         var ids = parsed.Deserialize<ImmutableArray<Guid>>();
         NexusPipeline.Core.Notifications.NotificationRoutingPolicy.RequireSelection(ids);
         if (!parsed.RootElement.EnumerateArray().Select(item => item.GetString()).SequenceEqual(ids.Select(id => id.ToString("D"))))
@@ -105,13 +109,24 @@ internal static class AutomationRows
         return ids;
     }
 
-    private static ImmutableArray<T> Array<T>(SqliteDataReader row, int index)
+    private static ImmutableArray<T> Array<T>(string text)
     {
-        using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(row.GetString(index)));
+        if (text == "[]") return [];
+        using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(text));
         return parsed.Deserialize<ImmutableArray<T>>();
     }
 
-    private static Guid Id(SqliteDataReader row, int index)
+    private static ImmutableArray<string> TextArray(SqliteDataReader row, int index, Dictionary<string, ImmutableArray<string>> arrays)
+    {
+        var text = row.GetString(index);
+        if (text == "[]") return [];
+        if (arrays.TryGetValue(text, out var validated)) return validated;
+        var values = Array<string>(text);
+        arrays.Add(text, values);
+        return values;
+    }
+
+    internal static Guid Id(SqliteDataReader row, int index)
     {
         var text = row.GetString(index);
         if (!Guid.TryParseExact(text, "D", out var value) || value == Guid.Empty || value.ToString("D") != text)

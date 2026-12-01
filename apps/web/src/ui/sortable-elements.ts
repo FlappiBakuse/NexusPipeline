@@ -1,14 +1,12 @@
 import { NexusElement, elementAttributes } from './element-base.js';
 import { controlStyles } from './control-styles.js';
 
-type Move = (ids: string[]) => void;
+type Move = (ids: string[], itemId: string) => void;
 
 function attachSortablePointer(list: HTMLElement, signal: AbortSignal,
   ids: () => readonly string[], disabled: () => boolean, move: Move): void {
   let drag: { item: HTMLElement; pointer: number; x: number; y: number; left: number; top: number;
-    transform: string; zIndex: string; position: string; order: string[]; target: string; moved: boolean } | undefined;
-  const items = () => [...list.children].filter((item): item is HTMLElement =>
-    item instanceof HTMLElement && ids().includes(item.dataset.itemId || ''));
+    transform: string; zIndex: string; position: string; order: string[]; target: HTMLElement; members: Set<string>; moved: boolean } | undefined;
   const finish = (commit: boolean) => {
     const current = drag; drag = undefined;
     if (!current) return;
@@ -16,26 +14,28 @@ function attachSortablePointer(list: HTMLElement, signal: AbortSignal,
     current.item.style.zIndex = current.zIndex;
     current.item.style.position = current.position;
     current.item.removeAttribute('data-dragging');
-    for (const item of items()) item.removeAttribute('data-drop-target');
+    current.target.removeAttribute('data-drop-target');
     if (list.hasPointerCapture(current.pointer)) list.releasePointerCapture(current.pointer);
     if (!commit || disabled() || !current.moved || ids().join('\n') !== current.order.join('\n')) return;
-    const from = current.order.indexOf(current.item.dataset.itemId!), to = current.order.indexOf(current.target);
+    const from = current.order.indexOf(current.item.dataset.itemId!), to = current.order.indexOf(current.target.dataset.itemId!);
     if (from < 0 || to < 0 || from === to) return;
     const next = [...current.order]; next.splice(from, 1); next.splice(to, 0, current.item.dataset.itemId!);
-    move(next);
+    move(next, current.item.dataset.itemId!);
   };
   list.addEventListener('pointerdown', event => {
     if (event.button !== 0 || disabled()) return;
     const path = event.composedPath();
     const handle = path.find(node => node instanceof HTMLElement && node.localName === 'nexus-drag-handle') as HTMLElement | undefined;
     if (!handle || (handle as HTMLElement & { disabled: boolean }).disabled) return;
-    const item = items().find(item => path.includes(item));
+    const item = path.find((node): node is HTMLElement => node instanceof HTMLElement && node.parentElement === list);
+    const members = new Set(ids());
+    if (!members.has(item?.dataset.itemId || '')) return;
     if (!item || path.find(node => node instanceof HTMLElement && node.localName === 'nexus-sortable-list') !== list) return;
     finish(false); event.preventDefault(); handle.focus({ preventScroll: true });
     const rect = item.getBoundingClientRect();
     drag = { item, pointer: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top,
       transform: item.style.transform, zIndex: item.style.zIndex, position: item.style.position,
-      order: [...ids()], target: item.dataset.itemId!, moved: false };
+      order: [...ids()], target: item, members, moved: false };
     list.setPointerCapture(event.pointerId);
   }, { signal });
   list.addEventListener('pointermove', event => {
@@ -49,12 +49,17 @@ function attachSortablePointer(list: HTMLElement, signal: AbortSignal,
     const current = drag.item.getBoundingClientRect();
     const prior = new DOMMatrix(getComputedStyle(drag.item).transform);
     drag.item.style.transform = `translate(${drag.left + dx - current.left + prior.m41}px,${drag.top + dy - current.top + prior.m42}px)`;
-    for (const item of items()) {
-      if (item === drag.item) continue;
-      const rect = item.getBoundingClientRect();
-      if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom)
-        drag.target = item.dataset.itemId!;
-      item.toggleAttribute('data-drop-target', item.dataset.itemId === drag.target);
+    const root = list.getRootNode() as Document | ShadowRoot;
+    for (const hit of root.elementsFromPoint(event.clientX, event.clientY)) {
+      let item: Element | null = hit;
+      while (item && item !== list && item.parentElement !== list) item = item.parentElement;
+      if (!(item instanceof HTMLElement) || item === list || item === drag.item || !drag.members.has(item.dataset.itemId || '')) continue;
+      if (item !== drag.target) {
+        drag.target.removeAttribute('data-drop-target');
+        item.setAttribute('data-drop-target', '');
+        drag.target = item;
+      }
+      break;
     }
   }, { signal });
   list.addEventListener('pointerup', () => finish(true), { signal });
@@ -125,18 +130,18 @@ export class SortableList extends NexusElement {
       },
       { signal }
     );
-    attachSortablePointer(this, signal, () => this.values.ids as string[], () => Boolean(this.values.disabled), ids => {
-      this.emit('nexus-reorder', { ids: Object.freeze(ids), source: 'pointer' });
+    attachSortablePointer(this, signal, () => this.values.ids as string[], () => Boolean(this.values.disabled), (ids, itemId) => {
+      this.emit('nexus-reorder', { ids: Object.freeze(ids), itemId, source: 'pointer' });
     });
   }
   protected render(): void {
-    const ids = this.values.ids as readonly string[];
-    this.setAttribute('role', 'list');
+    const ids = new Set(this.values.ids as readonly string[]);
+    if (this.getAttribute('role') !== 'list') this.setAttribute('role', 'list');
     this.toggleAttribute('data-reorder-disabled', Boolean(this.values.disabled));
     this.itemSlot.assignedElements().forEach((element) => {
       const id = element.getAttribute('data-item-id');
-      element.toggleAttribute('data-sortable', !this.values.disabled && Boolean(id && ids.includes(id)));
-      if (id && ids.includes(id)) element.setAttribute('role', 'listitem');
+      element.toggleAttribute('data-sortable', !this.values.disabled && Boolean(id && ids.has(id)));
+      if (id && ids.has(id) && element.getAttribute('role') !== 'listitem') element.setAttribute('role', 'listitem');
     });
   }
   private move(id: string, delta: number): boolean {
@@ -145,7 +150,7 @@ export class SortableList extends NexusElement {
       next = index + delta;
     if (index < 0 || next < 0 || next >= ids.length) return false;
     [ids[index], ids[next]] = [ids[next]!, ids[index]!];
-    this.emit('nexus-reorder', { ids: Object.freeze(ids), source: 'keyboard' });
+    this.emit('nexus-reorder', { ids: Object.freeze(ids), itemId: id, source: 'keyboard' });
     return true;
   }
 }

@@ -20,7 +20,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: Script] }>();
 const paths = computed(() => scriptPaths(props.store, props.modelValue));
 const choosePath = usePathPicker();
 const rootInput = ref<HTMLElement>();
-const { rootReady, rootMessage } = useScriptRoot(props.store, () => props.modelValue.id,
+const { rootReady, rootMessage, checkSelected } = useScriptRoot(props.store, () => props.modelValue.id,
   () => props.modelValue.kind === 'generic' ? paths.value.root : '', rootInput);
 const uploadInput = ref<HTMLInputElement>();
 let fileRevision = 0;
@@ -48,7 +48,10 @@ async function browse(key: Exclude<keyof ScriptPaths, 'judgeLanguage' | 'emulato
   if (key !== 'root' && !rootReady.value) return;
   const root = paths.value.root;
   const selected = await choosePath(kind);
-  if (selected && root === paths.value.root) path(key, selected);
+  if (selected && root === paths.value.root) {
+    path(key, selected);
+    if (key === 'root') checkSelected();
+  }
 }
 function keywords(key: 'successKeywords' | 'failureKeywords', value: string): void {
   update('judgement', {

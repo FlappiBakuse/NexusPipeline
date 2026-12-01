@@ -98,7 +98,7 @@ try {
   await page.locator('.authentication button').click();
   await page.waitForFunction(() => document.querySelector('style[data-extension-id="maa-framework"]'));
   assert.equal((await current()).selectionRevision, 0);
-  checks.push('the actual signed original Maa and MaaS packages publish the authenticated production module');
+  checks.push('the signed original MaaFramework package publishes the authenticated production module');
 
   await openBinding();
   assert.equal(await page.getByRole('textbox', { name: 'Credentials / user', exact: true }).inputValue(), 'original-user');
@@ -119,6 +119,7 @@ try {
 
   await save();
   await page.locator('.maa-editor').getByText('已保存', { exact: true }).waitFor();
+  assert.equal(requests.filter(item => item.path.endsWith('/project/result')).length, 0);
   const saved = await current();
   assert.equal(saved.selectionRevision, 1);
   assert.equal(saved.selection.Profile.Tasks.length, 2);
@@ -130,6 +131,11 @@ try {
   await page.getByRole('textbox', { name: 'Credentials / user', exact: true }).fill('lost-reply-user');
   await preview();
   let lost;
+  const observations = [];
+  await page.route('**/project/result', async route => {
+    observations.push(route.request().postDataJSON());
+    await route.continue();
+  });
   await page.route('**/project/select', async route => {
     if (lost) { await route.continue(); return; }
     lost = route.request().postDataJSON();
@@ -138,18 +144,19 @@ try {
     await route.abort('failed');
   });
   await save();
-  await page.getByText('保存结果待确认，请保留草稿并读取原操作结果。', { exact: true }).waitFor();
-  await page.getByRole('textbox', { name: 'Credentials / user', exact: true }).fill('later-unsaved-draft');
-  await page.getByRole('button', { name: '读取原保存结果', exact: true }).click();
   await page.locator('.maa-editor').getByText('已保存', { exact: true }).waitFor();
   await page.unroute('**/project/select');
+  await page.unroute('**/project/result');
   const recovered = await current();
   assert.equal(recovered.selectionRevision, 2);
   assert.equal(recovered.selection.Profile.GlobalOptions.Login.user, 'lost-reply-user');
   assert.equal(lost.input.expectedSelectionRevision, 1);
-  assert.equal(await page.getByRole('textbox', { name: 'Credentials / user', exact: true }).inputValue(), 'later-unsaved-draft');
+  assert.equal(await page.getByRole('textbox', { name: 'Credentials / user', exact: true }).inputValue(), 'lost-reply-user');
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].input.operationId, lost.operationId);
+  assert.equal(Object.hasOwn(observations[0].input, 'finish'), false);
   assert.equal(requests.filter(item => item.path.endsWith('/project/select')).length, 2);
-  checks.push('an actual committed HTTP response loss resolves the original operation without a third write or losing the later draft');
+  checks.push('a lost committed HTTP response converges automatically through one read of the original operation');
 
   await choose('任务预设', 'DailyOnly');
   await page.getByRole('button', { name: '应用所选预设到草稿', exact: true }).click();
@@ -180,7 +187,7 @@ try {
   checks.push('retiring the original Maa activation removes its editor and releases the source preview');
   assert.equal(hash(process.argv[1]), sources.script); assert.equal(hash(executable), sources.browser);
   fs.writeFileSync(path.join(input.output, 'result.json'), JSON.stringify({ status: 'PASS', checks, requests, sources,
-    qualification: 'Actual authenticated Host and original Maa/MaaS package browser editor with synthetic PI/configuration; no game, Agent or task execution' }, null, 2) + '\n');
+    qualification: 'Actual authenticated Host and original MaaFramework package browser editor with synthetic PI/configuration; no game, Agent or task execution' }, null, 2) + '\n');
 } catch (error) {
   if (page) await page.screenshot({ path: path.join(input.output, 'failure.png'), fullPage: true }).catch(() => {});
   fs.writeFileSync(path.join(input.output, 'result.json'), JSON.stringify({ status: 'FAIL', checks, requests, sources, errors,

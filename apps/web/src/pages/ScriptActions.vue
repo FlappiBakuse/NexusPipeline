@@ -2,7 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue';
 import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle } from '../control/wire.generated';
-import { arrayValue, objectValue, stringValue } from '../control/client';
+import { automationBundle } from '../control/automation';
 import { BlobDownloads } from '../control/blob-downloads';
 import { t } from '../app/locale';
 
@@ -32,46 +32,21 @@ async function exportScript(): Promise<void> {
   const signal = AbortSignal.any([owner.signal, props.store.client.authoritySignal]);
   busy.value = true;
   try {
-    const row = await props.store.client.read(
-      '/control/v1/automation/export?revision=' +
-        revision +
-        '&templateScriptId=' +
-        encodeURIComponent(scriptId),
-      objectValue,
-      signal
-    );
-    const bundle = objectValue(row.bundle) as unknown as AutomationBundle;
-    if (
-      bundle.format !== 'nexus.automation.bundle' ||
-      bundle.version !== 1 ||
-      bundle.exportKind !== 'scriptTemplate' ||
-      bundle.scripts.length !== 1 ||
-      bundle.scripts[0]?.id !== scriptId
-    )
+    const response = await props.store.client.response(
+      '/control/v1/automation/export/files?revision=' + revision + '&templateScriptId=' + encodeURIComponent(scriptId), signal);
+    const parts = await response.formData();
+    const manifest = parts.get('bundle');
+    if (!(manifest instanceof File) || parts.get('complete') !== '1') throw new Error('导出文件不完整。');
+    const bundle: unknown = JSON.parse(await manifest.text());
+    const checked = automationBundle(bundle);
+    if (checked.exportKind !== 'scriptTemplate' || checked.scripts.length !== 1 || checked.scripts[0]?.id !== scriptId ||
+        [...parts.keys()].length !== checked.attachments.length + 2)
       throw new Error('导出结果与脚本不匹配。');
-    const attachments = arrayValue(row.attachments, (item) => {
-      const file = objectValue(item);
-      return {
-        id: stringValue(file.id),
-        name: stringValue(file.packagePath),
-        sha256: stringValue(file.sha256)
-      };
+    const files = checked.attachments.map(attachment => {
+      const data = parts.get(attachment.id);
+      if (!(data instanceof File) || data.size !== attachment.sizeBytes) throw new Error('导出附件不完整。');
+      return { name: attachment.path.split(/[\\/]/).pop() || attachment.id, data };
     });
-    const files: { name: string; data: Blob }[] = [];
-    for (const file of attachments) {
-      const response = await props.store.client.response(
-        '/control/v1/automation/export/' +
-          encodeURIComponent(file.id) +
-          '/original?revision=' +
-          revision +
-          '&templateScriptId=' +
-          encodeURIComponent(scriptId) +
-          '&sourceSha256=' +
-          file.sha256,
-        signal
-      );
-      files.push({ name: file.name.split(/[\\/]/).pop() || file.id, data: await response.blob() });
-    }
     signal.throwIfAborted();
     downloads.save(
       new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }),

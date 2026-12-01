@@ -35,26 +35,26 @@ async function templateReceiptCases(): Promise<string[]> {
       if (init?.method === 'POST') {
         assert.equal(path, '/control/v1/automation/import/apply');
         submits.push(String(init.body));
-        const first = submits.length === 1;
-        if (mode === 'lost-then-cancelled' && first) throw new TypeError('fixture lost response');
-        const state = mode === 'accepted-then-published' ? first ? 'accepted' : 'published' :
-          mode === 'lost-then-cancelled' ? 'cancelled' : mode;
+        if (mode === 'lost-then-cancelled') throw new TypeError('fixture lost response');
+        const state = mode === 'accepted-then-published' ? 'accepted' : mode;
         const catalogRevision = state === 'published' ? 2 : state === 'cancelled' ? 1 : null;
-        return Response.json({ operationId, state, catalogRevision, isNew: first });
+        return Response.json({ operationId, state, catalogRevision, isNew: true });
       }
-      assert.equal(path, '/control/v1/operations/' + operationId);
+      assert.equal(path, '/control/v1/automation/import/result/' + operationId);
+      assert.equal(new URL(String(input)).searchParams.get('requestDigest'), 'b'.repeat(64));
       lookups.push(path);
-      return Response.json({ operationId, kind: 'automation.import', status: 'completed' });
+      const state = mode === 'accepted-then-published' ? 'published' : 'cancelled';
+      return Response.json({ operationId, state, catalogRevision: state === 'published' ? 2 : 1, isNew: false });
     });
     const store = createStore(client);
     try {
-      store.state.capabilities = { instanceId: 'fixture', hostVersion: 'fixture', capabilities: ['operations.read'] };
+      store.state.capabilities = { instanceId: 'fixture', hostVersion: 'fixture', capabilities: ['operations.read', 'automation.exchange', 'automation.read'] };
       store.drafts.set(key, { name: 'Original draft' });
       store.refreshCatalog = async accepted => { refreshed.push(accepted); };
       const session = automationSession(store, 'scripts'), commands = new AutomationCommands(store, session, () => {});
-      const result = await commands.commit({ id: operationId, body, action: 'import', key, target: scriptId, kind: 'scripts' });
-      const replay = mode === 'accepted-then-published' || mode === 'lost-then-cancelled';
-      if (replay) {
+      const result = await commands.commit({ id: operationId, body, requestDigest: 'b'.repeat(64), action: 'import', key, target: scriptId, kind: 'scripts' });
+      const observe = mode === 'accepted-then-published' || mode === 'lost-then-cancelled';
+      if (observe) {
         assert.equal(result, null);
         assert.equal(session.pending?.id, operationId);
         assert(store.drafts.has(key));
@@ -62,9 +62,12 @@ async function templateReceiptCases(): Promise<string[]> {
         // independently reached the expected next revision.
         store.state.automation = { catalogRevision: 8 } as never;
         await commands.check();
-        assert.deepEqual(submits, [JSON.stringify(body), JSON.stringify(body)]);
+        assert.deepEqual(submits, [JSON.stringify(body)]);
         assert.equal(lookups.length, 1);
-      } else assert.equal(submits.length, 1);
+      } else {
+        assert.equal(submits.length, 1);
+        assert.equal(lookups.length, 0);
+      }
       const published = mode === 'published' || mode === 'accepted-then-published';
       assert.deepEqual(refreshed, published ? [2] : []);
       assert.equal(store.drafts.has(key), !published);
@@ -86,7 +89,7 @@ export async function sourceCases(): Promise<string[]> {
     const client = new ControlClient('http://127.0.0.1');
     const store = createStore(client);
     try {
-      store.state.capabilities = { instanceId: 'fixture', hostVersion: 'fixture', capabilities: ['configuration.edit', 'operations.read'] };
+      store.state.capabilities = { instanceId: 'fixture', hostVersion: 'fixture', capabilities: ['configuration.edit', 'configuration.read', 'operations.read', 'automation.read'] };
       store.state.automation = { catalogRevision: 1, roots: [{ id: 'root', revision: 1, path: directory }],
         revisions: [{ kind: 'script', id: scriptId, revision: 1 }],
         bundle: { format: 'nexus.automation.bundle', version: 1, bundleId: scriptId, createdAt: '2026-01-01T00:00:00Z',
@@ -109,14 +112,22 @@ export async function sourceCases(): Promise<string[]> {
         store.state.automation!.revisions[0]!.revision = revision;
       };
       client.query = async (route, body, decode) => {
+        const command = body as ControlProjectCommand;
+        assert.equal(command.scriptId, scriptId);
+        if (route === '/control/v1/projects/result') {
+          lookups++;
+          assert.equal(command.action, 'result');
+          assert.equal(command.finish, undefined);
+          assert.equal(command.operationId, selections[0]);
+          assert.equal(command.expectedScriptRevision, revision);
+          assert.equal(command.expectedSelectionRevision, 0);
+          return decode({ operationId: command.operationId, found: true, pending: false, outcome: 'committed', revision: 1 });
+        }
         assert.equal(route, '/control/v1/projects/context');
-        assert.equal((body as ControlProjectCommand).scriptId, scriptId);
         return decode({ scriptId, extensionId: 'maaend', scriptRevision: revision, selectionRevision: 0, providerId: 'maa-framework' });
       };
-      client.read = async (route, decode) => {
-        lookups++;
-        assert.equal(route, '/control/v1/operations/' + definitions[0]);
-        return decode({ operationId: definitions[0], kind: 'automation.change', status: 'completed' });
+      client.read = async route => {
+        throw new Error('Confirmed definitions never need a generic operation read: ' + route);
       };
       client.write = async (route, body, decode) => {
         if (route === '/control/v1/automation/change') {
@@ -148,25 +159,30 @@ export async function sourceCases(): Promise<string[]> {
       if (uncertain) {
         assert.equal(session.pending?.id, definitions[0]);
         assert.equal(session.pending?.sourcePending, true);
-        assert.equal(session.error, '定义已提交，所选配置等待处理。');
+        assert.equal(session.error, '已提交，等待刷新。');
         assert.deepEqual(selections, []);
         const capabilities = store.state.capabilities!;
-        store.state.capabilities = { ...capabilities, capabilities: ['configuration.edit'] };
+        store.state.capabilities = { ...capabilities, capabilities: ['configuration.edit', 'automation.read'] };
         refreshFailure = false;
         await commands.check();
         assert.equal(lookups, 0);
         assert.deepEqual(selections, []);
+        assert.equal(session.error, '定义已保存，请保存所选配置。');
+        await commands.continueSource();
+        assert.equal(session.error, '定义已保存，正在确认所选配置。');
+        assert.equal(selections.length, 1);
+        await commands.check();
+        assert.equal(lookups, 0);
         store.state.capabilities = capabilities;
         await commands.check();
-        assert.equal(session.error, '定义已提交，所选配置结果待确认。');
-        await commands.check();
         assert.equal(definitions.length, 1);
-        assert.equal(lookups, 2);
-        assert.deepEqual(selections, [selections[0], selections[0]]);
+        assert.equal(lookups, 1);
+        assert.equal(selections.length, 1);
       } else {
-        assert.equal(session.pending, null);
-        await save();
-        assert.equal(definitions.length, 2);
+        assert.equal(session.error, '定义已保存，所选配置未保存。');
+        assert(session.pending?.catalogReady);
+        await commands.continueSource();
+        assert.equal(definitions.length, 1);
         assert.equal(selections.length, 2);
         assert.notEqual(selections[0], selections[1]);
       }
@@ -176,6 +192,6 @@ export async function sourceCases(): Promise<string[]> {
     } finally { store.dispose(); }
   }
   return ['source choices bind all saved paths and preserve quoted arguments', 'source responses reject stale directories and revisions',
-    'uncertain source selection retries without a definition write', 'definitive source rejection permits a new save at the committed revision',
+    'source follow-up is explicit and a lost selection receipt uses only the original result lookup', 'definitive source rejection permits another selection without rewriting the saved definition',
     ...await templateReceiptCases()];
 }

@@ -31,6 +31,7 @@ Core 不引用这两种 wire DTO，控制面类型不默认成为插件 API。
 随后执行 `contract_codegen.py --check`、契约检查、正式构建和消费者验证。
 
 正式构建及 NuGet 打包核对实际程序集描述；前端 `npm run build` 与 `prepack` 核对实际输出声明。
+使用支持 `DeterministicTimestamp` 的 .NET SDK 10.0.400 或更高版本时，`sdk-packages` 使用固定 UTC 时间打包，相同打包输入产生相同 NuGet 包摘要。
 后端 SDK 打包接受只编译 Extensibility 与 Boundaries 的定向构建收据，并要求实际 API 核验通过、当前源码与冻结导出逐字节一致；不要求构建桌面应用。产品验收仍单独构建完整软件。
 平铺消费者构建槽必须显式指定同一冻结源码根，并校验 SDK 源码和固定依赖锁。
 普通包消费者只读取发布的 dist 与固定 API，不依赖仓外私有工具。

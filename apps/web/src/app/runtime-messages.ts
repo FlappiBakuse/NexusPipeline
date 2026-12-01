@@ -23,7 +23,7 @@ export const runtimeMessages: Readonly<Record<string, string>> = {
   删除队列: 'Delete queue',
   '判定脚本超过大小限制。': 'The judgement script exceeds the size limit.',
   '原操作尚未完成，请保留草稿并稍后查询。': 'The original operation is unfinished. Keep the draft and check again later.',
-  '原通知操作仍在处理，请稍后查询。': 'The original notification operation is processing. Check again later.',
+  '取消结果待确认，页面将自动更新。': 'Waiting for the cancellation result. This page will update automatically.',
   '原通知操作已确认完成。': 'The original notification operation is confirmed complete.',
   '启动参数的引号未闭合。': 'A launch argument has an unclosed quote.',
   '头像图片无法读取。': 'Could not read the avatar image.',

@@ -58,6 +58,8 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
   let mainRevision = 1;
   let isolated = false;
   let pluginEnabled = true;
+  let detailsReads = 0;
+  let directoryReads = 0;
   let holdOverview = false;
   let finishDetails: (() => void) | undefined;
   let finishFirstProbe: (() => void) | undefined;
@@ -65,6 +67,8 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
   let finishStale: (() => void) | undefined;
   let staleSignal: AbortSignal | null | undefined;
   const fixture = draftFixture((route, options) => {
+    if (route.endsWith('/extensions')) directoryReads++;
+    if (route.endsWith('/fixture/details')) detailsReads++;
     if (route.endsWith('/extensions') && !pluginEnabled) return Response.json({ hasReleaseTrust: false, items: [] });
     if (route.endsWith('/fixture/details') && !finishDetails) return new Promise(resolve => {
       finishDetails = () => resolve(Response.json({ extensionId: 'fixture', packageVersion: '0.5.0', installedRevision: 1,
@@ -106,6 +110,7 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
     staleSignal = options?.signal;
     return new Promise<Response>(resolve => { finishStale = () => resolve(results); });
   });
+  fixture.store.state.events = { mutationSequence: 0, extensionGeneration: 'active' };
   const holder = document.createElement('section'); parent.append(holder);
   const app = createApp({ render: () => h(BindingTaskPlan, { store: fixture.store, bindingId: bindingId.value, visible: visible.value }) });
   app.mount(holder);
@@ -113,7 +118,7 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
   try {
     await settle();
     check(!!finishFirstProbe && !!finishDetails, 'the original task probe and plugin details can overlap');
-    fixture.store.state.events = { mutationSequence: 1 }; await settle();
+    fixture.store.state.events = { mutationSequence: 1, extensionGeneration: 'active' }; await settle();
     finishFirstProbe?.(); await settle();
     check(calls.length === 1 && JSON.stringify(calls[0]) === JSON.stringify([
       { resourceId: 'main', expectedRevision: 1, relativePath: 'main.json' },
@@ -138,15 +143,15 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
     check(!decision.prompted && decision.accepted && fixture.store.client.pendingWrites === 0 &&
       !holder.querySelector('nexus-toast.draft-restored-toast') && !holder.querySelector('[data-unsaved=true]'),
       'automatic probing leaves the parent draft and exit readiness intact');
-    fixture.store.state.events = { mutationSequence: 2 }; await settle();
+    fixture.store.state.events = { mutationSequence: 2, extensionGeneration: 'active' }; await settle();
     finishDetails?.(); await settle();
     check(calls.length === 1 && holder.textContent?.includes('稍后到达的诊断说明'),
       'an unrelated mutation retains the task discovery and its late localized plugin details');
     holdOverview = true;
-    fixture.store.state.events = { mutationSequence: 3 }; await settle();
+    fixture.store.state.events = { mutationSequence: 3, extensionGeneration: 'active' }; await settle();
     check(!!finishOverview, 'a saved task plan can have verification in flight');
     mainRevision++;
-    fixture.store.state.events = { mutationSequence: 4 }; await settle();
+    fixture.store.state.events = { mutationSequence: 4, extensionGeneration: 'active' }; await settle();
     finishOverview?.(Response.json({ code: 'configuration_recovery_pending' }, { status: 409 }));
     await settle();
     check(calls.length === 2 && calls.at(-1)?.[0]?.expectedRevision === 2 && holder.textContent?.includes('Login') &&
@@ -170,12 +175,17 @@ async function taskPlan(parent: HTMLElement, check: Check): Promise<void> {
     check(repairs === 1 && holder.textContent?.includes('无候选修复'), 'repair candidates can be looked up after discovery failure');
     bindingId.value = 'binding'; await settle();
     isolated = true;
-    fixture.store.state.events = { mutationSequence: 4, recoveryRevision: 1 }; await settle();
+    fixture.store.state.events = { mutationSequence: 4, recoveryRevision: 1, extensionGeneration: 'active' }; await settle();
     check(findRepairs().disabled && holder.textContent?.includes('配置正在恢复') && !holder.textContent?.includes('Login'),
       'an opened binding entering isolation clears cards and blocks repair even at the same resource revisions');
     isolated = false;
-    fixture.store.state.events = { mutationSequence: 4, recoveryRevision: 2 }; await settle();
+    fixture.store.state.events = { mutationSequence: 4, recoveryRevision: 2, extensionGeneration: 'active' }; await settle();
     check(!findRepairs().disabled && holder.textContent?.includes('Login'), 'finishing recovery restores the binding’s current plan and repair entry');
+    const warmReads = [directoryReads, detailsReads, calls.length];
+    [...holder.querySelectorAll('button')].find(button => button.textContent?.trim() === '重新探测')!.click();
+    await settle();
+    check(directoryReads === warmReads[0] && detailsReads === warmReads[1] && calls.length === warmReads[2]! + 1,
+      'an explicit reprobe runs against current resources and reuses verified metadata at the same installed generation');
     locale.value = 'en-US'; await settle();
     check(holder.textContent?.includes('Localized task title'), 'changing the UI language updates task titles through the frozen locale map');
     pluginEnabled = false;

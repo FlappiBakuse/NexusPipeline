@@ -18,6 +18,7 @@ export function createHostState() {
     preparationRevision: 0,
     uncertainOperation: '',
     feedError: '',
+    eventStreamId: '',
     interface: null as InterfaceSnapshot | null,
     events: null as Record<string, unknown> | null
   });
