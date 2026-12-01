@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import uuid
 
@@ -70,7 +72,8 @@ def prepare_work(root, work, entries):
     allowed = {'workspace.json', 'app', 'source-files.json', 'package.json', 'package-lock.json', 'node_modules', 'cache', 'runs'}
     if work.exists() and any(path.name not in allowed for path in work.iterdir()):
         raise ValueError('Desktop archive workspace contains unknown files')
-    write_json(owner, expected)
+    if not owner.exists():
+        write_json(owner, expected)
     app = ordinary_path(work / 'app')
     manifest = ordinary_path(work / 'source-files.json')
     previous = json.loads(manifest.read_bytes()) if manifest.is_file() else []
@@ -87,16 +90,43 @@ def prepare_work(root, work, entries):
         ordinary_path(app / record['path'])
         if record['path'] not in entries:
             (app / record['path']).unlink()
-    for name, data in entries.items():
-        (app / name).write_bytes(data)
-    write_json(manifest, source_records(entries))
+    current = source_records(entries)
+    if current != previous:
+        old = {record['path']: record for record in previous}
+        for record in current:
+            name = record['path']
+            if record != old.get(name):
+                (app / name).write_bytes(entries[name])
+        write_json(manifest, current)
     for name in ('package.json', 'package-lock.json'):
         target = ordinary_path(work / name)
-        target.write_bytes((root / 'tooling/desktop-tools' / name).read_bytes())
+        data = (root / 'tooling/desktop-tools' / name).read_bytes()
+        if not target.exists() or target.read_bytes() != data:
+            target.write_bytes(data)
     return work, app
 
 
 def pack_application(root, work, cache):
+    from artifact_lock import artifact_lock
+    with artifact_lock(external_directory(root, work)):
+        return pack_locked(root, work, cache)
+
+
+def dependency_tree(modules):
+    if not modules.is_dir():
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(modules.rglob('*')):
+        ordinary_path(path)
+        if path.is_file():
+            name = path.relative_to(modules).as_posix().encode()
+            digest.update(len(name).to_bytes(4, 'big') + name)
+            with path.open('rb') as stream:
+                digest.update(hashlib.file_digest(stream, 'sha256').digest())
+    return digest.hexdigest()
+
+
+def pack_locked(root, work, cache):
     root = root.resolve(strict=True)
     entries = source_entries(root)
     verify_lock(root)
@@ -106,7 +136,9 @@ def pack_application(root, work, cache):
     temporary.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ, TEMP=str(temporary), TMP=str(temporary), npm_config_cache=str(cache))
     identity = hashlib.sha256((work / 'package.json').read_bytes() + (work / 'package-lock.json').read_bytes()).hexdigest()
-    ordinary_path(work / 'node_modules')
+    modules = ordinary_path(work / 'node_modules')
+    marker = ordinary_path(work / 'cache/producer.json')
+    prior = json.loads(marker.read_bytes()) if marker.exists() else {}
     run = ordinary_path(work / 'runs') / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
     run.mkdir(parents=True)
     report = dict(status='RUNNING', dependencySha256=identity, source=source_records(entries), commands=[])
@@ -117,16 +149,36 @@ def pack_application(root, work, cache):
             raise ValueError('Node and npm are required by the pinned desktop archive producer')
         installed = ordinary_path(work / 'node_modules/@electron/asar/package.json')
         pinned = json.loads((work / 'package.json').read_bytes())['dependencies']['@electron/asar']
-        execute([npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--engine-strict'], work, environment, run, report['commands'])
+        tools = {exe: subprocess.check_output([exe, '--version'], cwd=work, env=environment, text=True).strip()
+                 for exe in (npm, node)}
+        inputs = dict(packages=identity, tools=tools, platform=sys.platform, architecture=platform.machine())
+        tree = dependency_tree(modules) if prior.get('inputs') == inputs else None
+        if tree is None or tree != prior.get('tree'):
+            execute([npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--engine-strict', '--no-bin-links'],
+                    work, environment, run, report['commands'])
+            tree = dependency_tree(modules)
+        report['reusedDependencies'] = not report['commands']
         if json.loads(installed.read_bytes()).get('version') != pinned:
             raise ValueError('Installed ASAR producer differs from its locked version')
-        archive = run / 'app.asar'
-        execute([node, str(root / 'tooling/desktop_pack.mjs'), str(work / 'node_modules'), str(app), str(archive)],
-                work, environment, run, report['commands'])
+        producer = root / 'tooling/desktop_pack.mjs'
+        packer_sha = hashlib.sha256(producer.read_bytes()).hexdigest()
+        previous_run = prior.get('archiveRun', '')
+        reusable = (report['reusedDependencies'] and prior.get('source') == report['source'] and
+                    prior.get('packer') == packer_sha and re.fullmatch(r'\d{8}T\d{6}-[a-f0-9]{8}', previous_run))
+        archive = ordinary_path(work / 'runs' / previous_run / 'app.asar') if reusable else run / 'app.asar'
+        if not reusable or not archive.is_file():
+            archive = run / 'app.asar'
+            execute([node, str(producer), str(modules), str(app), str(archive)], work, environment, run, report['commands'])
+        report['reusedArchive'] = archive.parent != run
         verify_archive(root, archive)
         if source_entries(root) != entries:
             raise ValueError('Desktop source changed during ASAR packing')
         report.update(status='PASS', archive=dict(path=str(archive), sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
+        record = dict(inputs=inputs, tree=tree, packer=packer_sha, source=report['source'], archiveRun=archive.parent.name)
+        if record != prior:
+            pending = ordinary_path(marker.with_suffix('.pending'))
+            write_json(pending, record)
+            pending.replace(marker)
         return archive, dict(receipt=str(run / 'receipt.json'), source=report['source'], dependencySha256=identity)
     except Exception as error:
         report.update(status='FAIL', error=str(error))

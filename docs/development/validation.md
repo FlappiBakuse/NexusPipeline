@@ -98,6 +98,8 @@ python -B tooling/nexus.py test --group core --method NexusPipeline.CoreTests.Re
 
 原生测试回执分别记录 `preparation.status` 和 `responsibilities.test`。编译或测试夹具准备失败时，测试记为 `NOT_RUN`。已有的编译与源码检查证据通过 `buildReceipt` 查询。
 
+原生 .NET 测试在 `--build-root` 下的 `test-win-x64` 槽使用依赖共享运行时的 `win-x64` 输出。准备阶段只在槽内派生 RID 锁，保留原有依赖图，新增图只能引用原锁中相同的包版本和内容摘要。已明确夹具的精确方法按真实需求合并测试程序集与夹具，组级选择保留整组依赖。一次调用共用已核验的源码和二进制盘点，运行结束再次读取活跃源码和测试二进制，检测变化。
+
 需要观察真实 Windows Job 边界的用例用 `dotnet exec` 直接启动实际 SDK 的 `vstest.console.dll`，避免 SDK 命令转发器引入 Job。需要无外层 Job 的用例从已核实的无 Job 进程运行。
 
 默认 `tooling` 运行自带夹具的用例，外部夹具用例在 `deferredMethods` 记为 `NOT_RUN`。原生安装器用例通过完整 `--method` 选择，使用 `NEXUS_INSTALLER_COMPILER` 指向锁定的 Inno 编译器。`test_installer_runtime.RuntimeTests.test_native_runtime` 另需 `NEXUS_INSTALLER_RUNTIME_RECEIPT` 指向两个微软安装包的回执（`status=PASS_OFFICIAL_RUNTIME_HASHES`，每个 `dependencies` 条目含绝对 `path` 和 `sha256`）。准备阶段按仓库锁核对原文件。缺少输入时准备记为 `BLOCKED`，字节或回执不匹配时记为 `FAIL`。

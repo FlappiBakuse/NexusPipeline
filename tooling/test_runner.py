@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 from build_product import build_environment, build_product, update_export
 from source_snapshot import digest, write_json, external_directory
-from binary_inputs import capture_binary_inputs, verify_binary_inputs, hash_file
+from binary_inputs import capture_binary_inputs, verify_binary_inputs, hash_file, read_build_binaries
 from desktop_bundle import require_no_links, read_desktop_bundle
 from frozen_build import reuse_build
 from source_snapshot import source_files
@@ -69,14 +69,22 @@ def run_tests(root, build_root, output, group, fixture_volume_root=None, method=
             if path.is_symlink() or path.is_junction():
                 raise ValueError("The fixture volume root cannot traverse a reparse point")
     prepare_output(root, build_root, output)
-    initial_source = source_files(root)
+    runtime_identifier = None if selection["python"] else "win-x64"
+    if runtime_identifier is not None:
+        build_root = external_directory(root, build_root / "test-win-x64")
+    contents = {}
+    initial_source = source_files(root, contents=contents)
     build_started = time.monotonic()
     projects = selection['projects']
     reused = False
     error = None
     try:
-        reused = reuse_build(root, build_root, group, projects) if projects else False
-        code = 0 if not projects or reused else build_product(root, build_root, "test", projects)
+        invocation_source = update_export(root, build_root, captured=(initial_source, contents))
+        contents.clear()
+        reused = reuse_build(root, build_root, group, projects, verified_source=invocation_source,
+                             runtime_identifier=runtime_identifier) if projects else False
+        code = 0 if not projects or reused else build_product(root, build_root, "test", projects, source=invocation_source,
+                                                              runtime_identifier=runtime_identifier)
     except (OSError, ValueError) as reason:
         code, error = 1, str(reason)
         print(f"ERROR: {error}", file=sys.stderr)
@@ -98,18 +106,22 @@ def run_tests(root, build_root, output, group, fixture_volume_root=None, method=
         else:
             receipt["source"] = json.loads((build_root / "source-receipt.json").read_bytes())
         return write_result(run_root, receipt)
-    invocation_source = update_export(root, build_root)
     build_receipt = json.loads((build_root / "build-receipt.json").read_text(encoding="utf-8")) if projects else None
     source_root = build_root / "source"
     receipt.update(source=invocation_source, buildSource=build_receipt["source"] if build_receipt else None,
-                   buildReceipt=str(build_root / "runs" / build_receipt["runId"] / "build-receipt.json") if build_receipt else None)
+                   buildReceipt=str(build_root / "runs" / build_receipt["runId"] / "build-receipt.json") if build_receipt else None,
+                   runtimeIdentifier=runtime_identifier)
     try:
+        if select_tests(source_root, group, selected) != selection:
+            raise ValueError("Native suite selection changed before source capture")
         sdk = None if selection['python'] else resolve_sdk(source_root, build_environment(build_root))
         if sdk is not None and sdk != build_receipt['componentInputs']['context']['dotnet']:
             raise ValueError('Native tests require the same resolved SDK as their compiled inputs')
         if sdk is not None:
             receipt['dotnet'] = sdk
-        binary_inputs, binary_records = capture_binary_inputs(build_root, run_root, group, projects)
+        verified_binaries = read_build_binaries(build_receipt) if build_receipt else None
+        binary_inputs, binary_records = capture_binary_inputs(build_root, run_root, group, projects,
+                                                               verified_records=verified_binaries)
         bundle_inputs = prepare_bundles(source_root, build_root, run_root, selection["methods"]) if not selection["python"] else None
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
@@ -128,10 +140,11 @@ def run_tests(root, build_root, output, group, fixture_volume_root=None, method=
             receipt["coverage"] = "default-group"
     else:
         result = run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, method, desktop_bundle,
-                            assemblies=selection["assemblies"], bundle_inputs=bundle_inputs, sdk=sdk)
+                            assemblies=selection["assemblies"], fixture_projects=selection["fixtureProjects"],
+                            bundle_inputs=bundle_inputs, sdk=sdk)
     test_seconds = time.monotonic() - started
     cleanup_started = time.monotonic()
-    verify_binary_inputs(build_root, binary_records)
+    verify_binary_inputs(build_root, binary_records, projects)
     if source_files(root) != initial_source:
         raise ValueError("Source changed during the native invocation")
     if desktop_input is not None:
@@ -162,7 +175,8 @@ def write_result(run_root, result):
     return result["exitCode"]
 
 
-def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, method, desktop_bundle, *, assemblies, bundle_inputs, sdk):
+def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, method, desktop_bundle, *, assemblies,
+               fixture_projects, bundle_inputs, sdk):
     binaries = [str(build_root / f"build/bin/{assembly}/release/{assembly}.dll") for assembly in assemblies]
     report = run_root / (group + ".trx")
     command = native_test_launcher(sdk, group, method) + binaries + [f"/Logger:trx;LogFileName={group}.trx",
@@ -186,18 +200,23 @@ def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, me
         volume_runtime.mkdir()
         env["NEXUS_TEST_VOLUME_ROOT"] = str(volume_runtime)
     env.update(TEMP=str(run_root), TMP=str(run_root), DOTNET_CLI_UI_LANGUAGE="en-US",
-               DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_CLI_HOME=str(build_root.parent / "cache/dotnet-home"))
+               DOTNET_ADD_GLOBAL_TOOLS_TO_PATH="false", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               DOTNET_CLI_HOME=str(build_root.parent / "cache/dotnet-home"))
     if group in ("windows", "windows-secrets", "storage", "storage-checkin", "storage-wal", "storage-startup", "storage-automation", "storage-execution", "storage-android", "storage-provider", "storage-judgement", "storage-file-logs", "storage-settings", "storage-secrets", "storage-config-revisions", "storage-config-output", "storage-config-controller", "storage-config-cross-volume"):
         runtime = run_root / "runtime"
         runtime.mkdir()
-        env.update(NEXUS_TEST_ROOT=str(runtime),
-                   NEXUS_MANAGED_EXTENSION_FIXTURE_DLL=str(build_root / "build/bin/ManagedExtension/release/NexusPipeline.ControlledExtension.dll"),
-                   NEXUS_ANDROID_TOOL_FIXTURE_EXE=str(build_root / "build/bin/AndroidTool/release/AndroidTool.exe"),
-                   NEXUS_TARGET_GAME_FIXTURE_EXE=str(build_root / "build/bin/TargetGame/release/TargetGame.exe"),
-                   NEXUS_PROCESS_FIXTURE_EXE=str(build_root / "build/bin/OwnedWriter/release/OwnedWriter.exe"),
-                   NEXUS_TEST_HOST_EXE=str(build_root / "build/bin/NexusPipeline.Host/release/NexusPipeline.Host.exe"),
-                   NEXUS_TEST_INSTALLER_EXE=str(build_root / "build/bin/NexusPipeline.Installer/release/NexusPipeline.Installer.exe"),
-                   NEXUS_TEST_PYTHON_EXE=str(Path(sys.executable).resolve()))
+        env.update(NEXUS_TEST_ROOT=str(runtime), NEXUS_TEST_PYTHON_EXE=str(Path(sys.executable).resolve()))
+        for variable, project, name in (
+            ("NEXUS_MANAGED_EXTENSION_FIXTURE_DLL", "ManagedExtension", "NexusPipeline.ControlledExtension.dll"),
+            ("NEXUS_ANDROID_TOOL_FIXTURE_EXE", "AndroidTool", "AndroidTool.exe"),
+            ("NEXUS_TARGET_GAME_FIXTURE_EXE", "TargetGame", "TargetGame.exe"),
+            ("NEXUS_PROCESS_FIXTURE_EXE", "OwnedWriter", "OwnedWriter.exe"),
+            ("NEXUS_TEST_HOST_EXE", "NexusPipeline.Host", "NexusPipeline.Host.exe"),
+            ("NEXUS_TEST_INSTALLER_EXE", "NexusPipeline.Installer", "NexusPipeline.Installer.exe"),
+        ):
+            env.pop(variable, None)
+            if fixture_projects is None or project in fixture_projects:
+                env[variable] = str(build_root / "build/bin" / project / "release" / name)
     process = subprocess.run(command, env=env, cwd=source_root, capture_output=True,
                              encoding="utf-8", errors="replace")
     verify_bundles(bundle_inputs)

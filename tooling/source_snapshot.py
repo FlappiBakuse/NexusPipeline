@@ -51,7 +51,7 @@ def external_output(root, output):
     return target
 
 
-def source_files(root):
+def source_files(root, *, contents=None):
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         check=True, capture_output=True,
@@ -79,23 +79,25 @@ def source_files(root):
             raise ValueError(f"Missing, external or non-file source input: {relative}")
         relative = path.resolve(strict=True).relative_to(root).as_posix()
         data = path.read_bytes()
+        if contents is not None:
+            contents[relative] = data
         records.append({"path": relative, "sizeBytes": len(data), "sha256": digest(data), "mode": "100644"})
     if not records:
         raise ValueError("A source snapshot cannot be empty")
     return sorted(records, key=lambda record: record["path"].encode("utf-8"))
 
 
-def export_source(root, output, git_commit=None):
+def export_source(root, output, git_commit=None, *, captured=None):
     root = Path(root).resolve(strict=True)
     output = external_output(root, output)
-    records = source_files(root)
+    records, contents = captured if captured is not None else (source_files(root), None)
     identity = git_identity(root, git_commit, records) if git_commit is not None else {
         "sourceMode": "local-uncommitted", "sourceCommit": None, "sourceTree": None}
     output.mkdir(parents=True, exist_ok=True)
     exported = output / "source"
     exported.mkdir()
     for record in records:
-        data = (root / record["path"]).read_bytes()
+        data = contents[record["path"]] if contents is not None else (root / record["path"]).read_bytes()
         if digest(data) != record["sha256"]:
             raise ValueError(f"Source changed during export: {record['path']}")
         destination = exported / record["path"]

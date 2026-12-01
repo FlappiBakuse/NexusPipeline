@@ -1,12 +1,10 @@
 """Build source-bound SDK packages, compile consumers and optionally test lifecycle behavior."""
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import time
 import zipfile
 
@@ -56,12 +54,10 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
     sdk = resolve_sdk(frozen, environment)
     if sdk != receipt['componentInputs']['context']['dotnet']:
         raise ValueError('SDK packaging requires the same resolved SDK as the compiled inputs')
-    env = {key: value for key, value in sdk_environment(environment, sdk).items() if key.upper() != "PATH"}
-    tools = [shutil.which('node'), sdk['path'], shutil.which('git')]
-    if any(path is None for path in tools):
+    env = sdk_environment(environment, sdk)
+    node = shutil.which('node')
+    if not node or not shutil.which('git'):
         raise ValueError("SDK packaging requires node, dotnet and git")
-    env["PATH"] = os.pathsep.join(dict.fromkeys([str(Path(path).parent) for path in tools] +
-        [str(Path(sys.executable).parent), str(Path(os.environ["SystemRoot"]) / "System32"), os.environ["SystemRoot"]]))
     env.update(TEMP=str(temporary), TMP=str(temporary), npm_config_cache=str(cache / "npm"))
     commands = []
     responsibilities = dict(lint="NOT_RUN", typecheck="NOT_RUN", test="NOT_RUN", build="NOT_RUN")
@@ -73,7 +69,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
             npm = shutil.which("npm")
             if not npm:
                 raise ValueError("npm is unavailable")
-            command = [shutil.which("node"), str(Path(npm).parent / "node_modules/npm/bin/npm-cli.js"), *command[1:]]
+            command = [node, str(Path(npm).parent / "node_modules/npm/bin/npm-cli.js"), *command[1:]]
         started = time.monotonic()
         result = subprocess.run(command, cwd=cwd, env={**env, **(additions or {})}, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=180)
@@ -91,7 +87,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         stage = "build"
         run([sdk['path'], "pack", str(frozen / "sdk/dotnet/NexusPipeline.Extensibility.csproj"), "--no-build", "--no-restore",
              "--configuration", "Release", "--output", str(packages), f"-p:NexusArtifactsRoot={build / 'build'}",
-             f'-p:NexusSdkKey={sdk_key(sdk)}',
+             f'-p:NexusSdkKey={sdk_key(sdk)}', '-p:DeterministicTimestamp=2000-01-01T00:00:00Z',
              f"-p:NexusPackagesRoot={build.parent / 'cache/nuget'}"], frozen, "dotnet-pack")
         nupkg = packages / "NexusPipeline.Extensibility.0.1.0.nupkg"
         with zipfile.ZipFile(nupkg) as archive:
@@ -131,7 +127,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         stage = "typecheck"
         synchronize(consumers / "frontend", web, output / "workspace-locks/frontend-consumer.json")
         run(["npm", "install", "--no-save", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund", str(immutable)], web, "frontend-consumer-package")
-        run(["node", str(frontend / "node_modules/typescript/bin/tsc"), "--strict", "--module", "NodeNext", "--moduleResolution", "NodeNext",
+        run([node, str(frontend / "node_modules/typescript/bin/tsc"), "--strict", "--module", "NodeNext", "--moduleResolution", "NodeNext",
              "--target", "ES2023", "--outDir", "dist", "consumer.ts"], web, "frontend-consumer-build")
         emitted = {path.relative_to(frontend / "dist").as_posix(): digest(path.read_bytes()) for path in (frontend / "dist").rglob("*") if path.is_file()}
         installed = web / "node_modules/@nexuspipeline/extension-sdk/dist"
@@ -140,7 +136,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         responsibilities["typecheck"] = "PASS"
         if not compile_only:
             stage = "test"
-            lifecycle = run(["node", "--test", "--test-reporter=tap", str(frozen / "tests/contracts/frontend-scope.test.mjs")], frozen,
+            lifecycle = run([node, "--test", "--test-reporter=tap", str(frozen / "tests/contracts/frontend-scope.test.mjs")], frozen,
                             "frontend-lifecycle", {"NEXUS_SDK_ENTRY": str(frontend / "dist/index.js")})
             totals = dict(re.findall(r"^# (tests|pass|fail) (\d+)$", lifecycle, re.MULTILINE))
             if totals.get("tests", "0") == "0" or totals.get("pass") != totals["tests"] or totals.get("fail") != "0":

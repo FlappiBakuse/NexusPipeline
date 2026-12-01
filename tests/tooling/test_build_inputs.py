@@ -11,7 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
 from build_inputs import project_inputs, solution_inputs, web_inputs
 from frozen_build import reuse_build, save_build
 from source_snapshot import digest, write_json, export_source
-from build_product import build_environment, update_export
+from build_product import build_environment, build_product, update_export
+from binary_inputs import capture_binary_inputs, verify_binary_inputs
+from sdk_locks import verify_native_lock
+from test_selection import select_tests
 from web_artifacts import artifact_records, reuse_web
 
 
@@ -82,7 +85,7 @@ class BuildInputTests(unittest.TestCase):
         self.write('other/Other.cs', 'class Other { int changed; }')
         self.assertFalse(reuse_build(self.root, output))
         self.assertTrue(reuse_build(self.root, output, projects=selected))
-        with patch.dict(os.environ, {'MSBuildSDKsPath': 'changed-sdk-root'}):
+        with patch.object(os, 'environ', {**os.environ, 'MSBuildSDKsPath': 'changed-sdk-root'}):
             self.assertFalse(reuse_build(self.root, output, projects=selected))
         changes = {
             'lib/Lib.cs': 'class Lib { int changed; }',
@@ -120,6 +123,72 @@ class BuildInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Frozen build source file set changed'):
             solution_inputs(frozen, 'test', self.environment, source_records=records)
 
+    def test_tracks_maintenance_and_uninstaller_bindings(self):
+        names = ('NexusPipeline.Maintenance', 'NexusPipeline.Uninstaller')
+        self.write('NexusPipeline.slnx', '<Solution><Project Path="app/App.csproj" />' +
+                   ''.join(f'<Project Path="{name}/{name}.csproj" />' for name in names) + '</Solution>')
+        for name, image in zip(names, ('Host', 'Installer')):
+            manifest = ("<PropertyGroup><ApplicationManifest Condition=\"'$(NexusTestHost)' == 'true' and "
+                        "'$(NexusRequireAdministrator)' != 'true'\">test.manifest</ApplicationManifest></PropertyGroup>"
+                        if image == 'Host' else '')
+            self.write(f'{name}/{name}.csproj', f'<Project Sdk="Microsoft.NET.Sdk">{manifest}<ItemGroup>'
+                       f'<AssemblyMetadata Include="Nexus.{image}Sha256" Value="$(Nexus{image}Sha256)" />'
+                       '</ItemGroup></Project>')
+        self.write(f'{names[0]}/test.manifest', 'test execution level')
+        baseline = self.inputs()
+        self.assertEqual([], baseline['conservativeReasons'])
+        for property_name, value, name in (('NexusHostSha256', '0' * 64, names[0]),
+                                          ('NexusInstallerSha256', '1' * 64, names[1]),
+                                          ('NexusRequireAdministrator', 'true', names[0])):
+            with self.subTest(property_name=property_name):
+                before = solution_inputs(self.root, 'test', self.environment, [name])
+                unrelated = solution_inputs(self.root, 'test', self.environment, ['App'])
+                with patch.dict(self.environment, {property_name.upper(): value}):
+                    changed = solution_inputs(self.root, 'test', self.environment, [name])
+                    self.assertNotEqual(before['sha256'], changed['sha256'])
+                    self.assertEqual(unrelated, solution_inputs(self.root, 'test', self.environment, ['App']))
+
+        project = f'{names[0]}/{names[0]}.csproj'
+        for item in ('<AssemblyMetadata Include="Nexus.HostSha256" Value="$(Unexpected)" />',
+                     '<AssemblyMetadata Include="Nexus.HostSha256" Value="$(NexusHostSha256)" Condition="true" />'):
+            with self.subTest(item=item):
+                self.write(project, f'<Project><ItemGroup>{item}</ItemGroup></Project>')
+                self.assertTrue(self.inputs()['conservativeReasons'])
+
+    def test_build_entry_reuses_only_covered_subset(self):
+        boundaries = 'NexusPipeline.Boundaries'
+        self.write('tooling/boundaries/NexusPipeline.Boundaries.csproj', '<Project Sdk="Microsoft.NET.Sdk" />')
+        self.write('other/Other.csproj', '<Project Sdk="Microsoft.NET.Sdk" />')
+        self.write('other/Other.cs', 'class Other {}')
+        self.write('NexusPipeline.slnx', '<Solution><Project Path="app/App.csproj" />'
+                   '<Project Path="lib/Lib.csproj" />'
+                   '<Project Path="other/Other.csproj" />'
+                   '<Project Path="tooling/boundaries/NexusPipeline.Boundaries.csproj" /></Solution>')
+        output = self.root.parent / 'slot'
+        other_artifact = 'Other/release/Other.dll'
+        stale_binary = output / 'build/bin' / other_artifact
+        self.sdk.return_value['directory'] = str(self.root)
+        _, original, _ = self.seed_build(output, ['App', 'Other', boundaries], extra_outputs=[other_artifact])
+        self.write('other/Other.cs', 'class Other { int changed; }')
+        with patch('build_product.resolve_sdk', self.sdk), patch('build_product.check_source', return_value=0) as check, \
+                patch('build_product.subprocess', wraps=subprocess) as native:
+            # Git continues to run normally; this fixture has no compiled Boundaries executable.
+            native.run.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0) \
+                if '--source-boundaries' in args[0] else subprocess.run(*args, **kwargs)
+            native.Popen.side_effect = RuntimeError('native compilation required')
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App']))
+            check.assert_called_once()
+            native.Popen.assert_not_called()
+            result = json.loads((output / 'build-receipt.json').read_bytes())
+            self.assertEqual(str(original), result['reusedCompilation']['path'])
+            self.assertIsNone(result['command'])
+            self.assertEqual(['App', 'Lib', boundaries], result['componentInputs']['projectNames'])
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App']))
+            native.Popen.assert_not_called()
+            self.assertTrue(stale_binary.is_file())
+            with self.assertRaisesRegex(RuntimeError, 'native compilation required'):
+                build_product(self.root, output, 'test', ['Other'])
+
     def test_checks_browser(self):
         output = Path(self.scope.name) / 'web'
         dist = output / 'dist'
@@ -155,11 +224,15 @@ class BuildInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'artifact set or bytes changed'):
             cached()
 
-    def seed_build(self, output, projects=None):
+    def seed_build(self, output, projects=None, *, extra_outputs=()):
         source = export_source(self.root, output)
         binary = output / 'build/bin/App/release/App.dll'
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b'compiled-output')
+        for relative in extra_outputs:
+            artifact = output / 'build/bin' / relative
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b'compiled-output')
         env = build_environment(output)
         component = solution_inputs(self.root, 'test', env)
         component.update(webInputs=web_inputs(self.root, env)['sha256'], webArtifacts=[])
@@ -198,6 +271,41 @@ class BuildInputTests(unittest.TestCase):
         self.assertTrue(reuse_build(self.root, output, projects=['App']))
         self.sdk.return_value = {'path': 'dotnet', 'version': '10.0.300'}
         self.assertFalse(reuse_build(self.root, output, projects=['App']))
+
+    def test_native_binary_manifest_is_rechecked_after_use(self):
+        output = self.root.parent / 'slot'
+        _, original, binary = self.seed_build(output, ['App'])
+        manifest = json.loads(original.read_bytes())['binaryManifest']['path']
+        records = json.loads(Path(manifest).read_bytes())
+        run = self.root.parent / 'test'
+        with patch('binary_inputs.hash_file', side_effect=AssertionError('Already verified input')):
+            _, captured = capture_binary_inputs(output, run, 'fixture', ['App'], verified_records=records)
+        self.assertEqual(records, captured)
+        binary.write_bytes(b'tampered-output')
+        with self.assertRaisesRegex(ValueError, 'binary input changed'):
+            verify_binary_inputs(output, captured, ['App'])
+
+    def test_native_lock_can_only_add_existing_package_identities(self):
+        package = {'type': 'Direct', 'requested': '[1.0.0, )', 'resolved': '1.0.0', 'contentHash': 'locked'}
+        portable = {'version': 1, 'dependencies': {'net10.0': {'Native': package}}}
+        native = {'version': 1, 'dependencies': {**portable['dependencies'], 'net10.0/win-x64': {'Native': package}}}
+        verify_native_lock(portable, native, 'win-x64')
+        with self.assertRaisesRegex(ValueError, 'missing a requested runtime graph'):
+            verify_native_lock(portable, portable, 'win-x64')
+        with self.assertRaisesRegex(ValueError, 'unlocked runtime dependency'):
+            verify_native_lock(portable, {**native, 'dependencies': {**portable['dependencies'],
+                'net10.0/win-x64': {'Native': {**package, 'contentHash': 'changed'}}}}, 'win-x64')
+        with self.assertRaisesRegex(ValueError, 'changed an existing dependency graph'):
+            verify_native_lock(portable, {**native, 'dependencies': {**native['dependencies'], 'net10.0': {}}}, 'win-x64')
+
+    def test_exact_storage_fixture_scope(self):
+        root = Path(__file__).resolve().parents[2]
+        managed = 'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation'
+        executable = 'NexusPipeline.StorageTests.WalEvidenceTests.PreservesUnverifiedGroups'
+        expected = ['ManagedExtension', 'NexusPipeline.Host', 'NexusPipeline.StorageTests']
+        self.assertEqual(expected, select_tests(root, 'storage', [managed, executable])['projects'])
+        undeclared = 'NexusPipeline.StorageTests.InstalledActivationTests.ProtectsStartupEvidence'
+        self.assertIn('OwnedWriter', select_tests(root, 'storage', [managed, undeclared])['projects'])
 
 
 if __name__ == '__main__':

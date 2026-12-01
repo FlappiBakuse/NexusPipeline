@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import struct
 
 from ci_fixture import GitFixture
@@ -67,7 +68,12 @@ class ArchiveTests(GitFixture):
     def test_preserves_work(self):
         work = self.scope / 'work'
         prepare_work(self.repo, work, self.entries)
+        inputs = [work / name for name in ('app/main.cjs', 'package-lock.json', 'source-files.json', 'workspace.json')]
+        for path in inputs:
+            os.utime(path, (1000000000, 1000000000))
+        times = [path.stat().st_mtime_ns for path in inputs]
         prepare_work(self.repo, work, self.entries)
+        self.assertEqual(times, [path.stat().st_mtime_ns for path in inputs])
         target = work / 'app/main.cjs'
         target.write_bytes(b'changed original bytes')
         with self.assertRaisesRegex(ValueError, 'unknown bytes'):

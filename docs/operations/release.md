@@ -116,6 +116,7 @@ production 只接收 production 入口，所有检查直接读取 bundle。
 生产入口拒绝该身份。SDK、profile、storeBinding 从受信准备上下文绑定，并核对实际程序的托管身份。
 
 Portable 与 Update 都携带 `package-info/recipe.json` 及中英文说明。
+桌面 ASAR 的独占工作槽按锁文件、平台与 Node/npm 工具身份以及实际安装树的内容复用依赖。桌面源码或打包器改变时重新生成归档，消费前核对 ASAR 成员的原始字节。
 配方 schemaVersion=1，包含、复用、删除文件互斥并精确覆盖目标清单；元数据不进入应用文件树。
 首个 0.18 使用完整包。同代增量绑定原 manifest、官方 release/asset ID 与包摘要，
 复用内容来自已校验的原应用；拒绝缺失、替换、未知文件和错误基线。

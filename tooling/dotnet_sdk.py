@@ -16,7 +16,8 @@ SDK_FILES = (SDK_PROPS, 'MSBuild.dll', 'Roslyn/bincore/Microsoft.CodeAnalysis.CS
 
 
 def sdk_output(host, argument, root, environment):
-    result = subprocess.run([str(host), argument], cwd=root, env=environment, capture_output=True,
+    result = subprocess.run([str(host), argument], cwd=root,
+                            env={**environment, 'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH': 'false'}, capture_output=True,
                             encoding='utf-8', errors='replace', timeout=30)
     if result.returncode:
         raise ValueError(f'.NET SDK resolution failed: {(result.stderr or result.stdout).strip()}')

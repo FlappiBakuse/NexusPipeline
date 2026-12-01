@@ -13,13 +13,27 @@ from source_snapshot import digest, source_files
 from dotnet_sdk import resolve_sdk
 
 
-def file_records(root, paths):
+ASSEMBLY_BINDINGS = {
+    "NexusPipeline.Maintenance": ("Nexus.HostSha256", "NexusHostSha256"),
+    "NexusPipeline.Uninstaller": ("Nexus.InstallerSha256", "NexusInstallerSha256"),
+}
+TEST_MANIFEST = "'$(NexusTestHost)' == 'true' and '$(NexusRequireAdministrator)' != 'true'"
+
+
+def file_records(root, paths, verified_files=None):
     records = []
     for path in sorted(set(paths), key=lambda item: item.relative_to(root).as_posix().encode()):
         if path.is_symlink() or path.is_junction() or root not in path.resolve(strict=True).parents:
             raise ValueError("Component input escaped its source owner")
-        data = path.read_bytes()
-        records.append({"path": path.relative_to(root).as_posix(), "sizeBytes": len(data), "sha256": digest(data)})
+        relative = path.relative_to(root).as_posix()
+        if verified_files is None:
+            data = path.read_bytes()
+            size, sha = len(data), digest(data)
+        else:
+            if relative not in verified_files:
+                raise ValueError("Component input is outside the verified source snapshot: " + relative)
+            size, sha = verified_files[relative]
+        records.append({"path": relative, "sizeBytes": size, "sha256": sha})
     return records
 
 
@@ -50,10 +64,11 @@ def runtime_identity(executable):
     return {"executable": executable, "path": str(resolved), "sha256": digest(resolved.read_bytes())}
 
 
-def build_context(root, profile, environment=None, sdk=None):
+def build_context(root, profile, environment=None, sdk=None, *, msbuild_properties=()):
     environment = os.environ if environment is None else environment
     relevant = {key: value for key, value in environment.items()
-                if key.upper().startswith(("DOTNET_", "MSBUILD", "NUGET_")) or key.upper() in ("PATH", "PATHEXT")}
+                if key.upper().startswith(("DOTNET_", "MSBUILD", "NUGET_")) or
+                key.upper() in ("PATH", "PATHEXT") or key.upper() in msbuild_properties}
     return {"profile": profile, "configuration": "Release", "platform": platform.platform(),
             "machine": platform.machine(), "python": {"version": platform.python_version(),
                 "sha256": digest(Path(sys.executable).read_bytes())},
@@ -75,7 +90,8 @@ def conservative_records(root, expected):
     return records
 
 
-def solution_inputs(root, profile, environment=None, projects=None, source_records=None, *, sdk=None):
+def solution_inputs(root, profile, environment=None, projects=None, source_records=None, *, sdk=None,
+                    verified_files=None, runtime_identifier=None):
     root = Path(root).resolve(strict=True)
     paths = {root / name for name in ("NexusPipeline.slnx", "Directory.Build.props", "Directory.Build.targets",
                                       "NuGet.Config", "global.json")}
@@ -86,6 +102,7 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
         raise ValueError("Requested build project is not in the solution")
     pending = [path for path in listed if projects is None or path.stem in projects]
     visited, unknown = set(), []
+    msbuild_properties = set()
 
     def expand(base, pattern):
         if '$' in pattern or ';' in pattern or '@' in pattern:
@@ -102,6 +119,9 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
         visited.add(project)
         paths.add(project)
         tree = ET.parse(project)
+        binding = ASSEMBLY_BINDINGS.get(project.stem)
+        unconditional_metadata = {node for group in tree.findall("ItemGroup") if not group.attrib
+                                  for node in group.findall("AssemblyMetadata")}
         compile_items = set(project.parent.rglob("*.cs"))
         paths.update(project.parent.rglob("*.resx"))
         if (project.parent / "packages.lock.json").exists():
@@ -114,7 +134,7 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
                         "IsPackable", "IsTestProject", "GenerateDocumentationFile", "NexusSdkApiTool", "OutputType",
                         "ServerGarbageCollection", "PackageReference", "ProjectReference", "Reference", "Compile",
                         "EmbeddedResource", "Content", "None", "InternalsVisibleTo", "ApplicationManifest", "ApplicationIcon", "Using",
-                        "PublishReadyToRunExclude", "PublishSingleFile", "SelfContained", "StaticWebAssetsEnabled"}:
+                        "PublishReadyToRunExclude", "PublishSingleFile", "SelfContained", "StaticWebAssetsEnabled", "AssemblyMetadata"}:
                     raise ValueError("Unresolved project evaluation: " + tag)
                 if tag == "Import" or tag == "Target" and node.attrib.get("BeforeTargets") != "GenerateNuspec":
                     raise ValueError("Custom project evaluation requires a complete source comparison")
@@ -137,9 +157,20 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
                     if tag != "None" or copied:
                         paths.update(expand(project.parent, node.attrib["Include"]))
                 elif tag == "ApplicationManifest" and node.text:
+                    condition = node.get("Condition")
+                    if condition is not None:
+                        if condition != TEST_MANIFEST:
+                            raise ValueError("Unresolved application manifest condition: " + project.stem)
+                        if profile == "test":
+                            msbuild_properties.add("NEXUSREQUIREADMINISTRATOR")
                     paths.update(expand(project.parent, node.text))
                 elif tag == "ApplicationIcon" and node.text:
                     paths.update(expand(project.parent, node.text))
+                elif tag == "AssemblyMetadata":
+                    if (binding is None or node not in unconditional_metadata or len(node) or (node.text or "").strip() or
+                            node.attrib != {"Include": binding[0], "Value": f"$({binding[1]})"}):
+                        raise ValueError("Unresolved assembly metadata: " + project.stem)
+                    msbuild_properties.add(binding[1].upper())
                 elif tag == "Reference" and node.attrib.get("HintPath", "").startswith("$(MSBuildSDKsPath)/../Roslyn/bincore/"):
                     continue
                 elif tag == "Reference" and "HintPath" in node.attrib:
@@ -166,7 +197,7 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
     if unknown:
         records = conservative_records(root, source_records)
     else:
-        records = file_records(root, paths)
+        records = file_records(root, paths, verified_files)
     fixture_records = []
     fixture_variable = "NEXUSPLUGINFIXTURESROOT" if os.name == "nt" else "NexusPluginFixturesRoot"
     supplied = (os.environ if environment is None else environment).get(fixture_variable)
@@ -189,29 +220,34 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
             raise ValueError("Explicit plugin fixture source is empty")
     value = {"algorithm": "nexus-solution-inputs-v1", "files": records, "pluginFixtureInputs": fixture_records,
              "projectNames": sorted(path.stem for path in visited),
-             "context": build_context(root, profile, environment, sdk), "conservativeReasons": sorted(set(unknown))}
+             "context": build_context(root, profile, environment, sdk, msbuild_properties=msbuild_properties),
+             "conservativeReasons": sorted(set(unknown))}
+    if runtime_identifier is not None:
+        value["context"]["runtimeIdentifier"] = runtime_identifier
     return {**value, "sha256": digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())}
 
 
-def project_inputs(root, profile, environment, projects, web_component, artifacts, source_records=None, *, sdk=None):
+def project_inputs(root, profile, environment, projects, web_component, artifacts, source_records=None, *, sdk=None,
+                   verified_files=None, runtime_identifier=None):
     sdk = resolve_sdk(root, environment) if sdk is None else sdk
     result = {}
     for project in projects:
-        component = solution_inputs(root, profile, environment, [project], source_records, sdk=sdk)
+        component = solution_inputs(root, profile, environment, [project], source_records, sdk=sdk,
+                                    verified_files=verified_files, runtime_identifier=runtime_identifier)
         if "NexusPipeline.Host" in component["projectNames"]:
             component.update(webInputs=web_component, webArtifacts=artifacts)
         result[project] = component
     return result
 
 
-def web_inputs(root, environment=None):
+def web_inputs(root, environment=None, *, verified_files=None):
     root = Path(root).resolve(strict=True)
     paths = {path for folder in (root / "apps/web", root / "sdk/frontend/src") for path in folder.rglob("*")
              if path.is_file() and path.suffix != ".md"}
     paths.update(root / 'apps/desktop' / name for name in ('startup-content.css', 'nexuspipeline.ico'))
     paths.update(python_inputs(root, ["web_build.py"]))
     paths.update(root / "tooling" / name for name in ("frontend_syntax.mjs", "frontend_boundaries.mjs", "generated_sources.json"))
-    value = {"algorithm": "nexus-web-inputs-v2", "files": file_records(root, paths),
+    value = {"algorithm": "nexus-web-inputs-v2", "files": file_records(root, paths, verified_files),
              "node": runtime_identity("node"), "context": web_context(environment)}
     return {**value, "sha256": digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())}
 

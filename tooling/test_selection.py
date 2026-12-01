@@ -6,6 +6,17 @@ from binary_inputs import PROJECTS
 PYTHON_GROUPS = {'tooling', 'host-boundary'}
 DATA_CLASSES = {'DateFilterTests', 'RecordStoreTests', 'RecordSummaryTests', 'RecordTimingTests'}
 DATA_ASSEMBLY = 'NexusPipeline.StorageDataTests'
+METHOD_FIXTURES = {
+    'NexusPipeline.StorageTests.CatalogTrustTests.FreezesTrustInputs': (),
+    'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
+    'NexusPipeline.StorageTests.CatalogTrustTests.RequiresCurrentTrust': (),
+    'NexusPipeline.StorageTests.CatalogTrustTests.SignsForConfiguredHost': (),
+    'NexusPipeline.StorageTests.InstalledActivationTests.MatchesMovedDirectoryIdentity': (),
+    'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.InstalledActivationTests.RejectsRevokedKeys': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.PayloadRecoveryTests.ReadsMovedNoEffectReceipt': (),
+    'NexusPipeline.StorageTests.WalEvidenceTests.PreservesUnverifiedGroups': ('NexusPipeline.Host',),
+}
 
 
 def suite_classes(source_root, group):
@@ -70,10 +81,15 @@ def select_tests(root, group, methods=None):
         raise ValueError('Selected native method is outside this suite')
     chosen = selected or classes
     assemblies = sorted({assembly_for(identity) for identity in chosen})
-    if assemblies == [DATA_ASSEMBLY]:
+    fixtures = None
+    if selected and all(identity in METHOD_FIXTURES for identity in selected):
+        fixtures = sorted({project for identity in selected for project in METHOD_FIXTURES[identity]})
+        projects = assemblies + fixtures
+    elif assemblies == [DATA_ASSEMBLY]:
         projects = [DATA_ASSEMBLY]
     else:
         projects = list(PROJECTS[group])
         if DATA_ASSEMBLY in assemblies:
             projects.append(DATA_ASSEMBLY)
-    return {'methods': chosen, 'projects': sorted(set(projects)), 'assemblies': assemblies, 'python': False}
+    return {'methods': chosen, 'projects': sorted(set(projects)), 'assemblies': assemblies, 'python': False,
+            'fixtureProjects': fixtures}

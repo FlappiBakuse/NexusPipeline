@@ -14,7 +14,7 @@ def clean_commit(root, commit):
         raise ValueError("Source commit must be a full lowercase Git SHA")
     if git(root, "rev-parse", "--verify", "HEAD").decode().strip() != commit:
         raise ValueError("Checkout does not match the fixed source commit")
-    if git(root, "status", "--porcelain=v1", "--untracked-files=all"):
+    if git(root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"):
         raise ValueError("Git source requires a clean tracked and untracked worktree")
     return git(root, "rev-parse", commit + "^{tree}").decode().strip()
 

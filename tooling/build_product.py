@@ -15,14 +15,14 @@ from frozen_build import save_build, compile_receipt
 from build_inputs import solution_inputs, project_inputs
 from source_checks import check_source
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
-from sdk_locks import prepare_locks, lock_arguments
+from sdk_locks import prepare_locks, prepare_native_locks, lock_arguments
 
 
-def update_export(root, output):
+def update_export(root, output, *, captured=None):
     output = external_directory(root, output)
     receipt_path = output / "source-receipt.json"
     if not receipt_path.exists():
-        return export_source(root, output)
+        return export_source(root, output, captured=captured)
     import json
 
     previous = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -35,37 +35,32 @@ def update_export(root, output):
     if digest(manifest_bytes) != previous["sourceSnapshotHash"]:
         raise ValueError("Previous source manifest was changed")
     old_records = json.loads(manifest_bytes)["files"]
-    for record in old_records:
-        path = exported / record["path"]
-        if not path.is_file() or digest(path.read_bytes()) != record["sha256"]:
-            raise ValueError(f"Export contains changed or missing source: {path}")
     existing = {path.relative_to(exported).as_posix() for path in exported.rglob("*") if path.is_file()}
     if existing != {record["path"] for record in old_records}:
         raise ValueError("Export contains unowned files; refusing to update")
-    records = source_files(root)
-    pending_bytes = {}
-    for record in records:
-        data = (root / record["path"]).read_bytes()
-        if digest(data) != record["sha256"]:
-            raise ValueError("Source changed before updating the build slot")
-        pending_bytes[record["path"]] = data
-    current_paths = {record["path"] for record in records}
-    preserve_source(exported, output, manifest_bytes)
-    for record in old_records:
-        if record["path"] not in current_paths:
-            target = (exported / record["path"]).resolve(strict=True)
+    manifest_path = preserve_source(exported, output, manifest_bytes)
+    if captured is None:
+        pending_bytes = {}
+        records = source_files(root, contents=pending_bytes)
+    else:
+        records, pending_bytes = captured
+    if records != old_records:
+        before = {record["path"]: record for record in old_records}
+        current_paths = {record["path"] for record in records}
+        for relative in before.keys() - current_paths:
+            target = (exported / relative).resolve(strict=True)
             if exported not in target.parents:
                 raise ValueError("Removal would leave the owned source export")
             target.unlink()
-    for record in records:
-        data = pending_bytes[record["path"]]
-        target = exported / record["path"]
-        if not target.exists() or digest(target.read_bytes()) != record["sha256"]:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-    mutable_manifest = output / "source-manifest.json"
-    write_json(mutable_manifest, {"manifestAlgorithm": ALGORITHM, "files": records})
-    manifest_path = preserve_source(exported, output, mutable_manifest.read_bytes())
+        for record in records:
+            relative = record["path"]
+            if before.get(relative) != record:
+                target = exported / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(pending_bytes[relative])
+        mutable_manifest = output / "source-manifest.json"
+        write_json(mutable_manifest, {"manifestAlgorithm": ALGORITHM, "files": records})
+        manifest_path = preserve_source(exported, output, mutable_manifest.read_bytes())
     head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True)
     status = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1"], capture_output=True, check=True)
     previous.update(sourceSnapshotHash=digest(manifest_path.read_bytes()), sourceManifestPath=str(manifest_path), fileCount=len(records),
@@ -84,7 +79,7 @@ def build_environment(output):
     env.update({
         "TEMP": str(temporary), "TMP": str(temporary),
         "DOTNET_CLI_HOME": str(cache / "dotnet-home"),
-        "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
+        "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "false",
         "DOTNET_NOLOGO": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
         "DOTNET_CLI_UI_LANGUAGE": "en-US",
         "NUGET_PACKAGES": str(cache / "nuget"),
@@ -95,9 +90,11 @@ def build_environment(output):
     return env
 
 
-def build_product(root, output, profile, projects=None):
+def build_product(root, output, profile, projects=None, *, source=None, runtime_identifier=None):
+    if runtime_identifier is not None and (runtime_identifier != "win-x64" or profile != "test" or projects is None):
+        raise ValueError("Win-x64 outputs require selected native test projects")
     output = external_directory(root, output)
-    source = update_export(root, output)
+    source = source if source is not None else update_export(root, output)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     run_root = output / "runs" / run_id
     run_root.mkdir(parents=True)
@@ -113,7 +110,8 @@ def build_product(root, output, profile, projects=None):
     cache = output.parent / "cache"
     selected = sorted(set(projects) | {"NexusPipeline.Boundaries"}) if projects is not None else None
     source_records = json.loads(archived_manifest.read_bytes())["files"]
-    component = solution_inputs(source_root, profile, env, selected, source_records, sdk=sdk)
+    component = solution_inputs(source_root, profile, env, selected, source_records, sdk=sdk,
+                                runtime_identifier=runtime_identifier)
     web_receipt = None
     if "NexusPipeline.Host" in component["projectNames"]:
         from web_build import build_web
@@ -147,20 +145,40 @@ def build_product(root, output, profile, projects=None):
                 node.set("Path", str(source_root / node.attrib["Path"]))
         solution = run_root / "selected.slnx"
         tree.write(solution, encoding="utf-8", xml_declaration=True)
-    reusable = compile_receipt(output, component, profile)
-    locks = (prepare_locks(source_root, component['projectNames'], run_root, cache / 'nuget', sdk, msbuild_env)
-             if reusable is None else json.loads(Path(reusable['path']).read_bytes()).get('restoreLocks'))
-    command = [
-        sdk['path'], "build", str(solution),
-        "--configuration", "Release", "--nologo", "--disable-build-servers", "-m:1",
+
+    def inputs_for(project_names):
+        return project_inputs(source_root, profile, env, project_names, component.get("webInputs"),
+                              component.get("webArtifacts"), source_records, sdk=sdk,
+                              runtime_identifier=runtime_identifier)
+
+    reusable = compile_receipt(output, component, profile,
+                               project_components=(lambda: inputs_for(selected)) if selected is not None else None)
+    properties = [
         f"-p:NexusArtifactsRoot={output / 'build'}",
         f"-p:NexusSdkKey={sdk_key(sdk)}",
         f"-p:NexusPackagesRoot={cache / 'nuget'}",
         f"-p:NexusTestHost={'true' if profile == 'test' else 'false'}",
     ]
-    command.extend(lock_arguments(locks))
     if web_receipt is not None:
-        command.append(f"-p:NexusWebRoot={web_receipt['output']}")
+        properties.append(f"-p:NexusWebRoot={web_receipt['output']}")
+    if runtime_identifier is not None:
+        # The SDK accepts RuntimeIdentifier on projects, not on the solution that builds them.
+        runtime_props = run_root / "native-runtime.props"
+        runtime_props.write_bytes(f"<Project><PropertyGroup><RuntimeIdentifier>{runtime_identifier}</RuntimeIdentifier>"
+                                  "</PropertyGroup></Project>\n".encode("utf-8"))
+        properties.extend((f"-p:CustomBeforeMicrosoftCommonProps={runtime_props}",
+                           "-p:SelfContained=false", "-p:ArtifactsPivots=release"))
+    if reusable is None:
+        locks = prepare_locks(source_root, component['projectNames'], run_root, cache / 'nuget', sdk, msbuild_env)
+        if runtime_identifier is not None:
+            locks = prepare_native_locks(source_root, solution, component['projectNames'], run_root, sdk, msbuild_env,
+                                         properties, runtime_identifier, locks)
+    else:
+        locks = json.loads(Path(reusable['path']).read_bytes()).get('restoreLocks')
+    command = [sdk['path'], "build", str(solution), "--configuration", "Release", "--nologo", "--disable-build-servers",
+               "-m:1", *properties, *lock_arguments(locks)]
+    if runtime_identifier is not None:
+        command.append("-p:RestoreLockedMode=true")
     started_at = datetime.now(timezone.utc).isoformat()
     started = time.monotonic()
     if reusable is None:
@@ -222,8 +240,7 @@ def build_product(root, output, profile, projects=None):
         "scope": "Selected project closure" if selected is not None else "Complete solution; no product acceptance",
         "requestedProjects": projects,
         "componentInputs": component, "reusedCompilation": reusable, "restoreLocks": locks,
-        "projectInputs": project_inputs(source_root, profile, env, component["projectNames"],
-            component.get("webInputs"), component.get("webArtifacts"), source_records, sdk=sdk),
+        "projectInputs": inputs_for(component["projectNames"]),
         "source": source, "command": command if reusable is None else None, "startedAt": started_at,
         "elapsedSeconds": time.monotonic() - started, "exitCode": code,
     }
