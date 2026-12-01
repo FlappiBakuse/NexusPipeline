@@ -1,7 +1,9 @@
 import http.server
 import json
 import threading
+import time
 import unittest
+import urllib.request
 import uuid
 import test_host_boundary as host_boundary
 
@@ -66,6 +68,14 @@ class ControlNotificationTests(unittest.TestCase):
                 status, catalog = self.call(address, saved)
                 self.assertEqual((200, 1), (status, catalog["revision"]))
                 self.assertNotIn(target, json.dumps(catalog))
+                status, raw = self.host.request(address, "/control/v1/notifications/" + task + "/credentials")
+                self.assertEqual(200, status)
+                fields = json.loads(raw)["fields"]
+                self.assertEqual(["webhook-url", "webhook-secret", "feishu-app-secret", "slack-bot-token", "smtp-password"],
+                                 [field["field"] for field in fields])
+                self.assertTrue(all(set(field) == {"field", "revision", "isConfigured", "isReadable"} for field in fields))
+                self.assertEqual([(1, True, True)] + [(0, False, False)] * 4,
+                                 [(field["revision"], field["isConfigured"], field["isReadable"]) for field in fields])
                 self.assertEqual(catalog, self.call(address, saved)[1])
                 other = str(uuid.uuid4())
                 status, _ = self.call(address, self.command("save", 1, taskId=other, expectedTaskRevision=0,
@@ -88,7 +98,13 @@ class ControlNotificationTests(unittest.TestCase):
                 self.assertEqual(1, len(requests))
                 changed = self.command("save", 3, taskId=task, expectedTaskRevision=1, input=self.task("first"),
                                        secrets=[dict(field="webhook-url", expectedRevision=1, disposition="clear")])
-                self.assertEqual(200, self.call(address, changed)[0])
+                # The receiver can finish before the Host releases the delivery's secret lease.
+                deadline = time.monotonic() + 10
+                status, result = self.call(address, changed)
+                while status == 409 and result.get("code") == "resource_conflict" and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    status, result = self.call(address, changed)
+                self.assertEqual(200, status, result.get("code"))
                 status, data = self.host.request(address, "/control/v1/notifications/" + task + "/credentials")
                 self.assertEqual(200, status)
                 fields = json.loads(data)["fields"]
@@ -101,6 +117,43 @@ class ControlNotificationTests(unittest.TestCase):
             finally:
                 sink.shutdown()
                 thread.join(timeout=5)
+
+    def test_publishes_catalog_revision(self):
+        """The production status stream and recovery snapshot expose the committed catalog revision."""
+        _, started = self.host.start(self.host.scope / "runtime")
+        address = started["address"]
+        route = "/control/v1/events/snapshot"
+        status, raw = self.host.request(address, route)
+        self.assertEqual(200, status)
+        self.assertEqual(0, json.loads(raw)["state"]["notificationCatalogRevision"])
+        task = str(uuid.uuid4())
+        created = self.command("save", 0, taskId=task, expectedTaskRevision=0,
+                               input=self.task("before") | {"isEnabled": False}, secrets=[])
+        self.assertEqual(200, self.call(address, created)[0])
+        status, raw = self.host.request(address, route)
+        self.assertEqual(200, status)
+        snapshot = json.loads(raw)
+        self.assertEqual(1, snapshot["state"]["notificationCatalogRevision"])
+        stream = address + f'/control/v1/events?streamId={snapshot["streamId"]}&afterSequence={snapshot["sequence"]}'
+        with urllib.request.urlopen(stream, timeout=10) as connected:
+            changed = self.command("save", 1, taskId=task, expectedTaskRevision=1,
+                                   input=self.task("after") | {"isEnabled": False}, secrets=[])
+            status, catalog = self.call(address, changed)
+            self.assertEqual((200, 2), (status, catalog["revision"]))
+            for _ in range(16):
+                line = connected.readline()
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    self.assertEqual("state", event["kind"])
+                    if event["data"]["notificationCatalogRevision"] == 2:
+                        self.assertGreater(event["sequence"], snapshot["sequence"])
+                        self.assertNotIn("tasks", event["data"])
+                        break
+            else:
+                self.fail("No committed notification catalog revision was published")
+        status, raw = self.host.request(address, route)
+        self.assertEqual(200, status)
+        self.assertEqual(2, json.loads(raw)["state"]["notificationCatalogRevision"])
 
     def test_rejects_rebinding(self):
         """unknown fields action rebinding and unsaved task test never publish a delivery."""

@@ -45,9 +45,8 @@ internal sealed class PreparedNotificationTargets : IDisposable
                 }
                 result.Targets = targets.ToImmutable(); transaction.Commit();
             }
-            var blobs = new ImmutableBlobStore(instance, contracts);
-            result._held.Add(blobs.OpenVerified(result.Catalog.Reference));
-            foreach (var entry in result.Catalog.Document.Tasks) result._held.Add(blobs.OpenVerified(entry.Definition));
+            result._held.Add(NotificationPlanAccess.Hold(instance, contracts, result.Catalog.Reference));
+            foreach (var entry in result.Catalog.Document.Tasks) result._held.Add(NotificationPlanAccess.Hold(instance, contracts, entry.Definition));
             var files = new SecretPayloadFiles(instance, new UserSecretProtector());
             foreach (var payload in result.Targets.SelectMany(item => item.Secrets).Select(item => item.Payload).OfType<SecretPayloadIdentity>().Distinct())
                 result._held.Add(files.HoldVerified(payload));

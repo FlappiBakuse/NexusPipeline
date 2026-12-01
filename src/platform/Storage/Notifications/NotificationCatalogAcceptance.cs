@@ -1,19 +1,22 @@
 using System.Runtime.Versioning;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Secrets;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
 [SupportedOSPlatform("windows")]
-internal sealed class NotificationCatalogAcceptance(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class NotificationCatalogAcceptance(RuntimeInstance instance, StateDatabase database)
 {
-    internal bool Accept(PreparedNotificationPublication prepared, DateTimeOffset acceptedAt)
+    internal bool Accept(PreparedNotificationPublication prepared, DateTimeOffset acceptedAt, PreparedPublicationCommit? completion = null,
+        Action<SqliteConnection, SqliteTransaction>? verifyHistory = null,
+        Action<SqliteConnection, SqliteTransaction>? verifyCompletion = null)
     {
-        var publication = new NotificationPublicationCodec(instance, contracts).Read(prepared.Publication.Reference);
-        if (publication.Document.InstanceId != database.InstanceId || publication.Reference != prepared.Publication.Reference)
+        var publication = prepared.Publication;
+        if (publication.Document.InstanceId != database.InstanceId)
             throw new IOException("notification_publication_instance_unbound");
+        prepared.RequireReadablePayloads();
         var payloads = prepared.Payloads.Select(payload =>
         {
             var plan = payload.Plan.ReadWire();
@@ -31,10 +34,13 @@ internal sealed class NotificationCatalogAcceptance(RuntimeInstance instance, St
         }).ToArray();
         if (payloads.Length != publication.Document.Secrets.Count(item => item.Disposition == SecretDisposition.Set))
             throw new IOException("notification_publication_child_coverage_invalid");
+        if (completion is not null && completion.Publication != publication) throw new IOException("notification_completion_unbound");
         var writer = JournalWriterStore.CurrentWriter;
         return database.Write((connection, transaction) =>
         {
+            verifyHistory?.Invoke(connection, transaction);
             if (!NotificationCatalogRows.AcceptInside(connection, transaction, publication, acceptedAt)) return false;
+            prepared.Plans.Register(connection, transaction);
             foreach (var field in publication.Document.Secrets)
             {
                 var key = SecretFieldKey.NotificationTask(instance.InstanceId, publication.Document.Request.TaskId!.Value, field.Field);
@@ -47,6 +53,11 @@ internal sealed class NotificationCatalogAcceptance(RuntimeInstance instance, St
                 }
                 else if (!OperationRows.Accept(connection, transaction, operation, acceptedAt).IsNew)
                     throw new IOException("notification_child_operation_reused");
+            }
+            if (completion is not null)
+            {
+                NotificationBatchPublication.PublishInside(instance, database, connection, transaction, completion);
+                verifyCompletion?.Invoke(connection, transaction);
             }
             return true;
         });

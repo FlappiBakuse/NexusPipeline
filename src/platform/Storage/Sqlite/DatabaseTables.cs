@@ -86,6 +86,8 @@ internal static class DatabaseTables
         ["notification_catalog_current"] = DatabaseDomain.Notifications,
         ["notification_task_ids"] = DatabaseDomain.Notifications,
         ["notification_publications"] = DatabaseDomain.Notifications,
+        ["notification_plan_segments"] = DatabaseDomain.Notifications,
+        ["notification_plan_members"] = DatabaseDomain.Notifications,
         ["notification_publication_fields"] = DatabaseDomain.Notifications,
         ["notification_publication_outcomes"] = DatabaseDomain.Notifications,
         ["notification_deliveries"] = DatabaseDomain.Notifications,

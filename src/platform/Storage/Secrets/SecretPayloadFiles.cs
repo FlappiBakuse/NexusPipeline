@@ -41,6 +41,22 @@ internal sealed class SecretPayloadFiles(RuntimeInstance instance, UserSecretPro
     internal SecretValue Read(SecretPayloadIdentity identity)
     {
         using var input = OpenVerified(identity);
+        return ReadMaterial(identity, input);
+    }
+
+    internal SecretPayloadLease HoldReadable(SecretPayloadIdentity identity)
+    {
+        var input = OpenVerified(identity);
+        try
+        {
+            using var material = ReadMaterial(identity, input);
+            return new(identity, input, PathFor(identity));
+        }
+        catch { input.Dispose(); throw; }
+    }
+
+    private SecretValue ReadMaterial(SecretPayloadIdentity identity, FileStream input)
+    {
         var bytes = new byte[checked((int)identity.SizeBytes)];
         input.ReadExactly(bytes);
         return protector.Unprotect(instance.InstanceId, identity.SecretId, new(identity.Scheme, identity.OwnerSid, identity.Digest, bytes));

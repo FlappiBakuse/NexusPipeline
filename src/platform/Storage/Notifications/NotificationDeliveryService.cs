@@ -114,7 +114,8 @@ public sealed class NotificationDeliveryService
         try
         {
             var blobs = new ImmutableBlobStore(_instance, _contracts);
-            held.Add(blobs.OpenVerified(reference)); held.Add(blobs.OpenVerified(source.Snapshot.Document.Catalog));
+            held.Add(blobs.OpenVerified(reference));
+            held.Add(NotificationPlanAccess.Hold(_instance, _contracts, source.Snapshot.Document.Catalog));
             var codec = new ReceiptRouteCodec(_instance, _database, _contracts);
             var prepared = codec.Prepare(source, ordinal);
             held.Add(blobs.OpenVerified(prepared.Reference));

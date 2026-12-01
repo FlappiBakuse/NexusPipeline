@@ -53,8 +53,8 @@ internal sealed class PreparedTaskTest : IDisposable
                 secrets = fields.ToImmutable(); transaction.Commit();
             }
             var blobs = new ImmutableBlobStore(instance, contracts);
-            held.Add(blobs.OpenVerified(catalog.Reference));
-            foreach (var entry in catalog.Document.Tasks) held.Add(blobs.OpenVerified(entry.Definition));
+            held.Add(NotificationPlanAccess.Hold(instance, contracts, catalog.Reference));
+            foreach (var entry in catalog.Document.Tasks) held.Add(NotificationPlanAccess.Hold(instance, contracts, entry.Definition));
             var files = new SecretPayloadFiles(instance, new UserSecretProtector());
             foreach (var field in secrets) if (field.Payload is { } payload) held.Add(files.HoldVerified(payload));
             var codec = new TaskTestCodec(instance, database, contracts);

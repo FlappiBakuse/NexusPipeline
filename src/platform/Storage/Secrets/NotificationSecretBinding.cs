@@ -51,10 +51,12 @@ internal static class NotificationSecretBinding
         var plan = frozen.ReadWire();
         RequireStructure(plan);
         if (plan.NotificationPublication is not { } binding) return null;
-        BlobReference parent;
+        NotificationPublicationSnapshot saved;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications))
+        using (var snapshot = DatabaseConnections.BeginRead(connection))
         using (var command = connection.CreateCommand())
         {
+            command.Transaction = snapshot;
             command.CommandText = "SELECT p.relative_path,p.size_bytes,p.sha256,o.request_digest,o.operation_kind,f.field " +
                 "FROM notifications.notification_publications p JOIN main.operations o ON o.operation_id=p.operation_id " +
                 "JOIN notifications.notification_publication_fields f ON f.parent_operation_id=p.operation_id " +
@@ -64,9 +66,11 @@ internal static class NotificationSecretBinding
             using var row = command.ExecuteReader();
             if (!row.Read() || row.GetString(3) != binding.ParentRequestDigest || row.GetString(4) != "notification.task.save" ||
                 row.GetString(5) != plan.Field) throw new IOException("secret_notification_parent_sql_unbound");
-            parent = new(row.GetString(0), row.GetInt64(1), row.GetString(2));
+            var parent = new BlobReference(row.GetString(0), row.GetInt64(1), row.GetString(2));
+            row.Close();
+            saved = new NotificationPublicationCodec(instance, contracts).Read(parent, snapshot: snapshot);
+            snapshot.Commit();
         }
-        var saved = new NotificationPublicationCodec(instance, contracts).Read(parent);
         var field = saved.Document.Secrets.Single(item => NotificationSecretFields.Name(item.Field) == plan.Field);
         if (saved.Document.OperationId.ToString("D") != binding.ParentOperationId ||
             saved.Document.RequestDigest != binding.ParentRequestDigest || saved.Document.Request.TaskId?.ToString("D") != plan.SubjectId ||

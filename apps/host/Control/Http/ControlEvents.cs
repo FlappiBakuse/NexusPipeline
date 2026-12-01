@@ -12,13 +12,15 @@ internal sealed class ControlEvents(ControlAuthentication authority, ControlEven
     {
         app.MapGet("/control/v1/events/snapshot", (HttpContext context) =>
         {
-            _ = authority.Require(context, ControlCapability.StatusRead);
+            var request = authority.Require(context, ControlCapability.StatusRead);
+            request.Require(ControlCapability.NotificationsRead);
             Query(context);
             return Results.Json(feed.Snapshot());
         });
         app.MapGet("/control/v1/events", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.StatusRead);
+            request.Require(ControlCapability.NotificationsRead);
             var query = Query(context, "streamId", "afterSequence");
             var stream = ControlQueryValues.Id(query.Text("streamId") ?? "");
             var after = query.LongInteger("afterSequence", -1);
@@ -35,6 +37,7 @@ internal sealed class ControlEvents(ControlAuthentication authority, ControlEven
                 while (!deadline.IsCancellationRequested)
                 {
                     request.Require(ControlCapability.StatusRead);
+                    request.Require(ControlCapability.NotificationsRead);
                     var executionRevision = execution.ProgressRevision;
                     var values = feed.Read(stream, after);
                     foreach (var value in values)

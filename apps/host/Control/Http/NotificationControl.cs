@@ -16,12 +16,12 @@ internal sealed class NotificationControl(ControlAuthentication authority, Notif
             return Results.Json(useCases.Read(authority.Require(context, ControlCapability.NotificationsRead)),
                 NotificationUseCases.Json);
         });
-        app.MapGet("/control/v1/notifications/{taskId}/credentials", async (HttpContext context, string taskId) =>
+        app.MapGet("/control/v1/notifications/{taskId}/credentials", (HttpContext context, string taskId) =>
         {
             NoQuery(context);
             if (!Guid.TryParseExact(taskId, "D", out var task) || task == Guid.Empty || taskId != task.ToString("D"))
                 throw new ControlRequestException(400, "request_identity_invalid");
-            return Results.Json(await useCases.CredentialsAsync(
+            return Results.Json(useCases.Credentials(
                 authority.Require(context, ControlCapability.NotificationsRead), task), NotificationUseCases.Json);
         });
         foreach (var action in new[] { "save", "delete", "reorder", "limit", "test" })

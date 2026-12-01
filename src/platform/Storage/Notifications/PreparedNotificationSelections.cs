@@ -33,12 +33,9 @@ internal sealed class PreparedNotificationSelections : IDisposable
             {
                 var instance = new InstanceRoot(new()).OpenExisting(database.RuntimeRoot);
                 if (instance.InstanceId != database.InstanceId) throw new IOException("notification_selection_instance_unbound");
-                var snapshot = new NotificationCatalogCodec(instance, new()).Read(cursor.Reference);
+                var snapshot = new NotificationCatalogCodec(instance, new()).Read(cursor.Reference, held);
                 if (snapshot.Catalog.Revision != cursor.Revision) throw new IOException("notification_catalog_cursor_unbound");
                 tasks = snapshot.Document.Tasks;
-                var blobs = new ImmutableBlobStore(instance, new());
-                held.Add(blobs.OpenVerified(cursor.Reference));
-                foreach (var task in tasks) held.Add(blobs.OpenVerified(task.Definition));
             }
             return new(database, cursor, tasks, held);
         }
@@ -56,10 +53,7 @@ internal sealed class PreparedNotificationSelections : IDisposable
     internal void RequireChangesInside(SqliteConnection connection, SqliteTransaction transaction,
         AutomationCatalog before, AutomationChanges changes)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (NotificationCatalogRows.ReadCurrent(connection, transaction) != _cursor)
-            throw new NotificationTaskException("notification_revision_conflict");
-        NotificationCatalogRows.RequireTaskEntries(connection, transaction, _tasks);
+        RequireCurrentInside(connection, transaction);
         var known = _tasks.Select(item => item.TaskId).ToHashSet();
         var bindings = before.Bindings.ToDictionary(item => item.Id);
         foreach (var candidate in changes.Bindings)
@@ -69,6 +63,14 @@ internal sealed class PreparedNotificationSelections : IDisposable
         foreach (var candidate in changes.Queues)
             _ = NotificationTaskPolicy.ValidateSelectionIds(known, new(candidate.NotificationTaskIds),
                 queues.TryGetValue(candidate.Id, out var previous) ? new(previous.NotificationTaskIds) : null);
+    }
+
+    internal void RequireCurrentInside(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (NotificationCatalogRows.ReadCurrent(connection, transaction) != _cursor)
+            throw new NotificationTaskException("notification_revision_conflict");
+        NotificationCatalogRows.RequireTaskEntries(connection, transaction, _tasks);
     }
 
     public void Dispose()

@@ -6,30 +6,55 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationCatalogCodec(RuntimeInstance instance, ContractReader contracts)
+internal sealed class NotificationCatalogCodec(RuntimeInstance instance, ContractReader contracts, NotificationHistoryPlans? history = null)
 {
-    internal NotificationCatalogSnapshot Persist(NotificationTaskCatalog catalog)
+    private ImmutableBlobStore? _blobs;
+    private ImmutableBlobStore Blobs => _blobs ??= new(instance, contracts);
+
+    internal BlobReference PersistPlan(byte[] bytes)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var access = NotificationPlanAccess.Current(instance);
+        if (access?.Draft is { } draft) return draft.Persist(bytes);
+        var reference = NotificationPlanSegment.ReferenceFor(bytes);
+        if (reference != EmptyPlan(instance.InstanceId).Reference) throw new IOException("notification_plan_draft_missing");
+        _ = ReadDocument<NotificationCatalogDocument>(reference);
+        return reference;
+    }
+
+    internal static NotificationPlanRecord EmptyPlan(Guid instanceId)
+    {
+        var bytes = Encode(new NotificationCatalogDocument("nexus.notification.catalog", 1, instanceId, 0, 10, []));
+        return new(NotificationPlanSegment.ReferenceFor(bytes), bytes);
+    }
+
+    internal NotificationCatalogSnapshot Persist(NotificationTaskCatalog catalog, NotificationCatalogSnapshot? previous = null)
     {
         NotificationTaskPolicy.Validate(catalog);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var entries = catalog.Tasks.Select(task => new NotificationCatalogEntry(task.Id, task.Revision,
-            blobs.PersistPlan(Encode(new NotificationTaskDocument("nexus.notification.task", 1, instance.InstanceId, task)))))
+        var retained = previous?.Catalog.Tasks.Zip(previous.Document.Tasks)
+            .ToDictionary(item => item.First.Id);
+        var entries = catalog.Tasks.Select(task =>
+            retained is not null && retained.TryGetValue(task.Id, out var entry) && ReferenceEquals(task, entry.First)
+                ? entry.Second : new NotificationCatalogEntry(task.Id, task.Revision,
+                    PersistPlan(Encode(new NotificationTaskDocument("nexus.notification.task", 1, instance.InstanceId, task)))))
             .ToImmutableArray();
         var document = new NotificationCatalogDocument("nexus.notification.catalog", 1, instance.InstanceId,
             catalog.Revision, catalog.MaximumTasks, entries);
-        var reference = blobs.PersistPlan(Encode(document));
+        var reference = PersistPlan(Encode(document));
         return Read(reference);
     }
 
-    internal NotificationCatalogSnapshot Read(BlobReference reference)
+    internal NotificationCatalogSnapshot Read(BlobReference reference, List<IDisposable>? held = null)
     {
-        var document = ReadDocument<NotificationCatalogDocument>(reference);
+        using var access = OperatingSystem.IsWindows() && NotificationPlanAccess.Current(instance) is null
+            ? NotificationPlanAccess.Open(instance, contracts, DatabaseLayout.RuntimePath(instance)) : null;
+        var document = ReadDocument<NotificationCatalogDocument>(reference, held);
         if (document.Format != "nexus.notification.catalog" || document.Version != 1 || document.InstanceId != instance.InstanceId ||
             document.Tasks.IsDefault || document.Tasks.Length > 99 || document.Tasks.Select(item => item.TaskId).Distinct().Count() != document.Tasks.Length)
             throw new IOException("notification_catalog_document_invalid");
         var tasks = document.Tasks.Select(entry =>
         {
-            var saved = ReadDocument<NotificationTaskDocument>(entry.Definition);
+            var saved = ReadDocument<NotificationTaskDocument>(entry.Definition, held);
             if (saved.Format != "nexus.notification.task" || saved.Version != 1 || saved.InstanceId != instance.InstanceId ||
                 saved.Task is null || saved.Task.Id != entry.TaskId || saved.Task.Revision != entry.Revision)
                 throw new IOException("notification_task_reference_unbound");
@@ -50,21 +75,44 @@ internal sealed class NotificationCatalogCodec(RuntimeInstance instance, Contrac
             return;
         }
         var publication = new NotificationPublicationCodec(instance, contracts).Read(
-            NotificationCatalogRows.ReadPublishedReference(connection, transaction, catalog.Catalog.Revision));
+            NotificationCatalogRows.ReadPublishedReference(connection, transaction, catalog.Catalog.Revision), snapshot: transaction);
         if (publication.After.Reference != catalog.Reference || publication.After.Catalog.Revision != catalog.Catalog.Revision)
             throw new IOException("notification_delivery_catalog_unbound");
     }
 
-    internal T ReadDocument<T>(BlobReference reference) where T : class
+    internal T ReadDocument<T>(BlobReference reference, List<IDisposable>? held = null) where T : class
     {
         RequirePlan(reference);
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
-        return BlobReadStream.ReadEvidence(input, () =>
+        if (IsCatalogPlan<T>())
         {
-            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-            return Decode<T>(bytes);
-        });
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            using var reader = NotificationPlanAccess.Current(instance) is null ? NotificationPlanAccess.Open(instance, contracts,
+                DatabaseLayout.RuntimePath(instance)) : null;
+            var access = NotificationPlanAccess.Current(instance)!;
+            var bytes = access.Read(reference, held);
+            return history is null ? Decode<T>(bytes) : history.Read<T>(reference, bytes);
+        }
+        var input = Blobs.OpenVerified(reference);
+        var retained = false;
+        try
+        {
+            var document = BlobReadStream.ReadEvidence(input, () =>
+            {
+                var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
+                return Decode<T>(bytes);
+            });
+            held?.Add(input);
+            retained = held is not null;
+            return document;
+        }
+        finally
+        {
+            if (!retained) input.Dispose();
+        }
     }
+
+    private static bool IsCatalogPlan<T>() => typeof(T) == typeof(NotificationPublicationDocument) ||
+        typeof(T) == typeof(NotificationCatalogDocument) || typeof(T) == typeof(NotificationTaskDocument);
 
     internal static T Decode<T>(ReadOnlyMemory<byte> bytes)
     {

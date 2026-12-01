@@ -247,6 +247,10 @@ public sealed class StateDatabase
                 command.ExecuteNonQuery();
             }
             DatabaseReadIndexes.Ensure(connection, transaction);
+            var notificationPlans = new Notifications.NotificationPlanSegmentStore(instance, new ContractReader());
+            using var initial = notificationPlans.PersistAndHold([Notifications.NotificationCatalogCodec.EmptyPlan(instance.InstanceId)],
+                out var initialPlans);
+            Notifications.NotificationPlanRows.AddSegment(connection, transaction, initialPlans, initial.Members);
             HostSettingsRows.Insert(connection, transaction, new(0, NexusPipeline.Core.Settings.HostSettings.Default));
             HostSettingsRows.Execute(connection, transaction, "INSERT INTO system.settings_current VALUES(1,0);");
             HostSettingsRows.Execute(connection, transaction, "INSERT INTO system.startup_registration_current VALUES(1,NULL);");

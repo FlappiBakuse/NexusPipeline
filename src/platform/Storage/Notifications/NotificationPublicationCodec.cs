@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
@@ -10,8 +11,9 @@ using NexusPipeline.Platform.Storage.Secrets;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationPublicationCodec(RuntimeInstance instance, ContractReader contracts)
+internal sealed class NotificationPublicationCodec(RuntimeInstance instance, ContractReader contracts, NotificationHistoryPlans? history = null)
 {
+    private readonly NotificationCatalogCodec _catalog = new(instance, contracts, history);
     internal static string Kind(NotificationCatalogChange change) => change switch
     {
         NotificationCatalogChange.Save => "notification.task.save",
@@ -36,17 +38,38 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
     internal static OperationIdentity Identity(NotificationPublicationDocument document) =>
         new(document.OperationId, document.SubjectId, document.RequestDigest, Kind(document.Request.Change));
 
-    internal NotificationPublicationSnapshot Persist(NotificationPublicationDocument document)
+    internal NotificationPublicationSnapshot Persist(NotificationPublicationDocument document,
+        NotificationCatalogSnapshot before, NotificationCatalogSnapshot after, BlobReadScope scope)
     {
-        var reference = new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document));
-        return Read(reference);
+        var bytes = NotificationCatalogCodec.Encode(document);
+        var reference = _catalog.PersistPlan(bytes);
+        return Read(reference, (before, scope), (after, scope));
     }
 
     internal NotificationPublicationSnapshot Read(BlobReference reference,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? predecessor = null)
+        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? predecessor = null,
+        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? successor = null,
+        SqliteTransaction? snapshot = null)
     {
-        var codec = new NotificationCatalogCodec(instance, contracts);
-        var document = codec.ReadDocument<NotificationPublicationDocument>(reference);
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var current = NotificationPlanAccess.Current(instance);
+        if (current is not null && (snapshot is null || current.UsesSnapshot(snapshot)))
+            return ReadProtected(reference, predecessor, successor);
+
+        using var connection = snapshot is null ? DatabaseConnections.Open(DatabaseLayout.RuntimePath(instance),
+            readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications) : null;
+        using var ownedSnapshot = connection is null ? null : DatabaseConnections.BeginRead(connection);
+        using var access = NotificationPlanAccess.OpenSnapshot(instance, contracts, snapshot ?? ownedSnapshot!);
+        var result = ReadProtected(reference, predecessor, successor);
+        ownedSnapshot?.Commit();
+        return result;
+    }
+
+    private NotificationPublicationSnapshot ReadProtected(BlobReference reference,
+        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? predecessor,
+        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? successor)
+    {
+        var document = _catalog.ReadDocument<NotificationPublicationDocument>(reference);
         if (document.Format != "nexus.notification.publication" || document.Version != 1 ||
             document.InstanceId != instance.InstanceId || document.OperationId == Guid.Empty || document.Request is null ||
             document.Secrets.IsDefault || document.Secrets.Length > 5 || document.Secrets.Any(item => item is null))
@@ -54,16 +77,24 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
         _ = Identity(document);
         if (Digest(document.InstanceId, document.SubjectId, document.Request, document.Secrets) != document.RequestDigest)
             throw new IOException("notification_publication_request_unbound");
-        var before = predecessor is { } prior && prior.Snapshot.Reference == document.Before &&
-            prior.Scope.Retains(document.Before) && prior.Snapshot.Document.Tasks.All(item => prior.Scope.Retains(item.Definition))
-            ? prior.Snapshot : codec.Read(document.Before);
-        var after = codec.Read(document.After);
+        var before = ReadCatalog(document.Before, predecessor);
+        var after = ReadCatalog(document.After, successor);
         var expected = Apply(before.Catalog, document.Request);
-        if (!NotificationCatalogCodec.Encode(expected).AsSpan().SequenceEqual(NotificationCatalogCodec.Encode(after.Catalog)))
+        if (expected.Revision != after.Catalog.Revision || expected.MaximumTasks != after.Catalog.MaximumTasks ||
+            !expected.Tasks.SequenceEqual(after.Catalog.Tasks))
             throw new IOException("notification_publication_catalog_unbound");
         RequireSecrets(document);
         return new(document, reference, before, after);
     }
+
+    private NotificationCatalogSnapshot ReadCatalog(BlobReference reference,
+        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? verified) =>
+        verified is { } prior && prior.Snapshot.Reference == reference && Retains(prior.Scope, reference) &&
+        prior.Snapshot.Document.Tasks.All(item => Retains(prior.Scope, item.Definition))
+            ? prior.Snapshot : _catalog.Read(reference);
+
+    private bool Retains(BlobReadScope scope, BlobReference reference) => scope.Retains(reference) ||
+        OperatingSystem.IsWindows() && NotificationPlanAccess.Current(instance)?.Retains(reference) == true;
 
     internal static NotificationTaskCatalog Apply(NotificationTaskCatalog before, NotificationCatalogRequest request)
     {

@@ -73,11 +73,10 @@ internal static class NotificationCatalogRows
             !(current is null && publication.Before.Catalog.Revision == 0 &&
               publication.Before.Catalog.Tasks.Length == 0 && publication.Before.Catalog.MaximumTasks == 10))
             throw new InvalidOperationException("notification_revision_conflict");
-        foreach (var change in publication.Document.Secrets)
-            SecretFieldRows.RequireReference(connection, transaction,
-                SecretFieldKey.NotificationTask(publication.Document.InstanceId, publication.Document.Request.TaskId!.Value, change.Field), change.Before);
+        RequireFieldReferences(connection, transaction, publication.Document, before: true);
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal static void CommitCatalogInside(SqliteConnection connection, SqliteTransaction transaction,
         NotificationPublicationSnapshot publication)
     {
@@ -89,7 +88,11 @@ internal static class NotificationCatalogRows
         var current = ReadCurrent(connection, transaction);
         if ((current is null || current.Reference != publication.Before.Reference || current.Revision != publication.Before.Catalog.Revision) && !(current is null && publication.Before.Catalog.Revision == 0))
             throw new InvalidOperationException("notification_revision_conflict");
-        foreach (var change in document.Secrets) RequireChildResult(connection, transaction, document, change);
+        if (document.Secrets.Length != 0)
+        {
+            RequireFieldReferences(connection, transaction, document, before: false);
+            RequirePublicationFields(connection, transaction, document, "completed");
+        }
         RejectReusedId(connection, transaction, publication);
         if (document.Request.Change == NotificationCatalogChange.Save && document.Request.ExpectedTaskRevision == 0)
             Execute(connection, transaction, "INSERT INTO notifications.notification_task_ids VALUES($0,$1);",
@@ -170,32 +173,57 @@ internal static class NotificationCatalogRows
             throw new IOException("notification_secret_publication_unverified");
     }
 
-    private static void RequireChildResult(SqliteConnection connection, SqliteTransaction transaction,
-        NotificationPublicationDocument document, NotificationSecretChange change)
+    private static void RequireFieldReferences(SqliteConnection connection, SqliteTransaction transaction,
+        NotificationPublicationDocument document, bool before)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows runtime required");
-        var key = SecretFieldKey.NotificationTask(document.InstanceId, document.Request.TaskId!.Value, change.Field);
-        SecretFieldRows.RequireReference(connection, transaction, key, change.After);
-        RequireHistoricalResult(connection, transaction, document, change);
+        if (document.Secrets.Length == 0) return;
+        var references = SecretFieldRows.ReadNotificationFields(connection, transaction, document.InstanceId,
+            document.Request.TaskId!.Value);
+        foreach (var change in document.Secrets)
+        {
+            var actual = references.GetValueOrDefault(change.Field) ?? new(0, null);
+            if ((before ? change.Before : change.After) != actual)
+                throw new InvalidOperationException("secret_revision_conflict");
+        }
     }
 
-    internal static void RequireHistoricalResult(SqliteConnection connection, SqliteTransaction? transaction,
-        NotificationPublicationDocument document, NotificationSecretChange change)
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static void RequirePublicationFields(SqliteConnection connection, SqliteTransaction transaction,
+        NotificationPublicationDocument document, string status)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows runtime required");
-        var key = SecretFieldKey.NotificationTask(document.InstanceId, document.Request.TaskId!.Value, change.Field);
-        var operation = SecretFieldStore.Identity(change.OperationId, key, change.Before.Revision, change.Disposition);
-        using var command = Command(connection, transaction,
-            "SELECT o.subject_id,o.request_digest,o.operation_kind,o.status,m.result_revision,m.result_secret_id,m.result_readable,m.replay_proof " +
-            "FROM main.operations o JOIN system.secret_mutations m ON m.operation_id=o.operation_id WHERE o.operation_id=$0;",
-            change.OperationId.ToString("D"));
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetString(0) != operation.SubjectId || row.GetString(1) != operation.RequestDigest ||
-            row.GetString(2) != operation.Kind || row.GetString(3) != "completed" || row.GetInt64(4) != change.After.Revision ||
-            (row.IsDBNull(5) ? null : row.GetString(5)) != change.After.SecretId?.ToString("D") ||
-            row.GetBoolean(6) != change.ResultReadable || (row.IsDBNull(7) ? null : row.GetString(7)) != change.ReplayProof)
-            throw new IOException("notification_secret_result_sql_unbound");
+        using var command = Command(connection, transaction, """
+            SELECT f.field,f.child_operation_id,o.subject_id,o.request_digest,o.operation_kind,o.status,
+                   m.result_revision,m.result_secret_id,m.result_readable,m.replay_proof
+            FROM notifications.notification_publication_fields f
+            LEFT JOIN main.operations o ON o.operation_id=f.child_operation_id
+            LEFT JOIN system.secret_mutations m ON m.operation_id=f.child_operation_id
+            WHERE f.parent_operation_id=$0;
+            """, document.OperationId.ToString("D"));
+        using var rows = command.ExecuteReader();
+        var expected = document.Secrets.ToDictionary(change => NotificationSecretFields.Name(change.Field), StringComparer.Ordinal);
+        while (rows.Read())
+        {
+            if (!expected.Remove(rows.GetString(0), out var change) || rows.GetString(1) != change.OperationId.ToString("D"))
+                throw new IOException("notification_publication_field_membership_unbound");
+            var key = SecretFieldKey.NotificationTask(document.InstanceId, document.Request.TaskId!.Value, change.Field);
+            var operation = SecretFieldStore.Identity(change.OperationId, key, change.Before.Revision, change.Disposition);
+            if (rows.IsDBNull(2)) throw new IOException("notification_child_operation_missing");
+            if (rows.GetString(2) != operation.SubjectId || rows.GetString(3) != operation.RequestDigest || rows.GetString(4) != operation.Kind)
+                throw new OperationConflictException();
+            if (rows.GetString(5) != status) throw new IOException("notification_child_parent_status_unbound");
+            if (status == "completed" && !HasHistoricalResult(rows, 6, change))
+                throw new IOException("notification_secret_result_sql_unbound");
+            if (status == "accepted" && change.Disposition != SecretDisposition.Set && !rows.IsDBNull(6))
+                throw new IOException("notification_partial_field_publication");
+        }
+        if (expected.Count != 0) throw new IOException("notification_publication_field_membership_unbound");
     }
+
+    private static bool HasHistoricalResult(SqliteDataReader row, int start, NotificationSecretChange change) =>
+        !row.IsDBNull(start) && row.GetInt64(start) == change.After.Revision &&
+        (row.IsDBNull(start + 1) ? null : row.GetString(start + 1)) == change.After.SecretId?.ToString("D") &&
+        row.GetBoolean(start + 2) == change.ResultReadable &&
+        (row.IsDBNull(start + 3) ? null : row.GetString(start + 3)) == change.ReplayProof;
 
     private static void RequirePublishedRevision(SqliteConnection connection, SqliteTransaction transaction, long revision)
     {

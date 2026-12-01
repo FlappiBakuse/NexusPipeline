@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
@@ -87,11 +88,18 @@ public sealed class NotificationCatalogService
     {
         _lease.VerifyHeld(_instance); cancellationToken.ThrowIfCancellationRequested();
         NotificationCatalogPreparation.RequireEdits(request, secrets);
-        var history = _lease.NotificationPublications;
-        var canExtendHistory = history.Verify(_instance, _database, _contracts) && ReferenceEquals(_lease.Database, _database) &&
-            request.Change is NotificationCatalogChange.Limit or NotificationCatalogChange.Reorder;
         _ = new OperationIdentity(operationId, subject, new string('0', 64), NotificationPublicationCodec.Kind(request.Change));
         using var flight = await _flights.EnterAsync(operationId, cancellationToken).ConfigureAwait(false);
+        var history = _lease.NotificationPublications;
+        using var instance = InstanceReadScope.Hold(_instance, _lease);
+        using var paths = history.HoldPaths(_instance);
+        using var planAccess = NotificationPlanAccess.Open(_instance, _contracts, _database.DatabasePath);
+        var mayAppend = ReferenceEquals(_lease.Database, _database) &&
+            (request.Change is NotificationCatalogChange.Limit or NotificationCatalogChange.Reorder ||
+             request.Change == NotificationCatalogChange.Save &&
+             secrets.All(edit => edit.Disposition == SecretDisposition.Keep));
+        using var writer = new DatabaseWriteScope(_database.DatabasePath);
+        using var observation = history.Inspect(_instance, _database, _contracts, mayAppend);
         var replay = Lookup(operationId, subject, request, secrets);
         if (replay is not null) return replay;
         var admitted = _resources.TryAcquire(operationId, Claims);
@@ -100,26 +108,47 @@ public sealed class NotificationCatalogService
         using var prepared = new NotificationCatalogPreparation(_instance, _database, _contracts)
             .Freeze(root, _resources, operationId, subject, request, secrets);
         cancellationToken.ThrowIfCancellationRequested();
+        var journalFree = prepared.Publication.Document.Secrets.All(change => change.Disposition != SecretDisposition.Set);
         using var cleanup = new SecretRetirementCleanup(_instance, _database, _contracts, _resources,
             prepared.Publication.Document.Secrets.Where(change => change.Retirement?.Plan is not null)
                 .Select(change => change.Retirement!.Plan!));
-        if (canExtendHistory) return history.PublishAppend(_instance, _database, _contracts, prepared.Publication, Publish);
+        if (mayAppend && NotificationPublicationProof.CanAppend(prepared.Publication.Document))
+            return history.PublishAppend(_database, observation, prepared.Publication, prepared.Plans.WriteCount, Publish);
         history.Invalidate();
         return Publish();
 
         NotificationTaskCatalog Publish()
         {
+            var acceptance = new NotificationCatalogAcceptance(_instance, _database);
+            if (journalFree)
+            {
+                using var completion = PreparedPublicationCommit.ReadAccepted(_instance, _database, _contracts, prepared.Publication);
+                var retires = completion.Retirements.Length != 0;
+                if (retires) _index.BlockUnknown("notification_publication_in_progress");
+                try
+                {
+                    if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow, completion, VerifyHistory,
+                        (connection, transaction) => NotificationPublicationProof.VerifyCompletedAppend(_instance, _database,
+                            _contracts, observation, prepared.Publication, connection, transaction)))
+                        return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
+                    foreach (var retirement in completion.Retirements) retirement.Materialize(_database);
+                    cleanup.Finish(_instance, _database, _contracts, _lease, _index);
+                    return prepared.Publication.After.Catalog;
+                }
+                finally { if (retires) PublishRecovery(); }
+            }
             _index.BlockUnknown("notification_publication_in_progress");
             try
             {
-                if (!new NotificationCatalogAcceptance(_instance, _database, _contracts).Accept(prepared, DateTimeOffset.UtcNow))
+                if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow, verifyHistory: VerifyHistory))
                     return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
                 foreach (var payload in prepared.Payloads)
                 {
                     _observer?.Reached(SecretPreparationPoint.Accepted, Guid.Parse(payload.Plan.ReadWire().JournalId));
                     _ = new SecretPreparationExecutor(_instance, _contracts, _database, _observer).WriteAcceptedCandidate(payload);
                 }
-                new SecretPreparationPublication(_instance, _database).CloseNotification(prepared.Publication, _contracts);
+                new NotificationBatchPublication(_instance, _database, _contracts).CloseAccepted(prepared, (connection, transaction) =>
+                    NotificationPublicationProof.RequirePublication(_instance, _database, _contracts, observation, connection, transaction));
                 cleanup.Finish(_instance, _database, _contracts, _lease, _index);
                 foreach (var payload in prepared.Payloads)
                     _observer?.Reached(SecretPreparationPoint.Published, Guid.Parse(payload.Plan.ReadWire().JournalId));
@@ -127,6 +156,9 @@ public sealed class NotificationCatalogService
             }
             finally { PublishRecovery(); }
         }
+
+        void VerifyHistory(SqliteConnection connection, SqliteTransaction transaction) =>
+            NotificationPublicationProof.RequireAcceptance(_instance, _database, _contracts, observation, connection, transaction);
     }
 
     private NotificationTaskCatalog? Lookup(Guid operationId, string subject, NotificationCatalogRequest request,
@@ -148,7 +180,8 @@ public sealed class NotificationCatalogService
         var saved = new NotificationPublicationCodec(_instance, _contracts).Read(reference);
         if (!NotificationCatalogCodec.Encode(saved.Document.Request).AsSpan().SequenceEqual(NotificationCatalogCodec.Encode(request)))
             throw new OperationConflictException();
-        var source = new NotificationCatalogPreparation(_instance, _database, _contracts).ReadSecrets(request, secrets, operationId, saved);
+        var source = new NotificationCatalogPreparation(_instance, _database, _contracts).ReadSecrets(request, secrets, operationId,
+            field => saved.Document.Secrets.Single(item => item.Field == field).Before);
         if (NotificationPublicationCodec.Digest(_instance.InstanceId, subject, request, source) != saved.Document.RequestDigest)
             throw new OperationConflictException();
         if (new NotificationPublicationInventory(_instance, _database, _contracts).VerifyOne(saved) != "completed")

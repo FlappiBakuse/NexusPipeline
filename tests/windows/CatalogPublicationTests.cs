@@ -17,17 +17,33 @@ public sealed class CatalogPublicationTests
     [Theory(DisplayName = "The Final Catalog And All Five Credential References Have One Sql Commit Or No Result")]
     [InlineData("last-field")]
     [InlineData("final-outcome")]
+    [InlineData("field-membership")]
     public void CommitsCatalogAtomically(string fault)
     {
         using var runtime = SecretTestRuntime.Create();
+        using var access = NotificationPlanAccess.Open(runtime.Instance, new(), runtime.Database.DatabasePath);
+        using (var reader = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, domains: NotificationPublicationInventory.Domains))
+        using (var transaction = DatabaseConnections.BeginRead(reader))
+        {
+            access.ProtectActive(reader, transaction);
+            transaction.Commit();
+        }
+        var draft = new NotificationPlanDraft(access);
+        access.Draft = draft;
         var publication = PrepareClear(runtime);
+        draft.Seal();
         var last = publication.Document.Secrets[^1].OperationId.ToString("D");
-        var sql = fault == "last-field"
-            ? $"CREATE TRIGGER system.notification_fault BEFORE INSERT ON secret_mutations WHEN NEW.operation_id='{last}' BEGIN SELECT RAISE(ABORT,'notification_fault'); END;"
-            : "CREATE TRIGGER notifications.notification_fault BEFORE INSERT ON notification_publication_outcomes BEGIN SELECT RAISE(ABORT,'notification_fault'); END;";
+        var sql = fault switch
+        {
+            "last-field" => $"CREATE TRIGGER system.notification_fault BEFORE INSERT ON secret_mutations WHEN NEW.operation_id='{last}' BEGIN SELECT RAISE(ABORT,'notification_fault'); END;",
+            "field-membership" => $"CREATE TRIGGER notifications.notification_fault AFTER INSERT ON notification_publication_fields WHEN NEW.child_operation_id='{last}' BEGIN DELETE FROM notification_publication_fields WHERE child_operation_id=NEW.child_operation_id; END;",
+            _ => "CREATE TRIGGER notifications.notification_fault BEFORE INSERT ON notification_publication_outcomes BEGIN SELECT RAISE(ABORT,'notification_fault'); END;"
+        };
         using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
         using (var command = connection.CreateCommand()) { command.CommandText = sql; command.ExecuteNonQuery(); }
-        Assert.Throws<SqliteException>(() => Commit(runtime, publication));
+        if (fault == "field-membership")
+            Assert.Equal("notification_publication_field_membership_unbound", Assert.Throws<IOException>(() => Commit(runtime, publication, draft)).Message);
+        else Assert.Throws<SqliteException>(() => Commit(runtime, publication, draft));
         using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
         {
             Assert.Null(NotificationCatalogRows.ReadCurrent(connection, null));
@@ -41,7 +57,7 @@ public sealed class CatalogPublicationTests
         }
         using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
         using (var command = connection.CreateCommand()) { command.CommandText = "DROP TRIGGER " + (fault == "last-field" ? "system" : "notifications") + ".notification_fault;"; command.ExecuteNonQuery(); }
-        Commit(runtime, publication);
+        Commit(runtime, publication, draft);
         using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
         {
             var replay = NotificationCatalogRows.Lookup(connection, null, NotificationPublicationCodec.Identity(publication.Document))
@@ -65,7 +81,13 @@ public sealed class CatalogPublicationTests
         var catalog = new NotificationTaskCatalog(99, 99, Enumerable.Range(0, 99).Select(index =>
             new NotificationTaskDefinition(Guid.NewGuid(), 1, $"task-{index}", "", NotificationTaskKind.Webhook, true, configuration))
             .ToImmutableArray());
-        var snapshot = new NotificationCatalogCodec(runtime.Instance, new()).Persist(catalog);
+        var taskPlans = catalog.Tasks.Select(task => Record(new NotificationTaskDocument("nexus.notification.task", 1,
+            runtime.Instance.InstanceId, task))).ToArray();
+        var catalogPlan = Record(new NotificationCatalogDocument("nexus.notification.catalog", 1, runtime.Instance.InstanceId,
+            catalog.Revision, catalog.MaximumTasks, catalog.Tasks.Zip(taskPlans).Select(pair =>
+                new NotificationCatalogEntry(pair.First.Id, pair.First.Revision, pair.Second.Reference)).ToImmutableArray()));
+        foreach (var group in taskPlans.Append(catalogPlan).Chunk(NotificationPlanSegment.MaximumMembers)) Seed(runtime, group);
+        var snapshot = new NotificationCatalogCodec(runtime.Instance, new()).Read(catalogPlan.Reference);
         Assert.True(snapshot.Reference.SizeBytes < StrictJson.MaximumBytes);
         Assert.All(snapshot.Document.Tasks, entry => Assert.True(entry.Definition.SizeBytes < StrictJson.MaximumBytes));
         Assert.True(snapshot.Document.Tasks.Sum(entry => entry.Definition.SizeBytes) > StrictJson.MaximumBytes);
@@ -83,18 +105,18 @@ public sealed class CatalogPublicationTests
     {
         using var runtime = SecretTestRuntime.Create();
         var codec = new NotificationCatalogCodec(runtime.Instance, new());
-        var initial = codec.Persist(NotificationTaskCatalog.Empty);
-        using var input = new ImmutableBlobStore(runtime.Instance, new()).OpenVerified(initial.Reference);
-        using var reader = new StreamReader(input, Encoding.UTF8);
-        var text = reader.ReadToEnd();
+        var text = Encoding.UTF8.GetString(NotificationCatalogCodec.EmptyPlan(runtime.Instance.InstanceId).Bytes.Span);
         text = damage == "unknown" ? text.Replace("{", "{\"unknown\":0,", StringComparison.Ordinal)
             : text.Replace("\"maximumTasks\":10,", "", StringComparison.Ordinal);
-        var reference = new ImmutableBlobStore(runtime.Instance, new()).PersistPlan(Encoding.UTF8.GetBytes(text));
-        Assert.Throws<JsonException>(() => codec.Read(reference));
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var record = new NotificationPlanRecord(NotificationPlanSegment.ReferenceFor(bytes), bytes);
+        Seed(runtime, [record]);
+        Assert.Throws<JsonException>(() => codec.Read(record.Reference));
     }
 
     private static NotificationPublicationSnapshot PrepareClear(SecretTestRuntime runtime)
     {
+        using var blobs = BlobReadScope.Hold(runtime.Instance);
         var codec = new NotificationCatalogCodec(runtime.Instance, new());
         var before = codec.Persist(NotificationTaskCatalog.Empty);
         var operationId = Guid.NewGuid();
@@ -107,14 +129,31 @@ public sealed class CatalogPublicationTests
         var document = new NotificationPublicationDocument("nexus.notification.publication", 1, runtime.Instance.InstanceId,
             operationId, "local:fixture", NotificationPublicationCodec.Digest(runtime.Instance.InstanceId, "local:fixture", request, fields),
             request, before.Reference, after.Reference, fields);
-        return new NotificationPublicationCodec(runtime.Instance, new()).Persist(document);
+        return new NotificationPublicationCodec(runtime.Instance, new()).Persist(document, before, after, blobs);
     }
 
-    private static void Commit(SecretTestRuntime runtime, NotificationPublicationSnapshot publication)
+    private static NotificationPlanRecord Record<T>(T document)
+    {
+        var bytes = NotificationCatalogCodec.Encode(document);
+        return new(NotificationPlanSegment.ReferenceFor(bytes), bytes);
+    }
+
+    private static void Seed(SecretTestRuntime runtime, NotificationPlanRecord[] records)
+    {
+        using var segment = new NotificationPlanSegmentStore(runtime.Instance, new()).PersistAndHold(records, out var reference);
+        runtime.Database.Write((connection, transaction) =>
+        {
+            NotificationPlanRows.AddSegment(connection, transaction, reference, segment.Members);
+            return true;
+        });
+    }
+
+    private static void Commit(SecretTestRuntime runtime, NotificationPublicationSnapshot publication, NotificationPlanDraft draft)
     {
         runtime.Database.Write((connection, transaction) =>
         {
             Assert.True(NotificationCatalogRows.AcceptInside(connection, transaction, publication, DateTimeOffset.UtcNow));
+            draft.Register(connection, transaction);
             foreach (var field in publication.Document.Secrets)
             {
                 var key = SecretFieldKey.NotificationTask(runtime.Instance.InstanceId, publication.Document.Request.TaskId!.Value, field.Field);

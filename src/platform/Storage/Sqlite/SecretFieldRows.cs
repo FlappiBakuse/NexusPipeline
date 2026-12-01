@@ -16,6 +16,23 @@ internal static class SecretFieldRows
         return reader.Read() ? new(reader.GetInt64(0), reader.IsDBNull(1) ? null : Guid.Parse(reader.GetString(1))) : new(0, null);
     }
 
+    internal static Dictionary<NotificationSecretField, SecretFieldReference> ReadNotificationFields(
+        SqliteConnection connection, SqliteTransaction transaction, Guid instanceId, Guid taskId)
+    {
+        var key = SecretFieldKey.NotificationTask(instanceId, taskId, NotificationSecretField.SmtpPassword);
+        RequireDatabaseKey(connection, transaction, key);
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT field,revision,secret_id FROM system.secret_fields
+            WHERE owner_kind='notificationTask' AND owner_id=$0 AND subject_id=$1;
+            """, instanceId.ToString("D"), taskId.ToString("D"));
+        using var reader = command.ExecuteReader();
+        var fields = new Dictionary<NotificationSecretField, SecretFieldReference>();
+        while (reader.Read())
+            fields.Add(NotificationSecretFields.Parse(reader.GetString(0)),
+                new(reader.GetInt64(1), reader.IsDBNull(2) ? null : Guid.Parse(reader.GetString(2))));
+        return fields;
+    }
+
     internal static void RequireReference(SqliteConnection connection, SqliteTransaction? transaction, SecretFieldKey key, SecretFieldReference expected)
     {
         if (ReadField(connection, transaction, key) != expected) throw new InvalidOperationException("secret_revision_conflict");

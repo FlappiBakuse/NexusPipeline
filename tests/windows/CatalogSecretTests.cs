@@ -78,7 +78,7 @@ public sealed class CatalogSecretTests
             operationId, "local:notification-fixture", new(NotificationCatalogChange.Save, 1, taskId, 1, input with { Name = "after" }, [], null),
             [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, newUrl),
              new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Set, newSecret)]);
-        Assert.True(new NotificationCatalogAcceptance(runtime.Instance, runtime.Database, new()).Accept(prepared, DateTimeOffset.UtcNow));
+        Assert.True(new NotificationCatalogAcceptance(runtime.Instance, runtime.Database).Accept(prepared, DateTimeOffset.UtcNow));
         foreach (var payload in prepared.Payloads)
             _ = new SecretPreparationExecutor(runtime.Instance, new(), runtime.Database).WriteAcceptedCandidate(payload);
         ExecuteSql(runtime, "CREATE TRIGGER notifications.notification_final_fault BEFORE INSERT ON notification_publication_outcomes BEGIN SELECT RAISE(ABORT,'notification_final_fault'); END;");
@@ -126,7 +126,8 @@ public sealed class CatalogSecretTests
 
     private static void ExecuteSql(SecretTestRuntime runtime, string sql)
     {
-        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath,
+            domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 }

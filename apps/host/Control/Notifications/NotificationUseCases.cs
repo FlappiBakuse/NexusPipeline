@@ -29,18 +29,14 @@ internal sealed class NotificationUseCases(Guid instanceId, NotificationCatalogS
     internal NotificationTaskCatalog Read(AuthenticatedControlRequest request)
     { request.Require(ControlCapability.NotificationsRead); return catalog.Read(); }
 
-    internal async Task<object> CredentialsAsync(AuthenticatedControlRequest request, Guid taskId)
+    internal object Credentials(AuthenticatedControlRequest request, Guid taskId)
     {
         request.Require(ControlCapability.NotificationsRead);
         var saved = catalog.Read();
         if (!saved.Tasks.Any(task => task.Id == taskId)) throw new ControlRequestException(404, "notification_not_found");
-        var fields = new List<object>(5);
-        foreach (var field in Enum.GetValues<NotificationSecretField>())
-        {
-            request.Require(ControlCapability.NotificationsRead);
-            var state = await secrets.GetStateAsync(SecretFieldKey.NotificationTask(instanceId, taskId, field), CancellationToken.None);
-            fields.Add(new { field = NotificationSecretFields.Name(field), state.Revision, state.IsConfigured, state.IsReadable });
-        }
+        var states = secrets.ReadNotificationStates(instanceId, taskId, () => request.Require(ControlCapability.NotificationsRead));
+        var fields = states.Select(item => new { field = NotificationSecretFields.Name(item.Key),
+            item.Value.Revision, item.Value.IsConfigured, item.Value.IsReadable }).ToArray();
         request.Require(ControlCapability.NotificationsRead);
         return new { taskId, catalogRevision = saved.Revision, fields };
     }

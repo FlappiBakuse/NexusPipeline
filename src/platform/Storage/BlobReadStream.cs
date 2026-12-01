@@ -69,6 +69,19 @@ internal sealed class BlobReadStream : FileStream
         catch { reader.Dispose(); throw; }
     }
 
+    internal static IDisposable HoldVerifiedHistoryFile(string path, BlobReference reference)
+    {
+        var file = new FileStream(OpenLeaf(path), FileAccess.Read);
+        try
+        {
+            PhysicalObjectIdentity.RejectReparse(file.SafeFileHandle);
+            if (file.Length != reference.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(file)) != reference.Sha256)
+                throw Invalid();
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
+
     private void Attach(HeldContent content, PhysicalObjectIdentity identity, BlobReference reference)
     {
         if (content.Identity != identity || content.Reference != reference) throw Invalid();

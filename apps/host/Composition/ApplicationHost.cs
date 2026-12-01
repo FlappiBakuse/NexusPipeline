@@ -276,6 +276,7 @@ internal static class ApplicationHost
             var recovery = runtime.Recovery.Current;
             return new { mutationSequence = runtime.Database.CommitSequence, executionRevision = execution.ProgressRevision,
                 catalogRevision = statistics.CatalogRevision, settingsRevision = statistics.SettingsRevision,
+                notificationCatalogRevision = statistics.NotificationCatalogRevision,
                 interfaceRevision = interfacePreferences.PublishedRevision,
                 extensionGeneration = ExtensionFrontendControl.Identity(extensions.Activator),
                 initialExtensions = initialStartup.Pending ? "installing" : null,

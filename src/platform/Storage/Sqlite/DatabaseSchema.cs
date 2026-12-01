@@ -11,9 +11,8 @@ internal static class DatabaseSchema
     internal const int Version = 1;
     private sealed record DomainSchema(string Sql, string Digest, IReadOnlyList<string> Catalog);
     private static readonly IReadOnlyDictionary<DatabaseDomain, DomainSchema> Schemas =
-        DatabaseLayout.Domains.ToDictionary(domain => domain, Load);
-    internal static string Digest { get; } = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-        string.Join('\n', DatabaseLayout.Domains.Select(domain => DatabaseLayout.Name(domain) + ":" + Schemas[domain].Digest)))));
+        DatabaseLayout.Domains.ToDictionary(domain => domain, domain => Parse(LoadSql(DatabaseLayout.Name(domain))));
+    internal static string Digest { get; } = CombinedDigest();
     internal static string DomainDigest(DatabaseDomain domain) => Schemas[domain].Digest;
 
     internal static string VerifyCatalog(SqliteConnection actual, SqliteTransaction? transaction = null)
@@ -41,13 +40,22 @@ internal static class DatabaseSchema
         command.ExecuteNonQuery();
     }
 
-    private static DomainSchema Load(DatabaseDomain domain)
+    private static string CombinedDigest()
     {
-        var name = DatabaseLayout.Name(domain);
+        var digests = DatabaseLayout.Domains.Select(domain => DatabaseLayout.Name(domain) + ":" + DomainDigest(domain));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', digests))));
+    }
+
+    private static string LoadSql(string name)
+    {
         using var stream = typeof(DatabaseSchema).Assembly.GetManifestResourceStream("Storage." + name + ".sql")
             ?? throw new InvalidOperationException("Missing domain schema: " + name);
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
-        var sql = reader.ReadToEnd();
+        return reader.ReadToEnd();
+    }
+
+    private static DomainSchema Parse(string sql)
+    {
         using var expected = new SqliteConnection("Data Source=:memory:;Mode=Memory;Pooling=False");
         expected.Open();
         using var create = expected.CreateCommand(); create.CommandText = sql; create.ExecuteNonQuery();

@@ -159,3 +159,15 @@ CREATE TABLE notification_manual_deliveries (
     task_id TEXT NOT NULL,
     delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id) DEFERRABLE INITIALLY DEFERRED,
     PRIMARY KEY(operation_id,task_id)) STRICT;
+
+CREATE TABLE notification_plan_segments (
+    sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),
+    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 69 AND 8388608),
+    member_count INTEGER NOT NULL CHECK(member_count BETWEEN 1 AND 64)) STRICT;
+
+CREATE TABLE notification_plan_members (
+    sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),
+    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
+    segment_sha256 TEXT NOT NULL REFERENCES notification_plan_segments(sha256),
+    byte_offset INTEGER NOT NULL CHECK(byte_offset BETWEEN 68 AND 8388607),
+    UNIQUE(segment_sha256,byte_offset)) STRICT;

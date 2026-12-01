@@ -37,7 +37,23 @@ public sealed class SecretFieldStore : ISecretFieldStore
         RequireInstanceKey(key);
         cancellationToken.ThrowIfCancellationRequested();
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-        return ValueTask.FromResult(Status(SecretFieldRows.ReadField(connection, null, key)));
+        return ValueTask.FromResult(Status(SecretFieldRows.ReadField(connection, null, key), connection, null));
+    }
+
+    internal Dictionary<NotificationSecretField, SecretFieldStatus> ReadNotificationStates(Guid taskId,
+        Func<NotificationSecretField, List<IDisposable>?>? heldForField = null, Action? requireAccess = null)
+    {
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var fields = SecretFieldRows.ReadNotificationFields(connection, transaction, _instance.InstanceId, taskId);
+        var statuses = new Dictionary<NotificationSecretField, SecretFieldStatus>();
+        foreach (var field in Enum.GetValues<NotificationSecretField>())
+        {
+            requireAccess?.Invoke();
+            statuses.Add(field, Status(fields.GetValueOrDefault(field) ?? new(0, null), connection, transaction, heldForField?.Invoke(field)));
+        }
+        transaction.Commit();
+        return statuses;
     }
 
     public ValueTask<SecretValue> ReadAsync(SecretFieldKey key, CancellationToken cancellationToken)
@@ -169,13 +185,15 @@ public sealed class SecretFieldStore : ISecretFieldStore
         return ReadReplay(connection, null, identity, proof);
     }
 
-    private SecretFieldStatus Status(SecretFieldReference state)
+    private SecretFieldStatus Status(SecretFieldReference state, SqliteConnection connection, SqliteTransaction? transaction,
+        List<IDisposable>? held = null)
     {
         if (state.SecretId is not { } id) return new(state.Revision, null, false, false);
         try
         {
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-            using var material = _files.Read(ReadPayload(connection, null, id));
+            var payload = ReadPayload(connection, transaction, id);
+            if (held is null) { using var material = _files.Read(payload); }
+            else held.Add(_files.HoldReadable(payload));
             return new(state.Revision, id, true, true);
         }
         catch (Exception error) when (error is IOException or CryptographicException or Win32Exception or UnauthorizedAccessException)

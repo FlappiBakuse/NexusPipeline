@@ -85,6 +85,7 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
         using (StartupProfile.Measure("inventory.RecoveryCapacityInventory"))
             RecoveryCapacityInventory.Verify(instance, database, contracts);
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        using var notificationPlans = Notifications.NotificationPlanAccess.Open(instance, contracts, database.DatabasePath);
         using (StartupProfile.Measure("inventory.ExecutionCancellationStore"))
             Execution.ExecutionCancellationStore.VerifyTargets(database);
         using (StartupProfile.Measure("inventory.RecordRetirementInventory"))

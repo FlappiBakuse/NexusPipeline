@@ -39,8 +39,8 @@ internal sealed class PreparedNotificationReceipt : IDisposable
             var catalog = cursor is null ? codec.Persist(NotificationTaskCatalog.Empty) : codec.Read(cursor.Reference);
             if (catalog.Catalog.Revision != (cursor?.Revision ?? 0)) throw new IOException("notification_catalog_cursor_unbound");
             held.Add(blobs.OpenVerified(source.TotalPlan)); held.Add(blobs.OpenVerified(source.DefinitionBundle));
-            held.Add(blobs.OpenVerified(catalog.Reference));
-            foreach (var task in catalog.Document.Tasks) held.Add(blobs.OpenVerified(task.Definition));
+            held.Add(NotificationPlanAccess.Hold(instance, contracts, catalog.Reference));
+            foreach (var task in catalog.Document.Tasks) held.Add(NotificationPlanAccess.Hold(instance, contracts, task.Definition));
             var selected = source.Routes.SelectMany(route => route.Selection.TaskIds).ToHashSet();
             var tasks = ImmutableArray.CreateBuilder<ReceiptTaskSecrets>();
             var files = new SecretPayloadFiles(instance, new UserSecretProtector());

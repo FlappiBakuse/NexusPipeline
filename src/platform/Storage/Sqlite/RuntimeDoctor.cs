@@ -121,12 +121,15 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         var domains = DatabaseDomain.Runtime;
         if ((fields & (ControlStatisticsFields.Attempts | ControlStatisticsFields.Runs)) != 0) domains |= DatabaseDomain.Records;
         if (fields.HasFlag(ControlStatisticsFields.Catalog)) domains |= DatabaseDomain.Automation;
+        if (fields.HasFlag(ControlStatisticsFields.Notifications)) domains |= DatabaseDomain.Notifications;
         if (fields.HasFlag(ControlStatisticsFields.Settings)) domains |= DatabaseDomain.System;
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: domains);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireIdentity(connection, transaction);
         var catalog = fields.HasFlag(ControlStatisticsFields.Catalog)
             ? ReadCatalogRevision(connection, transaction) : previous!.CatalogRevision;
+        var notifications = fields.HasFlag(ControlStatisticsFields.Notifications)
+            ? NotificationCatalogRows.ReadCurrent(connection, transaction)?.Revision ?? 0 : previous!.NotificationCatalogRevision;
         var settings = fields.HasFlag(ControlStatisticsFields.Settings)
             ? HostSettingsRows.ReadCurrent(connection, transaction).Revision : previous!.SettingsRevision;
         var counts = new RuntimeRecordCounts(
@@ -134,7 +137,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
             fields.HasFlag(ControlStatisticsFields.Attempts) ? ReadAttemptCount(connection, transaction) : previous!.Counts.Attempts,
             fields.HasFlag(ControlStatisticsFields.Runs) ? ReadRunCount(connection, transaction) : previous!.Counts.CompletedRuns);
         transaction.Commit();
-        return new(catalog, settings, counts);
+        return new(catalog, settings, notifications, counts);
     }
 
     private static long ReadCatalogRevision(SqliteConnection connection, SqliteTransaction transaction)
@@ -211,4 +214,4 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
 }
 
 public sealed record RuntimeRecordCounts(long PendingOperations, long Attempts, long CompletedRuns);
-public sealed record RuntimeControlSnapshot(long CatalogRevision, long SettingsRevision, RuntimeRecordCounts Counts);
+public sealed record RuntimeControlSnapshot(long CatalogRevision, long SettingsRevision, long NotificationCatalogRevision, RuntimeRecordCounts Counts);

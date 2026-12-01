@@ -18,25 +18,30 @@ internal sealed class NotificationPublicationInventory(RuntimeInstance instance,
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: Domains);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        VerifyInside(connection, transaction);
+        using var protectedBlobs = BlobReadScope.Hold(instance);
+        using var localAccess = NotificationPlanAccess.Current(instance)?.DatabasePath == database.DatabasePath ? null :
+            NotificationPlanAccess.Open(instance, contracts, database.DatabasePath);
+        var access = NotificationPlanAccess.Current(instance)!;
+        access.ProtectActive(connection, transaction);
+        VerifyInside(connection, transaction, protectedBlobs);
         transaction.Commit();
     }
 
-    internal (NotificationCatalogCursor? Cursor, bool HasPending) VerifyInside(SqliteConnection connection, SqliteTransaction transaction)
+    internal (NotificationCatalogCursor? Cursor, bool HasPending) VerifyInside(SqliteConnection connection,
+        SqliteTransaction transaction, BlobReadScope protectedBlobs, NotificationHistoryPlans? plans = null)
     {
         using var history = DatabaseConnections.Command(connection, transaction, """
             SELECT operation_id,relative_path,size_bytes,sha256,before_revision,after_revision
             FROM notifications.notification_publications ORDER BY after_revision,operation_id;
             """);
         using var rows = history.ExecuteReader();
-        var hasRows = rows.Read();
-        using var namespaceLease = hasRows ? StableDirectoryLease.Acquire(Path.Combine(instance.RuntimeRoot, "blobs", "plans")) : null;
-        using var protectedBlobs = BlobReadScope.Hold(instance);
-        var codec = new NotificationPublicationCodec(instance, contracts);
+        var planAccess = NotificationPlanAccess.Current(instance) ?? throw new IOException("notification_plan_snapshot_missing");
+        var members = new HashSet<BlobReference> { NotificationCatalogCodec.EmptyPlan(instance.InstanceId).Reference };
+        var codec = new NotificationPublicationCodec(instance, contracts, plans);
         NotificationCatalogSnapshot? previous = null;
         NotificationCatalogSnapshot? pendingBefore = null;
         long revision = 0;
-        while (hasRows)
+        while (rows.Read())
         {
             var publication = codec.Read(new(rows.GetString(1), rows.GetInt64(2), rows.GetString(3)),
                 previous is null ? null : (previous, protectedBlobs));
@@ -44,6 +49,10 @@ internal sealed class NotificationPublicationInventory(RuntimeInstance instance,
                 publication.Before.Catalog.Revision != rows.GetInt64(4) || publication.After.Catalog.Revision != rows.GetInt64(5))
                 throw new IOException("notification_publication_row_unbound");
             var status = VerifyOne(publication, connection, transaction);
+            members.Add(publication.Reference);
+            members.Add(publication.Before.Reference);
+            members.Add(publication.After.Reference);
+            foreach (var task in publication.Before.Document.Tasks.Concat(publication.After.Document.Tasks)) members.Add(task.Definition);
             if (status == "completed")
             {
                 if (publication.Before.Catalog.Revision != revision || publication.After.Catalog.Revision != revision + 1 ||
@@ -58,9 +67,10 @@ internal sealed class NotificationPublicationInventory(RuntimeInstance instance,
                 if (pendingBefore is not null) throw new IOException("notification_multiple_pending_publications");
                 pendingBefore = publication.Before;
             }
-            hasRows = rows.Read();
         }
         rows.Close();
+        if (!members.SetEquals(planAccess.Locations.Keys))
+            throw new IOException("notification_plan_history_coverage_unbound");
         var cursor = NotificationCatalogRows.ReadCurrent(connection, transaction);
         if ((previous is null) != (cursor is null) || previous is not null &&
             (cursor!.Reference != previous.Reference || cursor.Revision != previous.Catalog.Revision) ||
@@ -97,10 +107,9 @@ internal sealed class NotificationPublicationInventory(RuntimeInstance instance,
     }
 
     internal NotificationCatalogCursor VerifyAppend(SqliteConnection connection, SqliteTransaction transaction,
-        BlobReference reference, NotificationCatalogCursor? before)
+        NotificationPublicationSnapshot publication, NotificationCatalogCursor? before)
     {
-        var publication = new NotificationPublicationCodec(instance, contracts).Read(reference);
-        if (publication.Document.Request.Change is not (NotificationCatalogChange.Limit or NotificationCatalogChange.Reorder) ||
+        if (!NotificationPublicationProof.CanAppend(publication.Document) ||
             (before is null ? publication.Before.Catalog.Revision != 0 || publication.Before.Catalog.Tasks.Length != 0 ||
                 publication.Before.Catalog.MaximumTasks != 10 : before.Revision != publication.Before.Catalog.Revision ||
                 before.Reference != publication.Before.Reference))
@@ -143,43 +152,20 @@ internal sealed class NotificationPublicationInventory(RuntimeInstance instance,
             if (accepted.Status == "completed" ? !found || row.GetString(0) != "published" || row.GetInt64(1) != publication.After.Catalog.Revision : found)
                 throw new IOException("notification_publication_outcome_unbound");
         }
-        using (var fields = connection.CreateCommand())
+        NotificationCatalogRows.RequirePublicationFields(connection, transaction, document, accepted.Status);
+        foreach (var field in document.Secrets.Where(field => field.Disposition == SecretDisposition.Set))
         {
-            fields.Transaction = transaction; fields.CommandText = "SELECT field,child_operation_id FROM notifications.notification_publication_fields WHERE parent_operation_id=$id ORDER BY field;";
-            fields.Parameters.AddWithValue("$id", document.OperationId.ToString("D"));
-            using var rows = fields.ExecuteReader(); var actual = new Dictionary<string, string>(StringComparer.Ordinal);
-            while (rows.Read()) actual.Add(rows.GetString(0), rows.GetString(1));
-            if (actual.Count != document.Secrets.Length || document.Secrets.Any(item =>
-                !actual.TryGetValue(NotificationSecretFields.Name(item.Field), out var child) || child != item.OperationId.ToString("D")))
-                throw new IOException("notification_publication_field_membership_unbound");
-        }
-        foreach (var field in document.Secrets)
-        {
-            var key = SecretFieldKey.NotificationTask(instance.InstanceId, document.Request.TaskId!.Value, field.Field);
-            var identity = SecretFieldStore.Identity(field.OperationId, key, field.Before.Revision, field.Disposition);
-            var operation = OperationRows.ReadExisting(connection, transaction, identity) ?? throw new IOException("notification_child_operation_missing");
-            if (operation.Status != accepted.Status) throw new IOException("notification_child_parent_status_unbound");
-            if (field.Disposition == SecretDisposition.Set)
-            {
-                var plan = childPlans[field.Field];
-                SecretPreparationRows.VerifyPlan(connection, transaction, plan);
-                var state = SecretPreparationRows.Read(connection, transaction, field.OperationId, field.ReplayProof);
-                if (accepted.Status == "completed" ? state != SecretPreparationState.Published :
-                    state is not (SecretPreparationState.Pending or SecretPreparationState.Quarantined))
-                    throw new IOException("notification_child_state_unbound");
-                var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, field.JournalId!.Value);
-                if (registered.OperationId != field.OperationId || registered.Kind != JournalKind.SecretPrepare ||
-                    registered.PlanPath != field.Preparation!.RelativePath || registered.PlanDigest != field.Preparation.Sha256 ||
-                    !registered.ResourceKeys.SequenceEqual(plan.ResourceKeys) || accepted.Status == "completed" && registered.Phase != JournalPhase.Committed)
-                    throw new IOException("notification_child_registration_unbound");
-            }
-            if (accepted.Status == "completed") NotificationCatalogRows.RequireHistoricalResult(connection, transaction, document, field);
-            else if (field.Disposition != SecretDisposition.Set)
-            {
-                using var result = connection.CreateCommand(); result.Transaction = transaction;
-                result.CommandText = "SELECT 1 FROM system.secret_mutations WHERE operation_id=$id;"; result.Parameters.AddWithValue("$id", field.OperationId.ToString("D"));
-                if (result.ExecuteScalar() is not null) throw new IOException("notification_partial_field_publication");
-            }
+            var plan = childPlans[field.Field];
+            SecretPreparationRows.VerifyPlan(connection, transaction, plan);
+            var state = SecretPreparationRows.Read(connection, transaction, field.OperationId, field.ReplayProof);
+            if (accepted.Status == "completed" ? state != SecretPreparationState.Published :
+                state is not (SecretPreparationState.Pending or SecretPreparationState.Quarantined))
+                throw new IOException("notification_child_state_unbound");
+            var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, field.JournalId!.Value);
+            if (registered.OperationId != field.OperationId || registered.Kind != JournalKind.SecretPrepare ||
+                registered.PlanPath != field.Preparation!.RelativePath || registered.PlanDigest != field.Preparation.Sha256 ||
+                !registered.ResourceKeys.SequenceEqual(plan.ResourceKeys) || accepted.Status == "completed" && registered.Phase != JournalPhase.Committed)
+                throw new IOException("notification_child_registration_unbound");
         }
         return accepted.Status;
     }

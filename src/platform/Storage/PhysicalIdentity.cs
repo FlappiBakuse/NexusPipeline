@@ -33,13 +33,18 @@ public sealed record PhysicalObjectIdentity(string VolumeSerial, string FileId)
 
     public static PhysicalObjectIdentity Read(SafeFileHandle handle)
     {
-        if (!ReadTag(handle, 9, out var tag, 8))
-            throw new IOException("physical_identity_attributes_unavailable", new Win32Exception(Marshal.GetLastWin32Error()));
-        if ((tag.Attributes & 0x400) != 0) throw new IOException("filesystem_reparse_point_rejected");
+        RejectReparse(handle);
         if (!ReadId(handle, 18, out var identity, 24))
             throw new IOException("physical_identity_unavailable", new Win32Exception(Marshal.GetLastWin32Error()));
         return new(identity.VolumeSerial.ToString("x16", CultureInfo.InvariantCulture),
             identity.Low.ToString("x16", CultureInfo.InvariantCulture) + identity.High.ToString("x16", CultureInfo.InvariantCulture));
+    }
+
+    internal static void RejectReparse(SafeFileHandle handle)
+    {
+        if (!ReadTag(handle, 9, out var tag, 8))
+            throw new IOException("physical_identity_attributes_unavailable", new Win32Exception(Marshal.GetLastWin32Error()));
+        if ((tag.Attributes & 0x400) != 0) throw new IOException("filesystem_reparse_point_rejected");
     }
 
     internal static string EntryName(string path)

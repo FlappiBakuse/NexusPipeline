@@ -104,7 +104,8 @@ public static class DatabaseInspector
     internal static void VerifyIdentity(SqliteConnection connection, Guid instanceId, string? expectedDigest = null,
         SqliteTransaction? transaction = null)
     {
-        if (expectedDigest is not null && expectedDigest != DatabaseSchema.Digest) throw new IOException("unsupported_database_identity");
+        if (expectedDigest is not null && expectedDigest != DatabaseSchema.Digest)
+            throw new IOException("unsupported_database_identity");
         foreach (var domain in DatabaseLayout.Domains.Where(domain => (DatabaseConnections.Domains(connection) & domain) != 0))
             VerifyDomainIdentity(connection, instanceId, domain, transaction);
     }
@@ -122,7 +123,8 @@ public static class DatabaseInspector
         using var row = query.ExecuteReader();
         if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != DatabaseSchema.Version ||
             !Guid.TryParse(row.GetString(2), out var actual) || actual != instanceId || row.GetString(3) != DatabaseLayout.Name(domain) ||
-            row.GetString(4) != DatabaseSchema.DomainDigest(domain) || row.Read()) throw new IOException("unsupported_database_identity");
+            row.GetString(4) != DatabaseSchema.DomainDigest(domain) ||
+            row.Read()) throw new IOException("unsupported_database_identity");
     }
 
     internal static void VerifyIntegrity(SqliteConnection connection, SqliteTransaction? transaction = null)

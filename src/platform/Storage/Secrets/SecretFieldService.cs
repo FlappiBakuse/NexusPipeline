@@ -55,6 +55,18 @@ public sealed class SecretFieldService : ISecretFieldStore
         return _store.GetStateAsync(key, cancellationToken);
     }
 
+    public IReadOnlyDictionary<NotificationSecretField, SecretFieldStatus> ReadNotificationStates(
+        Guid instanceId, Guid taskId, Action requireAccess)
+    {
+        _instanceLease.VerifyHeld(_instance);
+        if (instanceId != _instance.InstanceId) throw new IOException("secret_notification_instance_unbound");
+        return _store.ReadNotificationStates(taskId, requireAccess: () =>
+        {
+            requireAccess();
+            _instanceLease.VerifyHeld(_instance);
+        });
+    }
+
     public NexusPipeline.Core.Operations.OperationSnapshot? ReadHostOperation(Guid operationId, string field)
     {
         if (field != "proxy-password") throw new ArgumentException("host_secret_field_invalid");

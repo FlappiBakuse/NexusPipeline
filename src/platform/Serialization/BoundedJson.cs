@@ -15,24 +15,33 @@ public static class BoundedJson
         return output.ToArray();
     }
 
-    private sealed class LimitedOutput(int maximumBytes) : MemoryStream
+    internal static void RequireSize<T>(T value)
+    {
+        using var output = new LimitedOutput(StrictJson.MaximumBytes, storeBytes: false);
+        JsonSerializer.Serialize(output, value);
+    }
+
+    private sealed class LimitedOutput(int maximumBytes, bool storeBytes = true) : MemoryStream
     {
         public override void Write(byte[] buffer, int offset, int count)
         {
             Require(count);
-            base.Write(buffer, offset, count);
+            if (storeBytes) base.Write(buffer, offset, count);
+            else Position += count;
         }
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {
             Require(buffer.Length);
-            base.Write(buffer);
+            if (storeBytes) base.Write(buffer);
+            else Position += buffer.Length;
         }
 
         public override void WriteByte(byte value)
         {
             Require(1);
-            base.WriteByte(value);
+            if (storeBytes) base.WriteByte(value);
+            else Position++;
         }
 
         private void Require(int count)

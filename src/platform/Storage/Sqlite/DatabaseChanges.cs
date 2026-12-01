@@ -26,6 +26,7 @@ internal sealed class DatabaseChanges : IDisposable
                 "attempt_receipts" => ControlStatisticsFields.Attempts,
                 "run_records" => ControlStatisticsFields.Runs,
                 "automation_catalog_state" => ControlStatisticsFields.Catalog,
+                "notification_catalog_current" => ControlStatisticsFields.Notifications,
                 "settings_current" or "settings_snapshots" or "settings_extensions" => ControlStatisticsFields.Settings,
                 _ => 0
             };
