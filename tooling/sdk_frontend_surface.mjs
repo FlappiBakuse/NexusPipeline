@@ -58,12 +58,15 @@ while (pending.length) {
     }
     return value;
   })]);
-  try { declarations.push({ path: name, text: printer.printFile(transformed.transformed[0]) }); }
+  try {
+    const printed = printer.printFile(transformed.transformed[0]).replace(/\n$/, '');
+    declarations.push({ path: name, lines: printed ? printed.split('\n') : [] });
+  }
   finally { transformed.dispose(); }
 }
 declarations.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
 const value = { format: 'nexus.sdk.frontend-public-api', version: 1, assembly: '@nexuspipeline/extension-sdk', declarations };
-const output = JSON.stringify(value) + '\n';
+const output = JSON.stringify(value, null, 2) + '\n';
 if (mode === '--write') fs.writeFileSync(destination, output, { encoding: 'utf8' });
 else if (JSON.stringify(JSON.parse(fs.readFileSync(destination, 'utf8'))) !== JSON.stringify(value))
   throw new Error('sdk_frontend_api_descriptor_changed');

@@ -1,45 +1,45 @@
 # NexusPipeline Agent 指令
 
-本仓拥有 Host、Web、Windows 桌面与维护入口，以及插件公共 SDK。先读当前任务，再按[任务地图](docs/agents/README.md)选择领域页和直接调用者；[文档导航](docs/README.md)列出各主题的唯一维护位置。
+本仓负责维护 Host、Web、Windows 桌面端、维护入口以及插件公共 SDK。接到任务后，先读清需求，再按[任务地图](docs/agents/README.md)查找对应领域文档和直接调用方；各主题的唯一维护位置见[文档导航](docs/README.md)。
 
 ## 开工与边界
 
-- 核对分支、HEAD、工作树、暂存区和远端；保护已有修改，未知来源只暂停依赖它的操作。
-- 本机开发遵守适用的 Workspace 规则，使用 `develop`。提交、推送、PR、tag、合并和发布按当前聊天授权执行。
-- 禁止 reset、clean、自动 stash、force push 或覆盖未知用户内容。真实账号发送、游戏/脚本执行、生产数据变更需要对应授权。
-- 仅为确有独立规则的模块增加子 AGENTS。Codex 沿工作路径合并指令，同目录优先 AGENTS.override.md，较深规则在适用范围覆盖冲突项；见[官方说明](https://learn.chatgpt.com/docs/agent-configuration/agents-md)。
+- 开工前先核对当前分支、HEAD、工作树、暂存区与远端状态。保护已有改动；遇到来源不明的改动时，只暂停依赖它的操作。
+- 本机开发遵守适用的 Workspace 规则，并在本地 `next` 分支工作。提交、推送、PR、tag、合并与发布均须以当前对话授权为准。
+- 严禁执行 `reset`、`clean`、自动 `stash`、`force push`，也不得覆盖来源不明的用户内容。涉及真实账号发送、游戏或脚本执行、生产数据变更的操作，均须获得对应授权。
+- 仅在模块确有独立规则时才新增子目录 `AGENTS.md`。Codex 会沿工作路径合并指令，同目录优先加载 `AGENTS.override.md`，更深层规则会在其适用范围内覆盖冲突项；详见[官方说明](https://learn.chatgpt.com/docs/agent-configuration/agents-md)。
 
 ## 模块导航
 
-| 模块 | 代码 | 先读 |
+| 模块 | 代码路径 | 首读文档 |
 |---|---|---|
 | 领域规则与 ports | `src/core` | [架构](docs/architecture/overview.md) |
-| SQL、文件、恢复与效果 | `src/platform/Storage` | [用例归属](docs/architecture/storage-owners.md)、[存储](docs/reference/storage.md) |
-| 组合、HTTP、CLI、MCP | `apps/host` | [控制面](docs/reference/control-http.md) |
+| SQL、文件、恢复与副作用 | `src/platform/Storage` | [用例归属](docs/architecture/storage-owners.md)、[存储](docs/reference/storage.md) |
+| 组合根、HTTP、CLI、MCP | `apps/host` | [控制面](docs/reference/control-http.md) |
 | Web / Electron | `apps/web`、`apps/desktop` | [前端](docs/architecture/frontend.md)、[桌面启动](docs/architecture/desktop-startup.md) |
-| 安装、更新、卸载 | `apps/installer`、`apps/maintenance`、`apps/uninstaller` | [维护生命周期](docs/operations/installation.md) |
+| 安装、更新与卸载 | `apps/installer`、`apps/maintenance`、`apps/uninstaller` | [维护生命周期](docs/operations/installation.md) |
 | 公共契约与 SDK | `contracts`、`sdk` | [SDK](docs/reference/sdk.md) |
 
 ## 必须保持
 
-- 一个业务事实只有一个 owner。Core 不引用 Host、Platform、SDK wire DTO、数据库或 UI；Platform 实现 ports；Host 组合服务和入口。
-- Test/Production 使用同源业务与 HTTP；Web、CLI、MCP 共用用例和权限。新格式按当前 schema 校验；未知字节保全拒绝，不补空库或旧协议兜底。
-- 恢复与配置还原先核验 writer 完整停止、资源和实例身份；未知外部副作用只读核对，禁止自动重放。
-- 普通重试、冷恢复后继和原操作查询保持各自身份；配置来源、调用输入、活动输出与长期发布分开处理。
-- 秘密仅经专用能力和内存保护区处理；不写普通 DTO、草稿、浏览器存储、日志或回执。keep/set/clear 使用明确意图。
-- 手写文本使用 UTF-8、LF。按功能、资源生命周期和契约组织文件，使用能说明职责的名称。超过 800 个物理行的文件、超过 100 行的函数提示审查职责与导航成本。详见[命名与文件组织](docs/development/naming.md)。
-- 生成文件通过 canonical producer 更新；不手填指纹、SDK 身份或 PASS。依赖、构建、实例、报告写显式仓外根；本机临时材料放 Temp。
-- 删除代码先核对符号引用、全部编译上下文和[加载入口](docs/architecture/overview.md#从运行入口定位)；公开 SDK、序列化类型、原生 ABI 与动态注册须有独立的保留或删除依据。
+- **单一业务归属**：每项业务事实只由唯一 owner 维护。Core 不依赖 Host、Platform、SDK wire DTO、数据库或 UI；Platform 负责实现 ports；Host 负责组合服务与入口。
+- **同源与严格校验**：Test 与 Production 共用业务和 HTTP 实现；Web、CLI、MCP 共用同一套用例与权限策略。新格式严格按当前 schema 校验；遇到未知字节时保留原内容并拒绝，不补建空库，也不回退旧协议。
+- **恢复与副作用安全**：执行恢复或配置还原前，必须先核验旧 writer 已完整停止，并核对资源与实例身份；面对未知的外部副作用只能只读核对，禁止自动重放。
+- **身份与来源隔离**：普通重试、冷恢复后继与原操作查询各自保持独立身份；配置来源、调用输入、活动输出与长期发布分开管理。
+- **秘密边界**：秘密仅能经专用能力与内存保护区处理，不得写入普通 DTO、普通草稿、浏览器存储、日志或回执。`keep`、`set`、`clear` 必须通过明确意图表达。
+- **文本与代码组织**：手写文本统一使用 UTF-8 编码与 LF 换行。按功能、资源生命周期和契约组织文件，使用能清晰表达职责的命名。文件超过 800 个物理行或函数超过 100 行时，应审查其职责划分与导航成本；详见[命名与文件组织](docs/development/naming.md)。
+- **生成物与路径隔离**：所有生成文件统一通过权威生成器更新，禁止手填指纹、SDK 身份或 PASS。依赖、构建、测试实例和报告均写入显式仓外根目录；本机临时材料放入 Temp。
+- **删除前核对**：删除代码前必须核对符号引用、全部编译上下文及[加载入口](docs/architecture/overview.md#从运行入口定位)；公开 SDK、序列化类型、原生 ABI 与动态注册入口须有独立的保留或删除依据。
 
 ## 实现与验证
 
-- 按 [CONTRIBUTING](CONTRIBUTING.md)集中完成本次选定代码、必要断言和文档，再汇总去重的定向验证；失败后只补受影响项。
-- 文本与源码规则：`python -B tooling/nexus.py check --scope source`；契约改变再选 `check --scope contracts`。
-- C# 定向编译：`python -B tooling/nexus.py build --profile test --project NexusPipeline.Core --output <仓外构建槽>`。
-- 产品假设按[验证规范](docs/development/validation.md)选择现役 group/method；Web 参数见[前端验证](docs/development/frontend-testing.md)。文档修改运行链接/路径检查及 `git diff --check`。
-- PASS、FAIL、NOT_RUN、BLOCKED 按实际范围记录。未提交输入记 local-uncommitted、commit/tree 为 null；原产物保留自己的冻结身份。
-- 原生功能交付须形成真实软件；纯文档修改执行适用文档检查。版本选择按当前目标，不因修复或重建重复 bump。
+- 按 [CONTRIBUTING](CONTRIBUTING.md) 集中完成选定代码、必要断言与文档修改，再合并执行去重的定向验证；遇到失败时只补修并复验受影响项。
+- 文本与源码规则检查：`python -B tooling/nexus.py check --scope source`；涉及契约改动时追加 `check --scope contracts`。
+- C# 定向编译示例：`python -B tooling/nexus.py build --profile test --project NexusPipeline.Core --output <仓外构建槽>`。
+- 产品假设验证按[验证规范](docs/development/validation.md)选择当前有效的 group/method；Web 验证参数见[前端验证](docs/development/frontend-testing.md)。文档修改须检查链接与路径，并运行 `git diff --check`。
+- `PASS`、`FAIL`、`NOT_RUN`、`BLOCKED` 须按实际执行范围如实记录。未提交输入记为 `local-uncommitted`，commit/tree 填 `null`；原有产物保留其冻结身份。
+- 原生功能交付必须产出可运行的真实软件；纯文档修改只跑适用的文档检查。版本选择服从当前目标，不因修复或重建重复提升版本号。
 
 ## 文档联动
 
-公共接口变动检查对应参考和生成物；模块边界变动检查架构；构建/验证变动检查开发指南；安装与发布变动检查维护文档。重要且长期的边界选择记录 ADR，保留可核对背景。用户行为变化只更新对应用户步骤；仓库文档只保留项目已实现的内容。新文档归属和维护规则见[文档维护](docs/README.md#维护规则)。
+修改公共接口时核对对应参考文档与生成物；调整模块边界时更新架构文档；变更构建或验证方式时同步开发指南；涉及安装与发布时更新运维文档。影响长期架构或信任边界的取舍记录为 ADR，并保留可核对的背景依据。用户可见行为变化时只更新对应用户操作步骤；仓库文档仅保留项目已实现的内容。新增文档的归属与维护要求见[文档维护](docs/README.md#维护规则)。

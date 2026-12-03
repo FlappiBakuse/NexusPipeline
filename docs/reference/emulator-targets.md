@@ -1,9 +1,28 @@
-# Emulator targets
+# Android 模拟器目标
 
-`POST /control/v1/automation/emulators/discover`, CLI `control emulator-discover --input <file>` and MCP `emulator_discover` use the installed EmulatorSupport provider. The request is `control-emulator-discover.schema.json`: a saved script, exact catalog revision and up to 32 declared search roots. Windows uninstall registry locations supplement portable roots. Discovery executes only the provider's fixed read-only enumeration commands and returns bounded selectors and diagnostics; it does not start a VM. The Web Android target editor stores an explicit instance, endpoint and bundled ADB choice in its ordinary automation draft. Newly discovered roots use the existing automation change transaction when the draft is saved.
+## 发现入口与编辑草稿
 
-Generic scripts retain Android support. Specialized scripts require an enabled, published and installed manifest with `target.android`. BAAH, MaaEnd and MaaStellaSora declare that capability. A request flag, PID, window or display name cannot grant it. Provider installation revision, package hash and activation, physical control/ADB images, the VM directory identity, vendor selector and source evidence enter the execution plan. LDPlayer 14 checks the product version of `dnplayer.exe` next to `ldconsole.exe` and the identity of `vms/leidian<index>`. Its task endpoint uses TCP port `5555 + 2 × index`. BlueStacks Desktop 16 uses the machine index under registered engine data to locate a single guest for the current Windows user. Its endpoint uses `status.adb_port` in that guest configuration. Missing or ambiguous directories are refused. A saved target whose installation is no longer supported requires a new selection.
+`POST /control/v1/automation/emulators/discover`、CLI `control emulator-discover --input <file>` 与 MCP `emulator_discover` 共用已安装的 `EmulatorSupport` 提供者。请求体遵循 `control-emulator-discover.schema.json`，包含已保存的脚本、精确目录修订以及最多 32 个声明的搜索根目录，并结合 Windows 卸载注册表位置补充便携版根目录。
 
-Generation follows the physical VM directory and stable vendor selector. Ordinary atomic configuration updates do not create a new generation. Each Android command start and media read re-enters the installed provider to verify the current mapping and generation. Discovery leases end before vendor launch or ADB operations, so a vendor can write its runtime configuration. Only immutable execution images and the selected directory identity remain held by the plan.
+发现过程仅执行提供者声明的固定只读枚举命令，返回有界选择器与诊断信息，不会启动任何模拟器虚拟机。Web 端的 Android 目标编辑器在普通自动化草稿中保存明确的实例、端点与随附 ADB 选择；新发现的根目录会在保存草稿时通过既有自动化变更事务提交。
 
-LDPlayer starts and quits the selected index through `ldconsole.exe`. After a cold launch, the task's configured readiness window covers waiting for the vendor to report Android started and for the app to reach the foreground. Task screenshots use `adb -s <endpoint> exec-out screencap -p`. BlueStacks Desktop 16 attaches to an already running guest with ADB enabled. The plan binds the guest and original loopback listener's player identity, and every physical operation rechecks them. Its bundled ADB uses a private loopback server owned by Host. Execution readiness, application and media operations use that server. The guest's power stays under the user's control. For a provider that owns a vendor launch, its process family stays owned through main collection and cleanup. Retention publishes the intent and verifies the native handoff before releasing ownership.
+## 能力准入与厂商规则
+
+通用脚本保留 Android 支持；专项脚本则要求已启用、已发布且已安装的 manifest 显式声明 `target.android`（当前 BAAH、MaaEnd 与 MaaStellaSora 声明了该能力）。请求标志、PID、窗口或显示名均不能替代能力声明。提供者安装修订、包哈希、激活身份、物理控制与 ADB 映像、虚拟机目录身份、厂商选择器及来源证据都会一并冻结进入执行计划：
+
+- **雷电模拟器 14**：校验 `ldconsole.exe` 同级 `dnplayer.exe` 的产品版本及 `vms/leidian<index>` 的目录物理身份，任务端点使用 TCP 端口 `5555 + 2 × index`。
+- **BlueStacks Desktop 16**：读取已登记引擎数据下的机器索引，定位当前 Windows 用户的单一访客，任务端点取该访客配置中的 `status.adb_port`。
+
+缺失或存在歧义的目录均直接拒绝；若已保存目标对应的模拟器安装不再受支持，须由用户重新选择。
+
+## 实例代次与租约边界
+
+目标代次随虚拟机物理目录与稳定厂商选择器确定，普通的原子配置更新不会改变代次。每次 Android 命令启动与媒体预览读取都会重新进入已安装的提供者，复核当前映射与代次。
+
+发现阶段持有的租约会在厂商启动或 ADB 操作前结束，允许模拟器写入自身运行时配置；执行计划仅持续持有不可变执行映像与所选目录的物理身份。
+
+## 启停控制、截图与进程归属
+
+- **雷电模拟器 14**：通过 `ldconsole.exe` 启动并关闭选定索引。冷启动后，任务配置的就绪时间窗口涵盖等待厂商报告 Android 启动完成以及等待目标应用进入前台。任务截图使用 `adb -s <endpoint> exec-out screencap -p`。
+- **BlueStacks Desktop 16**：仅接入已启动且已开启环回 ADB 的访客。执行计划绑定该访客以及原回环监听器的播放器进程身份，每次物理操作前都会复核。随附 ADB 运行在由 Host 托管的私有回环服务上，供就绪检查、应用控制与媒体预览共用；访客电源开关始终由用户自行控制。
+- **进程族与保留交接**：对于由提供者负责启动的厂商模拟器，其完整进程族在主采集与清理完成前始终归 Host 拥有；启用运行后保留时，先持久化保留意图并验证原生交接完成，再释放进程所有权。

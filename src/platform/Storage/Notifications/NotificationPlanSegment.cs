@@ -91,6 +91,15 @@ internal static class NotificationPlanSegment
         return members;
     }
 
+    internal static NotificationPlanSegmentReference VerifyUnindexed(Guid instanceId, ReadOnlySpan<byte> bytes, string? digest)
+    {
+        if (bytes.Length < HeaderSize) throw Invalid();
+        var reference = new NotificationPlanSegmentReference(digest ?? Digest(bytes), bytes.Length,
+            BinaryPrimitives.ReadInt32BigEndian(bytes[28..]));
+        _ = Verify(instanceId, reference, bytes);
+        return reference;
+    }
+
     internal static void RequireReference(NotificationPlanSegmentReference reference)
     {
         if (reference.MemberCount is < 1 or > MaximumMembers || reference.SizeBytes > MaximumSize ||

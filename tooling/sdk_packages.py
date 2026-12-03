@@ -9,6 +9,7 @@ import time
 import zipfile
 
 from build_product import build_environment
+from contract_codegen import public_contract_files
 from sdk_workspace import records, synchronize
 from source_snapshot import digest, source_files, write_json, ordinary_path
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
@@ -85,9 +86,16 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
     try:
         consumer_records = {kind: records(consumers / kind) for kind in ("dotnet", "frontend")}
         stage = "build"
+        staged_contracts = public_contract_files(frozen)
+        stage_contracts = run_root / "sdk-public-contracts"
+        for relative, data in staged_contracts.items():
+            target = stage_contracts / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         run([sdk['path'], "pack", str(frozen / "sdk/dotnet/NexusPipeline.Extensibility.csproj"), "--no-build", "--no-restore",
              "--configuration", "Release", "--output", str(packages), f"-p:NexusArtifactsRoot={build / 'build'}",
              f'-p:NexusSdkKey={sdk_key(sdk)}', '-p:DeterministicTimestamp=2000-01-01T00:00:00Z',
+             f"-p:NexusPublicContractsDir={stage_contracts}",
              f"-p:NexusPackagesRoot={build.parent / 'cache/nuget'}"], frozen, "dotnet-pack")
         nupkg = packages / "NexusPipeline.Extensibility.0.1.0.nupkg"
         with zipfile.ZipFile(nupkg) as archive:
@@ -95,8 +103,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
             if assembly != (build / "build/bin/NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll").read_bytes():
                 raise ValueError("Packed SDK differs from the built assembly")
             public = {name: archive.read(name) for name in archive.namelist() if name.startswith("contracts/") and not name.endswith("/")}
-            expected = {"contracts/" + path.relative_to(frozen / "contracts/sdk-public").as_posix(): path.read_bytes()
-                        for path in (frozen / "contracts/sdk-public").rglob("*") if path.is_file()}
+            expected = {"contracts/" + relative: data for relative, data in staged_contracts.items()}
             if public != expected:
                 raise ValueError("Packed public SDK contracts differ from the exact producer closure")
         dotnet = output / "dotnet/source"

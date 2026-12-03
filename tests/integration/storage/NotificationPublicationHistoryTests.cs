@@ -130,6 +130,19 @@ public sealed class NotificationPublicationHistoryTests(ITestOutputHelper output
         var input = original with { Name = "committed before restart" };
         Assert.Equal(2, (await catalog.SaveAsync(operation, subject, 1, task, 1, input, [])).Revision);
 
+        var orphanBytes = "unregistered notification publication"u8.ToArray();
+        var orphanRecord = new NotificationPlanRecord(NotificationPlanSegment.ReferenceFor(orphanBytes), orphanBytes);
+        var store = new NotificationPlanSegmentStore(source.Instance, new());
+        var orphan = store.Persist([orphanRecord]);
+        var orphanPath = Path.Combine(source.Instance.RuntimeRoot, orphan.RelativePath);
+        var staging = Path.Combine(store.DirectoryPath, $".{Guid.NewGuid():N}.staging");
+        var partial = Path.Combine(store.DirectoryPath, $".{Guid.NewGuid():N}.staging");
+        var foreign = NotificationPlanSegment.Encode(Guid.NewGuid(), [orphanRecord]);
+        var foreignPath = Path.Combine(source.Instance.RuntimeRoot, foreign.Reference.RelativePath);
+        File.Copy(orphanPath, staging);
+        File.WriteAllBytes(partial, orphanBytes);
+        File.WriteAllBytes(foreignPath, foreign.Bytes);
+
         source.Lease.Dispose();
         using var reopened = InstanceLease.Acquire(source.Instance, new());
         var database = StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "notification-restart-inspection"),
@@ -137,6 +150,16 @@ public sealed class NotificationPublicationHistoryTests(ITestOutputHelper output
         var index = new StartupJournalRecovery(source.Instance, new(), database, source.PayloadRoots).Recover(reopened);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var restored = new NotificationCatalogService(source.Instance, database, reopened, resources, index, new());
+        using (store.Open(orphan))
+        {
+            NotificationPlanReclamation.Reclaim(source.Instance, database, reopened, new());
+            Assert.True(File.Exists(orphanPath));
+        }
+        NotificationPlanReclamation.Reclaim(source.Instance, database, reopened, new());
+        Assert.False(File.Exists(orphanPath));
+        Assert.False(File.Exists(staging));
+        Assert.Equal(orphanBytes, File.ReadAllBytes(partial));
+        Assert.Equal(foreign.Bytes, File.ReadAllBytes(foreignPath));
         Assert.Equal((2L, input.Name), (restored.Read().Revision, Assert.Single(restored.Read().Tasks).Name));
         Assert.Equal(2, (await restored.SaveAsync(operation, subject, 1, task, 1, input, [])).Revision);
     }

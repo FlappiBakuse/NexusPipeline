@@ -6,11 +6,12 @@
     <NexusSdkApiTool>$(NexusArtifactsRoot)/bin/NexusPipeline.Boundaries/$([System.String]::Copy('$(Configuration)').ToLowerInvariant())/NexusPipeline.Boundaries.dll</NexusSdkApiTool>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../../contracts/sdk-public/**/*.json" Pack="true" PackagePath="contracts/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Condition="'$(NexusPublicContractsDir)' != ''" Include="$(NexusPublicContractsDir)/**/*.json" Pack="true" PackagePath="contracts/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../../LICENSE" Pack="true" PackagePath="LICENSE" />
   </ItemGroup>
   <Target Name="VerifyPublicSdkPackage" BeforeTargets="GenerateNuspec">
     <Error Condition="!Exists('$(NexusSdkApiTool)')" Text="Build the existing NexusPipeline.Boundaries tool before packing the SDK." />
+    <Error Condition="'$(NexusPublicContractsDir)' == '' Or !Exists('$(NexusPublicContractsDir)/fingerprint.json')" Text="Stage the public SDK contract closure via NexusPublicContractsDir before packing." />
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)/../.." Command="python -B tooling/nexus.py check --scope contracts" />
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)/../.." Command="dotnet &quot;$(NexusSdkApiTool)&quot; --sdk-surface &quot;$(TargetPath)&quot; --verify &quot;contracts/sdk-public-api.json&quot;" />
   </Target>

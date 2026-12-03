@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+
 namespace NexusPipeline.Platform.Storage.Journals;
 
 internal sealed class JournalPublicationGate : IDisposable
@@ -6,7 +9,11 @@ internal sealed class JournalPublicationGate : IDisposable
 
     private JournalPublicationGate(string name, Guid journalId, IJournalPublicationObserver? observer)
     {
-        _mutex = new(false, name, new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false });
+        try { _mutex = new(false, name, new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false }); }
+        catch (Exception error) when (OperatingSystem.IsWindows() && error is UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
+        {
+            throw new IOException($"journal_publication_mutex_access (0x{error.HResult:X8}; {ReadSecurity(name)})", error);
+        }
         try
         {
             try
@@ -24,6 +31,20 @@ internal sealed class JournalPublicationGate : IDisposable
             }
         }
         catch { _mutex.Dispose(); throw; }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string ReadSecurity(string name)
+    {
+        try
+        {
+            using var handle = MutexAcl.OpenExisting($@"Global\{name}", MutexRights.ReadPermissions);
+            return handle.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or WaitHandleCannotBeOpenedException or IOException)
+        {
+            return $"security_descriptor_unavailable=0x{error.HResult:X8}";
+        }
     }
 
     internal static JournalPublicationGate Acquire(RuntimeInstance instance, Guid journalId, IJournalPublicationObserver? reader = null) =>

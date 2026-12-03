@@ -26,6 +26,7 @@ internal static class RuntimeReadiness
             : StateDatabase.CreateFresh(instance, lease);
         reportProgress?.Invoke(StartupStage.RecoveringOperations);
         var index = new StartupJournalRecovery(instance, contracts, database, roots, trust).Recover(lease);
+        Platform.Storage.Notifications.NotificationPlanReclamation.Reclaim(instance, database, lease, contracts);
         Platform.Storage.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
             new Platform.Windows.StartupRegistrationEffects());
         return new(database, index, null);

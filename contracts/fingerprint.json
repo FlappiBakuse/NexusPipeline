@@ -1,7 +1,7 @@
 {
   "algorithm": "nexus-sdk-public-semantic-sha256-v1",
   "sdkVersion": "0.1.0",
-  "contractFingerprint": "76d632a28ffcc22ae4be294b3cbbddc330e837516ee17ddd3897757d3227bfbe",
+  "contractFingerprint": "e9c06c70298817e4b9eeca84bb0c4c5e0c7fd8c7ae707ea30d9124dc7d3a1b7e",
   "publicSchemaNames": [
     "adapter-instance-policy.schema.json",
     "adapter-source-policy.schema.json",

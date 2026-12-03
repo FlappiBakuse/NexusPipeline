@@ -1,25 +1,27 @@
 # Electron 桌面模块
 
-`main.cjs` 组合窗口、托盘与原生桥；Host 通过当前实例的签名会话提供有限原生能力。Electron 从 Host 回环地址加载同一 Web 产物。
+`main.cjs` 负责组合桌面主窗口、系统托盘与受限原生桥；Host 则通过当前实例的签名会话向桌面端提供有限的原生能力。Electron 窗口直接从 Host 回环地址加载与浏览器端一致的 Web 产物。
 
-| 主题 | 权威说明 |
+| 主题 | 权威文档 |
 |---|---|
-| GUI 入口、进度、托盘与可见性 | [桌面启动](../../docs/architecture/desktop-startup.md) |
-| 实际 TCP 身份、签名、退出与维护许可 | [桌面授权](../../docs/reference/desktop-authorization.md) |
-| 草稿与会话结束 | [Web 状态](../../docs/reference/frontend-state.md#编辑草稿) |
-| 参数、Node 与原生浏览器 fixture | [前端验证](../../docs/development/frontend-testing.md) |
-| 生产桌面选择背景 | [Electron 决策](../../docs/decisions/desktop-shell.md) |
+| GUI 入口、启动进度、托盘与可见性 | [桌面启动](../../docs/architecture/desktop-startup.md) |
+| 真实 TCP 身份、签名、退出与维护许可 | [桌面授权](../../docs/reference/desktop-authorization.md) |
+| 草稿与界面会话结束 | [Web 状态](../../docs/reference/frontend-state.md#编辑草稿) |
+| 验证参数、Node 与原生浏览器夹具 | [前端验证](../../docs/development/frontend-testing.md) |
+| 生产桌面选型背景 | [Electron 决策](../../docs/decisions/desktop-shell.md) |
 
-## 装配
+## 装配方式
 
-运行时来自 [runtime-lock.json](runtime-lock.json) 固定的官方 ZIP。ASAR 构建使用锁定的官方 producer，依赖在仓外工作区准备，不通过 npm 安装 Electron 运行时。
+桌面运行时来自 [runtime-lock.json](runtime-lock.json) 锁定的官方 Electron ZIP 归档。ASAR 归档由锁定的官方打包器生成，构建依赖在仓外工作区准备，不通过 `npm` 安装 Electron 运行时。
+
+在仓库根目录执行以下命令进行单独装配：
 
 ```text
 python -B tooling/nexus.py desktop-bundle --runtime-archive <锁定官方ZIP绝对路径> --output <仓外桌面目录>
 ```
 
-从仓库根执行。工具核验归档、完整成员、源码及 SHA256 integrity，写出装配回执；未知成员或字节不一致时拒绝。完整软件使用[产品装配](../../docs/reference/commands.md#完整软件)，单独 bundle 的受控 fixture 验收范围另记。
+工具会校验归档本身、完整成员列表、源码以及 SHA-256 完整性，并输出装配回执；遇到未知成员或字节不一致时直接拒绝。构建完整软件请见[完整软件命令](../../docs/reference/commands.md#完整软件)；单独桌面 bundle 的受控夹具验收范围须另行记录。
 
-`nexusDesktopChannel.prepareExit` 返回 `ready` 或 `pending-writes`。普通草稿随成功退出、重载和模式切换结束会话；准备失败保留原内容。十秒准备、Host 签名许可和托盘动作锁统一由桌面授权页维护。
+退出准备阶段，`nexusDesktopChannel.prepareExit` 返回 `ready` 或 `pending-writes`。普通草稿会随成功退出、页面重载或桌面/轻量模式切换结束；准备失败则保留原内容。10 秒准备时限、Host 签名退出许可与托盘动作锁规则统一由[桌面授权](../../docs/reference/desktop-authorization.md#退出与维护许可)维护。
 
-Renderer 无 Node 或通用命令执行能力。原生保存选择器只授权当前绑定文档所选的准确文件；日志流式写入，取消不输出日志字节。语言、窗口位置、模式与资源释放由各自生产 owner 管理。
+Renderer 进程不具备 Node.js 或任意命令执行权限。原生保存选择器仅授权当前绑定文档所选定的准确文件；日志采用流式写入，取消保存时不会写出日志字节。界面语言、窗口位置、运行模式与资源释放均由各自生产代码 owner 维护。

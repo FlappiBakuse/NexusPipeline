@@ -1,12 +1,27 @@
 """Project the repository-owned public element ABI into frontend SDK types."""
 import json
-from pathlib import Path
 import re
 
 
-def ui_outputs(root):
+def load_ui_abi(root):
     catalog = json.loads((root / "contracts/ui-elements.json").read_bytes())
     shared = json.loads((root / "contracts/ui-types.json").read_bytes())
+    if set(catalog) != {"abiVersion", "eventPolicy", "elements"} or catalog["abiVersion"] != 1 or not isinstance(catalog["elements"], dict):
+        raise ValueError("UI catalog does not match the canonical ABI structure")
+    for name, value in catalog["elements"].items():
+        if not re.fullmatch(r"nexus-[a-z]+(?:-[a-z]+)*", name):
+            raise ValueError("Unknown UI name: " + name)
+        if set(value) != {"properties", "defaults", "slots", "events"}:
+            raise ValueError("UI element contains unexpected or missing ABI fields: " + name)
+        if set(value["properties"]) != set(value["defaults"]):
+            raise ValueError("Every public UI property needs an explicit default: " + name)
+    if len(catalog["elements"]) != 40:
+        raise ValueError("Public UI registry must contain the forty retained elements")
+    return catalog, shared
+
+
+def ui_outputs(root):
+    catalog, shared = load_ui_abi(root)
     known = set(shared["aliases"]) | {name.split("<")[0] for name in shared["interfaces"]} | {"T"}
 
     def kind(text):
@@ -34,15 +49,8 @@ def ui_outputs(root):
              'export const uiAbiVersion = 1 as const;']
     for name, value in shared["aliases"].items(): lines.append("export type " + name + " = " + kind(value) + ";")
     for name, value in shared["interfaces"].items(): lines.append(interface(name, value))
-    names, projections, definitions, events = set(), [], {}, []
-    for relative in catalog["elements"]:
-        path = Path(relative)
-        if path.parts[0] != "ui-elements" or len(path.parts) != 2: raise ValueError("UI definition path is not canonical")
-        value = json.loads((root / "contracts" / path).read_bytes())
-        name = value["name"]
-        if not re.fullmatch(r"nexus-[a-z]+(?:-[a-z]+)*", name) or name in names: raise ValueError("Duplicate or unknown UI name")
-        names.add(name)
-        if set(value["properties"]) != set(value["defaults"]): raise ValueError("Every public UI property needs an explicit default")
+    projections, definitions, events = [], {}, []
+    for name, value in catalog["elements"].items():
         projected = "".join(part.title() for part in name.split("-")) + "Properties"
         lines.append(interface(projected, value["properties"], readonly=False))
         projections.append("  " + json.dumps(name) + ": " + projected + ";")
@@ -50,7 +58,6 @@ def ui_outputs(root):
         details = ["    " + json.dumps(event) + ": " + ("MouseEvent" if detail == "native MouseEvent" else "CustomEvent<" + kind(detail) + ">") + ";"
                    for event, detail in value["events"].items()]
         events.append("  " + json.dumps(name) + ": {\n" + "\n".join(details) + "\n  };")
-    if len(names) != 40: raise ValueError("Public UI registry must contain the forty retained elements")
     lines.append("export interface UiElementProperties {\n" + "\n".join(projections) + "\n}\n")
     lines.append("export type UiElementName = keyof UiElementProperties;\n")
     lines.append("export type UiElement<N extends UiElementName> = HTMLElement & UiElementProperties[N];")

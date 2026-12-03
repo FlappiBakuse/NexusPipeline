@@ -1,102 +1,83 @@
 # 按范围验证 Web 与桌面
 
-执行顺序与选定范围以[统一验证规范](validation.md)为准；下面给出参数参考。
+验证时机与总体范围选择遵循[统一验证规范](validation.md)，本页提供 Web 与桌面端各类验证入口的参数说明。
 
-先在仓外构建槽运行 `python tooling/web_build.py --prepare-only --output <构建槽>`。
-该模式固定当前源码和原生 npm lock、准备依赖，保留 source/prepare 回执；不运行 Vite、vue-tsc 或 .NET。
+## 准备依赖与路径约束
 
-Web 构建中的 `frontend_theme.mjs` 检查现役日志、配置与设置样式的变量消费；跨仓检查可显式传 `--plugins-root <Plugins根>`，包含插件公共草稿样式。变量定义来自生产 CSS、JS `setProperty` 与具名公开 hook。
-相同锁复用依赖；源码改变须重新准备。正常 Web build 继续执行类型、AST 边界及生产构建。
+先在仓外构建槽准备锁定工作区：
 
-源码、依赖和输出参数均须使用显式绝对路径；目录及父目录不得经过 symlink 或 junction。
-构建槽、测试 runtime 和报告目录须与源码互不包含。报告目录使用新目录或空目录；
-原生测试 runner 仅复用具有本源码根与构建槽所有权记录的输出，拒绝占用未知非空目录。
-换盘符的干净 checkout 仍使用同一命令；准备回执中的逐文件摘要须与该 checkout 的原始字节一致。
+```powershell
+python tooling/web_build.py --prepare-only --output <构建槽>
+```
 
-## 合同
+该模式仅冻结当前源码与原生 `package-lock.json`、准备依赖并写出 source/prepare 回执，不运行 Vite、`vue-tsc` 或 .NET。当锁文件未变时复用依赖，源码发生改动后须重新准备；完整的 Web 构建还会执行类型检查、AST 依赖边界校验与生产打包。
+
+Web 构建中的 `frontend_theme.mjs` 会校验日志、配置与设置样式对 CSS 变量的消费情况；需要跨仓包含插件公共草稿样式时，可显式传入 `--plugins-root <Plugins根>`。合法变量定义来自生产 CSS、JS `setProperty` 以及具名公开 hook。
+
+路径与隔离要求：
+
+- 源码、依赖与输出参数均须使用显式绝对路径，且目录及其祖先路径不得经过符号链接或 junction。
+- 构建槽、测试 runtime 与报告目录须与源码目录互不包含，报告目录必须为新建或空目录。
+- 原生测试 runner 只复用带有当前源码根与构建槽归属记录的输出，拒绝写入来源不明的非空目录。
+- 在其他盘符的干净 checkout 上沿用相同命令即可，准备回执中的逐文件摘要须与该 checkout 的原始字节完全一致。
+
+## 响应式合同 suite
 
 ```text
 node tooling/web_contracts.mjs --root <源码根> --modules <构建槽/web-workspace/apps/web/node_modules> --suite automation --suite execution-plan --output <报告目录>
 ```
 
-可重复 `--suite`，支持 plugin-command、automation、account-summary、plugin-list、control-models、execution-plan、history-formatting。
-缺省仍为 plugin-command；未知或重复选择失败。只打包所选入口的实际依赖，使用真实 Vue reactive 和生产 owner。
-每次保留命令、suite、case、传递模块摘要和计时；失败不把已登记但未执行的 case 标成通过。
-这些小合同入口还需按改动补充独立行为回归，不能当作完整领域覆盖。
+- `--suite` 可重复传入，当前支持：`plugin-command`、`automation`、`account-summary`、`plugin-list`、`control-models`、`execution-plan`、`history-formatting`。
+- 缺省为 `plugin-command`；传入未知或重复名称直接失败。
+- 仅打包所选入口的实际依赖，使用真实 Vue reactive 与生产代码 owner。
+- 每次执行均保留命令、suite、case、传递模块摘要与耗时；若中途失败，已登记但未执行的 case 不会标记为通过。这些轻量合同测试仍需配合改动对应的行为回归，不能替代完整领域覆盖。
 
 ## Node 行为场景
 
-同一 `web_contracts.mjs` 入口按 `tests/frontend/*.test.cjs` 的文件名选择 Node suite，例如：
+同一个 `web_contracts.mjs` 入口也可以直接按 `tests/frontend/*.test.cjs` 的文件名（去掉 `.test.cjs` 后缀）选择 Node suite，例如：
 
 ```text
 node tooling/web_contracts.mjs --root <源码根> --modules <上述modules> --suite frontend-session --suite native-close --output <新空报告目录>
 ```
 
-去掉 `.test.cjs` 后的文件名就是 suite；不维护第二份方法数量清单。Node 场景独立进程执行，
-不启动真实 Electron。TypeScript 来自显式 modules；临时文件进入本次报告子目录。
-每个 suite 保留原生事件，统一回执记录实际结果；零测试、skip/todo、取消、超时或失败均拒绝 PASS。
-源码输入包含所选测试、Web/桌面源码范围、入口和依赖锁；此范围用于绑定输入，不表示全部源码均有测试覆盖。
-响应式 TypeScript suite 与 Node suite 可在同一命令中选择，各执行一次。
+系统不再维护第二份方法数量清单。Node 场景在独立进程中执行，不启动真实 Electron，TypeScript 编译器来自显式传入的 `modules`，临时产物写入本次报告子目录。每个 suite 保留原生事件并在统一回执中记录实际结果：零测试、skip/todo、取消、超时或失败均拒绝 PASS。输入清单涵盖所选测试、Web/桌面源码范围、入口与依赖锁（用于固定输入身份，不代表全仓源码均被覆盖）。响应式 TypeScript suite 与 Node suite 可在同一次命令中合并指定，各自执行一次。
 
-## 浏览器
+## 浏览器与成品场景
 
-运行中心与日志场景使用真实 `RunningExecution`、`LiveLogPanel` 和页面组件：
+运行中心与实时日志场景基于真实的 `RunningExecution`、`LiveLogPanel` 及页面组件验证以下行为：
 
 | 场景 | 可观察结果 |
 |---|---|
-| 启动布局 | 十项任务启动后两张卡片保持父级宽度，任务条在自身滚动区展示；桌面与窄屏操作完整可达 |
-| 调用计数 | 冻结三次调用时随实际 writer 显示 1/3、2/3、3/3，任务重试及恢复前调用计入总数 |
-| 增量日志 | 完整接收 500 帧并合并刷新；切换身份、隐藏、离开视口及卸载释放旧流，晚到回调保持原归属 |
-| 依赖边界 | 现役 TS/Vue AST 门禁拒绝面板导入应用 store、宽端口、原始 Control client 和日志服务值，保留日志类型及页面组装 |
+| 启动布局 | 10 项任务启动后，两张卡片仍保持父级宽度，任务条在各自滚动区内展示；桌面与窄屏下操作均完整可达 |
+| 调用计数 | 冻结 3 次调用时随真实 writer 依次显示 `1/3`、`2/3`、`3/3`，任务重试与恢复前的调用均计入总数 |
+| 增量日志 | 完整接收 500 帧并合并刷新；切换身份、页面隐藏、离开视口或卸载时释放旧流，晚到回调仍归原订阅 |
+| 依赖边界 | TS/Vue AST 门禁禁止面板直接导入应用 store、宽端口、原始 Control client 或日志服务值，仅允许日志类型与页面组装 |
 
-配置读取另按[配置存储](../reference/configuration-storage.md#配置读取验收)核对，前端通过结果不替代真实专项与原始配置字节验收。
+配置读取还须按[配置读取验收](../reference/configuration-storage.md#配置读取验收)核对，前端通过不能替代真实专项与原始配置字节的验收。
+
+### 控件与受控 Host 浏览器入口
 
 ```text
 node tooling/web_browser.mjs --root <源码根> --modules <上述modules> --browser <实际浏览器exe> --scenario controls --runtime <构建槽> --output <新空报告目录>
 ```
 
-`controls` 使用真实控件、键盘、IME 和 AX 夹具；`controls-painted` 选择绘制控件。
-`controls-help` 选择实际表单的占位符、帮助气泡、语言切换、真实鼠标/键盘、AX 描述和卸载清理，保留独立回执。
-测试依赖仅来自 `tests/browser-tools/package.json` 及其原生 lock，安装进 runtime/browser-tools。
-不会进入产品依赖。浏览器路径必须显式传入；不扫描个人 profile 或接管已有实例。
+- **控件场景**：`controls` 覆盖真实控件、键盘、IME 与无障碍树（AX）夹具；`controls-painted` 覆盖绘制控件；`controls-help` 覆盖真实表单的占位符、帮助气泡、语言切换、真实鼠键操作、AX 描述与卸载清理，并保留独立回执。测试工具依赖仅来自 `tests/browser-tools/package.json` 及其原生锁文件，安装于 `runtime/browser-tools`，不会进入产品依赖。浏览器路径须显式指定，不扫描用户个人 profile 或接管已有窗口。
+- **Host 场景**：支持 `host-automation`、`host-source`、`host-installed`、`host-checkin`、`host-activities`、`host-screenshot`、`host-plugin-list`，需额外传入 `--host-input <JSON>`，且仅连接操作者创建的隔离回环 Host。该 JSON 须包含：
+  - `address`、`instanceId`、`fixtureRoot`、`tokenEnvironment`（仅填环境变量名，凭据值通过该环境变量传递）；
+  - `productReceipt`（含 `path`、`sha256` 的同源成功构建回执）与 `pluginReceipts`（该场景真实插件回执数组）；
+  - `context`：按场景预置的夹具（如 `automation` 需提供 `queueId`，`source` 需提供 `directory`）；`plugin-list` 需提供 `uninstalledExtensionId` 与 `searches`，且目录包含该未安装包与两个已安装包，使用原包本地化与安装事实而不启动任务。
+- Host 身份经 `capabilities` 核验，源码、候选与插件均按摘要绑定。`host-automation` 会通过真实编辑器连续保存同一队列两次；既有插件场景保持各自受控 I/O 与真实安装边界。直接运行 Storage 浏览器集成时，还需配置 `NEXUS_TEST_BROWSER_EXE`、当前 NODE/MODULES/SCRIPT 与原包输入。
 
-Host 场景为 host-automation、host-source、host-installed、host-checkin、host-activities、host-screenshot、host-plugin-list，
-额外传 `--host-input <JSON>`，只连接操作者创建的隔离回环 Host。JSON 必须包含：
+### Storage 成品浏览器集成方法
 
-- address、instanceId、fixtureRoot、tokenEnvironment（仅环境变量名）。
-- productReceipt：具有 path、sha256 的同源成功构建回执；pluginReceipts 是该场景真实插件回执数组。
-- context：场景所需 fixture；automation 要求 queueId，source 要求 directory，均由操作者预先创建。
-- plugin-list 要求 uninstalledExtensionId 和 searches，目录包含该未安装包及两个已安装包；使用原包的本地化与安装事实，不启动任务。
+以下三个原生方法均通过 `python tooling/nexus.py test --group storage --method <方法> --build-root <构建槽> --output <报告根>` 执行，共用普通权限的完整 Test 装配目录（`NEXUS_ACCEPTANCE_APPLICATION`，由 `product-publish --profile test` 构建）、`NEXUS_BROWSER_NODE`、`NEXUS_BROWSER_MODULES` 及浏览器路径：
 
-Host 身份通过 capabilities 核对，源、候选和插件均按摘要绑定。凭据值仅通过指定环境变量传入。
-host-automation 通过实际编辑器连续保存同一队列两次；既有插件场景保留各自受控 I/O 与真实安装边界。
-直接运行 Storage 浏览器集成还需 `NEXUS_TEST_BROWSER_EXE`、现役 NODE/MODULES/SCRIPT 与原包输入。
+- **账号摘要（`NexusPipeline.StorageTests.AccountBrowserTests.OpensWorstHistory`）**：配合 `NEXUS_ACCOUNT_SUMMARY_BROWSER_SCRIPT`（指向 `tests/integration/browser/account-summary-module.mjs`）、`NEXUS_PACKAGED_EXTENSION_ROOT` 与 `NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT`。安装受控纯数据 adapter 并执行隔离任务生成旧失败/新成功记录，验证账号汇总、活动、定时、鼠键跳转历史、取消恢复与卸载后的冻结译文，不连接游戏或真实账号。
+- **未知任务（`NexusPipeline.StorageTests.UnknownBrowserTests.PreservesUnknownTasks`）**：配合 `NEXUS_FORMAL_BAAH_PACKAGE_RECEIPT` 与 `NEXUS_UNKNOWN_TASK_BROWSER_SCRIPT`（指向 `tests/integration/browser/unknown-task-module.mjs`）。验证未知任务开关、受控执行、已知失败任务的安全重试、原文件字节保全与卸载后的冻结译文。
+- **八专项冻结标题（`NexusPipeline.StorageTests.SpecializedLocaleTests.PreservesFrozenTitles`）**：先由 Plugins 的 `node tests/specialized/locale-fixtures.mjs <源码绝对路径> <仓外目录>` 生成合成配置，再传入 `NEXUS_SPECIALIZED_LOCALE_FIXTURES`（指向 `fixtures.json`）、`NEXUS_PACKAGED_SET`（八个原包正式收据集合）与 `NEXUS_SPECIALIZED_LOCALE_BROWSER_SCRIPT`（指向 `tests/integration/browser/specialized-locale-module.mjs`）。核对原包 adapter 摘要、受控程序执行、配置原字节恢复及卸载后的中英文历史，保留自定义与未知任务标题，不启动游戏或真实上游。
 
-账号摘要成品方法为 `NexusPipeline.StorageTests.AccountBrowserTests.OpensWorstHistory`，
-使用 `python tooling/nexus.py test --group storage --method <方法> --build-root <构建槽> --output <报告根>`。
-`NEXUS_ACCEPTANCE_APPLICATION` 指定普通权限的完整 Test 装配目录，通过 `product-publish --profile test` 构建；
-`NEXUS_ACCOUNT_SUMMARY_BROWSER_SCRIPT` 指向本仓 `tests/integration/browser/account-summary-module.mjs`。
-原包输入使用 `NEXUS_PACKAGED_EXTENSION_ROOT` 与 `NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT`；
-Node 和模块分别由 `NEXUS_BROWSER_NODE`、`NEXUS_BROWSER_MODULES` 指定。
-该入口安装受控纯数据 adapter，实际执行隔离任务生成旧失败/新成功，验证账号汇总、活动、定时、
-鼠标与键盘历史跳转、取消恢复及卸载后的冻结译文；不连接游戏或真实账号。
+### 桌面夹具与失败口径
 
-未知任务成品方法为 `NexusPipeline.StorageTests.UnknownBrowserTests.PreservesUnknownTasks`，使用同一原生命令。
-原包收据使用 `NEXUS_FORMAL_BAAH_PACKAGE_RECEIPT`，浏览器脚本变量为 `NEXUS_UNKNOWN_TASK_BROWSER_SCRIPT`，
-指向本仓 `tests/integration/browser/unknown-task-module.mjs`；其余完整软件、Node、模块及浏览器输入相同。
-该用例覆盖未知项开/关、受控执行、已知失败任务的安全重试、原字节保全和卸载后的冻结译文。
+`desktop-native` 与 `desktop-browser` 使用 `desktop-bundle` 生成的实际 Electron 夹具：`--runtime` 指向该 bundle 目录，`--browser` 必须为该 bundle 内的 `NexusPipeline.Desktop.exe`。其中的 HTTP 与菜单均为夹具模拟，完整 Host 桌面仍需另行验收；纯窗口位置逻辑测试无需 Electron。
 
-八专项冻结标题使用 `NexusPipeline.StorageTests.SpecializedLocaleTests.PreservesFrozenTitles`。
-Plugins 的 `node tests/specialized/locale-fixtures.mjs <源码绝对路径> <仓外目录>` 生成合成配置输入；
-`NEXUS_SPECIALIZED_LOCALE_FIXTURES` 指向其 `fixtures.json`，`NEXUS_PACKAGED_SET` 指向八个原包的正式收据集合。
-`NEXUS_SPECIALIZED_LOCALE_BROWSER_SCRIPT` 指向本仓 `tests/integration/browser/specialized-locale-module.mjs`；
-完整软件、Node、模块与浏览器沿用上述变量。用例核对原包 adapter 摘要、受控程序实际执行、
-配置原字节恢复以及卸载后中英文历史，保留自定义和未知任务标题，不启动游戏或真实上游。
-
-desktop-native、desktop-browser 使用 `desktop-bundle` 生成的实际 Electron fixture；runtime 指向 bundle，
-browser 必须是该 bundle 的 NexusPipeline.Desktop.exe。其 HTTP/菜单为夹具，完整 Host 桌面另行验收。
-纯窗口 placement 不需要 Electron。
-
-零 case、缺报告、崩溃、超时、非零退出或源码改变均失败，不自动重试。首个失败保留原日志。
-没有 web/e2e test group；不要把这些命令写成 `nexus test --group web`。
-完成定向回归后，对同源完整软件做原生 DPI、多屏、恢复、真实上游和人工视觉验收。
+任何场景出现零 case、缺报告、崩溃、超时、非零退出或源码变更均直接判失败且不自动重试，首个失败保留原始日志。系统没有 `web` 或 `e2e` 测试分组，请勿写成 `nexus test --group web`。完成定向回归后，仍需在同源完整软件上执行原生 DPI、多屏、恢复、真实上游与人工视觉验收。

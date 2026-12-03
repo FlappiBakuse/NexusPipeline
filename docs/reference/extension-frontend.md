@@ -1,124 +1,40 @@
 # 插件浏览器入口与数据端口
 
-已安装 managed 插件声明 `ui.contribute`、`frontend.entry`、`frontend.styles` 和前端 SDK 版本。
-JS 必须是自包含 ESM bundle，导出 `createFrontend(transport)` 并返回当前 SDK 的 `FrontendExtension`。
-包中程序集、浏览器资源、manifest 和目录条目分别核验原字节及兼容身份。
+## 模块加载与激活代次
 
-Host 的 `/control/v1/extensions/frontend` 返回当前 published 激活和已验证 manifest。
-资源 URL 同时绑定 extensionId 与 activationId，只读取清单声明的 entry/styles。
-目录、身份复核、资源读取和业务调用沿用控制面鉴权；远程未鉴权请求不能取得模块内容。
-Web 使用鉴权 fetch 取得原模块，再通过 Blob URL 导入；CSP 的 `script-src` 为 `'self' blob:`。
-模块 URL 在导入后释放，样式与路由随浏览器 scope 撤销。
+已安装的 managed 插件须在 manifest 中声明 `ui.contribute`、`frontend.entry`、`frontend.styles` 与前端 SDK 版本。入口 JS 必须为自包含 ESM bundle，导出 `createFrontend(transport)` 并返回符合当前 SDK 的 `FrontendExtension`。程序集、前端资源、manifest 与目录条目均独立核验原字节及兼容身份。
 
-加载前后核对当前激活身份。Host 事件的 `extensionGeneration` 表示 published 激活集合，
-安装变化、停用与重新激活会使浏览器协调同一注册表；断开会取消旧连接的加载与表面。
-旧激活的 URL、业务调用、晚返回结果与 SDK 端口均不能取得新激活的拥有权。
+Host 的 `/control/v1/extensions/frontend` 返回当前已发布的激活与已校验 manifest；资源 URL 绑定 `extensionId` 与 `activationId`，只开放清单声明的 `entry` 与 `styles`，全程沿用控制面鉴权（未鉴权远程请求无法拉取模块）。浏览器通过鉴权 `fetch` 获取源码后经 Blob URL 动态导入（CSP `script-src` 为 `'self' blob:`），导入后立即释放 Blob URL，样式与路由随浏览器 scope 撤销。
 
-## 业务调用
+加载前后均核对当前激活身份；Host 事件的 `extensionGeneration` 反映已发布激活集合，安装变更、停用与重激活会触发浏览器协调注册表，断连则取消旧连接的加载与表面。旧激活的 URL、调用、晚到结果与 SDK 端口均无法取得新激活权限。
 
-程序集可实现 `IExtensionFrontend`，在激活结束时冻结至多 64 个明确命名的 operation。
-`FrontendAccess` 区分读、写、秘密显示和桌面能力；秘密显示与桌面能力继续受本机授权限制。
-写调用必须具有非空 operationId，读调用不能携带写身份。
-Host 将原调用主体和当前权限复核传递到同一消费作用域，再调用插件处理器。
-处理器不取得 Host 服务容器、私有 DTO 或任意文件访问。
+## 业务调用与前端会话令牌
 
-浏览器通过已鉴权的 `POST /control/v1/extensions/clients` 取得独立内存会话令牌，
-业务请求以 `X-Nexus-Frontend-Client` 携带令牌，Host 向 `FrontendCall.ClientId` 注入核验后的身份。
-会话绑定原主体、控制面 origin 和原权限，最多保留 24 小时；每 Host 最多 128 个现役会话。
-远程会话还绑定创建时的实际 Bearer 引用及 verifier；后续请求用当前已鉴权证明复核同一引用和双方当前权限，凭据轮换、跨实例或缺少凭据均撤销会话。
-注销会撤销该页面的会话，在途回调返回前再次核验。请求 JSON 中的客户端标识不授予会话权限。
-`FrontendCall.ClientLifetime` 随会话退役、到期或 Host 结束取消，用于释放该客户端拥有的秘密草稿和确认状态。
-没有会话身份的调用仍可使用普通公开操作；秘密确认、登录草稿等客户端私有状态必须拒绝空身份。
+插件程序集可实现 `IExtensionFrontend`，并在激活完成时冻结最多 64 个具名 operation。`FrontendAccess` 区分读、写、秘密显示与桌面能力（后两者仅限本机授权）；写操作必须携带非空 `operationId`，读操作禁止携带写身份。Host 在同一消费作用域内复核原主体与当前权限后调用处理器，不暴露服务容器、私有 DTO 或任意文件系统。
 
-`FrontendTransport.invoke` 处理 JSON 请求与响应。请求上限为 1 MiB，
-返回 JSON 经过严格解析；写入响应丢失时保留原操作身份，不能自动重复副作用。
-运行预览使用 `preview` 和既有媒体 grant；每次返回的图片租约必须释放。
-关闭 grant 不代替释放图片，也不允许将已结束 attempt 的画面发布到新任务。
+- **客户端会话令牌**：浏览器经 `POST /control/v1/extensions/clients` 获取独立内存会话令牌并在请求头 `X-Nexus-Frontend-Client` 中携带，Host 核验后注入 `FrontendCall.ClientId`（拒绝采信请求体自报客户端 ID）。会话绑定原主体、控制面 origin 与权限，最长保留 24 小时，单 Host 上限 128 个活跃会话；远程会话另绑定创建时的 Bearer 引用与 verifier，后续复核同一引用与双方权限，凭据轮换、跨实例或缺失凭据即撤销。注销立即撤销会话并在在途回调返回前复核；`FrontendCall.ClientLifetime` 随会话退役、到期或 Host 退出取消，用于释放客户端私有秘密草稿与确认状态。无会话身份仅可使用普通公开操作，秘密确认与登录草稿必须拒绝空身份。
+- **JSON 调用与媒体读取**：`FrontendTransport.invoke` 请求上限 1 MiB，返回严格解析 JSON，写响应丢失时保留原操作 ID 不自动重放；运行预览经 `preview` 与媒体 grant 使用，返回的图片租约必须显式释放，关闭 grant 不替代图片释放，也不允许旧 attempt 画面串入新任务。`FrontendTransport.image` 通过绑定的鉴权 GET 仅调用 `Read` operation，接收 `{ assetId }` 返回 PNG/JPEG/WebP；浏览器图片池核验 MIME、尺寸与预算并按租约共享 Blob（画布直接解码 Blob，`<img>` 消费者自行管理对象 URL 并在卸载时撤销）。
 
-`FrontendTransport.image` 使用绑定激活的鉴权 GET，只可调用声明为 Read 的 operation。
-处理器取得 `{ assetId }`，返回 PNG、JPEG 或 WebP；此入口不能执行写、秘密显示或桌面操作。
-浏览器图片池核对 MIME、容器尺寸与图片预算，按租约共享 Blob；最后一个租约释放时归还编码字节预算。画布消费者直接解码 Blob，不创建对象 URL；需要 `<img>` 的插件自行拥有并在取消或卸载时撤销其展示 URL。
+## 普通 JSON 文档、秘密文档与通知目标
 
-## 普通 JSON
-
-`ExtensionActivationContext.Documents` 由 Host 提供插件命名空间中的普通 JSON。
-清单必须声明 `permissions.fileAccess: ["instance-data"]`；每插件最多 64 个文档，单文档最多 1 MiB。
-文档名只接受小写字母、数字、连字符、点与下划线，不作为任意路径解析。
-
-保存将原主体、extensionId、文档名、原 revision、内容摘要和 operationId 绑定到同一个 SQL CAS。
-失败事务不消耗操作身份；重复操作返回原 revision/hash，不把旧内容覆盖到较新的保存上。
-`ReadCommitAsync` 仅允许原主体查询原提交，供丢失响应后的结果核验。
-已保存内容先校验摘要与严格 JSON；未知、重复成员或损坏内容保留原字节并拒绝读取与覆盖。
-凭据继续通过秘密端口管理，不写入普通文档。
-
-`ExtensionActivationContext.SecretDocuments` 将一个普通文档与至多 32 个明确的凭据变更原子发布。
-文档继续使用 `Documents.ReadAsync` 读取，凭据继续使用 `Secrets` 的加密存储和权限。
-`WriteAsync` 消费全部 keep/set/clear 草稿并在失败时释放内存；预期文档和凭据 revision 均须匹配。
-所有候选密文完成核验前，读者保留旧配置和全部旧引用；最终 SQL 提交同时切换配置与凭据并登记退役。
-待恢复的子日志同时隔离插件数据和秘密字段；恢复须先核实全部旧 writer 已停止。
-未进入的本机候选可从已冻结密文继续准备，部分写入且无完成证据的候选保留原字节并拒绝发布。
-原操作响应丢失时可查询 `ReadCommitAsync`；重放返回原 revision，不覆盖更新后的配置。
-
-`ExtensionActivationContext.NotificationTargets.ReadAsync` 读取现役通知目录中的 ID、revision、名称、启用状态、配置齐备状态和渠道种类。
-配置状态与实际 transport 共用必需字段规则，在同一数据库快照核对通知目录及秘密引用；它不证明网络可达或外部送达。
-清单须声明 `notification.submit`；此端口不返回收件人、渠道配置或凭据，也不代表已取得投递授权。
+- **普通文档（`Documents`）**：manifest 需声明 `permissions.fileAccess: ["instance-data"]`；每插件最多 64 份文档、单文档上限 1 MiB，文档名仅限小写字母、数字、连字符、点与下划线（不作任意路径解析）。保存通过同一 SQL CAS 绑定主体、扩展、文档名、原修订、内容摘要与 `operationId`：失败不消耗操作 ID，重放返回原修订/摘要而不覆盖新保存，`ReadCommitAsync` 仅允许原主体核查丢失响应；损坏或未知格式保留原字节并拒绝读写。秘密不得写入普通文档。
+- **秘密文档原子提交（`SecretDocuments`）**：将 1 份普通文档与最多 32 项明确凭据变更（`keep`/`set`/`clear`）原子发布。读取仍分别走 `Documents.ReadAsync` 与 `Secrets` 端口；`WriteAsync` 校验文档与全部凭据修订，在全部候选密文核验完成前读者继续看到旧配置与旧引用，最终 SQL 事务同步切换配置、凭据并登记退役，失败即释放内存草稿。待恢复子日志同时隔离插件数据与秘密字段；未进门禁的候选可续做，部分写入无完成证据的现场保留原字节并拒绝发布。
+- **通知目标只读查询（`NotificationTargets.ReadAsync`）**：需声明 `notification.submit`，在同一数据库快照核对通知目录与秘密引用，仅返回 ID、修订、名称、启用状态、配置齐备状态与渠道类型（不暴露收件人、详情或凭据，也不代表外部可达或已获投递授权）。
 
 ## 编辑草稿能力
 
-`ExtensionSurface.drafts` 提供绑定实例、插件、编辑目标和表面的窄内存作用域。`retain` 保留普通状态，`protect` 另存秘密值并要求清除回调，保护对象拒绝普通 JSON 序列化；均不持久化。只保留实际编辑过的目标。关闭/卸载释放 DOM、读取、计时器和显示缓存，重开复用数据与原修订。秘密输入重开默认遮罩，已有披露/登录授权仍独立核验。
+`ExtensionSurface.drafts` 提供绑定实例、插件、编辑目标与表面的窄内存作用域，仅保留实际修改过的目标且绝不持久化：`retain` 保存普通状态，`protect` 另存秘密值并要求提供清除回调（保护对象拒绝普通 JSON 序列化）。关闭或卸载仅释放 DOM、读取、计时器与展示缓存，重开复用草稿与原修订；秘密输入重开默认遮罩，临时披露与登录授权继续独立核验。
 
-父取消先检查整个子树的 `guardCancel`，存在在途或未知写入时保留原操作；通过后递归 `settle('cancel')`。成功保存通过 `settle('saved')` 结清所属提交。父定义保存使用 `onParentSaved` 通知，独立配置草稿保留。插件退役、界面会话结束以 `disposed` 清理全部内容。视图信号用于只读资源，已发送写入使用草稿信号和原操作编号，结果未知时保持身份并按原协议核对。
+父级取消前先递归检查整棵子树的 `guardCancel`（存在在途或未知写入时保留原操作），通过后递归调用 `settle('cancel')`；保存成功调用 `settle('saved')`；父定义保存通过 `onParentSaved` 通知并保留独立配置草稿；插件退役或界面会话结束以 `disposed` 清理全部状态。只读请求绑定视图信号，已发出写入绑定草稿信号与原 `operationId`。即时设置的活动与壁纸不注册此能力，公共交互细节见[编辑草稿](frontend-state.md#编辑草稿)。
 
-即时设置的活动与壁纸不注册此能力；宿主与插件共用的交互规则见[编辑草稿](frontend-state.md#编辑草稿)。
+## 激活就绪、图片存储、桌面会话与网络
 
-## 激活就绪
+- **激活就绪（`Activation.WaitReadyAsync`）**：供激活返回后的 scope 自有初始化使用，等待原安装 writer 及其所有借用释放、Host 发布恢复投影完成。每次激活共享同一就绪任务，单个等待者取消不影响其他等待者，激活停止则取消未完成初始化；`ActivateAsync` 内只登记后台任务，切勿直接等待自身安装 writer 释放。前端入口与后台读取均受此就绪边界与权限复核约束。
+- **图片存储与上传**：`Images.WriteAsync` 在插件 `instance-data` 命名空间内将普通 JSON、图片引用与至多 1 张新图（按原字节 SHA-256 标识，单插件上限 32 张 / 单张 8 MiB / 总计 256 MiB）在同一 SQL 事务提交；多文档共享引用保持存活，移除最后引用时退役，损坏或孤立记录阻断清理并保全。`FrontendTransport.upload` 仅限 `Write` operation，支持 PNG/JPEG/WebP，单 Host 最多 2 路在途上传、单次上限 8 MiB，展示文件名不构成路径权限，丢失响应后不自动换 ID 重发。
+- **原生桌面会话（`Desktop.ReadSessionAsync`）**：只读返回经 `NativeClientBinding` 真实 TCP 与签名握手建立的当前原生会话，会话结束即撤销；本机浏览器与远程页不能通过业务调用伪造会话，插件可据此识别真正的桌面启动轮换。
+- **受限网络（`Http`）**：仅允许访问 manifest `networkOrigins` 中精确声明的 origin，复用宿主代理与受保护代理凭据（不向插件暴露密码）。每激活最多 4 路并发、单请求最长 30 秒、请求体上限 1 MiB、响应上限 8 MiB；重定向、编码与危险请求头均无法扩权。不建共享 Cookie jar，不记录请求与响应体；自定义头名接受合法 HTTP token（含下划线），禁止覆写宿主控制的传输头或注入换行。激活停止或原调用取消立即中断传输，返回前复核主体与激活状态。
 
-`ExtensionActivationContext.Activation.WaitReadyAsync` 用于激活返回后的 scope 自有初始化。
-就绪等待原安装 writer 及其所有借用释放，并由 Host 发布和核验当前恢复投影。
-每次激活共享同一就绪任务；取消某个等待者不会撤销其他等待者，也不会提前发布安装。
-激活停止会取消尚未完成的初始化。`ActivateAsync` 内只登记后台初始化，不能等待自身安装 writer 释放。
-前端入口也等待同一就绪边界；后台读文档和网络请求通过有界资源准入，保留当前激活和原调用权限复核。
+## 准备钩子、贡献元数据与验证
 
-## 图片与桌面会话
-
-`ExtensionActivationContext.Images` 保存在当前插件的 `instance-data` 命名空间。
-`WriteAsync` 一次提交普通 JSON、完整图片引用与至多一张新图片，沿用文档 revision 和原 operationId。
-新图按原字节 SHA-256 标识；每插件最多 32 张、单张最多 8 MiB、总量最多 256 MiB。
-图片原字节和引用保存在同一 SQL 事务，提交失败不留下半份图片或消耗操作身份。
-其他文档仍有引用的图片继续保留；最后一个引用删除时在同一事务退役。
-已有孤立记录、损坏摘要或不认识的图片数据会阻断危险清理并保留原记录。
-
-`FrontendTransport.upload` 使用单独的已鉴权原字节入口，支持 PNG、JPEG 与 WebP。
-入口仅允许 Write operation，绑定原 operationId 和展示文件名；文件名不授予路径权限。
-每 Host 最多两个在途上传，单次最多 8 MiB；其请求体边界不放宽其他控制面入口。
-返回丢失或取消后的结果可能未知，不能自动分配新身份重发。
-
-`ExtensionActivationContext.Desktop.ReadSessionAsync` 只读取当前原生桌面会话。
-会话身份在 `NativeClientBinding` 验证实际 TCP 进程且完成握手后产生，原生会话结束时撤销。
-本机浏览器和远程页面不能通过普通业务调用创建会话。
-插件可据此让多个页面共享一次启动轮换，不从 loopback 地址猜测原生客户端。
-
-## 网络
-
-`ExtensionActivationContext.Http` 只接受已安装清单中 `networkOrigins` 的准确 origin。
-Host 复用当前代理设置和受保护代理凭据，不向插件公开代理密码。
-每激活至多四个在途请求，单请求最长 30 秒，请求体最多 1 MiB，响应最多 8 MiB。
-重定向、编码转换、危险传输头和超过边界的响应不会扩大访问权限。
-Cookie 与 Authorization 可由插件为明确业务请求提供，端口不建立共享 Cookie jar，也不记录请求或响应内容。
-字段名接受 HTTP token 字符，包括上游协议使用的下划线；Host、代理、内容和传输控制头仍由 Host 管理，非法名称及换行值在传输前拒绝。
-激活停止和原调用取消会取消传输；返回前再次核对原主体及激活仍有效。
-
-## 验证
-
-`storage-frontend` 清单登记真实安装资源、权限、回调排空、文档 CAS、网络边界和数据库保全用例。
-浏览器安装测试消费实际确定性 ZIP，通过原安装子进程的完整停止证明后启动实际 Test Host，
-再以隔离 Edge 读取生产 Web、鉴权模块并验证停用和重新激活。
-这一范围不代替全部插件业务、设备、生产发行信任或整机性能验收。
-
-## 准备与贡献元数据
-
-`activate` 可异步准备默认只读数据和本地资源；注册完成前等待准备结果，随后由 `mount` 复用快照。宿主只汇总通用加载状态；插件自行决定缺失缓存的稳定占位。轮询和用户业务动作仍由可见性及交互入口控制。取消信号撤销所有迟到结果。
-
-`overview.cards` 的贡献声明 `dashboard`：稳定键 `key`、标题、说明、默认显示和排序值。键最长 96 个字符，允许小写字母、数字、点及连字符；全局唯一，不能使用内置卡片键。标题/说明可以使用随语言变化的 getter。每个插件可贡献多张卡片。已存布局保留暂时不可用的键，恢复插件后继续使用原排序与隐藏选择。
-
-manifest 可声明 `icon`，指向包内 PNG 或 ICO，最大 1 MiB。数据型插件同样可使用。宿主经 `extensions.read` 授权的静态图片接口核验安装证据、载荷成员、大小、摘要和图片签名后返回；无图标时返回空响应，前端显示通用图标。插件专属名称、说明和图标由插件包提供。
+- **首屏准备与贡献**：`activate` 可异步预读默认只读数据与本地资源，待就绪后由 `mount` 复用快照（宿主仅汇总加载状态，轮询与业务动作仍受可见性与交互控制，取消信号撤销迟到结果）。`overview.cards` 贡献通过 `dashboard` 声明唯一稳定 `key`（≤ 96 字符，小写字母/数字/点/连字符，禁占内置键）、支持语言 getter 的标题/说明、默认显隐与排序值；每插件可贡献多张卡片，插件暂不可用时宿主保留原布局键。manifest 的 `icon` 可指向包内 PNG/ICO（≤ 1 MiB，数据型插件亦可用），经 `extensions.read` 授权的静态图片接口核验后返回。
+- **测试边界**：`storage-frontend` 覆盖真实安装资源、权限、回调排空、文档 CAS、网络边界与数据库保全；浏览器安装集成消费确定性 ZIP 并在核验安装子进程停止后启动真实 Test Host 与隔离 Edge 验证模块加载、停用与重激活。该范围不替代各插件业务、设备、正式信任或整机性能验收。

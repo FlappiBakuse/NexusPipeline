@@ -60,10 +60,22 @@ def plugins(root):
     return result
 
 
-def host_scope(paths):
+def public_schema_names(root):
+    exports_path = root / "contracts/sdk-exports.json"
+    if not exports_path.is_file():
+        return None
+    exports = json.loads(exports_path.read_bytes())
+    names = set(exports.get("pluginRoots", [])) | set(exports.get("sharedDocuments", []))
+    for reference in exports.get("sharedFragments", []):
+        names.add(reference.partition("#")[0])
+    return names
+
+
+def host_scope(paths, root=None):
     scope = {"projects": [], "web": False, "desktop": False, "extensions": []}
     projects = set()
     host_projects = ["NexusPipeline." + name for name in ("Host", "Launcher", "Installer", "Maintenance", "Uninstaller")]
+    public_schemas = public_schema_names(Path(__file__).resolve().parent.parent if root is None else root)
     for path in paths:
         if documentation(path):
             continue
@@ -77,6 +89,14 @@ def host_scope(paths):
             projects.add("NexusPipeline.Uninstaller")
         elif path.startswith("apps/launcher/"):
             projects.add("NexusPipeline.Launcher")
+        elif path == "contracts/web-roots.json":
+            scope["web"] = True
+        elif path.startswith("contracts/schemas/"):
+            name = path.removeprefix("contracts/schemas/")
+            projects.update(host_projects)
+            scope["web"] = True
+            if public_schemas is None or name in public_schemas:
+                scope["extensions"] = DEFAULTS
         elif path.startswith(("sdk/", "contracts/")):
             projects.update(host_projects)
             scope.update(web=True, extensions=DEFAULTS)
@@ -94,7 +114,7 @@ def make_plan(root, kind, base, head, checkout, local=False, partner_root=None):
     if kind != "host":
         raise ValueError("This CI owner accepts only the host repository")
     paths, merge = difference(root, base, head, checkout, local)
-    scope = host_scope(paths)
+    scope = host_scope(paths, root)
     partner_kind = "plugins"
     partner_required = bool(scope["extensions"])
     partner = None
@@ -130,7 +150,7 @@ def verify_plan(root, plan):
     paths, merge = difference(root, plan["base"], plan["head"], plan["checkout"], False)
     if plan.get("forbiddenChanges") != []:
         raise ValueError("Stable generated catalog, state and packages are publisher-owned")
-    scope = host_scope(paths)
+    scope = host_scope(paths, root)
     if paths != plan["changedPaths"] or merge != plan["mergeBase"] or scope != plan["scope"] or \
             source_identity(root, plan["checkout"]) != plan["source"]:
         raise ValueError("PR source or production scope changed after planning")

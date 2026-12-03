@@ -1,7 +1,8 @@
-# 新契约与 SDK
+# 契约、Schema 与 SDK 边界
 
-自有 JSON 格式以 [contracts/schemas](../../contracts/schemas) 中的 schema 为权威，HTTP 入口由 [OpenAPI](../../contracts/openapi.json) 定义。持久格式的读写规则和错误由对应运行 owner 维护。
-自有格式从整数版本 1 开始。Host 应用、官方插件包和 SDK 各自维护版本。
+所有自有 JSON 协议以 [contracts/schemas](../../contracts/schemas) 为唯一 schema 权威，控制面路由与权限边界以 `apps/host/Control` 与[控制面启动与请求边界](control-http.md)为准，持久化格式的读写规则与错误处理由各自运行 owner 维护。自有格式统一从整数版本 `1` 起步；Host 应用、官方插件包与 SDK 各自独立管理版本号。
+
+代码生成与检查命令：
 
 ```text
 python tooling/contract_codegen.py
@@ -9,74 +10,31 @@ python tooling/contract_codegen.py --check
 python tooling/nexus.py check --scope contracts
 ```
 
-生成器产生 C#/TS 消息形状。公共语义兼容身份与完整源码来源分别由 `contracts/fingerprint.json` 和 `contracts/source-fingerprint.json` 维护，计算规则与更新流程统一见[SDK 导出与身份](sdk.md)。
+生成器输出 C# 与 TypeScript 消息类型；公共语义兼容指纹由 `contracts/fingerprint.json` 维护，完整源码来源由每次构建的 `sourceManifest` 实时记录，计算与刷新流程见[SDK 导出与身份](sdk.md)。
 
-生成类型不替代运行时校验。输入先复制为独立、有界字节并严格解析，拒绝重复成员和超深结构，
-再按嵌入 schema 验证；引用离线解析，UUID、日期和绝对 URI 使用明确格式检查。
-固定 schema 的成功校验最多保留 8192 个 schema 名称、长度及 SHA-256 键，不保留输入 JSON、DTO 或明文。
-每次读取仍独立执行严格解析；该缓存不授权领域关系、SQL、物理输入、恢复或副作用。
+生成的静态类型不能替代运行时校验。接收外部输入时，先复制为独立的有界字节缓冲并严格解析（拒绝重复键与超深嵌套），再对照内嵌 schema 执行离线引用验证，并对 UUID、日期与绝对 URI 做显式格式检查。固定 schema 的校验缓存最多保留 8,192 条「schema 名 + 长度 + SHA-256」键，不保存原始 JSON、DTO 或明文；每次读取仍执行独立严格解析，缓存本身不授予领域关系、SQL、物理文件、恢复或副作用权限。
 
 ## 扩展生命周期与权限
 
-SDK 接收显式资源所有权，不暴露容器、Core、数据库或任意 Host 调用。
-注册在激活成功后可见；停止先撤销贡献，再取消并逆序清理。
-迟到资源在注册返回前释放，单个清理错误不会跳过其他资源，但会使整个停止操作失败。
+SDK 只向插件传递显式资源所有权，不暴露 DI 容器、Core 内部类型、数据库或任意 Host 服务。扩展注册须待激活完成后才对外可见；停止时先撤销贡献，再触发取消并按注册逆序清理资源。迟到注册的资源会在返回前即刻释放；单个清理失败不会跳过其余资源，但会使整个停止操作标记为失败。
 
-manifest 的 `contractFingerprint` 绑定实际 SDK 契约字节，适用于 managed 与 specialized 包。
-managed 激活在构造扩展前验证 manifest、扩展身份、SDK 版本/指纹和最低 Host 版本。
-失败撤销 scope 的部分注册；浏览器握手也绑定当前指纹。
-包签名、安装、回滚保护与生产激活由 Extensions owner 组合。
-受控 DLL 或脚本夹具不代替正式包信任，也不代表任意 managed 代码已获沙箱隔离。
+插件 manifest 的 `contractFingerprint` 绑定实际 SDK 契约字节，同时适用于 managed 与 specialized 插件包。managed 激活在构造扩展实例前先校验 manifest、扩展身份、SDK 版本/指纹与最低 Host 版本，失败则回滚该 scope 的全部部分注册；浏览器前端握手同样绑定当前指纹。包签名、安装事务、回滚保护与生产激活由 Extensions owner 统一编排。测试用的受控 DLL 或脚本夹具不能替代正式包签名信任，也不代表 managed 代码运行在安全沙箱中。
 
-## 定义与受控执行
+## 自动化定义与受控执行
 
-`nexus.automation.bundle`/1 保存定义关系与相对根路径。
-Automation 用例执行预览、完整引用验证及事务导入/导出，拒绝重复 ID、悬空关系、逃逸路径和旧格式。
-附件准备和定义公开共用持久操作事实，秘密不随普通 bundle 导出。
-
-`nexus.execution.plan`/1 描述冻结总计划，`nexus.execution.run-attempt-plan`/1 描述独立尝试。
-总计划绑定实际定义、修订、输入映像/runtime 与物理根；尝试绑定独立配置计划、日志前态和输出目录。
-worker 响应必须匹配 phase、operation、run、attempt 和冻结计划，schema 合法不能替代调用身份。
-物理输入租约、持久重试与恢复边界见[状态存储](storage.md)和[执行](execution.md)。
-
-`IExecutionRegistrationPort` 注册已经验证的执行包入口，控制帧与 stdout 分离。
-bootstrap、首个 terminal、配置资源与恢复事实见[执行 provider](execution-providers.md)。
-专项使用 `nexus.task.adapter`/1 传递任务与资源；配置资源携带 Host 提供的正整数 revision。
-`discover`/`configuration` 只使用实际选择，不接受 run、attempt 或计划摘要；
-`observe`/`retry` 只由实际运行步骤消费，绑定原总计划摘要及独立尝试，不从任意运行 UUID 取得调用权。
-`nexus.config.patch`/1 的提案绑定原 operationId、资源 SHA 和 revision。
-实际授权、CAS、journal 与配置提交属于 Configuration owner；observe/retry 不获得补丁提交权。
-专项入口验证 scope、能力、脚本摘要、schema 和当前调用身份，拒绝自行提升重试安全级别。
-Jint 引擎只接收 JSON，无 CLR、文件、网络或 Node 对象，并受语句、内存、递归、时间和取消预算限制。
-实际专项业务重写与上游实测的完成范围独立维护，不从适配器夹具推断全部插件已完成。
+- **定义交换**：`nexus.automation.bundle`/1 描述定义关系与相对根路径，由 Automation 用例执行预览、完整引用校验与事务导入/导出，拒绝重复 ID、悬空引用、越界路径与旧格式。附件准备与定义公开共用持久化操作事实，秘密字段不随普通 bundle 导出。
+- **执行计划与尝试**：`nexus.execution.plan`/1 冻结总计划（绑定定义、修订、映像/runtime 与物理根），`nexus.execution.run-attempt-plan`/1 描述单次尝试（绑定独立配置计划、日志前态与输出目录）。worker 响应必须匹配 phase、operation、run、attempt 与冻结计划，单靠 schema 合法不授予调用身份。物理输入租约、持久重试与恢复边界见[状态存储](storage.md)和[执行计划与准入](execution.md)。
+- **执行 provider 与专项适配器**：`IExecutionRegistrationPort` 用于注册经核验的执行包入口，控制通道帧与 `stdout` 分离，详细规则见[受控执行 provider](execution-providers.md)。数据专项通过 `nexus.task.adapter`/1 交换任务与资源（配置资源携带 Host 提供的正整数 revision）：`discover` 与 `configuration` 阶段只接收实际选择，不携带 run、attempt 或计划摘要；`observe` 与 `retry` 阶段仅由真实运行步骤调用，绑定原总计划摘要与独立尝试，不能凭任意运行 UUID 取得调用权。
+- **配置补丁与 Jint 沙盒**：`nexus.config.patch`/1 提案绑定原 `operationId`、资源 SHA 与 revision，实际授权、CAS、journal 与提交归 Configuration owner，`observe` / `retry` 不具备补丁提交权。专项入口核验 scope、能力、脚本摘要、schema 与当前调用身份，禁止自行抬高重试安全级别。Jint 引擎仅接收纯 JSON，不暴露 CLR、文件、网络或 Node 对象，并受语句数、内存、递归深度、执行时长与取消预算约束。各专项的业务适配与上游实测范围独立维护，不从通用夹具推论全部插件完备。
 
 ## 秘密、调度与通知
 
-`SecretDraft` 和 `SecretChange` 拥有短期明文内存，释放后拒绝读取，普通 JSON 序列化/反序列化被拒绝。
-`IExtensionSecretPort` 向 Secrets owner 显式传递 keep/set/clear、operationId 和 expectedRevision。
-每次调用检查激活、声明权限、主体、字段及读写权；失败与迟到结果均释放临时明文。
-当前用户 DPAPI、独立密文文件、SQL 引用事务和未知密文保全见[秘密](secrets.md)。
+- **秘密端口**：`SecretDraft` 与 `SecretChange` 托管短期明文内存，释放后禁止读取，且禁止普通 JSON 序列化/反序列化。`IExtensionSecretPort` 向 Secrets owner 明确传递 `keep`/`set`/`clear`、`operationId` 与 `expectedRevision`；每次调用复核激活、声明权限、主体、字段与读写权，失败与迟到结果均立即清零临时明文。DPAPI、密文文件与恢复细节见[秘密字段持久化](secrets.md)。
+- **调度端口**：`IScheduleRegistrationPort` 注册宿主回调的 work provider，scope 停止后自动取消并拒绝迟到结果。回调绑定 occurrence、run、attempt、秘密主体、deadline 与选定通知任务；宿主提供只读冻结计划入口并按已发布计划修订执行，扩展不得自建第二套 occurrence、重试或幂等权威。详见[持久调度、重试与完成动作](scheduling.md)。
+- **通知端口**：`INotificationSubmissionPort` 只接受冻结调用中已选定的任务 ID 并沿用宿主分配的通知 `operationId`，不接受任意收件地址。队列回执仅代表受理，不等同外部送达；已提交后收到取消仍返回原受理回执，未提交失败保留真实错误。宿主持久化来源快照、任务顺序与投递身份，明确区分 `Queued`、`Sending`、`Sent`、`Failed`、`Unknown`：未知送达不自动重发，通知失败不回滚原执行结果。测试发送复用相同配置与秘密读取规则，普通响应不回显凭据。
 
-`IScheduleRegistrationPort` 注册宿主调用的 work provider，scope 停止后取消并拒绝迟到结果。
-调用绑定 occurrence、run、attempt、秘密主体、deadline 和选定通知任务。
-宿主提供只读冻结计划入口，并以当前已发布计划修订执行；扩展不能维护第二套 occurrence、重试或持久幂等状态。
-持久 occurrence、分钟调度和安全重试规则见[调度](scheduling.md)。
+## 媒体预览与控制面
 
-`INotificationSubmissionPort` 只接受冻结调用已选的任务 ID，沿用宿主分配的通知 operationId。
-它不接收任意收件地址；队列回执表示接受，不能解释为投递成功。
-已提交后收到取消仍返回原接受回执，未提交失败保留真实错误。
-宿主持久化来源快照、任务顺序和 delivery 身份，显式记录 Queued/Sending/Sent/Failed/Unknown。
-未知送达不会自动重发，通知失败不回滚原执行事实。
-已保存任务的测试发送复用相同配置与秘密读取规则；普通响应不回显目标凭据。
+`IMediaPreviewRegistrationPort` 注册媒体预览提供者，激活成功前不可见；`IRunScreenshotPort` 每次调用实时复核运行授权，`nexus.media.capture` 与 `nexus.media.frame` 绑定 instance、run、attempt、预览与单次请求。单帧 PNG 上限 8 MiB，完整核验摘要、尺寸、像素预算、数据流与格式，关闭预览或撤销权限后立即拒绝迟到帧。执行归档截图（`source` / `root` / `collected`）与实时媒体预览授权彼此独立，互不授予设备控制权。
 
-## 媒体与控制面
-
-`IMediaPreviewRegistrationPort` 注册媒体 provider，激活成功前不可见。
-`IRunScreenshotPort` 每次调用重新检查运行授权；`nexus.media.capture`/`nexus.media.frame`
-绑定 instance、run、attempt、预览和单次请求。
-PNG 限 8 MiB，并核验摘要、尺寸、像素预算、完整数据流和实际格式；关闭预览或撤销权限后拒绝迟到帧。
-执行截图的持久 source/root/collected 与媒体预览授权各有边界，不能互相授予设备控制权。
-
-`/control/v1/capabilities` 提供公开能力；桌面会话与原生动作授权见[桌面原生授权](desktop-authorization.md)。
-Web、CLI、MCP 与媒体入口共用[控制面](control-http.md)的用例、权限和资源边界。
-产品不提供旧格式 reader、旧 `/api` 路由或旧 SDK 别名。
+`/control/v1/capabilities` 公开当前客户端可用能力；桌面会话与原生动作授权见[桌面原生授权](desktop-authorization.md)。Web、CLI、MCP 与媒体入口统一遵循[控制面启动与请求边界](control-http.md)。产品不保留旧格式读取器、旧 `/api` 路由或旧 SDK 别名。

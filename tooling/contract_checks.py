@@ -2,7 +2,7 @@
 import json
 from urllib.parse import urldefrag, urljoin
 
-from contract_codegen import PROTOCOL_DIRECTORIES, expected_outputs
+from contract_codegen import PROTOCOL_DIRECTORIES, expected_outputs, public_contract_files
 
 
 def no_duplicates(pairs):
@@ -63,9 +63,8 @@ def check_contracts(root):
         expected = {name for name in outputs if name.startswith(directory + "/") and name.endswith(".g.cs")}
         if actual != expected:
             raise ValueError("Generated DTO ownership differs from the reviewed export")
-    actual = {path.relative_to(root).as_posix() for path in (root / "contracts/sdk-public").rglob("*") if path.is_file()}
-    expected = {name for name in outputs if name.startswith("contracts/sdk-public/")}
-    if actual != expected:
-        raise ValueError("SDK public mirror contains unowned or missing files")
-    print(f"contracts check: {len(documents)} schemas, {len(references)} offline references, {len(outputs)} generated outputs")
+    if (root / "contracts/sdk-public").exists():
+        raise ValueError("Generated contracts/sdk-public mirror must not be committed to source")
+    staged = public_contract_files(root)
+    print(f"contracts check: {len(documents)} schemas, {len(references)} offline references, {len(outputs)} generated outputs, {len(staged)} staged SDK files")
     return 0

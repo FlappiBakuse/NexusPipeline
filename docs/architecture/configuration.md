@@ -1,55 +1,55 @@
 # 配置生命周期
 
-本页解释当前配置事实与流程；快照格式、CAS、补丁和原生编辑参数由[配置存储](../reference/configuration-storage.md)维护。
+本页说明配置在准备、运行、同步与编辑过程中的生命周期流转；快照数据结构、CAS、字节补丁与原生编辑协议详见[配置存储与编辑协议参考](../reference/configuration-storage.md)。
 
-## 四类事实
+## 四类配置事实
 
-| 事实 | owner 与用途 |
+| 事实 | 归属与用途 |
 |---|---|
-| 冻结来源与绑定 | 执行准入固定绑定、权限、任务意图与预算 |
-| 当前调用输入 | 配置准备为本次实际进程提供确定内容 |
-| 上一调用活动输出 | 真实 writer 产生，经停止、校验和封存后供同次重试接续 |
-| 账号长期 publication | 配置修订保存后续独立运行使用的快照 |
+| 冻结来源与绑定 | 执行准入阶段固定的绑定关系、权限、任务意图与预算 |
+| 当前调用输入 | 配置准备阶段为本次实际进程物化的确定输入内容 |
+| 上一调用活动输出 | 真实 writer 产生，经停止核验、校验并封存后供同次普通重试接续 |
+| 账号长期 publication | 持久化保存的配置修订快照，供后续独立运行使用 |
 
-运行或编辑前的外部原现场独立保全，结束后还原。长期保存开关决定账号 publication，活动输出接续由当前运行管理。
+运行或编辑开始前，外部脚本目录的原始现场会被独立保全，并在结束后完整还原。是否更新账号长期快照由长期保存策略决定，而同一次运行内的活动输出接续则由当前运行会话独立管理。
 
 ## 首次建立与主动读取
 
-通用脚本尚无保存快照时，`ExecutionAdmissionPort.Identity` 在新操作准备中调用 `InitialConfigurationSnapshots.Establish`，从已声明且可核验的来源建立初始快照。已有操作先查原结果，已有快照保持原值。定义、资源、绑定修订和批量原子提交继续核验。
+当通用脚本绑定尚无保存快照时，`ExecutionAdmissionPort.Identity` 会在新操作准备阶段调用 `InitialConfigurationSnapshots.Establish`，从已声明且验证有效的原配置文件建立初始快照。对于已有操作先核查原结果，已有快照则保持原值；定义、资源声明、绑定修订与批量原子提交均同步核验。
 
-用户主动“读取现有配置”使用独立导入用例。它更新明确绑定的账号快照，不启动脚本、不写上游原文件；未知路径、缺失或空内容不会生成默认快照。专项的来源与 preflight 由自身声明约束。
+用户主动触发「读取现有配置」走独立导入用例：仅更新明确绑定的账号快照，不启动脚本，也不写入上游原文件；遇到未知路径、缺失文件或空内容时直接拒绝，不会生成默认空快照。专项脚本的来源识别与前置检查由各自专项声明约束。
 
-代码：[准入入口](../../src/platform/Storage/Execution/ExecutionAdmissionPort.cs)、[首次快照](../../src/platform/Storage/Configuration/InitialConfigurationSnapshots.cs)、[主动导入](../../src/platform/Storage/Configuration/ConfigurationImportService.cs)。
+相关代码：[ExecutionAdmissionPort.cs](../../src/platform/Storage/Execution/ExecutionAdmissionPort.cs)、[InitialConfigurationSnapshots.cs](../../src/platform/Storage/Configuration/InitialConfigurationSnapshots.cs)、[ConfigurationImportService.cs](../../src/platform/Storage/Configuration/ConfigurationImportService.cs)。
 
 ## 普通重试接续
 
-同一 run 内，普通失败后的下一 invocation 使用上一调用已封存的有效输出。例如 0→1 后失败，下一次从 1 继续并写入 2。每次调用使用独立实际 Job、配置会话、采集和还原；冻结意图仍限制任务、绑定、权限及预算。
+同一次 run 内发生普通失败时，下一次 invocation 直接接续上一次调用封存的有效活动输出（例如上一轮进度从 0 推进到 1 后失败，下一轮从 1 继续并写入 2）。每次调用仍使用独立的原生 Job、配置会话、输出采集与原现场还原；原始冻结意图继续约束任务范围、绑定关系、权限与预算。
 
-长期保存关闭时，活动输出仍参与同次普通重试。本次结束是否推进账号修订按原策略处理；跨 run、独立队列项及冷恢复后继使用各自准入。
+即便关闭了长期保存开关，活动输出在同一次运行的普通重试中仍会正常接续；运行最终是否推进账号长期修订仍遵循既有同步策略。跨 run、独立队列项以及冷恢复后继则各自走独立准入。
 
-代码：[运行准备](../../src/platform/Storage/Configuration/ConfigurationRunPreparation.cs)。重试身份与分类见[状态与重试](state-and-retry.md)。
+相关代码：[ConfigurationRunPreparation.cs](../../src/platform/Storage/Configuration/ConfigurationRunPreparation.cs)；重试身份与分类规则见[状态、普通重试与冷恢复](state-and-retry.md)。
 
 ## 自动同步
 
-初次检测在实际运行满 15 秒后尝试一次；结束同步使用独立触发，不因短于 15 秒直接跳过。同步失败保留旧 publication 并公开原因。
+运行中初次同步检测在脚本实际运行满 15 秒后尝试一次；结束同步为独立触发，不会因总耗时短于 15 秒而直接跳过。同步失败时保留旧快照并公开诊断原因：
 
-- 来源缺失、空内容、内容无效或对象身份/稳定性失效时拒绝发布。
-- 合法非空单文件允许紧凑化；总字节缩减比例不作为单独拒绝条件。
-- 目录文件数满足 `candidateFiles * 2 <= savedFiles` 时拒绝收缩；形态冲突保持拒绝。
-- 当前文件身份、资源声明、停止事实、修订和事务均由原 owner 核验。
+- 来源缺失、内容为空、格式非法，或物理对象身份/稳定性核验失败时，拒绝发布。
+- 合法的非空单文件允许内容变得更紧凑，字节数缩减比例不作为单独拒绝条件。
+- 对于目录配置，当文件数量满足 `candidateFiles * 2 <= savedFiles` 时拒绝异常收缩；文件/目录形态冲突同样拒绝。
+- 文件物理身份、资源声明、writer 停止事实、配置修订与 SQL 事务均继续由原 owner 核验。
 
-规则权威：[ConfigurationSynchronizationPolicy](../../src/core/Configuration/FileTree.cs)。
+规则权威：[FileTree.cs（`ConfigurationSynchronizationPolicy`）](../../src/core/Configuration/FileTree.cs)。
 
-## 编辑、补丁与修复
+## 编辑、补丁与配置修复
 
-已有绑定的“编辑配置”消费已绑定的程序与资源，保存和取消均等待实际 writer 停止并还原现场。保存发布授权输出，取消保留原快照。
+已有绑定的「编辑配置」使用已绑定的程序与资源，保存与取消都会等待真实 writer 进程停止并还原外部原现场：保存发布受授权的新输出，取消则保持原快照不变。
 
-专项修复绑定候选摘要、当前安装/绑定/配置修订和精确写范围。运行 blocking 诊断由当前运行准入处理；合法修复按候选重新核验，受保护字段和越权仍拒绝。结构补丁只修改授权值，其他字节保留。
+专项配置修复绑定候选摘要、当前插件安装/绑定/配置修订及精确写范围。运行期阻断诊断由执行准入拦截；合法修复提交时会重新核验候选，受保护字段与越权写入一律拒绝。结构化补丁只替换受授权的目标值，其余字节原样保留。
 
-专项首次选择通过已安装 adapter 解析候选，同一配置批次提交快照和绑定来源。`$script-source` 记录该绑定不可覆盖的来源；原生编辑、发现和计划消费同一来源。原 operationId 用于查询和重放。
+专项首次选择配置时通过已安装 adapter 解析候选，在同一配置批次内原子提交初始快照与绑定来源；`$script-source` 记录不可覆盖的绑定来源，供原生编辑、来源发现与任务计划共用。所有写入继续通过原 `operationId` 支持结果查询与幂等重放。
 
-代码：[TaskAdapterService](../../src/platform/Storage/Extensions/TaskAdapterService.cs)；格式权威：[config-patch schema](../../contracts/schemas/config-patch.schema.json)。
+相关代码：[TaskAdapterService.cs](../../src/platform/Storage/Extensions/TaskAdapterService.cs)；补丁格式权威：[config-patch.schema.json](../../contracts/schemas/config-patch.schema.json)。
 
-## 验证入口
+## 验证要点
 
-按本次修改选择首次快照、0→1→2 接续、紧凑化、目录恰好减半、编辑取消和合法修复等产品假设，合并到[统一验证](../development/validation.md)。原生恢复与跨卷仅在对应边界受影响时加入。
+根据本次修改按需勾选对应假设——如首次自动快照、`0 → 1 → 2` 重试接续、单文件合法紧凑化、目录文件数恰好减半拒绝、编辑取消还原、合法配置修复等——合并纳入[统一验证计划](../development/validation.md)。仅当改动触及原生恢复或跨卷场景时，再补充对应原生验证。

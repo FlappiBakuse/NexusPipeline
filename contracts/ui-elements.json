@@ -1,61 +1,5 @@
 {
   "abiVersion": 1,
-  "elements": [
-    "ui-elements/nexus-text-input.json",
-    "ui-elements/nexus-text-area.json",
-    "ui-elements/nexus-switch.json",
-    "ui-elements/nexus-number-input.json",
-    "ui-elements/nexus-range.json",
-    "ui-elements/nexus-file-picker.json",
-    "ui-elements/nexus-color-picker.json",
-    "ui-elements/nexus-time-picker.json",
-    "ui-elements/nexus-date-range-picker.json",
-    "ui-elements/nexus-path-picker.json",
-    "ui-elements/nexus-button.json",
-    "ui-elements/nexus-icon-button.json",
-    "ui-elements/nexus-menu.json",
-    "ui-elements/nexus-select.json",
-    "ui-elements/nexus-pager.json",
-    "ui-elements/nexus-tabs.json",
-    "ui-elements/nexus-drag-handle.json",
-    "ui-elements/nexus-sortable-list.json",
-    "ui-elements/nexus-confirm-dialog.json",
-    "ui-elements/nexus-dialog-popover.json",
-    "ui-elements/nexus-card.json",
-    "ui-elements/nexus-field.json",
-    "ui-elements/nexus-section-card.json",
-    "ui-elements/nexus-collapsible-card.json",
-    "ui-elements/nexus-action-group.json",
-    "ui-elements/nexus-entity-row.json",
-    "ui-elements/nexus-schedule-card.json",
-    "ui-elements/nexus-page-header.json",
-    "ui-elements/nexus-switch-setting.json",
-    "ui-elements/nexus-switch-list.json",
-    "ui-elements/nexus-badge.json",
-    "ui-elements/nexus-overflow-text.json",
-    "ui-elements/nexus-spinner.json",
-    "ui-elements/nexus-empty-state.json",
-    "ui-elements/nexus-tooltip.json",
-    "ui-elements/nexus-modal.json",
-    "ui-elements/nexus-toast.json",
-    "ui-elements/nexus-icon.json",
-    "ui-elements/nexus-scroll-area.json",
-    "ui-elements/nexus-loading-state.json"
-  ],
-  "commonProperties": {
-    "interactive": "disabled:boolean=false；readOnly仅在适用输入声明；label/ariaLabel提供可访问名称",
-    "scalarAttributes": "公开scalar可用kebab-case attribute；property优先且类型校验",
-    "structuredProperties": "对象、数组、File与秘密仅property；不反射为attribute",
-    "unknownInput": "未知枚举/非法结构明确拒绝，不回退旧协议"
-  },
-  "eventTypes": {
-    "Change<T>": "{value:T,source:pointer|keyboard|input|assistive}；只对用户改动发出",
-    "ToggleDetail": "{expanded:boolean,source:pointer|keyboard|assistive}",
-    "ReorderDetail": "{ids:readonly string[],source:pointer|keyboard|assistive}；完整唯一ID集合",
-    "ActionDetail": "{actionId:string,source:pointer|keyboard|assistive}",
-    "CloseDetail": "{reason:button|escape|backdrop|owner}",
-    "BrowseDetail": "{kind:file|folder}；只请求Host已授权能力"
-  },
   "eventPolicy": {
     "customEventsBubble": true,
     "customEventsComposed": true,
@@ -63,10 +7,710 @@
     "nativeClickEmittedOnce": true,
     "eventTelemetryMayContainSecretValues": false
   },
-  "lifecycle": {
-    "connect": "创建单一owner、监听/观察器按需登记",
-    "disconnect": "先abort后幂等清理；晚到cleanup立即释放",
-    "hidden": "暂停展示资源但不丢编辑值；不等于disconnect",
-    "focus": "交互元素focus()聚焦实际控件；结构元素不偷焦点"
+  "elements": {
+    "nexus-text-input": {
+      "properties": {
+        "value": "string",
+        "disabled": "boolean",
+        "type": "text|password|email|url|search|tel",
+        "placeholder": "string",
+        "readOnly": "boolean",
+        "maxLength": "number|null"
+      },
+      "defaults": {
+        "type": "text",
+        "disabled": false,
+        "maxLength": null,
+        "value": "",
+        "placeholder": "",
+        "readOnly": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string>"
+      }
+    },
+    "nexus-text-area": {
+      "properties": {
+        "value": "string",
+        "rows": "number",
+        "readOnly": "boolean",
+        "maxLength": "number|null"
+      },
+      "defaults": {
+        "rows": 3,
+        "maxLength": null,
+        "value": "",
+        "readOnly": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string>"
+      }
+    },
+    "nexus-switch": {
+      "properties": {
+        "value": "boolean",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "value": false,
+        "disabled": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<boolean>"
+      }
+    },
+    "nexus-number-input": {
+      "properties": {
+        "value": "number|null",
+        "min": "number|null",
+        "max": "number|null",
+        "step": "number",
+        "placeholder": "string",
+        "readOnly": "boolean"
+      },
+      "defaults": {
+        "value": null,
+        "min": null,
+        "max": null,
+        "step": 1,
+        "placeholder": "",
+        "readOnly": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<number|null>"
+      }
+    },
+    "nexus-range": {
+      "properties": {
+        "value": "number",
+        "min": "number",
+        "max": "number",
+        "step": "number"
+      },
+      "defaults": {
+        "value": 0,
+        "min": 0,
+        "max": 100,
+        "step": 1
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<number>",
+        "nexus-commit": "Change<number>"
+      }
+    },
+    "nexus-file-picker": {
+      "properties": {
+        "accept": "string",
+        "multiple": "boolean",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "multiple": false,
+        "accept": "",
+        "disabled": false
+      },
+      "slots": [
+        "label"
+      ],
+      "events": {
+        "nexus-change": "Change<File[]>"
+      }
+    },
+    "nexus-color-picker": {
+      "properties": {
+        "value": "string",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "value": "#000000",
+        "disabled": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string>"
+      }
+    },
+    "nexus-time-picker": {
+      "properties": {
+        "value": "HH:mm|string-empty",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "value": "",
+        "disabled": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string>"
+      }
+    },
+    "nexus-date-range-picker": {
+      "properties": {
+        "value": "{from:date|null,to:date|null}",
+        "min": "date|null",
+        "max": "date|null"
+      },
+      "defaults": {
+        "value": {
+          "from": null,
+          "to": null
+        },
+        "min": null,
+        "max": null
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<DateRange>"
+      }
+    },
+    "nexus-path-picker": {
+      "properties": {
+        "value": "string",
+        "disabled": "boolean",
+        "kinds": "readonly(file|folder)[]",
+        "browseAllowed": "boolean",
+        "readOnly": "boolean"
+      },
+      "defaults": {
+        "kinds": [
+          "file",
+          "folder"
+        ],
+        "browseAllowed": false,
+        "disabled": false,
+        "value": "",
+        "readOnly": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string>",
+        "nexus-browse": "BrowseDetail"
+      }
+    },
+    "nexus-button": {
+      "properties": {
+        "label": "string",
+        "type": "button|submit|reset",
+        "tone": "neutral|info|success|warning|danger",
+        "disabled": "boolean",
+        "busy": "boolean"
+      },
+      "defaults": {
+        "type": "button",
+        "tone": "neutral",
+        "label": "",
+        "disabled": false,
+        "busy": false
+      },
+      "slots": [
+        "icon",
+        "default"
+      ],
+      "events": {
+        "click": "native MouseEvent"
+      }
+    },
+    "nexus-icon-button": {
+      "properties": {
+        "label": "string",
+        "icon": "string",
+        "disabled": "boolean",
+        "expanded": "boolean|null"
+      },
+      "defaults": {
+        "expanded": null,
+        "label": "",
+        "icon": "",
+        "disabled": false
+      },
+      "slots": [
+        "icon"
+      ],
+      "events": {
+        "click": "native MouseEvent"
+      }
+    },
+    "nexus-menu": {
+      "properties": {
+        "items": "readonly MenuItem[]",
+        "open": "boolean",
+        "anchor": "HTMLElement|null"
+      },
+      "defaults": {
+        "open": false,
+        "anchor": null,
+        "items": []
+      },
+      "slots": [
+        "trigger"
+      ],
+      "events": {
+        "nexus-action": "ActionDetail",
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-select": {
+      "properties": {
+        "value": "string|readonly string[]",
+        "options": "readonly Option[]",
+        "multiple": "boolean",
+        "searchable": "boolean"
+      },
+      "defaults": {
+        "value": "",
+        "multiple": false,
+        "options": [],
+        "searchable": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<string|string[]>"
+      }
+    },
+    "nexus-pager": {
+      "properties": {
+        "page": "number",
+        "pageSize": "number",
+        "total": "number|null",
+        "hasNext": "boolean"
+      },
+      "defaults": {
+        "page": 1,
+        "pageSize": 50,
+        "total": null,
+        "hasNext": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<number>"
+      }
+    },
+    "nexus-tabs": {
+      "properties": {
+        "selectedId": "string",
+        "items": "readonly TabItem[]"
+      },
+      "defaults": {
+        "selectedId": "",
+        "items": []
+      },
+      "slots": [
+        "panels"
+      ],
+      "events": {
+        "nexus-change": "Change<string>"
+      }
+    },
+    "nexus-drag-handle": {
+      "properties": {
+        "itemId": "string",
+        "label": "string",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "itemId": "",
+        "label": "",
+        "disabled": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-action": "ActionDetail"
+      }
+    },
+    "nexus-sortable-list": {
+      "properties": {
+        "ids": "readonly string[]",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "ids": [],
+        "disabled": false
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {
+        "nexus-reorder": "ReorderDetail"
+      }
+    },
+    "nexus-confirm-dialog": {
+      "properties": {
+        "open": "boolean",
+        "busy": "boolean",
+        "confirmDisabled": "boolean",
+        "confirmLabel": "string",
+        "title": "string",
+        "message": "string",
+        "tone": "neutral|warning|danger"
+      },
+      "defaults": {
+        "open": false,
+        "busy": false,
+        "confirmDisabled": false,
+        "confirmLabel": "",
+        "tone": "neutral",
+        "title": "",
+        "message": ""
+      },
+      "slots": [],
+      "events": {
+        "nexus-confirm": "ActionDetail",
+        "nexus-cancel": "ActionDetail",
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-dialog-popover": {
+      "properties": {
+        "open": "boolean",
+        "anchor": "HTMLElement|null",
+        "label": "string"
+      },
+      "defaults": {
+        "open": false,
+        "anchor": null,
+        "label": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-card": {
+      "properties": {
+        "surface": "primary|secondary|nested",
+        "accessibleName": "string"
+      },
+      "defaults": {
+        "surface": "primary",
+        "accessibleName": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-field": {
+      "properties": {
+        "label": "string",
+        "controlId": "string",
+        "help": "string",
+        "error": "string",
+        "required": "boolean"
+      },
+      "defaults": {
+        "label": "",
+        "controlId": "",
+        "help": "",
+        "error": "",
+        "required": false
+      },
+      "slots": [
+        "control",
+        "help"
+      ],
+      "events": {}
+    },
+    "nexus-section-card": {
+      "properties": {
+        "title": "string",
+        "description": "string",
+        "surface": "primary|secondary"
+      },
+      "defaults": {
+        "surface": "primary",
+        "title": "",
+        "description": ""
+      },
+      "slots": [
+        "header",
+        "actions",
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-collapsible-card": {
+      "properties": {
+        "description": "string",
+        "expanded": "boolean",
+        "panelId": "string",
+        "title": "string"
+      },
+      "defaults": {
+        "description": "",
+        "expanded": false,
+        "panelId": "",
+        "title": ""
+      },
+      "slots": [
+        "actions",
+        "default"
+      ],
+      "events": {
+        "nexus-toggle": "ToggleDetail"
+      }
+    },
+    "nexus-action-group": {
+      "properties": {
+        "align": "start|end|between"
+      },
+      "defaults": {
+        "align": "end"
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-entity-row": {
+      "properties": {
+        "itemId": "string",
+        "title": "string",
+        "subtitle": "string"
+      },
+      "defaults": {
+        "itemId": "",
+        "title": "",
+        "subtitle": ""
+      },
+      "slots": [
+        "icon",
+        "meta",
+        "actions"
+      ],
+      "events": {}
+    },
+    "nexus-schedule-card": {
+      "properties": {
+        "itemId": "string",
+        "expanded": "boolean",
+        "summary": "string",
+        "index": "number",
+        "weekdays": "readonly number[]",
+        "time": "HH:mm|string-empty",
+        "enabled": "boolean"
+      },
+      "defaults": {
+        "expanded": false,
+        "itemId": "",
+        "summary": "",
+        "index": 0,
+        "weekdays": [],
+        "time": "",
+        "enabled": true
+      },
+      "slots": [
+        "days",
+        "time",
+        "actions"
+      ],
+      "events": {
+        "nexus-toggle": "ToggleDetail",
+        "nexus-schedule-change": "ScheduleChangeDetail",
+        "nexus-action": "ActionDetail"
+      }
+    },
+    "nexus-page-header": {
+      "properties": {
+        "title": "string",
+        "description": "string"
+      },
+      "defaults": {
+        "title": "",
+        "description": ""
+      },
+      "slots": [
+        "actions"
+      ],
+      "events": {}
+    },
+    "nexus-switch-setting": {
+      "properties": {
+        "value": "boolean",
+        "title": "string",
+        "description": "string",
+        "disabled": "boolean"
+      },
+      "defaults": {
+        "value": false,
+        "title": "",
+        "description": "",
+        "disabled": false
+      },
+      "slots": [],
+      "events": {
+        "nexus-change": "Change<boolean>"
+      }
+    },
+    "nexus-switch-list": {
+      "properties": {
+        "label": "string"
+      },
+      "defaults": {
+        "label": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-badge": {
+      "properties": {
+        "label": "string",
+        "tone": "neutral|info|success|warning|danger"
+      },
+      "defaults": {
+        "tone": "neutral",
+        "label": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-overflow-text": {
+      "properties": {
+        "text": "string"
+      },
+      "defaults": {
+        "text": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-spinner": {
+      "properties": {
+        "label": "string",
+        "size": "small|medium"
+      },
+      "defaults": {
+        "size": "medium",
+        "label": ""
+      },
+      "slots": [],
+      "events": {}
+    },
+    "nexus-empty-state": {
+      "properties": {
+        "title": "string",
+        "description": "string",
+        "tone": "neutral|warning|danger"
+      },
+      "defaults": {
+        "tone": "neutral",
+        "title": "",
+        "description": ""
+      },
+      "slots": [
+        "actions"
+      ],
+      "events": {}
+    },
+    "nexus-tooltip": {
+      "properties": {
+        "content": "string",
+        "open": "boolean",
+        "anchor": "HTMLElement|null",
+        "delay": "number"
+      },
+      "defaults": {
+        "open": false,
+        "anchor": null,
+        "delay": 400,
+        "content": ""
+      },
+      "slots": [],
+      "events": {
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-modal": {
+      "properties": {
+        "open": "boolean",
+        "title": "string",
+        "size": "normal|wide",
+        "locked": "boolean",
+        "surface": "primary|secondary"
+      },
+      "defaults": {
+        "open": false,
+        "size": "normal",
+        "surface": "primary",
+        "title": "",
+        "locked": false
+      },
+      "slots": [
+        "default",
+        "title",
+        "footer"
+      ],
+      "events": {
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-toast": {
+      "properties": {
+        "message": "string",
+        "tone": "neutral|info|success|warning|danger"
+      },
+      "defaults": {
+        "tone": "info",
+        "message": ""
+      },
+      "slots": [
+        "actions"
+      ],
+      "events": {
+        "nexus-close": "CloseDetail"
+      }
+    },
+    "nexus-icon": {
+      "properties": {
+        "name": "string",
+        "title": "string",
+        "decorative": "boolean"
+      },
+      "defaults": {
+        "decorative": true,
+        "name": "",
+        "title": ""
+      },
+      "slots": [],
+      "events": {}
+    },
+    "nexus-scroll-area": {
+      "properties": {
+        "direction": "vertical|horizontal|both",
+        "label": "string"
+      },
+      "defaults": {
+        "direction": "vertical",
+        "label": ""
+      },
+      "slots": [
+        "default"
+      ],
+      "events": {}
+    },
+    "nexus-loading-state": {
+      "properties": {
+        "label": "string",
+        "progress": "number|null"
+      },
+      "defaults": {
+        "progress": null,
+        "label": ""
+      },
+      "slots": [],
+      "events": {}
+    }
   }
 }

@@ -7,7 +7,7 @@ import unittest
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tooling"))
-from contract_codegen import expected_outputs
+from contract_codegen import expected_outputs, public_contract_files
 from schema_exports import public_schemas
 
 
@@ -47,41 +47,39 @@ class ContractFingerprintTests(unittest.TestCase):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / relative, target)
-        for relative in json.loads((source / "contracts/ui-elements.json").read_bytes())["elements"]:
-            target = self.root / "contracts" / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / "contracts" / relative, target)
 
     def write(self, relative, value):
         (self.root / relative).write_text(json.dumps(value), encoding="utf-8")
 
-    def identities(self):
+    def fingerprint(self):
         outputs = expected_outputs(self.root)
-        return (json.loads(outputs["contracts/fingerprint.json"])["contractFingerprint"],
-                json.loads(outputs["contracts/source-fingerprint.json"])["sourceFingerprint"])
+        return json.loads(outputs["contracts/fingerprint.json"])["contractFingerprint"]
 
     def test_invalidates_handshake(self):
         """public sdk changes invalidate the handshake without a version bump."""
-        before = self.identities()[0]
+        before = self.fingerprint()
         descriptor = self.root / "contracts/sdk-public-api.json"
         api = json.loads(descriptor.read_bytes())
         api["declarations"].append("public-method:System.String Added(Int32)")
         self.write("contracts/sdk-public-api.json", api)
-        dotnet_changed = self.identities()[0]
+        dotnet_changed = self.fingerprint()
         self.assertNotEqual(before, dotnet_changed)
         api = json.loads((self.root / "contracts/sdk-frontend-api.json").read_bytes())
         api["declarations"].append("export interface Added { value: string; }")
         self.write("contracts/sdk-frontend-api.json", api)
-        frontend_changed = self.identities()[0]
+        frontend_changed = self.fingerprint()
         self.assertNotEqual(dotnet_changed, frontend_changed)
-        element = json.loads((self.root / "contracts/ui-elements/nexus-button.json").read_bytes())
-        element["events"]["contract-test"] = "string"
-        self.write("contracts/ui-elements/nexus-button.json", element)
-        self.assertNotEqual(frontend_changed, self.identities()[0])
+        catalog = json.loads((self.root / "contracts/ui-elements.json").read_bytes())
+        catalog["elements"]["nexus-button"]["events"]["contract-test"] = "string"
+        self.write("contracts/ui-elements.json", catalog)
+        self.assertNotEqual(frontend_changed, self.fingerprint())
         outputs = expected_outputs(self.root)
         self.assertNotIn("sdk/dotnet/Protocol/Internal.g.cs", outputs)
         self.assertIn("sdk/dotnet/Protocol/InternalPublicPart.g.cs", outputs)
-        mirror = json.loads(outputs["contracts/sdk-public/schemas/internal.schema.json"])
+        self.assertFalse(any(key.startswith("contracts/sdk-public/") for key in outputs))
+        self.assertNotIn("contracts/source-fingerprint.json", outputs)
+        staged = public_contract_files(self.root)
+        mirror = json.loads(staged["schemas/internal.schema.json"])
         self.assertEqual({"businessOutcome"}, set(mirror["properties"]))
         self.assertEqual(["succeeded", "failed"], mirror["properties"]["businessOutcome"]["enum"])
         self.assertEqual({}, mirror["not"])
@@ -89,35 +87,30 @@ class ContractFingerprintTests(unittest.TestCase):
         self.assertIn("src/platform/Serialization/Protocol/Internal.g.cs", outputs)
 
     def test_separates_identity(self):
-        """generation is stable and internal or nonsemantic inputs change only source identity."""
-        before = self.identities()
+        """generation is stable and internal or nonsemantic inputs do not change public compatibility."""
+        before = self.fingerprint()
         for relative, text in expected_outputs(self.root).items():
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
-        self.assertEqual(before, self.identities())
+        self.assertEqual(before, self.fingerprint())
         with (self.root / "tooling/contract_codegen.py").open("a", encoding="utf-8") as output:
             output.write("# no generated behavior changes\n")
-        current = self.identities()
-        self.assertEqual(before[0], current[0]); self.assertNotEqual(before[1], current[1])
+        self.assertEqual(before, self.fingerprint())
         with (self.root / "sdk/frontend/build.mjs").open("a", encoding="utf-8") as output:
-            output.write("// build provenance only\\n")
-        after_build = self.identities()
-        self.assertEqual(current[0], after_build[0]); self.assertNotEqual(current[1], after_build[1])
-        current = after_build
+            output.write("// build provenance only\n")
+        self.assertEqual(before, self.fingerprint())
         internal = json.loads((self.root / "contracts/schemas/internal.schema.json").read_bytes())
         internal["properties"]["privateValue"]["maxLength"] = 37
         self.write("contracts/schemas/internal.schema.json", internal)
-        after_internal = self.identities()
-        self.assertEqual(current[0], after_internal[0]); self.assertNotEqual(current[1], after_internal[1])
+        self.assertEqual(before, self.fingerprint())
         public = json.loads((self.root / "contracts/schemas/example.schema.json").read_bytes())
         public["description"] = "Author explanation only"
         self.write("contracts/schemas/example.schema.json", public)
-        after_comment = self.identities()
-        self.assertEqual(after_internal[0], after_comment[0]); self.assertNotEqual(after_internal[1], after_comment[1])
+        self.assertEqual(before, self.fingerprint())
         public["properties"]["value"]["maxLength"] = 12
         self.write("contracts/schemas/example.schema.json", public)
-        self.assertNotEqual(after_comment[0], self.identities()[0])
+        self.assertNotEqual(before, self.fingerprint())
 
     def test_preserves_document(self):
         schemas = {path.name: json.loads(path.read_bytes()) for path in (self.root / "contracts/schemas").glob("*.json")}

@@ -1,4 +1,7 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
@@ -11,6 +14,27 @@ namespace NexusPipeline.StorageTests;
 
 public sealed class JournalStoreTests
 {
+    [Fact(DisplayName = "An Incompatible Publication Mutex Reports Its Windows Owner And DACL")]
+    [SupportedOSPlatform("windows")]
+    public void ReportsPublicationMutexAccess()
+    {
+        var fixture = NewFixture("configExchange");
+        var name = JournalPublicationGate.Name(fixture.Instance, fixture.Id);
+        var security = new MutexSecurity();
+        using var identity = WindowsIdentity.GetCurrent();
+        security.SetOwner(identity.User!);
+        security.AddAccessRule(new MutexAccessRule(identity.User!, MutexRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            MutexRights.Synchronize, AccessControlType.Allow));
+        using var incompatible = MutexAcl.Create(false, $@"Global\{name}", out var created, security);
+        Assert.True(created);
+
+        var error = Assert.Throws<IOException>(() => JournalPublicationGate.Acquire(fixture.Instance, fixture.Id).Dispose());
+        Assert.StartsWith("journal_publication_mutex_access", error.Message);
+        Assert.Contains("O:", error.Message);
+        Assert.Contains("D:", error.Message);
+    }
+
     [Theory(DisplayName = "Every Kind Keeps Its Legal Append Only History Across New Store Instances")]
     [InlineData("configExchange")]
     [InlineData("configEdit")]

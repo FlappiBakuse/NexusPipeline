@@ -1,29 +1,21 @@
 # NexusPipeline 0.18
 
-Windows 11 x64 本地自动化管家。
+面向 Windows 11 x64 的本地自动化管理工具。
 
-通过安装的快捷方式，或双击 `NexusPipeline.exe` 启动，无需打开命令行窗口。
-`NexusPipeline.exe` 保留命令行入口。运行数据保存在应用根目录的 `runtime`，桌面与浏览器模式共用同一实例。
-程序需要 .NET 10 x64 共享运行时；Setup 会检测所需组件。
+通过安装生成的快捷方式，或直接双击 `NexusPipeline.exe` 即可启动，无需弹出命令行窗口；`NexusPipeline.exe` 同时也保留了命令行入口。运行数据默认保存在应用根目录下的 `runtime` 文件夹中，桌面模式与浏览器模式共用同一个实例。程序需要 .NET 10 x64 共享运行时，使用 Setup 安装包时会自动检测所需组件。
 
-双击 `NexusPipeline.update.exe` 检查、下载、取消或应用更新。更新只切换应用文件，保留运行数据及已有插件。
-Setup 安装版可从开始菜单或 `NexusPipeline.uninstall.exe` 打开卸载，默认保留运行数据。
-移动、备份或维护目录前，请退出本实例的宿主、桌面、托盘与任务进程。
+双击 `NexusPipeline.update.exe` 可检查、下载、取消或应用更新；更新只替换应用文件，会保留现有运行数据与已安装插件。使用 Setup 安装的版本可通过开始菜单或 `NexusPipeline.uninstall.exe` 卸载，卸载默认保留运行数据。移动、备份或维护安装目录前，请先正常退出当前实例的宿主、桌面窗口、托盘以及所有任务进程。
 
-从 0.17 升级时，请使用新目录安装 0.18。两代使用独立实例，不复制或原位覆盖旧数据。
+从 0.17 升级到 0.18 时，请安装到新的空目录中。两代版本使用独立实例，请勿直接复制或原位覆盖旧数据。
 
-默认提供模拟器支持与实时截图两个插件。首次初始化完成后删除随包安装材料；已安装插件统一位于 `runtime/extensions`。其他插件可在插件中心安装。
-卸载或重新安装插件会保留账号与配置；数据清理需要显式选择。
+软件默认附带「模拟器支持」与「实时截图」两个插件，首次初始化安装完成后会自动清理随包材料；此后所有已安装插件统一存放在 `runtime/extensions` 目录中，其他插件可在「插件中心」按需安装。卸载或重装插件不会删除账号与配置，如需清理数据请在操作时显式选择。
 
 ---
 
-Use the installed shortcut or start `NexusPipeline.exe` to launch without a console window.
-`NexusPipeline.exe` retains the command-line entry. Runtime data is stored in the application root's `runtime` directory.
-Desktop and browser modes use the same instance. The application requires the .NET 10 x64 shared runtime; Setup checks the required components.
+Launch NexusPipeline from the installed shortcut or by double-clicking `NexusPipeline.exe`; no console window is required. `NexusPipeline.exe` also retains its command-line entry point. Runtime data is stored in the `runtime` folder under the application root, and desktop and browser modes share the same instance. The application requires the .NET 10 x64 shared runtime; Setup checks for the required components automatically.
 
-Double-click `NexusPipeline.update.exe` to check for, download, cancel or apply an update. Updates preserve runtime data and existing plugins.
-For Setup installations, open Uninstall from the Start menu or `NexusPipeline.uninstall.exe`. Runtime data is kept by default.
-Exit the instance's Host, desktop, tray and task processes before moving, backing up or maintaining its directory.
+Double-click `NexusPipeline.update.exe` to check for, download, cancel, or apply updates. Updates replace application files while preserving runtime data and installed plugins. For Setup installations, open Uninstall from the Start menu or run `NexusPipeline.uninstall.exe`; runtime data is kept by default. Before moving, backing up, or maintaining the installation directory, exit the instance's Host, desktop, tray, and task processes.
 
-Install 0.18 in a new directory when upgrading from 0.17. Keep the generations in separate instances.
-Emulator Support and Live Screenshot are installed during initialization. One-time package inputs are removed after success; installed plugins are stored under `runtime/extensions`. Install other plugins from the plugin centre.
+When upgrading from 0.17 to 0.18, install into a new empty directory and keep the two generations in separate instances rather than copying or overwriting old data in place.
+
+Emulator Support and Live Screenshot are installed automatically during first-time initialization, and the one-time package inputs are removed once initialization succeeds. All installed plugins are managed under `runtime/extensions`, and additional plugins can be installed from the Plugin Center.
