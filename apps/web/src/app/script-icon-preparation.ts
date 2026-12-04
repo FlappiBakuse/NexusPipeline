@@ -3,6 +3,7 @@ import { abortable } from '../control/abortable';
 import { clearExtensionIcons, prepareExtensionIcons } from '../control/extension-icons';
 import { extensionList } from '../control/extensions';
 import { retryRead } from '../control/read-retry';
+import { clearGenericScriptIcons, prepareGenericScriptIcons } from '../control/script-icons';
 import type { AutomationBundle } from '../control/wire.generated';
 import type { AppRoute } from './navigation';
 import type { AppStore } from './store';
@@ -30,6 +31,12 @@ export function startScriptIconPreparation(store: AppStore) {
     () => store.state.events?.initialExtensions,
     () => store.state.feedError
   ], async ([access, snapshot, page, , , feedError], previous, onCleanup) => {
+    if (access?.capabilities.includes('automation.read') && snapshot && !feedError) {
+      const { bundle } = snapshot;
+      const visible = page === 'scripts' || page === 'users' ? bundle.scripts.map(script => script.id) :
+        page === 'queues' ? bundle.queues.flatMap(queue => queue.scriptIds.slice(0, 1)) : [];
+      prepareGenericScriptIcons(store.client, access.instanceId, snapshot, visible);
+    } else clearGenericScriptIcons();
     if (!access?.capabilities.includes('extensions.read') || (previous.length && access.instanceId !== previous[0]?.instanceId)) {
       clearExtensionIcons();
       hasDirectory = false;
@@ -62,5 +69,5 @@ export function startScriptIconPreparation(store: AppStore) {
       if (!signal.aborted) ready();
     }
   }, { immediate: true });
-  return { ready: firstRun, dispose() { stop(); owner.abort(); ready(); } };
+  return { ready: firstRun, dispose() { stop(); owner.abort(); clearGenericScriptIcons(); ready(); } };
 }

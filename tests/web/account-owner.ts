@@ -5,19 +5,32 @@ import { fixture } from './automation-fixture';
 
 export async function ownerCases(): Promise<string[]> {
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { hidden: false }) });
-  const previousSet = globalThis.setInterval, previousClear = globalThis.clearInterval, previousNow = Date.now;
-  const timers = new Map<number, () => void>(); let sequence = 0, now = Date.parse('2026-11-01T00:00:00Z');
-  globalThis.setInterval = ((callback: () => void) => { timers.set(++sequence, callback); return sequence; }) as never;
-  globalThis.clearInterval = ((id: number) => { timers.delete(id); }) as never;
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
+  const previousSet = globalThis.setTimeout, previousClear = globalThis.clearTimeout, previousNow = Date.now;
+  const start = Date.parse('2026-11-01T00:00:00Z');
+  const timers = new Map<number, { callback: () => void; at: number }>(); let sequence = 0, now = start;
+  globalThis.setTimeout = ((callback: () => void, delay: number) => {
+    timers.set(++sequence, { callback, at: now + delay }); return sequence;
+  }) as never;
+  globalThis.clearTimeout = ((id: number) => { timers.delete(id); }) as never;
   Date.now = () => now;
   const renderer = createRenderer<any, any>({ patchProp() {}, insert(node, parent) { node.parent = parent; }, remove() {},
     createElement: () => ({}), createText: () => ({}), createComment: () => ({}), setText() {}, setElementText() {},
     parentNode: node => node.parent, nextSibling: () => null });
   const cases: string[] = [];
   async function settle() { await nextTick(); await Promise.resolve(); await Promise.resolve(); await nextTick(); }
+  async function advance(ms: number) {
+    now += ms;
+    for (const [id, timer] of [...timers]) {
+      if (timer.at > now) continue;
+      timers.delete(id); timer.callback();
+    }
+    await settle();
+  }
   try {
-    for (const scenario of ['shared', 'due', 'network', 'hidden', 'legacy-status', 'automation.read', 'control.status.read', 'records.read', 'scheduling.read']) {
+    for (const scenario of ['shared', 'due', 'initially-due', 'document-hidden', 'network', 'hidden', 'legacy-status',
+      'automation.read', 'control.status.read', 'records.read', 'scheduling.read']) {
       const item = fixture(), visible = ref(true), users = Array.from({ length: scenario === 'shared' ? 100 : 1 }, () => crypto.randomUUID());
       item.store.state.automation!.bundle.users = users.map(id => ({ id, name: id, order: 0 })) as never;
       const capabilities = ['automation.read', 'control.status.read', 'records.read', 'scheduling.read']
@@ -32,7 +45,8 @@ export async function ownerCases(): Promise<string[]> {
         return decode({ catalogRevision: item.store.state.automation!.catalogRevision, progressRevision: 1,
           observedAt: new Date(now).toISOString(), items: users.map(userId => ({ userId, summaryReason: 'latest',
             summaryTone: requests === 1 ? 'bad' : 'ok', runId: '20000000-0000-4000-8000-000000000001', activeCount: 1,
-            nextRunAt: new Date(Date.parse('2026-11-01T00:00:00Z') + 1000).toISOString(), queueId: item.queue.id })) });
+            nextRunAt: new Date(start + (scenario === 'shared' ? 60_000 : scenario === 'initially-due' ? 0 : 750)).toISOString(),
+            queueId: item.queue.id })) });
       }) as never;
       let state: ReturnType<typeof useAccountSummaries>;
       const app = renderer.createApp(defineComponent({ setup() {
@@ -44,13 +58,31 @@ export async function ownerCases(): Promise<string[]> {
           assert.equal(requests, 0); assert.equal(timers.size, 0); assert(state!.error);
         } else if (scenario === 'network') {
           assert.equal(requests, 1); assert.match(state!.error, /controlled_network_failure/);
+        } else if (scenario === 'initially-due') {
+          assert.equal(requests, 2); assert.equal(timers.size, 0);
+          assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
         } else {
           assert.equal(requests, 1); assert.equal(timers.size, 1); assert.equal(state!.items.size, users.length);
+          if (scenario === 'shared') {
+            assert.equal([...timers.values()][0]!.at, start + 10_000);
+            await advance(10_000);
+            assert.equal(requests, 1); assert.equal(state!.now, start + 10_000);
+            assert.equal(timers.size, 1);
+          }
           if (scenario === 'due') {
-            now = Date.parse('2026-11-01T00:00:00Z') + 1001;
-            for (const timer of timers.values()) timer(); await settle();
+            assert.equal([...timers.values()][0]!.at, start + 750);
+            await advance(749); assert.equal(requests, 1);
+            await advance(1);
             assert.equal(requests, 2); assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
-            for (const timer of timers.values()) timer(); await settle(); assert.equal(requests, 2);
+            await advance(1000); assert.equal(requests, 2); assert.equal(timers.size, 0);
+          }
+          if (scenario === 'document-hidden') {
+            page.visibilityState = 'hidden'; page.dispatchEvent(new Event('visibilitychange'));
+            assert.equal(timers.size, 0);
+            await advance(800); assert.equal(requests, 1);
+            page.visibilityState = 'visible'; page.dispatchEvent(new Event('visibilitychange'));
+            await settle();
+            assert.equal(requests, 2); assert.equal(timers.size, 0);
           }
           if (scenario === 'hidden') {
             blocked = true; item.store.state.automation = { ...item.store.state.automation!,
@@ -62,11 +94,11 @@ export async function ownerCases(): Promise<string[]> {
           }
         }
         cases.push('actual account owner request/clock/error/permission lifecycle: ' + scenario);
-      } finally { app.unmount(); item.store.dispose(); assert.equal(timers.size, 0); now = Date.parse('2026-11-01T00:00:00Z'); }
+      } finally { app.unmount(); item.store.dispose(); assert.equal(timers.size, 0); now = start; page.visibilityState = 'visible'; }
     }
     return cases;
   } finally {
-    globalThis.setInterval = previousSet; globalThis.clearInterval = previousClear; Date.now = previousNow;
+    globalThis.setTimeout = previousSet; globalThis.clearTimeout = previousClear; Date.now = previousNow;
     if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument); else Reflect.deleteProperty(globalThis, 'document');
   }
 }

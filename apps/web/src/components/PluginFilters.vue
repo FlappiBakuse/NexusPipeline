@@ -54,11 +54,11 @@ onBeforeUnmount(() => controller.abort());
 </script>
 <template>
   <div ref="root" class="plugin-filter">
-    <button ref="trigger" :aria-expanded="open" aria-haspopup="dialog" @click="open = !open">
+    <button ref="trigger" :aria-expanded="open" aria-controls="plugin-filter-panel" @click="open = !open">
       <nexus-icon name="filter" aria-hidden="true" />
       {{ t('筛选') }}
     </button>
-    <div v-if="open" ref="panel" class="plugin-filter-panel" data-dropdown-panel role="dialog" :aria-label="t('插件筛选与排序')">
+    <div v-if="open" id="plugin-filter-panel" ref="panel" class="plugin-filter-panel" data-dropdown-panel role="group" :aria-label="t('插件筛选与排序')">
       <p>{{ t('插件类型') }}</p>
       <button
         v-for="item in [

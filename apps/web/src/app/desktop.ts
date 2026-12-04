@@ -11,6 +11,8 @@ interface DesktopChannel {
   bindFrontend(clientId: string, token: string): Promise<unknown>;
   retireFrontend(clientId: string): Promise<void>;
   prepareExit(callback: (reason: 'close' | 'maintenance') => Promise<ExitReadiness>): void;
+  prepareReclaim(capture: () => string | undefined, release: () => void, sensitive: () => boolean): void;
+  takeTrayDraft(): Promise<string | undefined>;
   onExitState(callback: (state: ExitState) => void): () => void;
   chooseFile(pickerId: string): Promise<{ canceled: boolean; paths: string[] }>;
   chooseFolder(pickerId: string): Promise<{ canceled: boolean; paths: string[] }>;

@@ -21,6 +21,7 @@ import { FrontendLoader } from '../extensions/frontend-loader';
 import { locale, t, registerMessages } from './locale';
 import { pageMeta } from './navigation';
 import { prepareAppExit } from './exit-preparation';
+import { hasCredentialDraft, restoreTrayDraft, saveTrayDraft } from './tray-drafts';
 import StartupPreparation from './StartupPreparation.vue';
 import { interfacePreparation } from './interface-preparation';
 import { clearExtensionIcons } from '../control/extension-icons';
@@ -163,11 +164,14 @@ onMounted(async () => {
   window.addEventListener('hashchange', locationChanged);
   window.addEventListener('beforeunload', leaving);
   desktop?.prepareExit(prepareAppExit(client));
+  desktop?.prepareReclaim(() => saveTrayDraft(store), () => client.setExitBlocked(false), () => hasCredentialDraft(store));
   try {
     if (desktop) {
       const session = await desktop.connect();
       desktopReady.value = true;
       if (session.route !== '/' && !location.hash) history.replaceState(null, '', '#' + session.route);
+      const draft = await desktop.takeTrayDraft();
+      if (draft) restoreTrayDraft(store, session.instanceId, draft);
     }
     await prepareInterface();
   } catch (error) {

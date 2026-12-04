@@ -9,6 +9,7 @@ export interface NotificationPageSession {
   pending: ControlNotificationCommand | null;
   verifiedId?: string;
   movedId?: string;
+  editorTarget?: { id?: string; channel: NotificationChannel };
   busy: boolean;
   error: string;
   notice: string;

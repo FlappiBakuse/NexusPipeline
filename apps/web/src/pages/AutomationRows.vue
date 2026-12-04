@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { AutomationEntity, ScriptDraft, UserDraft } from '../app/automation-draft';
-import { loadedExtensionIcon } from '../control/extension-icons';
+import { loadedScriptIcon } from '../control/script-icons';
 import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle } from '../control/wire.generated';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
@@ -52,7 +52,7 @@ const avatars = computed(() => {
   const scripts = new Map(props.bundle.scripts.map(script => [script.id, script]));
   return new Map(props.rows.map(row => {
     const script = 'scriptIds' in row ? scripts.get(row.scriptIds[0] ?? '') : 'judgement' in row ? row : undefined;
-    return [row.id, loadedExtensionIcon(script?.extensionId)];
+    return [row.id, loadedScriptIcon(script)];
   }));
 });
 const scriptExtensions = computed(() => new Map(props.scriptCatalog?.map(item => [item.extensionId, item])));

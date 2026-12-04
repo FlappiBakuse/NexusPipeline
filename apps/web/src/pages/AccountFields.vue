@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { t } from '../app/locale';
-import { extensionIcon as scriptIcon } from '../control/extension-icons';
+import { scriptIcon } from '../control/script-icons';
 import { createIdentity } from '../control/identity';
 import type { AutomationBundle } from '../control/wire.generated';
 import AccountNameField from './AccountNameField.vue';
@@ -92,7 +92,7 @@ function reorder(ids: string[]): void {
         <div class="choice-grid">
           <button v-for="script in available" :key="script.id" type="button"
             :aria-pressed="choices.includes(script.id)" @click="toggleChoice(script.id)">
-            <img class="binding-icon" :src="scriptIcon(script.extensionId)" alt="" />
+            <img class="binding-icon" :src="scriptIcon(script)" alt="" />
             {{ script.name }}
           </button>
         </div>

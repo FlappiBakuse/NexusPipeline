@@ -19,6 +19,14 @@ import './settings-messages';
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 const form = ref<HTMLElement>();
 const notice = ref('');
+watch(() => props.visible, (visible, _, onCleanup) => {
+  if (!visible || !props.store.can('settings.read')) return;
+  const reading = new AbortController();
+  onCleanup(() => reading.abort());
+  void props.store.refreshSettings(undefined, reading.signal, true).catch(error => {
+    if (!reading.signal.aborted) notice.value = error instanceof Error ? error.message : '读取开机启动状态失败。';
+  });
+}, { immediate: true });
 const restarting = ref(false);
 const restartError = ref('');
 const categories: { id: InterfaceCategory; label: string; description: string }[] = [

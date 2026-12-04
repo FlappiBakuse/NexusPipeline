@@ -1,5 +1,31 @@
 import type { DraftSettlement, EditorDraftScope } from '@nexuspipeline/extension-sdk';
 
+// Plugin scopes opt in with a field-by-field snapshot. The restored value is available on their first retain.
+const trayKey = 'tray:ordinary';
+const extensionScope = /^extension\/[a-z0-9-]+$/u;
+const privateField = /^(?:__proto__|constructor|prototype|toJSON)$|cookie|token|password|credential|protectedValues|protectedInputs|editorSessionId|secret/iu;
+type TraySlot = { capture?: () => unknown; restored?: unknown };
+export type TrayEditorEntry = { kind: string; id: string; path: string[]; value: unknown };
+
+function copyOrdinary(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
+      typeof value === 'number' && Number.isFinite(value)) return value;
+  if (!value || typeof value !== 'object' || depth >= 64) throw new Error('invalid_ordinary_draft');
+  if (Array.isArray(value)) {
+    return Array.from({ length: value.length }, (_, index) => {
+      const field = Object.getOwnPropertyDescriptor(value, index);
+      if (!field || !('value' in field)) throw new Error('invalid_ordinary_draft');
+      return copyOrdinary(field.value, depth + 1);
+    });
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) throw new Error('invalid_ordinary_draft');
+  return Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(value)).flatMap(([key, field]) => {
+    if (privateField.test(key) || !('value' in field)) throw new Error('invalid_ordinary_draft');
+    return field.value === undefined ? [] : [[key, copyOrdinary(field.value, depth + 1)]];
+  }));
+}
+
 class DraftScope implements EditorDraftScope {
   private readonly controller = new AbortController();
   private readonly values = new Map<string, object>();
@@ -44,6 +70,18 @@ class DraftScope implements EditorDraftScope {
     this.children.delete(key);
   }
 
+  collectTray(path: string[], record: (path: string[], value: unknown) => void): void {
+    if (this.signal.aborted) return;
+    if (path.length >= 2) {
+      const slot = this.values.get(trayKey) as TraySlot | undefined;
+      const value = slot?.capture ? slot.capture() : slot?.restored;
+      if (value !== undefined) record(path, copyOrdinary(value));
+    }
+    for (const [key, child] of this.children) {
+      if (path.length || extensionScope.test(key)) child.collectTray([...path, key], record);
+    }
+  }
+
   onSettled(listener: (reason: DraftSettlement) => void): () => void {
     if (this.outcome) { listener(this.outcome); return () => {}; }
     this.listeners.add(listener);
@@ -51,6 +89,21 @@ class DraftScope implements EditorDraftScope {
   }
   canCancel(): boolean {
     return [...this.guards].every(ready => ready()) && [...this.children.values()].every(child => child.canCancel());
+  }
+  hasCredentialDraft(): boolean {
+    const credential = this.protectedValues.get('credentials')?.value as {
+      inputs?: Map<string, string>;
+      actions?: Map<string, { action?: string; value?: string; candidateId?: string }>;
+      candidates?: Map<string, unknown>;
+      values?: Record<string, string>;
+    } | undefined;
+    const secrets = this.protectedValues.get('secrets')?.value;
+    return [...(credential?.inputs?.values() ?? [])].some(Boolean) ||
+      !!credential?.candidates?.size ||
+      [...(credential?.actions?.values() ?? [])].some(action => !!(action.value || action.candidateId || action.action === 'clear')) ||
+      Object.values(credential?.values ?? {}).some(Boolean) ||
+      secrets instanceof Map && [...secrets.values()].some(draft => draft.value || draft.edit) ||
+      [...this.children.values()].some(child => child.hasCredentialDraft());
   }
   guardCancel(ready: () => boolean): () => void {
     this.signal.throwIfAborted();
@@ -108,7 +161,7 @@ export class EditorDraftStore {
   private readonly targets = new Map<string, DraftScope>();
   constructor(private readonly report: (error: unknown) => void) {}
 
-  target(instance: string, kind: string, id = ''): EditorDraftScope {
+  target(instance: string, kind: string, id = ''): DraftScope {
     this.signal.throwIfAborted();
     const key = JSON.stringify([instance, kind, id]);
     let scope = this.targets.get(key);
@@ -129,6 +182,28 @@ export class EditorDraftStore {
   }
   retireExtension(id: string): void {
     for (const scope of this.targets.values()) scope.disposeChild('extension/' + id);
+  }
+
+  canReclaim(): boolean { return [...this.targets.values()].every(scope => scope.canCancel()); }
+  hasCredentialDraft(): boolean { return [...this.targets.values()].some(scope => scope.hasCredentialDraft()); }
+
+  trayEntries(instance: string): TrayEditorEntry[] {
+    const entries: TrayEditorEntry[] = [];
+    for (const [key, scope] of this.targets) {
+      const [owner, kind, id] = JSON.parse(key) as string[];
+      if (owner === instance) scope.collectTray([], (path, value) => entries.push({ kind, id, path, value }));
+    }
+    return entries;
+  }
+
+  restoreTray(instance: string, entries: TrayEditorEntry[]): void {
+    for (const { kind, id, path, value } of entries) {
+      if (typeof kind !== 'string' || typeof id !== 'string' || !Array.isArray(path) || path.length < 2 ||
+          !path.every(key => typeof key === 'string' && key.length > 0) || !extensionScope.test(path[0]!)) continue;
+      const restored = copyOrdinary(value);
+      const scope = path.reduce((scope, key) => scope.child(key), this.target(instance, kind, id));
+      scope.retain(trayKey, () => ({ restored }));
+    }
   }
 
   dispose(): void {

@@ -7,7 +7,7 @@ import { desktop } from '../app/desktop';
 import { usePathPicker } from './editor-path-picker';
 import { t, registerMessages } from '../app/locale';
 import { templateKey } from './script-template';
-import { scriptPaths, scriptPathKey, scriptRootValid, type ScriptPaths } from './script-paths';
+import { readScriptPaths, scriptPathKey, scriptRootValid, type ScriptPaths } from './script-paths';
 import GameFields from './GameFields.vue';
 import ScriptSourceFields from './ScriptSourceFields.vue';
 import { useScriptRoot } from './script-root';
@@ -17,7 +17,7 @@ registerMessages({
 type Script = AutomationBundle['scripts'][number];
 const props = defineProps<{ modelValue: Script; store: AutomationStore }>();
 const emit = defineEmits<{ 'update:modelValue': [value: Script] }>();
-const paths = computed(() => scriptPaths(props.store, props.modelValue));
+const paths = computed(() => readScriptPaths(props.store, props.modelValue));
 const choosePath = usePathPicker();
 const rootInput = ref<HTMLElement>();
 const { rootReady, rootMessage, checkSelected } = useScriptRoot(props.store, () => props.modelValue.id,

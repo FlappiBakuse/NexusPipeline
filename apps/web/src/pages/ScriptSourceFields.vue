@@ -4,7 +4,7 @@ import type { AutomationStore } from '../app/store-ports';
 import type { AutomationBundle, ScriptSource, ScriptSourceCandidate } from '../control/wire.generated';
 import { extensionList, type ExtensionDetails } from '../control/extensions';
 import { createIdentity } from '../control/identity';
-import { scriptPaths } from './script-paths';
+import { readScriptPaths, scriptPathKey } from './script-paths';
 import { readSource, selectSource, scriptSourceKey } from './script-source';
 import { readAdapterDetails } from './adapter-details';
 import { locale, t, registerMessages } from '../app/locale';
@@ -20,7 +20,8 @@ registerMessages({
 type Script = AutomationBundle['scripts'][number];
 const props = defineProps<{ store: AutomationStore; modelValue: Script }>();
 const emit = defineEmits<{ 'update:modelValue': [value: Script] }>();
-const paths = computed(() => scriptPaths(props.store, props.modelValue));
+const paths = computed(() => readScriptPaths(props.store, props.modelValue));
+const hasDraft = () => props.store.drafts.has(scriptPathKey(props.modelValue.id));
 const candidates = ref<readonly ScriptSourceCandidate[]>([]), busy = ref(false), note = ref('');
 const accountPreview = shallowRef<ScriptSource['accountPreview']>();
 const diagnosticDetails = shallowRef<ExtensionDetails>();
@@ -34,10 +35,11 @@ const identity = () => [props.store.state.capabilities?.instanceId, props.modelV
   props.modelValue.extensionId, paths.value.root].join('\n');
 const discoveryScope = () => JSON.stringify([identity(), props.store.state.events?.extensionGeneration,
   props.store.can('configuration.read'), props.store.can('automation.declare'), props.store.can('extensions.read')]);
-watch([identity, discoveryScope], ([key], [previous]) => {
+watch([identity, discoveryScope, hasDraft], ([key], [previous]) => {
   owner?.abort(); owner = undefined;
   candidates.value = []; busy.value = false; note.value = ''; diagnosticDetails.value = undefined;
   accountPreview.value = undefined;
+  if (!hasDraft()) return;
   if (previous && previous !== key) {
     paths.value.executable = ''; paths.value.configuration = ''; paths.value.logs = ''; paths.value.arguments = '';
     props.store.drafts.delete(scriptSourceKey(props.modelValue.id));
@@ -49,8 +51,8 @@ watch([identity, discoveryScope], ([key], [previous]) => {
 onBeforeUnmount(() => owner?.abort());
 async function discover(): Promise<void> {
   owner?.abort(); const operation = new AbortController(); owner = operation;
-  const key = discoveryScope(), root = paths.value.root, extensionId = props.modelValue.extensionId!;
-  const current = () => owner === operation && !operation.signal.aborted && discoveryScope() === key;
+  const key = discoveryScope(), draft = paths.value, root = draft.root, extensionId = props.modelValue.extensionId!;
+  const current = () => owner === operation && !operation.signal.aborted && paths.value === draft && discoveryScope() === key;
   busy.value = true; note.value = '';
   try {
     const installed = await props.store.readEditorDirectory('extensions', extensionList, operation.signal);

@@ -2,6 +2,7 @@ import type { AutomationBundle, ControlHostSettingsValues } from './wire.generat
 import { arrayValue, integerValue, objectValue, stringValue } from './client';
 import { automationBundle } from './automation';
 import { settingsValues } from './settings';
+import { runtimeStorage, type StorageStatus } from './runtime-storage';
 
 export interface Capabilities {
   instanceId: string;
@@ -29,6 +30,7 @@ export interface HostStatus {
   pendingOperations: number;
   execution: Record<string, unknown>;
   scheduling: Record<string, unknown>;
+  storage?: StorageStatus;
   accessAddresses?: { lan: string[]; public: string[] };
 }
 export type { RecordRow, RecordPage } from './records';
@@ -101,6 +103,7 @@ export function status(value: unknown): HostStatus {
     pendingOperations: integerValue(row.pendingOperations),
     execution: objectValue(row.execution),
     scheduling: objectValue(row.scheduling),
+    ...(row.storage == null ? {} : { storage: runtimeStorage(row.storage) }),
     ...(addresses
       ? {
           accessAddresses: {

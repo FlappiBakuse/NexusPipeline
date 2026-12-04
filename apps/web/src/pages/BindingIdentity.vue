@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from '../app/locale';
-import { extensionIcon } from '../control/extension-icons';
+import { scriptIcon } from '../control/script-icons';
 import type { AutomationBundle } from '../control/wire.generated';
 
 defineProps<{
@@ -11,7 +11,7 @@ defineProps<{
 
 <template>
   <span class="binding-identity">
-    <img :src="extensionIcon(script?.extensionId)" alt="" />
+    <img :src="scriptIcon(script)" alt="" />
     <span class="binding-label">
       <strong>{{ script?.name }}</strong>
       <span class="binding-badges">

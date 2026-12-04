@@ -7,7 +7,7 @@ import type { AutomationBundle, ControlAutomationChange, ControlAutomationReorde
 import { copyDraft } from '../app/draft-copy';
 import { accountDraft, accountKey, clearAccountDraft, canCancelAccount, replaceAccountBindings, accountChanges, validAccountLimits } from './account-draft';
 import { hookPathKey, prepareHooks } from './hook-paths';
-import { scriptPathKey, scriptPaths, prepareScript } from './script-paths';
+import { initialScriptPaths, prepareScript, readScriptPaths, scriptPathKey } from './script-paths';
 import { templateKey, previewTemplate } from './script-template';
 import { scriptSourceKey, hasSourceSelection, readSourceSelection, saveSourceSelection } from './script-source';
 import { draftPresentation } from '../app/draft-presentation';
@@ -93,6 +93,23 @@ export class AutomationEditor {
   ) {
     this.instance = store.state.capabilities?.instanceId;
     this.activeKind = ref(kind());
+    if (session.trayEditor && this.catalog.value) {
+      const saved = session.trayEditor;
+      session.trayEditor = undefined;
+      this.selected.value = saved.id;
+      this.userGlobal.value = saved.userGlobal;
+      if (store.drafts.has(this.draftKey.value)) {
+        this.formBaseline().value = saved.baseline;
+        this.existing.value = this.rows.value.some(row => row.id === saved.id);
+        this.editing.value = true;
+      }
+    }
+  }
+
+  rememberTrayEditor(): void {
+    this.session.trayEditor = this.editing.value && this.selected.value ? {
+      id: this.selected.value, baseline: this.formBaseline().value, userGlobal: this.userGlobal.value
+    } : undefined;
   }
 
   current(): boolean {
@@ -110,7 +127,7 @@ export class AutomationEditor {
       this.editing.value &&
       this.activeKind.value === 'scripts' &&
       this.draft.value.kind === 'specialized' &&
-      !scriptPaths(
+      !readScriptPaths(
         this.store,
         this.draft.value as AutomationBundle['scripts'][number]
       ).executable.trim()
@@ -141,6 +158,8 @@ export class AutomationEditor {
     const fresh = !this.store.drafts.has(this.draftKey.value);
     if (fresh) {
       this.store.drafts.set(this.draftKey.value, { ...value });
+      if (this.activeKind.value === 'scripts')
+        this.store.drafts.set(scriptPathKey(this.selected.value), initialScriptPaths(this.store, value as AutomationBundle['scripts'][number]));
       this.session.revisions[this.draftKey.value] = row ? this.revision(String(value.id)) : 0;
       this.session.catalogs[this.draftKey.value] = this.catalog.value.catalogRevision;
     }
@@ -169,6 +188,7 @@ export class AutomationEditor {
     if (this.session.saving || this.session.pending || this.edited) return;
     const key = this.draftKey.value;
     this.store.drafts.delete(key); this.store.drafts.delete(this.queueKey.value);
+    if (this.activeKind.value === 'scripts') this.store.drafts.delete(scriptPathKey(this.selected.value));
     if (this.activeKind.value === 'users') this.store.drafts.delete(accountKey(this.store, this.selected.value));
     this.store.dirty.delete(key); delete this.session.revisions[key]; delete this.session.catalogs[key];
     this.store.editors.target(this.instance || '', this.activeKind.value, this.selected.value).child('host-form').settle('disposed');
@@ -269,6 +289,7 @@ export type AutomationAction = {
   sourcePending?: boolean;
 };
 export type AutomationSession = {
+  trayEditor?: { id: string; baseline: string; userGlobal: boolean };
   newDrafts?: Record<string, string>;
   revisions: Record<string, number>;
   catalogs: Record<string, number>;

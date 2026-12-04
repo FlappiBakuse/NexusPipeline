@@ -78,16 +78,13 @@ export function scriptRootValid(value: string): boolean {
     !path.split('/').some(part => part === '.' || part === '..');
 }
 
-export function scriptPaths(store: AutomationStore, script: Script): ScriptPaths {
-  const key = scriptPathKey(script.id);
-  const saved = store.drafts.get(key);
-  if (saved) return saved as ScriptPaths;
+export function initialScriptPaths(store: AutomationStore, script: Script): ScriptPaths {
   const roots = store.state.automation?.roots || [];
   const absolute = (path: Script['executable']): string => {
     const root = roots.find((item) => item.id === path.rootId)?.path;
     return root ? root.replace(/[\\/]$/, '') + '\\' + path.relative.replace(/\//g, '\\') : path.relative;
   };
-  const state = {
+  return {
     root: roots.find((item) => item.id === script.rootId)?.path || '',
     executable: absolute(script.executable),
     configuration: script.configurationPaths.map(absolute).join('\n'),
@@ -97,7 +94,15 @@ export function scriptPaths(store: AutomationStore, script: Script): ScriptPaths
     gameArguments: argumentText(script.target?.pc?.arguments || []),
     androidTool: script.target?.android ? absolute(script.target.android.tool) : ''
   };
-  store.drafts.set(key, state);
+}
+
+export function readScriptPaths(store: AutomationStore, script: Script): ScriptPaths {
+  return store.drafts.get(scriptPathKey(script.id)) as ScriptPaths | undefined ?? initialScriptPaths(store, script);
+}
+
+export function scriptPaths(store: AutomationStore, script: Script): ScriptPaths {
+  const key = scriptPathKey(script.id);
+  if (!store.drafts.has(key)) store.drafts.set(key, initialScriptPaths(store, script));
   return store.drafts.get(key) as ScriptPaths;
 }
 

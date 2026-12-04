@@ -42,6 +42,7 @@ const session = reactive(
   }
 ) as unknown as NotificationPageSession;
 props.store.drafts.set(sessionKey, session as unknown as Record<string, unknown>);
+let restoredEditor = session.editorTarget;
 let readOwner: AbortController | undefined;
 const isCurrent = (): boolean => props.store.state.capabilities?.instanceId === instanceId;
 const publishedRevision = computed(() => {
@@ -65,6 +66,7 @@ watch(
     else readOwner?.abort();
     if (!visible) {
       editor.value = false;
+      if (!restoredEditor) delete session.editorTarget;
       choosing.value = false;
       deleting.value = null;
     }
@@ -106,7 +108,10 @@ async function load(): Promise<void> {
       signal.throwIfAborted();
       if (!isCurrent() || !props.store.can('notifications.read')) return;
       adoptCatalog(result);
-      if (!needsRefresh()) return;
+      if (!needsRefresh()) {
+        resumeEditor(result);
+        return;
+      }
     }
     throw new Error('notification_catalog_not_current');
   } catch (reason) {
@@ -125,16 +130,29 @@ function adoptCatalog(result: NotificationCatalog): void {
   if (!isCurrent() || !props.store.can('notifications.read')) return;
   if (!catalog.value || result.revision >= catalog.value.revision) catalog.value = result;
 }
+function resumeEditor(result: NotificationCatalog): void {
+  const target = restoredEditor;
+  restoredEditor = undefined;
+  if (!target || editor.value || !props.store.can('notifications.write')) return;
+  delete session.editorTarget;
+  if (target.id) {
+    const task = result.tasks.find(item => item.id === target.id);
+    if (task) openEdit(task);
+  } else if (result.tasks.length < result.maximumTasks) openNew(target.channel);
+}
 function closeEditor(result?: NotificationCatalog): void {
   if (!editor.value) return;
   if (result) adoptCatalog(result);
   editor.value = false;
+  delete session.editorTarget;
   if (!result && !session.pending) void load();
   else refreshIfNeeded();
 }
 function openEditor(): void {
+  restoredEditor = undefined;
   readOwner?.abort();
   editor.value = true;
+  session.editorTarget = { id: editing.value?.id, channel: channel.value };
 }
 function openNew(value: NotificationChannel): void {
   choosing.value = false;

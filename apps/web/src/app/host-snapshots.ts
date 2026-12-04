@@ -180,10 +180,15 @@ export class HostSnapshots {
     if (current() < target()) throw new Error('event_state_changed');
   }
 
-  async refreshSettings(accepted?: number, signal?: AbortSignal): Promise<NonNullable<HostState['settings']>['saved']> {
+  async refreshSettings(accepted?: number, signal?: AbortSignal, refreshStartup = false): Promise<NonNullable<HostState['settings']>['saved']> {
     const plan = { automation: false, settings: true, status: false, interface: false };
     const target = () => Math.max(accepted ?? 0, revision(this.state.events?.settingsRevision) ?? 0);
-    const issued = accepted === undefined ? (await this.read(plan, signal)).settings : 0;
+    let issued = 0;
+    if (refreshStartup) {
+      const request = this.acquire('settings', undefined, (ticket, owner) => this.readSettings(ticket, owner, true));
+      await this.join(request, signal);
+      issued = request.ticket;
+    } else if (accepted === undefined) issued = (await this.read(plan, signal)).settings;
     const fresh = () => this.settingsRead >= issued && this.settingsRevision >= target();
     for (let attempt = 0; attempt < 2 && !fresh(); attempt++)
       await this.read(plan, signal, { settings: target() });
@@ -275,8 +280,9 @@ export class HostSnapshots {
       this.state.automation = value;
   }
 
-  private async readSettings(ticket: number, signal?: AbortSignal): Promise<void> {
-    const value = await this.client.read('/control/v1/settings', settings, signal);
+  private async readSettings(ticket: number, signal?: AbortSignal, refreshStartup = false): Promise<void> {
+    const path = refreshStartup ? '/control/v1/settings?refreshStartup=true' : '/control/v1/settings';
+    const value = await this.client.read(path, settings, signal);
     signal?.throwIfAborted();
     if (
       ticket === this.reads.settings &&

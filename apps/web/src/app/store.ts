@@ -95,9 +95,11 @@ export function createStore(client: ControlClient) {
     change,
     command,
     refresh: (signal?: AbortSignal) => snapshots.refresh(signal),
+    refreshStatus: (signal: AbortSignal) => snapshots.read(
+      { automation: false, settings: false, status: true, interface: false }, signal),
     writeCatalog: snapshots.writeCatalog.bind(snapshots),
     refreshCatalog: (accepted: number, signal?: AbortSignal) => snapshots.refreshCatalog(accepted, signal),
-    refreshSettings: (accepted?: number, signal?: AbortSignal) => snapshots.refreshSettings(accepted, signal),
+    refreshSettings: (accepted?: number, signal?: AbortSignal, refreshStartup = false) => snapshots.refreshSettings(accepted, signal, refreshStartup),
     readEditorDirectory,
     prepareEditorDirectory,
     navigate: session.navigate.bind(session),

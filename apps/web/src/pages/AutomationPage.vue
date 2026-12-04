@@ -28,6 +28,7 @@ const { saving, error, notice, pending } = toRefs(session);
 const editorModel = new AutomationEditor(props.store, () => props.kind, session);
 const { activeKind, selected, editing, userGlobal, draftKey, draft, catalog, bundle, createLabel } =
   editorModel;
+watch([editing, selected, userGlobal], () => editorModel.rememberTrayEditor(), { immediate: true });
 const instanceId = editorModel.instance;
 const isCurrent = () => editorModel.current();
 const commands = new AutomationCommands(props.store, session, (action) => {

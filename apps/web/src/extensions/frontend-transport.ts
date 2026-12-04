@@ -72,34 +72,37 @@ export class InstalledTransport implements FrontendTransport {
     const active = AbortSignal.any([this.signal, signal]);
     active.throwIfAborted();
     if (!context.runId || !context.attemptId) return { state: 'waiting_run' };
-    const grant = await this.client.write('/control/v1/media/previews', {
-      format: 'nexus.control.media-grant', version: 1, runId: context.runId, attemptId: context.attemptId,
-      extensionId: this.extensionId, providerId
-    }, objectValue);
-    const previewId = stringValue(grant.previewId);
-    let image: FrontendImage | undefined;
-    try {
-      active.throwIfAborted();
-      if (grant.runId !== context.runId || grant.attemptId !== context.attemptId)
-        throw new Error('media_preview_identity_invalid');
-      image = await this.media.acquire('/control/v1/media/previews/' + previewId + '/frame', active);
-      active.throwIfAborted();
-      if (!image.capturedAt || !Number.isFinite(Date.parse(image.capturedAt)) || image.height > 360)
-        throw new Error('media_preview_response_invalid');
-      return { state: 'ready', capturedAt: image.capturedAt, image: { ...image,
-        ...(grant.source === 'pc_game' || grant.source === 'emulator' ? { source: grant.source } : {}) } };
-    } catch (error) {
-      image?.release();
-      active.throwIfAborted();
-      if (error instanceof ControlFailure && error.status === 409) {
-        const state = previewStates[error.code];
-        if (state) return { state };
+    // Keep the renderer available to close the server grant after the frame read settles.
+    return this.client.trackExternalWrite(async () => {
+      const grant = await this.client.write('/control/v1/media/previews', {
+        format: 'nexus.control.media-grant', version: 1, runId: context.runId, attemptId: context.attemptId,
+        extensionId: this.extensionId, providerId
+      }, objectValue);
+      const previewId = stringValue(grant.previewId);
+      let image: FrontendImage | undefined;
+      try {
+        active.throwIfAborted();
+        if (grant.runId !== context.runId || grant.attemptId !== context.attemptId)
+          throw new Error('media_preview_identity_invalid');
+        image = await this.media.acquire('/control/v1/media/previews/' + previewId + '/frame', active);
+        active.throwIfAborted();
+        if (!image.capturedAt || !Number.isFinite(Date.parse(image.capturedAt)) || image.height > 360)
+          throw new Error('media_preview_response_invalid');
+        return { state: 'ready', capturedAt: image.capturedAt, image: { ...image,
+          ...(grant.source === 'pc_game' || grant.source === 'emulator' ? { source: grant.source } : {}) } };
+      } catch (error) {
+        image?.release();
+        active.throwIfAborted();
+        if (error instanceof ControlFailure && error.status === 409) {
+          const state = previewStates[error.code];
+          if (state) return { state };
+        }
+        throw error;
+      } finally {
+        try { await this.client.write('/control/v1/media/previews/' + previewId + '/close', null, objectValue); }
+        catch (error) { image?.release(); throw error; }
       }
-      throw error;
-    } finally {
-      try { await this.client.write('/control/v1/media/previews/' + previewId + '/close', null, objectValue); }
-      catch (error) { image?.release(); throw error; }
-    }
+    });
   }
 
   subscribe(listener: () => void): () => void {
