@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Extensions;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -24,11 +25,11 @@ internal sealed class OwnedExtensionDownload(RuntimeInstance instance, OwnedDown
         return new(instance, download, new($"blobs/content/{entry.ArtifactSha256}.bin", entry.ArtifactBytes, entry.ArtifactSha256));
     }
 
-    internal string Adopt(ImmutableBlobStore blobs, CancellationToken cancellation)
+    internal string Adopt(RuntimePayloadStore blobs, CancellationToken cancellation)
     {
         staging.RequireOwned(); cancellation.ThrowIfCancellationRequested();
         if (blobs.Instance != instance) throw Invalid();
-        var destination = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, reference.RelativePath));
+        var destination = ExtensionReceiptFiles.PackagePath(instance, reference);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         using var parent = StableDirectoryLease.Acquire(Path.GetDirectoryName(destination)!);
         if (File.Exists(destination)) { blobs.Verify(reference); return destination; }

@@ -30,7 +30,15 @@ internal sealed class PreparedRecoveryObservation : IDisposable
         _job = job; _image = image; _members = members; _observed = observed; }
 
     internal static PreparedRecoveryObservation Capture(string name, int session, ProcessIdentity creator,
-        ProcessIdentity? root, PcTargetImage? retainedImage)
+        ProcessIdentity? root, PcTargetImage? retainedImage) =>
+        CaptureCore(name, session, creator, root, retainedImage, retainedImage?.Path);
+
+    internal static PreparedRecoveryObservation CapturePc(string name, int session, ProcessIdentity creator,
+        ProcessIdentity? root, string? retainedExecutable) =>
+        CaptureCore(name, session, creator, root, null, retainedExecutable);
+
+    private static PreparedRecoveryObservation CaptureCore(string name, int session, ProcessIdentity creator,
+        ProcessIdentity? root, PcTargetImage? retainedImage, string? retainedExecutable)
     {
         RequireNamespace(name, session); RequireCreator(creator);
         var job = JobNative.OpenJobObjectW(4, false, name);
@@ -53,8 +61,8 @@ internal sealed class PreparedRecoveryObservation : IDisposable
                     throw Invalid();
                 return new(name, session, creator, root, job, null, [], new("empty", before, flags, []));
             }
-            if (retainedImage is null || flags != 0 || before.ActiveProcesses > 4096) throw Invalid();
-            try { image = ProcessIdentityLease.HoldImage(retainedImage); }
+            if (retainedExecutable is null || flags != 0 || before.ActiveProcesses > 4096) throw Invalid();
+            try { if (retainedImage is not null) image = ProcessIdentityLease.HoldImage(retainedImage); }
             catch (IOException error) when (error.Message == "process_image_identity_changed")
             { throw new IOException("execution_target_recovery_native_unverified", error); }
             var ids = JobStateReader.ActiveProcessIds(job).Order().ToArray();
@@ -66,8 +74,9 @@ internal sealed class PreparedRecoveryObservation : IDisposable
                 {
                     if (handle.IsInvalid || JobNative.WaitForSingleObject(handle, 0) != 258 ||
                         !JobNative.IsProcessInJob(handle, job, out var member) || !member) throw Invalid();
-                    var identity = image.Read(handle, pid);
-                    if (JobNative.WaitForSingleObject(handle, 0) != 258) throw Invalid();
+                    var identity = image?.Read(handle, pid) ?? ProcessIdentityReader.ReadOwned(handle, pid);
+                    if (JobNative.WaitForSingleObject(handle, 0) != 258 ||
+                        !StringComparer.OrdinalIgnoreCase.Equals(identity.ImagePath, retainedExecutable)) throw Invalid();
                     members.Add(new(identity, handle)); handle = null!;
                 }
                 finally { handle?.Dispose(); }
@@ -104,7 +113,8 @@ internal sealed class PreparedRecoveryObservation : IDisposable
             if (_observed.Kind == "empty") RequireRootStopped(root);
             foreach (var member in _members)
                 if (JobNative.WaitForSingleObject(member.Handle, 0) != 258 ||
-                    _image!.Read(member.Handle, member.Identity.ProcessId) != member.Identity ||
+                    (_image?.Read(member.Handle, member.Identity.ProcessId) ??
+                        ProcessIdentityReader.ReadOwned(member.Handle, member.Identity.ProcessId)) != member.Identity ||
                     !JobNative.IsProcessInJob(member.Handle, _job, out var owned) || !owned) throw Invalid();
         }
         return callback(_observed);

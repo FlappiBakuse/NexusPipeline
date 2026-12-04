@@ -19,6 +19,8 @@ public sealed partial class ExtensionActivator
     private readonly ResourceLeaseManager? _resources;
     private readonly ExecutionProviderRegistry? _providers;
     private readonly object _gate = new();
+    internal event Action? PublishedChanged;
+    private void NotifyPublishedChanged() => PublishedChanged?.Invoke();
     private readonly Dictionary<string, Slot> _slots = new(StringComparer.Ordinal);
     private readonly ExtensionScopeShutdown.State _shutdown = new();
     private InstalledPortFactory? _ports;
@@ -63,6 +65,7 @@ public sealed partial class ExtensionActivator
                     slot.Reservation is not null || !scope.Activation.IsAccepting)
                     throw new InvalidOperationException("extension_activation_revoked");
                 scope.Publish();
+                NotifyPublishedChanged();
             }
             return scope;
         }
@@ -135,6 +138,7 @@ public sealed partial class ExtensionActivator
             if (ReferenceEquals(slot.CandidateScope, scope)) slot.CandidateClosed = true;
             else if (ReferenceEquals(slot.Scope, scope)) slot.Closed = true;
             else throw new InvalidOperationException("extension_scope_stop_unbound");
+            NotifyPublishedChanged();
         }
     }
 
@@ -220,7 +224,12 @@ public sealed partial class ExtensionActivator
                     !slot.ActivationReturned.Task.IsCompletedSuccessfully ||
                     slot.Scope is not null && !slot.Scope.CleanupCompletedSuccessfully))
                     throw new IOException("extension_work_scope_referenced");
-                slot.Reservation = marker; slot.Scope?.Activation.Revoke();
+                slot.Reservation = marker;
+                if (slot.Scope is { } scope)
+                {
+                    scope.Activation.Revoke();
+                    owner.NotifyPublishedChanged();
+                }
             }
             try
             {
@@ -382,6 +391,7 @@ public sealed partial class ExtensionActivator
                         _slot.CandidateClosed || !scope.Activation.IsPublished || !scope.Activation.IsAccepting)
                         throw new IOException("extension_candidate_activation_revoked");
                     _slot.CandidateCommitted = true;
+                    _owner.NotifyPublishedChanged();
                 }
             }
             return committed;

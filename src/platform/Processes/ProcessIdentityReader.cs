@@ -8,6 +8,11 @@ using System.Text;
 namespace NexusPipeline.Platform.Processes;
 
 public sealed record ProcessIdentity(int ProcessId, DateTime CreatedAtUtc, string ImagePath, string ImageSha256, string UserSid, bool IsElevated);
+internal readonly record struct KernelProcessIdentity(int ProcessId, DateTime CreatedAtUtc, string ImagePath)
+{
+    internal static KernelProcessIdentity From(ProcessIdentity value) => new(value.ProcessId, value.CreatedAtUtc, value.ImagePath);
+}
+
 internal readonly record struct ProcessIdentityMetadata(int ProcessId, DateTime CreatedAtUtc, string ImagePath, string UserSid, bool IsElevated)
 {
     internal static ProcessIdentityMetadata From(ProcessIdentity value) =>
@@ -37,18 +42,43 @@ public static class ProcessIdentityReader
             Convert.ToHexStringLower(SHA256.HashData(file)), metadata.UserSid, metadata.IsElevated);
     }
 
-    internal static ProcessIdentityMetadata ReadMetadata(SafeKernelHandle process, int processId)
+    internal static KernelProcessIdentity ReadKernel(SafeKernelHandle process, int processId)
     {
         if (!JobNative.GetProcessTimes(process, out var created, out _, out _, out _)) throw Failure();
-        var image = new StringBuilder(32768);
+        var image = new StringBuilder(512);
         uint length = (uint)image.Capacity;
-        if (!JobNative.QueryFullProcessImageNameW(process, 0, image, ref length)) throw Failure();
+        if (!JobNative.QueryFullProcessImageNameW(process, 0, image, ref length))
+        {
+            if (Marshal.GetLastPInvokeError() != 122) throw Failure();
+            image.EnsureCapacity(32768);
+            length = (uint)image.Capacity;
+            if (!JobNative.QueryFullProcessImageNameW(process, 0, image, ref length)) throw Failure();
+        }
+        return new(processId, DateTime.FromFileTimeUtc(created), image.ToString());
+    }
+
+    internal static ProcessIdentity ReadOwned(SafeKernelHandle process, int processId)
+    {
+        var kernel = ReadKernel(process, processId);
+        return new(kernel.ProcessId, kernel.CreatedAtUtc, kernel.ImagePath, string.Empty, string.Empty, false);
+    }
+
+    internal static ProcessIdentityMetadata ReadMetadata(int processId)
+    {
+        using var process = JobNative.OpenProcess(0x1000, false, processId);
+        if (process.IsInvalid) throw Failure();
+        return ReadMetadata(process, processId);
+    }
+
+    internal static ProcessIdentityMetadata ReadMetadata(SafeKernelHandle process, int processId)
+    {
+        var kernel = ReadKernel(process, processId);
         if (!JobNative.OpenProcessToken(process, 8, out var token)) throw Failure();
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
         {
             if (!JobNative.GetTokenInformation(token, 20, out var elevated, sizeof(int), out _)) throw Failure();
-            return new(processId, DateTime.FromFileTimeUtc(created), image.ToString(),
+            return new(kernel.ProcessId, kernel.CreatedAtUtc, kernel.ImagePath,
                 identity.User?.Value ?? throw new IOException("Process user identity unavailable"), elevated != 0);
         }
     }

@@ -136,10 +136,10 @@ internal static class JudgementPythonInvocation
 {
     internal static async Task<BusinessJudgementResult> ExecuteAsync(JudgementWorkerInitialization initialization,
         JudgementWorkerInvocation invocation, JudgementConsole console, JudgementDiagnostics diagnostics,
-        JudgementProbeBridge probes, Stream brokerInput, Stream brokerOutput, CancellationToken cancellationToken)
+        JudgementProbeBridge probes, Action<OwnedWorkerIdentity> admit, CancellationToken cancellationToken)
     {
-        var interpreter = initialization.Python ?? throw new IOException("judgement_python_missing");
-        var job = new OwnedWorkerJob();
+        var interpreter = initialization.PythonExecutable ?? throw new IOException("judgement_python_missing");
+        var job = new OwnedWorkerJob(kernelIdentityOnly: true);
         OwnedProcessOutput? output = null;
         Task<JudgementWorkerProtocol.DispatchFrame?>? response = null;
         Task? errors = null;
@@ -151,9 +151,8 @@ internal static class JudgementPythonInvocation
         try
         {
             output = new OwnedProcessOutput(redirectInput: true);
-            var root = job.Start(interpreter.Path, ["-I", "-B", "-u", "-c", JudgementPythonBootstrap.Source], initialization.WorkingDirectory,
-                invocation.Identity.Primary.InstanceId, invocation.Identity.Primary.AttemptId, identity =>
-                AdmitChildAsync(identity, invocation, brokerInput, brokerOutput, cancellationToken).GetAwaiter().GetResult(), output);
+            var root = job.Start(interpreter, ["-I", "-B", "-u", "-c", JudgementPythonBootstrap.Source], initialization.WorkingDirectory,
+                invocation.Identity.Primary.InstanceId, invocation.Identity.Primary.AttemptId, admit, output);
             response = ReadReplyAsync(output, probes, cancellationToken);
             errors = DrainErrorsAsync(output.StandardError, count => Interlocked.Add(ref stderrBytes, count), cancellationToken);
             stage = "python-send";
@@ -239,23 +238,11 @@ internal static class JudgementPythonInvocation
                 }
                 var request = frame.Decode<JudgementProbeRequest>();
                 var reply = await probes.ForwardAsync(request).ConfigureAwait(false);
-                await JudgementWorkerHost.WriteAsync(output.StandardInput, reply, cancellation).ConfigureAwait(false);
+                await JudgementWorkerFraming.WriteAsync(output.StandardInput, JudgementWorkerProtocol.Encode(reply), cancellation,
+                    JudgementProbeProtocol.MaximumFrameBytes).ConfigureAwait(false);
             }
             finally { frame?.Dispose(); }
         }
-    }
-
-    private static async Task AdmitChildAsync(OwnedWorkerIdentity child, JudgementWorkerInvocation invocation,
-        Stream input, Stream output, CancellationToken cancellationToken)
-    {
-        var identity = new ProcessIdentity(child.ProcessId, child.CreatedAtUtc, child.ImagePath, child.ImageSha256, child.UserSid, child.IsElevated);
-        await JudgementWorkerHost.WriteAsync(output, new WorkerChildReady(JudgementWorkerProtocol.ChildReadyFormat,
-            1, invocation.Identity, invocation.Generation, identity), cancellationToken).ConfigureAwait(false);
-        var admission = JudgementWorkerProtocol.Decode<WorkerChildAdmission>(
-            await JudgementWorkerFraming.ReadAsync(input, cancellationToken).ConfigureAwait(false) ?? throw new IOException("judgement_python_admission_missing"));
-        if (admission.Format != JudgementWorkerProtocol.ChildAdmissionFormat || admission.Version != 1 ||
-            admission.Identity != invocation.Identity || admission.Generation != invocation.Generation || admission.Process != identity)
-            throw new IOException("judgement_python_admission_mismatch");
     }
 
     private static async Task DrainErrorsAsync(Stream input, Action<int> onBytes, CancellationToken cancellationToken)

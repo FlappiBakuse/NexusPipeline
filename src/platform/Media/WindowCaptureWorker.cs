@@ -2,19 +2,17 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Media;
 
 internal sealed record WindowCaptureRequest(
     [property: JsonRequired] string Format, [property: JsonRequired] int Version,
     [property: JsonRequired] Guid RequestId, [property: JsonRequired] Guid InstanceId,
-    [property: JsonRequired] Guid AttemptId, [property: JsonRequired] ProcessIdentity Target,
+    [property: JsonRequired] Guid AttemptId, [property: JsonRequired] KernelProcessIdentity Target,
     [property: JsonRequired] long WindowHandle)
 {
     internal const string CurrentFormat = "nexus.media.window-capture-request";
@@ -23,6 +21,8 @@ internal sealed record WindowCaptureRequest(
     public int? FrameCount { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CaptureMethod { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Preview { get; init; }
 }
 
 [SupportedOSPlatform("windows")]
@@ -54,47 +54,50 @@ public static class WindowCaptureWorker
             if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(request, Options)) ||
                 request.Format != WindowCaptureRequest.CurrentFormat || request.Version != WindowCaptureRequest.CurrentVersion ||
                 request.FrameCount is not (null or >= 2 and <= 200) || request.RequestId == Guid.Empty ||
-                request.InstanceId == Guid.Empty || request.AttemptId == Guid.Empty || request.Target is null ||
+                request.InstanceId == Guid.Empty || request.AttemptId == Guid.Empty ||
+                request.Preview && request.FrameCount is not null || string.IsNullOrEmpty(request.Target.ImagePath) ||
                 request.Target.ProcessId <= 0 || request.WindowHandle <= 0 || request.CaptureMethod is not (null or "gdi" or "screenDc" or "framePool")) throw Invalid();
             var batch = request.FrameCount is not null;
             using var process = JobNative.OpenProcess(0x101000, false, request.Target.ProcessId);
             if (process.IsInvalid || JobNative.WaitForSingleObject(process, 0) != 258 ||
-                (batch ? ProcessIdentityReader.ReadMetadata(process, request.Target.ProcessId) != ProcessIdentityMetadata.From(request.Target) :
-                    ProcessIdentityReader.Read(process, request.Target.ProcessId) != request.Target))
+                ProcessIdentityReader.ReadKernel(process, request.Target.ProcessId) != request.Target)
                 throw Invalid();
-            using var image = batch ? new FileStream(request.Target.ImagePath, FileMode.Open,
-                FileAccess.Read, FileShare.Read) : null;
-            var imageObject = image is null ? null : PhysicalObjectIdentity.Read(image.SafeFileHandle);
-            if (image is not null && Convert.ToHexStringLower(SHA256.HashData(image)) != request.Target.ImageSha256) throw Invalid();
             var window = new IntPtr(request.WindowHandle);
             var dimensions = Dimensions(window, request.Target.ProcessId);
             using var bitmap = new WindowBitmap(dimensions.Width, dimensions.Height);
             using var output = Console.OpenStandardOutput();
             if (batch)
             {
-                WriteBatch(output, request, process, image!, imageObject!, window, bitmap, dimensions);
+                WriteBatch(output, request, process, window, bitmap, dimensions);
                 output.Flush(); return 0;
             }
             bitmap.Capture(window, dimensions.Width, dimensions.Height, request.CaptureMethod ?? "printWindow");
             RequireWindow(request, process, window, dimensions);
             var prefix = new byte[32]; "NXSCAP01"u8.CopyTo(prefix); request.RequestId.TryWriteBytes(prefix.AsSpan(8, 16));
-            BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(24), dimensions.Width);
-            BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(28), dimensions.Height); output.Write(prefix);
-            PngScanlineEncoder.Write(output, dimensions.Width, dimensions.Height, bitmap.ReadRow);
+            var (width, height) = request.Preview ? PreviewDimensions(dimensions.Width, dimensions.Height) : dimensions;
+            BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(24), width);
+            BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(28), height); output.Write(prefix);
+            if (height == dimensions.Height) PngScanlineEncoder.Write(output, width, height, bitmap.ReadRow);
+            else bitmap.WriteScaledPng(output, dimensions.Width, dimensions.Height, width, height);
             output.Flush();
             RequireWindow(request, process, window, dimensions);
             return 0;
         }
         catch (Exception error) when (error is IOException or JsonException or ArgumentException or Win32Exception or UnauthorizedAccessException or COMException or OperationCanceledException)
         {
-            Console.Error.WriteLine(error.Message is "capture_composition_unavailable" or "capture_window_offscreen" or "capture_window_occluded"
+            Console.Error.WriteLine(error.Message is "capture_composition_unavailable" or "capture_window_offscreen" or "capture_window_occluded" or
+                "capture_frame_pool_unavailable" or "capture_frame_pool_dimensions_invalid" or "capture_frame_pool_dimensions_changed" or
+                "capture_frame_pool_window_changed" or "capture_frame_pool_client_unbound" or "capture_frame_pool_dpi_unavailable"
                 ? error.Message : "capture_window_rejected");
             return 1;
         }
     }
 
+    internal static (int Width, int Height) PreviewDimensions(int width, int height) =>
+        height <= 360 ? (width, height) : (Math.Max(1, (int)Math.Round(width * 360.0 / height)), 360);
+
     private static void WriteBatch(Stream output, WindowCaptureRequest request, SafeKernelHandle process,
-        FileStream image, PhysicalObjectIdentity imageObject, IntPtr window, WindowBitmap bitmap,
+        IntPtr window, WindowBitmap bitmap,
         (int Width, int Height) dimensions)
     {
         var count = request.FrameCount ?? throw Invalid();
@@ -102,13 +105,13 @@ public static class WindowCaptureWorker
         long total = 0;
         for (var index = 0; index < count; index++)
         {
-            RequireWindow(request, process, window, dimensions, image, imageObject);
+            RequireWindow(request, process, window, dimensions);
             // A synchronous redraw prevents successive PrintWindow calls from reusing the window's cached pixels.
             if (!RedrawWindow(window, IntPtr.Zero, IntPtr.Zero, RedrawFrameFlags))
                 throw new IOException("capture_window_unavailable");
-            RequireWindow(request, process, window, dimensions, image, imageObject);
+            RequireWindow(request, process, window, dimensions);
             bitmap.Capture(window, dimensions.Width, dimensions.Height, request.CaptureMethod ?? "printWindow");
-            RequireWindow(request, process, window, dimensions, image, imageObject);
+            RequireWindow(request, process, window, dimensions);
             frame.SetLength(0); frame.Position = 0;
             PngScanlineEncoder.Write(frame, dimensions.Width, dimensions.Height, bitmap.ReadRow);
             total = checked(total + frame.Length);
@@ -121,16 +124,14 @@ public static class WindowCaptureWorker
             BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(36), checked((int)frame.Length));
             output.Write(header); output.Write(frame.GetBuffer().AsSpan(0, checked((int)frame.Length)));
         }
-        RequireWindow(request, process, window, dimensions, image, imageObject);
+        RequireWindow(request, process, window, dimensions);
     }
 
     private static void RequireWindow(WindowCaptureRequest request, SafeKernelHandle process,
-        IntPtr window, (int Width, int Height) dimensions, FileStream? image = null, PhysicalObjectIdentity? imageObject = null)
+        IntPtr window, (int Width, int Height) dimensions)
     {
         if (dimensions != Dimensions(window, request.Target.ProcessId) || JobNative.WaitForSingleObject(process, 0) != 258 ||
-            (image is null ? ProcessIdentityReader.Read(process, request.Target.ProcessId) != request.Target :
-                ProcessIdentityReader.ReadMetadata(process, request.Target.ProcessId) != ProcessIdentityMetadata.From(request.Target) ||
-                imageObject != PhysicalObjectIdentity.Read(image.SafeFileHandle))) throw Invalid();
+            ProcessIdentityReader.ReadKernel(process, request.Target.ProcessId) != request.Target) throw Invalid();
     }
 
     internal sealed class BoundedFrameBuffer : MemoryStream
@@ -193,6 +194,17 @@ public static class WindowCaptureWorker
             Marshal.Copy(pixels, 0, _bits, pixels.Length);
         }
         internal void ReadRow(int y, byte[] destination) => Marshal.Copy(IntPtr.Add(_bits, checked(y * _stride)), destination, 0, _stride);
+        internal void WriteScaledPng(Stream output, int sourceWidth, int sourceHeight, int width, int height)
+        {
+            var row = new byte[_stride];
+            var columns = Enumerable.Range(0, width).Select(column => (2 * column + 1) * sourceWidth / (2 * width) * 4).ToArray();
+            PngScanlineEncoder.Write(output, width, height, (y, destination) =>
+            {
+                ReadRow((2 * y + 1) * sourceHeight / (2 * height), row);
+                for (var x = 0; x < width; x++)
+                    row.AsSpan(columns[x], 4).CopyTo(destination.AsSpan(x * 4, 4));
+            });
+        }
         public void Dispose()
         {
             if (_previous != IntPtr.Zero && _previous != new IntPtr(-1)) SelectObject(Context, _previous);

@@ -15,6 +15,7 @@ public sealed class ProcessStartObserver : IDisposable
     private readonly ConcurrentQueue<string> _failures = new();
     private readonly ManualResetEventSlim _drained = new();
     private readonly object _fence = new();
+    internal Storage.ChangeSignal FamilyChanged { get; } = new();
     private volatile bool _stopping;
     private int _disposed;
 
@@ -62,16 +63,17 @@ public sealed class ProcessStartObserver : IDisposable
     {
         while (!_stopping)
         {
-            if (!GetQueuedCompletionStatus(_port, out var message, out var key, out var value, 250))
+            if (!GetQueuedCompletionStatus(_port, out var message, out var key, out var value, uint.MaxValue))
             {
                 var error = Marshal.GetLastPInvokeError();
-                if (error == 258) continue;
                 if (!_stopping) _failures.Enqueue("completion_port:" + error);
+                FamilyChanged.Pulse();
                 return;
             }
             if (_stopping) return;
             if (key != new UIntPtr(1)) continue;
             if (message == uint.MaxValue) { _drained.Set(); continue; }
+            if (message is 4 or 7 or 8) { FamilyChanged.Pulse(); continue; }
             if (message != 6) continue;
             try
             {
@@ -83,6 +85,7 @@ public sealed class ProcessStartObserver : IDisposable
                 _observe(pid, process);
             }
             catch (Exception exception) { _failures.Enqueue("process_start:" + value + ":" + exception.GetType().Name); }
+            FamilyChanged.Pulse();
         }
     }
 
@@ -93,6 +96,8 @@ public sealed class ProcessStartObserver : IDisposable
         var detach = new Association();
         if (!_job.IsClosed && !SetInformationJobObject(_job, 7, ref detach, (uint)Marshal.SizeOf<Association>()))
             _failures.Enqueue("completion_detach:" + Marshal.GetLastPInvokeError());
+        if (!PostQueuedCompletionStatus(_port, 0, UIntPtr.Zero, IntPtr.Zero)) _port.Dispose();
+        FamilyChanged.Pulse();
         if (Thread.CurrentThread != _thread && !_thread.Join(TimeSpan.FromSeconds(5)))
             _failures.Enqueue("completion_thread_stop_deadline");
         _port.Dispose();

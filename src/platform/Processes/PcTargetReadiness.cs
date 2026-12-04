@@ -14,31 +14,26 @@ internal sealed record PcTargetImage(string Path, long SizeBytes, string Sha256,
 [SupportedOSPlatform("windows")]
 internal sealed class PcTargetReadiness : IDisposable
 {
-    private sealed record Held(ProcessIdentity Identity, SafeKernelHandle Handle);
-    private readonly ProcessIdentityLease _image;
+    private sealed record Held(KernelProcessIdentity Identity, SafeKernelHandle Handle);
     private readonly ImmutableArray<Held> _processes;
     private readonly PcReadinessMode _mode;
-    private readonly PcTargetImage _expected;
+    private readonly string _expected;
     private bool _disposed;
     internal ExecutionTargetReadiness State { get; }
 
-    private PcTargetReadiness(ProcessIdentityLease image, ImmutableArray<Held> processes, bool complete, PcReadinessMode mode, PcTargetImage expected)
+    private PcTargetReadiness(ImmutableArray<Held> processes, bool complete, PcReadinessMode mode, string expected)
     {
-        _image = image; _processes = processes; _mode = mode; _expected = expected with { };
+        _processes = processes; _mode = mode; _expected = expected;
         State = !complete ? ExecutionTargetReadiness.Unknown : processes.IsEmpty ? ExecutionTargetReadiness.NotReady : ExecutionTargetReadiness.Ready;
     }
 
-    internal static PcTargetReadiness Capture(PcTargetImage expected, CancellationToken cancellation, PcReadinessMode mode = PcReadinessMode.Process)
+    internal static PcTargetReadiness Capture(string expected, CancellationToken cancellation, PcReadinessMode mode = PcReadinessMode.Process)
     {
-        if (expected is null || !Enum.IsDefined(mode) || !FileTreePolicy.Digest(expected.Sha256) || expected.SizeBytes < 1 ||
-            !Path.IsPathFullyQualified(expected.Path) || expected.Identity is null) throw new ArgumentException("execution_target_image_invalid");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(expected.Path);
-        var image = ProcessIdentityLease.HoldImage(path);
+        if (!Enum.IsDefined(mode) || !Path.IsPathFullyQualified(expected)) throw new ArgumentException("execution_target_image_invalid");
+        var path = PhysicalPathPolicy.NormalizeSyntax(expected);
         var held = ImmutableArray.CreateBuilder<Held>();
         try
         {
-            if (new FileInfo(path).Length != expected.SizeBytes || PhysicalObjectIdentity.Read(path) != expected.Identity ||
-                image.Sha256 != expected.Sha256) throw new IOException("execution_target_image_changed");
             var snapshot = ProcessSnapshotProbe.Capture(null, Path.GetFileName(path), cancellation);
             var complete = !snapshot.Truncated;
             foreach (var candidate in snapshot.Processes.Where(item => StringComparer.OrdinalIgnoreCase.Equals(item.Name, Path.GetFileName(path))))
@@ -48,15 +43,14 @@ internal sealed class PcTargetReadiness : IDisposable
                 try
                 {
                     if (handle.IsInvalid) { complete = false; continue; }
-                    var metadata = ProcessIdentityReader.ReadMetadata(handle, candidate.Pid);
+                    var metadata = ProcessIdentityReader.ReadKernel(handle, candidate.Pid);
                     if (candidate.StartTimeUtc is null || metadata.CreatedAtUtc != candidate.StartTimeUtc)
                     { complete = false; continue; }
                     var wait = JobNative.WaitForSingleObject(handle, 0);
                     if (wait == 0) continue;
                     if (wait != 258) { complete = false; continue; }
                     if (!StringComparer.OrdinalIgnoreCase.Equals(metadata.ImagePath, path)) continue;
-                    var identity = image.Read(handle, candidate.Pid);
-                    held.Add(new(identity, handle)); handle = null!;
+                    held.Add(new(metadata, handle)); handle = null!;
                 }
                 catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
                 { complete = false; }
@@ -88,26 +82,26 @@ internal sealed class PcTargetReadiness : IDisposable
                     held.Clear();
                 }
             }
-            return new(image, held.ToImmutable(), complete, mode, expected);
+            return new(held.ToImmutable(), complete, mode, expected);
         }
-        catch { foreach (var item in held) item.Handle.Dispose(); image.Dispose(); throw; }
+        catch { foreach (var item in held) item.Handle.Dispose(); throw; }
     }
 
-    internal void RequireExpected(PcTargetImage expected, PcReadinessMode mode)
+    internal void RequireExpected(string expected, PcReadinessMode mode)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (expected != _expected || mode != _mode || _image.Sha256 != expected.Sha256)
+        if (!StringComparer.OrdinalIgnoreCase.Equals(expected, _expected) || mode != _mode)
             throw new IOException("execution_target_readiness_source_unbound");
     }
 
-    internal T Use<T>(Func<ImmutableArray<ProcessIdentity>, T> callback)
+    internal T Use<T>(Func<ImmutableArray<KernelProcessIdentity>, T> callback)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         RequireExpected(_expected, _mode);
         if (State != ExecutionTargetReadiness.Ready) throw new IOException("execution_target_not_ready");
         foreach (var item in _processes)
             if (JobNative.WaitForSingleObject(item.Handle, 0) != 258 ||
-                _image.Read(item.Handle, item.Identity.ProcessId) != item.Identity)
+                ProcessIdentityReader.ReadKernel(item.Handle, item.Identity.ProcessId) != item.Identity)
                 throw new IOException("execution_target_readiness_expired");
         if (_mode == PcReadinessMode.VisibleWindow)
         {
@@ -119,7 +113,7 @@ internal sealed class PcTargetReadiness : IDisposable
         return callback(_processes.Select(item => item.Identity).ToImmutableArray());
     }
 
-    internal T UseOwned<T>(OwnedWorkerJob owner, Func<ImmutableArray<ProcessIdentity>, T> callback) => Use(identities =>
+    internal T UseOwned<T>(OwnedWorkerJob owner, Func<ImmutableArray<KernelProcessIdentity>, T> callback) => Use(_ =>
     {
         var owned = _processes.Where(item => owner.ContainsTargetHandle(item.Handle)).Select(item => item.Identity).ToImmutableArray();
         if (owned.IsEmpty) throw new IOException("execution_target_not_owned_by_job");
@@ -130,6 +124,6 @@ internal sealed class PcTargetReadiness : IDisposable
     {
         if (_disposed) return;
         foreach (var item in _processes) item.Handle.Dispose();
-        _image.Dispose(); _disposed = true;
+        _disposed = true;
     }
 }

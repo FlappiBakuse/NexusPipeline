@@ -15,6 +15,7 @@ internal sealed class OwnedPreviewJob : IDisposable
     internal const ulong MaximumMemoryBytes = 268435456;
     private readonly object _gate = new();
     private readonly SafeKernelHandle _job;
+    private readonly ProcessStartObserver _observer;
     private bool _closing, _disposed;
     internal string Name { get; }
 
@@ -33,7 +34,7 @@ internal sealed class OwnedPreviewJob : IDisposable
         };
         if (!JobNative.SetInformationJobObject(_job, 9, ref limits, (uint)Marshal.SizeOf<JobNative.ExtendedLimits>()))
         { _job.Dispose(); throw Invalid(); }
-        try { RequireLimits(_job); }
+        try { RequireLimits(_job); _observer = new(_job, static (_, _) => { }); }
         catch { _job.Dispose(); throw; }
     }
 
@@ -65,10 +66,13 @@ internal sealed class OwnedPreviewJob : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_closing) throw Invalid();
             RequireLimits(_job);
-            using var process = Process.GetProcessById(identity.ProcessId);
-            if (process.HasExited || process.StartTime.ToUniversalTime() != identity.CreatedAtUtc ||
-                ProcessIdentityReader.Read(process.Id) != identity ||
-                !JobNative.IsProcessInJob(process.SafeHandle, _job, out var member) || !member) throw Invalid();
+            using var process = JobNative.OpenProcess(0x101000, false, identity.ProcessId);
+            if (process.IsInvalid || JobNative.WaitForSingleObject(process, 0) != 258 ||
+                !JobNative.IsProcessInJob(process, _job, out var member) || !member) throw Invalid();
+            var matches = identity.ImageSha256.Length == 0
+                ? ProcessIdentityReader.ReadKernel(process, identity.ProcessId) == KernelProcessIdentity.From(identity)
+                : ProcessIdentityReader.Read(process, identity.ProcessId) == identity;
+            if (!matches || JobNative.WaitForSingleObject(process, 0) != 258) throw Invalid();
             return action();
         }
     }
@@ -82,20 +86,29 @@ internal sealed class OwnedPreviewJob : IDisposable
             RequireLimits(_job); _closing = true;
             if (Accounting(_job).ActiveProcesses != 0 && !JobNative.TerminateJobObject(_job, 1)) throw Invalid();
         }
-        var clock = Stopwatch.StartNew();
-        while (true)
+        using var deadline = new CancellationTokenSource(timeout);
+        try
         {
-            lock (_gate)
+            while (true)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                RequireLimits(_job);
-                var state = Accounting(_job);
-                if (state.ActiveProcesses == 0 && Accounting(_job).ActiveProcesses == 0)
-                    return new(Name, state.TotalProcesses, LimitFlags);
+                deadline.Token.ThrowIfCancellationRequested();
+                var changed = _observer.FamilyChanged.Observe();
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    RequireLimits(_job);
+                    var state = Accounting(_job);
+                    if (state.ActiveProcesses == 0 && Accounting(_job).ActiveProcesses == 0)
+                        return new(Name, state.TotalProcesses, LimitFlags);
+                }
+                using var drain = new JobProcessDrain(_job, JobStateReader.ActiveProcessIds(_job), []);
+                if (!await drain.WaitForExitOrChangeAsync(changed, deadline.Token).ConfigureAwait(false) &&
+                    Accounting(_job).ActiveProcesses != 0)
+                    await changed.WaitAsync(deadline.Token).ConfigureAwait(false);
             }
-            if (clock.Elapsed >= timeout) throw new IOException("preview_job_stop_unconfirmed");
-            await Task.Delay(20).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        { throw new IOException("preview_job_stop_unconfirmed"); }
     }
 
     internal PreviewJobStop RequireStopped()
@@ -149,7 +162,7 @@ internal sealed class OwnedPreviewJob : IDisposable
         {
             if (_disposed) return;
             if (!_closing && Accounting(_job).TotalProcesses == 0) _closing = true;
-            _ = RequireStopped(); _job.Dispose(); _disposed = true;
+            _ = RequireStopped(); _observer.Dispose(); _job.Dispose(); _disposed = true;
         }
     }
     private static IOException Invalid() => new("preview_job_native_unbound");

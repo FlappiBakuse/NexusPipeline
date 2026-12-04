@@ -1,3 +1,4 @@
+using Acornima.Ast;
 using Jint;
 using Jint.Native;
 using Jint.Runtime.Interop;
@@ -11,7 +12,8 @@ namespace NexusPipeline.Platform.Execution.Judgement;
 internal static class BoundedJudgementScript
 {
     internal static BusinessJudgementResult Execute(JudgementWorkerInitialization initialization,
-        JudgementWorkerInvocation invocation, JudgementConsole console, JudgementDiagnostics diagnostics, JudgementProbeBridge probes, CancellationToken cancellationToken)
+        JudgementWorkerInvocation invocation, JudgementConsole console, JudgementDiagnostics diagnostics,
+        JudgementProbeBridge probes, Lazy<Prepared<Script>> script, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var engine = new Engine(options => options.Strict().LimitMemory(32 * 1024 * 1024)
@@ -21,7 +23,7 @@ internal static class BoundedJudgementScript
         engine.Execute("const __nexusInput = __nexusInputValue; delete globalThis.__nexusInputValue;");
         console.Install(engine, cancellationToken);
         JudgementJavascriptEnvironment.Install(engine, initialization, invocation, diagnostics, probes, cancellationToken, input => ConvertInput(engine, input, cancellationToken));
-        engine.Execute(initialization.Script);
+        engine.Execute(script.Value);
         var result = engine.Evaluate("JSON.stringify(globalThis.nexusJudge(__nexusInput))").AsString();
         var bytes = JudgementWorkerProtocol.Utf8.GetBytes(result);
         cancellationToken.ThrowIfCancellationRequested();

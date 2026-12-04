@@ -38,7 +38,7 @@ public static class MuMuCaptureWorker
             }
             deadline.Token.ThrowIfCancellationRequested();
             await MuMuCaptureProtocol.WriteAsync(output, new MuMuCaptureCompleted(MuMuCaptureProtocol.CompletedFormat, 1,
-                request.Binding, request.Source, count, outcome, reason), deadline.Token).ConfigureAwait(false);
+                request.Binding, count, outcome, reason), deadline.Token).ConfigureAwait(false);
             return 0;
         }
         catch (Exception error) when (error is IOException or System.Text.Json.JsonException or ArgumentException or

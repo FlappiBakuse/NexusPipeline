@@ -47,7 +47,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
     {
         if (!LocalExtensionEvidence.ValidId(entry.ExtensionId) || !LocalExtensionEvidence.IsDigest(approval) ||
             entry.ArtifactUrl.Length != 0) throw Invalid();
-        using var borrow = root.Borrow(resources, root.OperationId, [new("blobs:content", ResourceClaimMode.Reference)]);
+        using var borrow = root.Borrow(resources, root.OperationId, [new("runtime:payloads", ResourceClaimMode.Reference)]);
         return borrow.Use(() => Open(instance, null, resources, null, null, entry, approval, root.OperationId,
             archive, contracts, cancellation));
     }
@@ -104,7 +104,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
         }
     }
 
-    internal Candidate CaptureCandidate(ResourceOperationLease root, ImmutableBlobStore blobs, CancellationToken cancellation) =>
+    internal Candidate CaptureCandidate(ResourceOperationLease root, RuntimePayloadStore blobs, CancellationToken cancellation) =>
         Candidate.Capture(this, root, blobs, cancellation);
 
     internal sealed class Candidate
@@ -116,7 +116,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
         internal ExtensionPackageBinding Binding => _package.Binding;
 
         internal static Candidate Capture(VerifiedExtensionPackage package, ResourceOperationLease root,
-            ImmutableBlobStore blobs, CancellationToken cancellation)
+            RuntimePayloadStore blobs, CancellationToken cancellation)
         {
             using var borrow = package.Borrow(root);
             return borrow.Use(() =>
@@ -131,7 +131,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
             });
         }
 
-        internal T Use<T>(ResourceOperationLease root, ImmutableBlobStore blobs, CancellationToken cancellation,
+        internal T Use<T>(ResourceOperationLease root, RuntimePayloadStore blobs, CancellationToken cancellation,
             Func<ExtensionPackageBinding, ArchivedFileTree, T> use)
         {
             using var borrow = _package.Borrow(root);
@@ -140,7 +140,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
                 lock (_package._gate)
                 {
                     _package.RequireInstance(blobs); _package.RequireCurrent(cancellation);
-                    FileTreeArchive.ValidateArchive(_contents);
+                    RuntimeTreeTransfer.ValidateArchive(_contents);
                     return use(Binding, _contents);
                 }
             });
@@ -149,9 +149,9 @@ internal sealed class VerifiedExtensionPackage : IDisposable
 
     private ResourceOperationBorrow Borrow(ResourceOperationLease root) => _catalogs is { } catalog
         ? catalog.BorrowPackage(root, Binding.OperationId)
-        : root.Borrow(_resources!, Binding.OperationId, [new("blobs:content", ResourceClaimMode.Reference)]);
+        : root.Borrow(_resources!, Binding.OperationId, [new("runtime:payloads", ResourceClaimMode.Reference)]);
 
-    private void RequireInstance(ImmutableBlobStore blobs)
+    private void RequireInstance(RuntimePayloadStore blobs)
     {
         if (blobs.Instance.InstanceId != Binding.InstanceId ||
             !StringComparer.OrdinalIgnoreCase.Equals(blobs.Instance.RuntimeRoot, _instance.RuntimeRoot)) throw Invalid();

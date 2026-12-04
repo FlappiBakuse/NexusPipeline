@@ -51,6 +51,7 @@ internal static class JobStateReader
     private static Win32Exception Failure() => new(Marshal.GetLastPInvokeError());
 }
 
+[SupportedOSPlatform("windows")]
 internal sealed class JobProcessDrain : IDisposable
 {
     private readonly List<SafeKernelHandle> _members = [];
@@ -77,6 +78,21 @@ internal sealed class JobProcessDrain : IDisposable
     }
 
     public bool AllSignaled => IsComplete && _retained.Concat(_members).All(process => JobNative.WaitForSingleObject(process, 0) == 0);
+
+    internal async Task<bool> WaitForExitOrChangeAsync(Task? changed, CancellationToken cancellation)
+    {
+        var waits = new List<OwnedWorkerJob.RootProcessWait>();
+        try
+        {
+            foreach (var process in _retained.Concat(_members))
+                if (JobNative.WaitForSingleObject(process, 0) == 258) waits.Add(new(process));
+            if (waits.Count == 0) return false;
+            var exits = Task.WhenAll(waits.Select(wait => wait.Exit));
+            await (changed is null ? exits : Task.WhenAny(exits, changed)).WaitAsync(cancellation).ConfigureAwait(false);
+            return true;
+        }
+        finally { foreach (var wait in waits) wait.Dispose(); }
+    }
 
     public void Dispose()
     {

@@ -24,13 +24,13 @@ internal static class MuMuCommandRunner
                 var process = new ProcessIdentity(identity.ProcessId, identity.CreatedAtUtc, identity.ImagePath,
                     identity.ImageSha256, identity.UserSid, identity.IsElevated);
                 var ready = new MuMuChildReady(MuMuCaptureProtocol.ChildFormat, 1, request.Binding,
-                    request.Source, sequence, MuMuCaptureSequence.Purpose(sequence), job.Name, process);
+                    sequence, MuMuCaptureSequence.Purpose(sequence), job.Name, process);
                 MuMuCaptureProtocol.Require(ready, request, sequence);
                 AdmitAsync(request, ready, input, channel, cancellation).GetAwaiter().GetResult();
             }, cancellation).ConfigureAwait(false);
         var natural = result.Natural; var exitCode = result.ExitCode;
         var outBytes = result.StandardOutput; var errorBytes = result.StandardError; var inventory = result.Stopped;
-        var reply = new MuMuCommandReply(MuMuCaptureProtocol.CommandFormat, 1, request.Binding, request.Source, sequence,
+        var reply = new MuMuCommandReply(MuMuCaptureProtocol.CommandFormat, 1, request.Binding, sequence,
             natural ? "natural-root-exit-and-eof-before-stop" : "unverified", exitCode,
             outBytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(outBytes)),
             errorBytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(errorBytes)), inventory);
@@ -47,9 +47,9 @@ internal static class MuMuCommandRunner
         await MuMuCaptureProtocol.WriteAsync(output, ready, cancellation).ConfigureAwait(false);
         var admission = await MuMuCaptureProtocol.ReadAsync<MuMuChildAdmission>(input, cancellation).ConfigureAwait(false);
         if (admission.Format != MuMuCaptureProtocol.AdmissionFormat || admission.Version != 1 ||
-            admission.Binding != request.Binding || admission.Source != request.Source || admission.Sequence != ready.Sequence ||
+            admission.Binding != request.Binding || admission.Sequence != ready.Sequence ||
             admission.Process != ready.Process) throw MuMuCaptureProtocol.Invalid();
-        StepEvidenceCodec.Plan(admission.RootArtifact); cancellation.ThrowIfCancellationRequested();
+        cancellation.ThrowIfCancellationRequested();
     }
 
 }

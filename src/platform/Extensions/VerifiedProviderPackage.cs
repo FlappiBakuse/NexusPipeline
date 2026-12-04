@@ -34,15 +34,15 @@ internal sealed class VerifiedProviderPackage
     internal ImmutableArray<VerifiedPackageFile> Files { get; }
     private readonly byte[] _workerBytes;
     private readonly byte[]? _launcherBytes;
-    internal ExecutionPlanInterpreterImage Worker => JsonSerializer.Deserialize<ExecutionPlanInterpreterImage>(_workerBytes)!;
-    internal ExecutionPlanInterpreterImage? Launcher => _launcherBytes is null ? null :
-        JsonSerializer.Deserialize<ExecutionPlanInterpreterImage>(_launcherBytes)!;
+    internal ExecutionValuesInterpreterImage Worker => JsonSerializer.Deserialize<ExecutionValuesInterpreterImage>(_workerBytes)!;
+    internal ExecutionValuesInterpreterImage? Launcher => _launcherBytes is null ? null :
+        JsonSerializer.Deserialize<ExecutionValuesInterpreterImage>(_launcherBytes)!;
     internal PhysicalObjectIdentity RootIdentity { get; }
     internal VerifiedPackageFile Archive { get; }
 
     private VerifiedProviderPackage(string root, string archivePath, byte[] manifestBytes,
         ExtensionManifest manifest, CoreProviderDeclaration declaration, ImmutableArray<VerifiedPackageFile> files,
-        VerifiedPackageFile archive, ExecutionPlanInterpreterImage worker, ExecutionPlanInterpreterImage? launcher)
+        VerifiedPackageFile archive, ExecutionValuesInterpreterImage worker, ExecutionValuesInterpreterImage? launcher)
     {
         Root = root; ArchivePath = archivePath; _manifestBytes = manifestBytes.ToArray(); Declaration = declaration;
         Files = files; Archive = archive; PackageSha256 = archive.Sha256;
@@ -93,10 +93,10 @@ internal sealed class VerifiedProviderPackage
                 Retry = declaration.Retry is null ? null : new(RetrySafety.Safe, declaration.Retry.Scope,
                     declaration.Retry.IdempotencyProtocol, declaration.Retry.Outcomes.Select(outcome =>
                         Enum.Parse<AttemptOutcome>(outcome, true)).ToImmutableArray()) });
-        ExecutionPlanInterpreterImage Capture(string relative)
+        ExecutionValuesInterpreterImage Capture(string relative)
         {
             PhysicalPathPolicy.ValidateRelativePath(relative);
-            ExecutionPlanInterpreterImage image;
+            ExecutionValuesInterpreterImage image;
             using (StartupProfile.Measure("provider.runtime.capture"))
                 image = CaptureRuntime(verified, relative);
             using (StartupProfile.Measure("provider.runtime.protect")) RequireImage(verified, image);
@@ -108,7 +108,7 @@ internal sealed class VerifiedProviderPackage
             policy, verified.Files, verified.Archive, worker, launcher);
     }
 
-    private static ExecutionPlanInterpreterImage CaptureRuntime(ReadProviderPackage package, string relative)
+    private static ExecutionValuesInterpreterImage CaptureRuntime(ReadProviderPackage package, string relative)
     {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(package.Root, relative));
         if (string.Equals(Path.GetFileName(path), "powershell.exe", StringComparison.OrdinalIgnoreCase))
@@ -126,7 +126,7 @@ internal sealed class VerifiedProviderPackage
         var runtime = JudgementRuntimeAssets.Paths(path).Select(name =>
         {
             var file = Find(Path.GetFullPath(Path.Combine(parent, name)));
-            return new ExecutionPlanRuntimeFile { RelativePath = name, SizeBytes = file.SizeBytes, Sha256 = file.Sha256,
+            return new ExecutionValuesRuntimeFile { RelativePath = name, SizeBytes = file.SizeBytes, Sha256 = file.Sha256,
                 Identity = FileTreeProtocol.ToWire(file.Identity), ParentIdentity = FileTreeProtocol.ToWire(file.ParentIdentity) };
         }).ToDictionary(file => file.RelativePath, StringComparer.OrdinalIgnoreCase).Values
             .OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray();
@@ -169,7 +169,7 @@ internal sealed class VerifiedProviderPackage
         file.Position = 0;
     }
 
-    private static void RequireImage(ReadProviderPackage package, ExecutionPlanInterpreterImage image)
+    private static void RequireImage(ReadProviderPackage package, ExecutionValuesInterpreterImage image)
     {
         var files = package.Files.ToDictionary(file => Path.GetFullPath(Path.Combine(package.Root, file.RelativePath)),
             StringComparer.OrdinalIgnoreCase);
@@ -180,7 +180,7 @@ internal sealed class VerifiedProviderPackage
     }
 
     private static void RequireImageFile(IReadOnlyDictionary<string, VerifiedPackageFile> files, string path, long size, string sha256,
-        FileTreePhysicalIdentity identity, FileTreePhysicalIdentity parent)
+        ExecutionValuesPhysicalIdentity identity, ExecutionValuesPhysicalIdentity parent)
     {
         if (PhysicalPathPolicy.NormalizeWithoutLinks(path) != path) throw new IOException("execution_judgement_path_not_canonical");
         if (!files.TryGetValue(path, out var file)) throw new IOException("execution_provider_runtime_outside_package");

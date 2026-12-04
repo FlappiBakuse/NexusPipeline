@@ -86,6 +86,26 @@ public sealed class ExtensionSecretPort : IExtensionSecretPort
         catch { draft?.Dispose(); throw; }
     }
 
+    public async ValueTask<(SecretDraft? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        Guid subjectId, string field, CancellationToken cancellationToken)
+    {
+        var key = Authorize(subjectId, field, SecretAccessKind.Read);
+        using var cancellation = Linked(cancellationToken);
+        var (content, secretId, revision) = await _store.ReadVersionedAsync(key, cancellation.Token).ConfigureAwait(false);
+        using var material = content;
+        SecretDraft? draft = null;
+        try
+        {
+            if (revision < 0 || secretId == Guid.Empty || material is not null && secretId is null)
+                throw new IOException("secret_status_unverified");
+            material?.Use(value => draft = new SecretDraft(value));
+            cancellation.Token.ThrowIfCancellationRequested();
+            Authorize(subjectId, field, SecretAccessKind.Read);
+            return (draft, secretId, revision);
+        }
+        catch { draft?.Dispose(); throw; }
+    }
+
     internal SecretFieldKey Authorize(Guid subjectId, string field, SecretAccessKind kind)
     {
         _scope.Cancellation.ThrowIfCancellationRequested();

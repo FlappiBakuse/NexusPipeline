@@ -1,3 +1,4 @@
+using Acornima.Ast;
 using System.Security.Cryptography;
 using System.Text;
 using Jint;
@@ -7,7 +8,7 @@ namespace NexusPipeline.Platform.Extensions;
 public sealed class BoundedTaskScript
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private readonly string _source;
+    private readonly Prepared<Script> _script;
 
     public BoundedTaskScript(string source, string expectedSha256)
     {
@@ -15,7 +16,7 @@ public sealed class BoundedTaskScript
         if (bytes.Length is < 1 or > 262144 ||
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedSha256)
             throw new IOException("task_script_identity_or_size_invalid");
-        _source = source;
+        _script = Engine.PrepareScript(source, strict: true);
     }
 
     public byte[] Execute(ReadOnlyMemory<byte> request, CancellationToken cancellationToken)
@@ -60,7 +61,7 @@ public sealed class BoundedTaskScript
         try
         {
             engine.Execute("const __nexusInput = JSON.parse(__nexusInputJson); delete globalThis.__nexusInputJson;");
-            engine.Execute(_source);
+            engine.Execute(_script);
             result = engine.Evaluate(!discover ? "JSON.stringify(globalThis.nexusTaskAdapter(__nexusInput))"
                 : "JSON.stringify(globalThis.nexusDiscoverScript(__nexusInput))").AsString();
         }

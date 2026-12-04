@@ -12,7 +12,7 @@ internal sealed record CaptureCommandResult(int? ExitCode, bool Natural, byte[] 
 [SupportedOSPlatform("windows")]
 internal static class OwnedCaptureCommand
 {
-    internal static async Task<CaptureCommandResult> RunAsync(ExecutionPlanInterpreterImage image,
+    internal static async Task<CaptureCommandResult> RunAsync(ExecutionValuesInterpreterImage image,
         string[] arguments, Guid instanceId, Guid attemptId, int stdoutMaximum, long totalMaximum,
         int stopTimeoutMilliseconds, Action<OwnedWorkerJob, OwnedWorkerIdentity> admit, CancellationToken cancellation)
     {

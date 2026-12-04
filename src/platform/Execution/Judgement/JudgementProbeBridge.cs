@@ -5,7 +5,9 @@ using System.Runtime.Versioning;
 namespace NexusPipeline.Platform.Execution.Judgement;
 
 [SupportedOSPlatform("windows")]
-internal sealed class JudgementProbeBridge(JudgementWorkerInvocation invocation, Stream input, Stream output, CancellationToken cancellation) : IDisposable
+internal sealed class JudgementProbeBridge(JudgementWorkerInvocation invocation,
+    Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>> exchange,
+    CancellationToken cancellation) : IDisposable
 {
     private readonly IncrementalHash _transcript = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     private long _encodedBytes;
@@ -24,10 +26,7 @@ internal sealed class JudgementProbeBridge(JudgementWorkerInvocation invocation,
     {
         cancellation.ThrowIfCancellationRequested();
         JudgementProbeProtocol.Require(request, invocation, ProbeCount + 1);
-        await JudgementWorkerHost.WriteAsync(output, request, cancellation).ConfigureAwait(false);
-        var bytes = await JudgementWorkerFraming.ReadAsync(input, cancellation, JudgementProbeProtocol.MaximumFrameBytes).ConfigureAwait(false)
-            ?? throw new IOException("judgement_probe_reply_missing");
-        var reply = JudgementWorkerProtocol.Decode<JudgementProbeReply>(bytes);
+        var reply = await exchange(request, cancellation).ConfigureAwait(false);
         JudgementProbeProtocol.Require(reply, request);
         using var frame = new JudgementProbeFrame(new(request, reply));
         // The received exchange remains in the transcript if the cumulative allowance faults the call.

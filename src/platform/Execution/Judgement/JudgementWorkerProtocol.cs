@@ -11,15 +11,14 @@ using NexusPipeline.Platform.Storage.Execution;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
 
-internal sealed record JudgementWorkerIdentity(StepEvidenceBinding Primary, string WorkerJobName, Guid OwnerId);
+internal sealed record JudgementWorkerIdentity(StepEvidenceBinding Primary, Guid OwnerId);
 internal sealed record JudgementInterpreterImage(string Path, long SizeBytes, string Sha256, PhysicalObjectIdentity Identity,
     PhysicalObjectIdentity ParentIdentity, IReadOnlyList<JudgementRuntimeFile> RuntimeFiles);
 internal sealed record JudgementRuntimeFile(string RelativePath, long SizeBytes, string Sha256, PhysicalObjectIdentity Identity,
     PhysicalObjectIdentity ParentIdentity);
 internal sealed record JudgementWorkerInitialization(string Format, int Version, JudgementWorkerIdentity Identity,
-    string Language, string Script, string ScriptSha256, JudgementInterpreterImage Broker, JudgementInterpreterImage? Python,
-    string WorkingDirectory, PhysicalObjectIdentity WorkingDirectoryIdentity, int InvocationTimeoutSeconds, int MaximumInvocations,
-    long MaximumEvidenceBytes = 64L * 1024 * 1024);
+    string Language, string Script, string ScriptSha256, string? PythonExecutable,
+    string WorkingDirectory, PhysicalObjectIdentity WorkingDirectoryIdentity, int InvocationTimeoutSeconds, int MaximumInvocations);
 internal sealed record JudgementWorkerInvocation(string Format, int Version, JudgementWorkerIdentity Identity,
     long Generation, bool IsFinal, JsonElement Input, string InputSha256)
 {
@@ -62,11 +61,6 @@ internal sealed record JudgementWorkerResponse(string Format, int Version, Judge
 }
 internal sealed record JudgementPythonResponse(BusinessJudgementResult? Result, string? FaultCode,
     string? FailureType, IReadOnlyList<JudgementConsoleEntry> Console);
-internal sealed record JudgementWorkerReady(string Format, int Version, JudgementWorkerIdentity Identity, ProcessIdentity Process);
-internal sealed record WorkerChildReady(string Format, int Version, JudgementWorkerIdentity Identity,
-    long Generation, ProcessIdentity Process);
-internal sealed record WorkerChildAdmission(string Format, int Version, JudgementWorkerIdentity Identity,
-    long Generation, ProcessIdentity Process);
 
 internal static class JudgementWorkerProtocol
 {
@@ -77,9 +71,6 @@ internal static class JudgementWorkerProtocol
     internal const string InitializationFormat = "nexus.execution.judgement-initialization";
     internal const string InvocationFormat = "nexus.execution.judgement-invocation";
     internal const string ResponseFormat = "nexus.execution.judgement-response";
-    internal const string ReadyFormat = "nexus.execution.judgement-ready";
-    internal const string ChildReadyFormat = "nexus.execution.judgement-child-ready";
-    internal const string ChildAdmissionFormat = "nexus.execution.judgement-child-admission";
     internal static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -147,9 +138,8 @@ internal static class JudgementWorkerProtocol
             value.Script is null || Utf8.GetByteCount(value.Script) is < 1 or > 262144 || Hash(Utf8.GetBytes(value.Script)) != value.ScriptSha256 ||
             value.WorkingDirectory is null || !Path.IsPathFullyQualified(value.WorkingDirectory) || !Physical(value.WorkingDirectoryIdentity) ||
             value.InvocationTimeoutSeconds is < 1 or > 300 || value.MaximumInvocations is < 1 or > 4095 ||
-            value.MaximumEvidenceBytes is < MaximumInvocationBytes or > MaximumEvidenceBytes ||
-            (value.Language == "python") != (value.Python is not null)) throw Invalid();
-        RequireImage(value.Broker); if (value.Python is not null) RequireImage(value.Python);
+            (value.Language == "python") != (value.PythonExecutable is not null) ||
+            value.PythonExecutable is { } python && PhysicalPathPolicy.NormalizeSyntax(python) != python) throw Invalid();
     }
 
     internal static void Require(JudgementWorkerInvocation value, JudgementWorkerIdentity identity, long expectedGeneration)
@@ -221,7 +211,7 @@ internal static class JudgementWorkerProtocol
         if (value is null || value.OwnerId == Guid.Empty || value.Primary is not { } binding || binding.InstanceId == Guid.Empty ||
             binding.ParentJournalId == Guid.Empty || binding.ParentOperationId == Guid.Empty || binding.RunId == Guid.Empty || binding.AttemptId == Guid.Empty ||
             binding.WriterId == Guid.Empty || binding.SessionId < 0 || binding.StepId is null || binding.StepId.Length is < 1 or > 120 ||
-            binding.StepId.Any(char.IsControl) || !Job(binding.JobName) || !Job(value.WorkerJobName) || binding.JobName == value.WorkerJobName ||
+            binding.StepId.Any(char.IsControl) || !Job(binding.JobName) ||
             !FileTreePolicy.Digest(binding.PlanDigest)) throw Invalid();
     }
 

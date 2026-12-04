@@ -29,7 +29,7 @@ internal sealed class ExtensionPackageArchive : IDisposable
     internal byte[] ReadManifest(CancellationToken cancellation = default) => _archive.ReadManifest(cancellation);
     internal byte[]? ReadDocument(string name, CancellationToken cancellation = default) =>
         _archive.ReadDocument(name, 512 * 1024, cancellation);
-    internal ArchivedFileTree CaptureCandidate(ImmutableBlobStore blobs, CancellationToken cancellation) => _archive.CaptureCandidate(null, cancellation);
+    internal ArchivedFileTree CaptureCandidate(RuntimePayloadStore blobs, CancellationToken cancellation) => _archive.CaptureCandidate(null, cancellation);
     internal void CopyFile(string name, Stream destination, CancellationToken cancellation) => _archive.CopyFile(name, destination, cancellation);
     public void Dispose() => _archive.Dispose();
     private static IOException Invalid() => new("extension_package_content_invalid");

@@ -26,7 +26,7 @@ internal sealed class CapturePngSpool : IDisposable
             (long?)width * height > 33554432) throw new ArgumentException("capture_spool_bounds_invalid");
         _requestId = requestId; _width = width; _height = height;
         if (instance is null) { _stream = new MemoryStream(); return; }
-        var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "blobs", "content"));
+        var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(new RuntimeLayout(instance).Temp, "captures"));
         Directory.CreateDirectory(directory); _directory = StableDirectoryLease.Acquire(directory);
         try
         {
@@ -84,13 +84,25 @@ internal sealed class CapturePngSpool : IDisposable
         return _stream.WriteAsync(bytes, cancellation);
     }
 
-    internal BlobReference VerifyAndPersist(ImmutableBlobStore blobs)
+    internal (long Size, string Sha256, CapturePngInfo Image) WritePng(string path)
     {
         if (_directory is null) throw new IOException("capture_preview_persistence_invalid");
-        VerifyFrame();
-        _stream.Position = 0; var digest = Convert.ToHexStringLower(SHA256.HashData(_stream)); _stream.Position = 0;
-        var reference = new BlobReference($"blobs/content/{digest}.bin", _stream.Length, digest);
-        blobs.PersistContent(_stream, reference, CancellationToken.None); return reference;
+        var image = VerifyFrame();
+        _stream.Position = 0;
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 65536);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            int count;
+            while ((count = _stream.Read(buffer, 0, 65536)) != 0)
+            {
+                output.Write(buffer.AsSpan(0, count));
+                hash.AppendData(buffer.AsSpan(0, count));
+            }
+            return (_stream.Length, Convert.ToHexStringLower(hash.GetHashAndReset()), image);
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     internal CapturePngInfo VerifyFrame()

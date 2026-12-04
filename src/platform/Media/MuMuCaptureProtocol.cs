@@ -9,21 +9,21 @@ using NexusPipeline.Platform.Storage.Execution;
 namespace NexusPipeline.Platform.Media;
 
 internal sealed record MuMuCaptureRequest(string Format, int Version, ExecutionCaptureBinding Binding,
-    BlobReference Source, BlobReference BrokerRoot, ProcessIdentity Broker, ExecutionPlanInterpreterImage Manager,
-    ExecutionPlanInterpreterImage ScreenshotTool, long Index, string Endpoint, int TimeoutMilliseconds, int StopTimeoutMilliseconds);
+    ProcessIdentity Broker, ExecutionValuesInterpreterImage Manager,
+    ExecutionValuesInterpreterImage ScreenshotTool, long Index, string Endpoint, int TimeoutMilliseconds, int StopTimeoutMilliseconds);
 
 internal sealed record MuMuChildReady(string Format, int Version, ExecutionCaptureBinding Binding,
-    BlobReference Source, int Sequence, string Purpose, string JobName, ProcessIdentity Process);
+    int Sequence, string Purpose, string JobName, ProcessIdentity Process);
 
 internal sealed record MuMuChildAdmission(string Format, int Version, ExecutionCaptureBinding Binding,
-    BlobReference Source, int Sequence, ProcessIdentity Process, BlobReference RootArtifact);
+    int Sequence, ProcessIdentity Process);
 
 internal sealed record MuMuCommandReply(string Format, int Version, ExecutionCaptureBinding Binding,
-    BlobReference Source, int Sequence, string Completion, int? ExitCode, long StandardOutputBytes, string StandardOutputSha256,
+    int Sequence, string Completion, int? ExitCode, long StandardOutputBytes, string StandardOutputSha256,
     long StandardErrorBytes, string StandardErrorSha256, OwnedTargetInventory Stopped);
 
 internal sealed record MuMuCaptureCompleted(string Format, int Version, ExecutionCaptureBinding Binding,
-    BlobReference Source, int Commands, string Outcome, string ReasonCode);
+    int Commands, string Outcome, string ReasonCode);
 
 internal static class MuMuCaptureProtocol
 {
@@ -52,7 +52,6 @@ internal static class MuMuCaptureProtocol
             value.StopTimeoutMilliseconds is < 1 or > 60000 || value.Index is < 0 or > int.MaxValue ||
             value.Endpoint != ExecutionAndroidCommands.Endpoint(value.Endpoint) ||
             !new Uri("http://" + value.Endpoint).IsLoopback || value.Manager is null || value.ScreenshotTool is null) throw Invalid();
-        StepEvidenceCodec.Plan(value.Source); StepEvidenceCodec.Plan(value.BrokerRoot);
         TargetJobEvidence.RequireIdentity(value.Broker);
         ExecutionLaunchInputs.RequireImage(value.Manager); ExecutionLaunchInputs.RequireImage(value.ScreenshotTool);
     }
@@ -60,7 +59,7 @@ internal static class MuMuCaptureProtocol
     internal static void Require(MuMuChildReady value, MuMuCaptureRequest request, int sequence)
     {
         if (value.Format != ChildFormat || value.Version != 1 || value.Binding != request.Binding ||
-            value.Source != request.Source || value.Sequence != sequence ||
+            value.Sequence != sequence ||
             value.Purpose != MuMuCaptureSequence.Purpose(sequence) ||
             !ExecutionCaptureCodec.JobName(value.JobName) || value.JobName == request.Binding.HelperJobName ||
             value.JobName == request.Binding.Primary.JobName) throw Invalid();
@@ -74,7 +73,7 @@ internal static class MuMuCaptureProtocol
     internal static void Require(MuMuCommandReply value, MuMuCaptureRequest request, int sequence)
     {
         if (value.Format != CommandFormat || value.Version != 1 || value.Binding != request.Binding ||
-            value.Source != request.Source || value.Sequence != sequence ||
+            value.Sequence != sequence ||
             value.Completion is not ("natural-root-exit-and-eof-before-stop" or "unverified") ||
             value.Completion == "natural-root-exit-and-eof-before-stop" && value.ExitCode is null ||
             value.StandardOutputBytes < 0 || value.StandardOutputBytes > (sequence == 2 ?

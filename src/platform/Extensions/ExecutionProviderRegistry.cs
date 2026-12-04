@@ -17,8 +17,7 @@ public sealed class ExecutionProviderRegistry
 
     private readonly Dictionary<Guid, RetainedEntry> _retained = [];
     private readonly CancellationTokenSource _monitorStopping = new();
-    private Task _monitor = Task.CompletedTask;
-    private bool _monitorRunning;
+    private readonly Dictionary<Guid, Task> _monitors = [];
     internal int RetainedCount { get { lock (_gate) return _retained.Count; } }
 
     private void ReserveRetained(Guid id)
@@ -43,37 +42,29 @@ public sealed class ExecutionProviderRegistry
             if (!_retained.TryGetValue(lifetime.Binding.LauncherId, out var prior) || prior.Recovered is not null || prior.Live is not null && !ReferenceEquals(prior.Live, lifetime))
                 throw new IOException("execution_provider_retained_owner_unbound");
             _retained[lifetime.Binding.LauncherId] = new(lifetime, null, true);
-            if (_monitorRunning) return;
-            _monitorRunning = true;
-            _monitor = Task.Run(MonitorRetainedAsync);
+            if (!_monitors.ContainsKey(lifetime.Binding.LauncherId))
+                _monitors.Add(lifetime.Binding.LauncherId, Task.Run(() => MonitorRetainedAsync(lifetime)));
         }
     }
 
     [SupportedOSPlatform("windows")]
-    private async Task MonitorRetainedAsync()
+    private async Task MonitorRetainedAsync(ProviderLauncherLifetime lifetime)
     {
-        while (!_monitorStopping.IsCancellationRequested)
+        var id = lifetime.Binding.LauncherId;
+        try
         {
-            ProviderLauncherLifetime[] current;
-            lock (_gate)
-            {
-                current = _retained.Values.Select(entry => entry.Live).OfType<ProviderLauncherLifetime>().ToArray();
-                if (current.Length == 0) { _monitorRunning = false; return; }
-            }
-            foreach (var lifetime in current)
-                if (lifetime.TryPublishEnded())
-                    lock (_gate) _retained.Remove(lifetime.Binding.LauncherId);
-            try { await Task.Delay(250, _monitorStopping.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; }
+            await lifetime.WaitForEndAsync(_monitorStopping.Token).ConfigureAwait(false);
+            lock (_gate) _retained.Remove(id);
         }
-        lock (_gate) _monitorRunning = false;
+        catch (OperationCanceledException) when (_monitorStopping.IsCancellationRequested) { }
+        finally { lock (_gate) _monitors.Remove(id); }
     }
 
     public async Task StopMonitorAsync()
     {
         _monitorStopping.Cancel();
-        Task pending; lock (_gate) pending = _monitor;
-        await pending.ConfigureAwait(false);
+        Task[] pending; lock (_gate) pending = _monitors.Values.ToArray();
+        await Task.WhenAll(pending).ConfigureAwait(false);
     }
 
 
@@ -141,20 +132,20 @@ public sealed class ExecutionProviderRegistry
     private sealed record RetainedEntry(ProviderLauncherLifetime? Live, RetainedResourceReferences? Recovered, bool Claimed);
 
     [SupportedOSPlatform("windows")]
-    public void RestoreSavedReferences(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public void RestoreSavedReferences(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources)
     {
         using var reads = new HistoryReadScope(instance, database, contracts);
-        using var parents = JournalReadScope.HoldParents(instance, contracts);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
         var inspected = 0; var retained = 0;
         foreach (var id in ProviderLauncherRows.ReadRecoveryParents(database))
         {
             inspected++;
             lease.VerifyHeld(instance);
-            var journal = new RecoveryJournalRegistry(database).ReadJournal(id);
-            JournalReadScope.SelectParent(instance, contracts, id);
+            var journal = new OperationRecoveryStore(database).ReadJournal(id);
+            AttemptPlanReadScope.SelectParent(instance, contracts, id);
             var plan = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal);
-            var latest = new JournalStore(instance, contracts).Read(id);
+            var latest = new OperationStateStore(instance, contracts).Read(id);
             if (!ProviderLauncherCodec.Read(latest.Root, plan.Total, plan.Plan.ExecutionPlan.Sha256)
                 .Any(item => item.Stage is "retained" or "recoveredRetained")) continue;
             RestoreRetainedReferences(instance, database, contracts, lease, resources, id); retained++;
@@ -163,7 +154,7 @@ public sealed class ExecutionProviderRegistry
     }
 
     [SupportedOSPlatform("windows")]
-    internal void RestoreRetainedReferences(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal void RestoreRetainedReferences(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, Guid journalId)
     {
         lease.VerifyHeld(instance);

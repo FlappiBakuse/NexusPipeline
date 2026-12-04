@@ -34,11 +34,15 @@ public sealed class OwnedWorkerJob : IDisposable
     private ProcessStartObserver? _observer;
     private Action<int, long>? _reserveObservedIdentity;
     private readonly IJobStopObserver? _stopObserver;
+    private readonly bool _kernelIdentityOnly;
     public string Name { get; } = "Local\\NexusWorker-" + Guid.NewGuid().ToString("N");
     public JobStopObservation? LastStopObservation { get; private set; }
 
-    public OwnedWorkerJob()
+    public OwnedWorkerJob() : this(kernelIdentityOnly: false) { }
+
+    internal OwnedWorkerJob(bool kernelIdentityOnly)
     {
+        _kernelIdentityOnly = kernelIdentityOnly;
         _job = JobNative.CreateJobObjectW(IntPtr.Zero, Name);
         if (_job.IsInvalid)
             throw NativeFailure();
@@ -164,7 +168,8 @@ public sealed class OwnedWorkerJob : IDisposable
             throw new IOException("Worker input is missing");
         PhysicalPathPolicy.NormalizeWithoutLinks(image);
         PhysicalPathPolicy.NormalizeWithoutLinks(directory);
-        var imageHash = imageProtection?.Sha256 ?? HashFile(image);
+        if (_kernelIdentityOnly && imageProtection is not null) throw new InvalidOperationException("worker_image_proof_conflict");
+        var imageHash = _kernelIdentityOnly ? string.Empty : imageProtection?.Sha256 ?? HashFile(image);
         var commandLine = WindowsCommandLine.Build(image, arguments, syntax);
         if (commandLine.Length >= 32767)
             throw new ArgumentException("Worker command line is too long");
@@ -218,7 +223,8 @@ public sealed class OwnedWorkerJob : IDisposable
         lock (_handleGate)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
-            if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromDays(7)) throw new ArgumentOutOfRangeException(nameof(timeout));
+            if (timeout != Timeout.InfiniteTimeSpan && (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromDays(7)))
+                throw new ArgumentOutOfRangeException(nameof(timeout));
             if (!_roots.TryGetValue(identity, out var root)) throw new IOException("worker_root_not_owned");
             cancellationToken.ThrowIfCancellationRequested();
             if (root.Wait is null && ReadRootExitCode(root.Handle) is { } exited) return exited;
@@ -241,7 +247,7 @@ public sealed class OwnedWorkerJob : IDisposable
         internal RootProcessWait? Wait { get; set; }
     }
 
-    private sealed class RootProcessWait : WaitHandle
+    internal sealed class RootProcessWait : WaitHandle
     {
         private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly RegisteredWaitHandle _registration;
@@ -310,7 +316,8 @@ public sealed class OwnedWorkerJob : IDisposable
             !ContainsProcessHandle(process.SafeHandle)) throw new IOException("worker_member_identity_unbound");
         lock (_handleGate)
             if (!_observedIdentities.TryGetValue((identity.ProcessId, identity.CreatedAtUtc.ToFileTimeUtc()), out var observed) ||
-                observed != identity || !_observedHandles.ContainsKey((identity.ProcessId, identity.CreatedAtUtc.ToFileTimeUtc())))
+                (_kernelIdentityOnly ? KernelProcessIdentity.From(observed) != KernelProcessIdentity.From(identity) : observed != identity) ||
+                !_observedHandles.ContainsKey((identity.ProcessId, identity.CreatedAtUtc.ToFileTimeUtc())))
                 throw new IOException("worker_member_identity_unconfirmed");
         return action();
     });
@@ -352,6 +359,24 @@ public sealed class OwnedWorkerJob : IDisposable
         return StoppedJobFamily.Require(_job, RetainedProcessHandles());
     }
 
+    internal async Task AwaitEmptyFamilyAsync(CancellationToken cancellation)
+    {
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var changed = _observer?.FamilyChanged.Observe();
+            if (GetAccounting().ActiveProcesses == 0) return;
+            using var members = new JobProcessDrain(_job, ActiveProcessIds(), RetainedProcessHandles());
+            // Process handles also wake the wait if the kernel drops an advisory Job notification.
+            if (!await members.WaitForExitOrChangeAsync(changed, cancellation).ConfigureAwait(false) &&
+                GetAccounting().ActiveProcesses != 0)
+            {
+                if (changed is null) throw new IOException("worker_family_wait_unavailable");
+                await changed.WaitAsync(cancellation).ConfigureAwait(false);
+            }
+        }
+    }
+
     public Task<bool> StopAsync(TimeSpan timeout) => _targetLifetime.BeginStop(() => StopOwnedAsync(timeout));
 
     private async Task<bool> StopOwnedAsync(TimeSpan timeout)
@@ -359,7 +384,6 @@ public sealed class OwnedWorkerJob : IDisposable
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1))
             throw new ArgumentOutOfRangeException(nameof(timeout));
-        var elapsed = Stopwatch.StartNew();
         LastStopObservation = null;
         uint creationCount;
         JobProcessDrain captured;
@@ -378,8 +402,10 @@ public sealed class OwnedWorkerJob : IDisposable
         using var drain = captured;
         if (!JobNative.TerminateJobObject(_job, 1))
             throw NativeFailure();
-        while (elapsed.Elapsed < timeout)
+        using var deadline = new CancellationTokenSource(timeout);
+        try
         {
+            await drain.WaitForExitOrChangeAsync(null, deadline.Token).ConfigureAwait(false);
             var accounting = GetAccounting();
             if (accounting.TotalProcesses != creationCount || !drain.IsComplete)
             {
@@ -389,8 +415,8 @@ public sealed class OwnedWorkerJob : IDisposable
             }
             if (accounting.ActiveProcesses == 0 && ActiveProcessIds().Count == 0 && drain.AllSignaled)
                 return true;
-            await Task.Delay(20).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
         var final = GetAccounting();
         LastStopObservation = new("deadline", creationCount, final.TotalProcesses, final.ActiveProcesses, drain.IsComplete, drain.AllSignaled);
         return false;
@@ -470,7 +496,7 @@ public sealed class OwnedWorkerJob : IDisposable
             if (_observedIdentities.TryGetValue((pid, created), out var cached) && (pinned is null || pinned == cached)) return cached;
         _reserveObservedIdentity?.Invoke(pid, created);
         if (JobNative.WaitForSingleObject(process, 0) != 258) throw new IOException("worker_process_identity_not_observed");
-        var identity = pinned ?? ProcessIdentityReader.Read(process, pid);
+        var identity = pinned ?? (_kernelIdentityOnly ? ProcessIdentityReader.ReadOwned(process, pid) : ProcessIdentityReader.Read(process, pid));
         if (identity.ProcessId != pid || identity.CreatedAtUtc.ToFileTimeUtc() != created)
             throw new IOException("worker_process_identity_changed");
         lock (_handleGate)
@@ -486,6 +512,7 @@ public sealed class OwnedWorkerJob : IDisposable
         }
         return identity;
     }
+
 
     private OwnedWorkerIdentity ReadIdentity(SafeKernelHandle process, int pid, Guid instanceId, Guid attemptId, ProcessIdentityLease? imageProtection)
     {

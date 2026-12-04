@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Storage.Execution;
 namespace NexusPipeline.Platform.Media;
 
 internal sealed record MuMuLiveRequest(string Format, int Version, ExecutionCaptureBinding Binding,
-    ProcessIdentity Broker, ExecutionPlanInterpreterImage Manager, ExecutionPlanInterpreterImage ScreenshotTool,
+    ProcessIdentity Broker, ExecutionValuesInterpreterImage Manager, ExecutionValuesInterpreterImage ScreenshotTool,
     long Index, string Endpoint, int TimeoutMilliseconds, int StopTimeoutMilliseconds);
 internal sealed record MuMuLiveReady(string Format, int Version, ExecutionCaptureBinding Binding,
     int Sequence, string JobName, ProcessIdentity Process);

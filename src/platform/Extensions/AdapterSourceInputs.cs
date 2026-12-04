@@ -14,7 +14,7 @@ internal static class AdapterSourceInputs
              policy.Directories.Any(directory => path.StartsWith(directory + "/", StringComparison.Ordinal)));
     }
 
-    internal static string Read(ImmutableBlobStore blobs, IReadOnlyList<Serialization.Protocol.ExecutionAdapterSourceFile>? files,
+    internal static string Read(RuntimePayloadStore blobs, IReadOnlyList<Serialization.Protocol.ExecutionAdapterSourceFile>? files,
         string relative, Func<string, bool> allows)
     {
         if (!allows(relative)) throw new UnauthorizedAccessException("adapter_source_outside_declaration");
