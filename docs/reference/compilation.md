@@ -8,8 +8,9 @@ managed 插件通过 `ExtensionActivationContext.Compilers` 注册只读项目�
 
 ## 只读来源、资源树与配置挂载
 
-- **受控源码读取（`SelectedProjectSource`）**：从绑定、脚本与脚本根目录获取真实路径并冻结定义与物理身份。每个只读文件独立持有物理 Reference 声明及文件/父目录句柄，返回给编译器的缓冲区与 Host 原始字节隔离；目录读取记录完整成员与物理身份，缺失文件与缺失父目录保留负读观察以防新增文件改变回退结果。单次编译源码上限为 128 文件、单文件 8 MiB、总计 32 MiB，以及 128 个目录观察和合计 4,096 个目录成员；拒绝符号链接、路径越界、大小写别名与越权调用。`SelectedSourcePort` 在回调结束时关闭，不可滞留读取；封存大内容走 `ImmutableBlobStore` 流式接口，不受普通 2 MiB JSON 配置上限限制。冻结与发布前的 `RequireCurrent` 复核定义、目录、存在性、物理身份与已持文件；同一捕获期复用目录观察，完整重扫留在封存与使用边界。
-- **原生资源树捕获（`CaptureResource`）**：从同一选定根捕获原生资源子树为 `FileTreeArchive` 与 `TreeReadLease`。单次上限 4,096 项，最多 8 棵树、累计 1 GiB，不占用源码的 128 文件配额。`CompilationResult.ResourceTrees` 给出相对路径，由 Host 独立捕获（目录观察不授予原生运行权）；可通过 `IncludedPaths` 声明 1–128 个互不重叠、无嵌套、无越界与大小写别名的精确相对路径，`null` 表示非空整树。归档期间持续持有源文件和归档 blob 的只读句柄，后续整树归档重扫整棵树、子集归档重扫声明成员及祖先目录，出现声明外项或声明项缺失即整份拒绝。
+- **受控源码读取（`SelectedProjectSource`）**　从绑定、脚本与脚本根目录获取真实路径并冻结定义与物理身份。每个只读文件持有物理 Reference 声明及文件和父目录句柄。返回给编译器的缓冲区与 Host 原始字节隔离。单次编译源码上限为 128 个文件、单文件 8 MiB、合计 32 MiB，以及 128 个目录观察和 4,096 个目录成员。封存的大型载荷使用受控普通文件。冻结与发布前复核定义、目录、存在性、身份与已持文件。
+- **原生资源树（`CaptureResource`）**　单次上限 4,096 项、最多 8 棵树、累计 1 GiB。`IncludedPaths` 可指定 1–128 个互不重叠的相对路径。Host 保存子集成员、来源根身份和摘要，按现有 SDK 分块读取请求从选定来源打开文件，并核对文件身份、长度和摘要。`null` 表示非空整树，整树使用受控工作副本。
+- **原地只读资源**　编译器通过 `SourceResourceTree.ReadOnlySource` 声明选定脚本根下的资源目录。Host 核对根与所选目录身份，在 worker 读取 manifest 时复核路径和重解析点，并用 `readOnlyResources` 交付源根及允许的相对路径。Maa 直接加载这些目录，程序输入仍通过有摘要证明的 `program-input` 树传输。
 - **已保存配置挂载（`ProjectConfigMounts`）**：将同一绑定已声明且保存的账号配置映射到选定项目内的原相对位置（仅限同一脚本根内的配置路径，无外部隐含别名）。文件与目录均从不可变修订和 blob 读取，不回退当前磁盘，即使当前脚本目录存在其他账号的文件也不会替代保存内容；保存目录中缺失的成员继续返回缺失。配置读取与普通项目文件共用 128 文件 / 32 MiB 预算，整份保存修订保持 Reference 预留，文件标记与读集绑定原绑定/配置修订、契约与 SHA；源码端口提供虚拟目录与 `Configurations` 身份，选择 JSON 不能自报配置已挂载。
 
 ## 编译资产图与公开预览
@@ -23,7 +24,7 @@ managed 插件通过 `ExtensionActivationContext.Compilers` 注册只读项目�
 ## 控制面入口、冻结计划与 Jint 读取
 
 - **统一入口**：Web、CLI、MCP 通过 `ProjectUseCases` 共用 `context`、`discover`、`select`、`preview`、`page`、`release`（HTTP 为 `POST /control/v1/projects/{action}`，CLI 用 `project-` 前缀，MCP 用 `project_` 前缀且不额外开放配置写权限；`select` 要求 `configuration.edit`，其余要求 `configuration.read`）。前端通过 `FrontendTransport.project` 在绑定编辑表面调用，Host 按实际绑定与已安装 consumer manifest 解析 compiler，不采信浏览器自报权限；预览绑定主体、客户端与绑定，不能经普通项目端口跨读。
-- **冻结编译与执行绑定**：`ProjectCompilationService` 复核 consumer 与 provider 双方安装证据、已发布 runtime、权限与调用，在同一作用域冻结完整内容图、源码、配置读集与原生资源归档（保存配置与原生资源树重叠时拒绝读取当前磁盘替代账号内容）。任务消息以 `compiled.fingerprint` / `canExecute` / `view` 绑定快照而不改动原配置资源；资源 `relativePath` 来自实际声明与冻结历史。当 `CompilationResult.CanExecute=false` 时保留完整只读产物供发现与修复，但计划捕获与历史计划绑定均拒绝其执行。
+- **冻结编译与执行绑定**：`ProjectCompilationService` 复核 consumer 与 provider 双方安装证据、已发布 runtime、权限与调用，在同一作用域冻结完整内容图、源码、配置读集与原生资源声明（保存配置与原生资源树重叠时拒绝读取当前磁盘替代账号内容）。任务消息以 `compiled.fingerprint` / `canExecute` / `view` 绑定快照而不改动原配置资源；资源 `relativePath` 来自实际声明与冻结历史。当 `CompilationResult.CanExecute=false` 时保留完整只读产物供发现与修复，但计划捕获与历史计划绑定均拒绝其执行。
 - **Jint 读取与历史回放**：Jint 的 `nexusReadCompiled(assetName, jsonPointer)` 仅读取该快照声明的资产（单次 ≤ 256 KiB，累计 ≤ 2 MiB、≤ 128 次，用毕关闭），JSON pointer 严格校验精确对象键与规范数组下标，响应禁止回传 `compiled`。`ProjectChoiceStore` 以独立配置修订 CAS 保存绑定选择并计入编译指纹；`UseSavedAsync` 持有快照与引用预留；`AdapterPlanCapture` 固定双方安装锁与配置读资源，通过 `ProjectReadLease` 借用父预留（父预留结束即失效）。GC 引用发现覆盖编译图、保存配置与原生归档的全部 blob；历史 `observe` 与 `retry` 直接重开原接受计划的冻结内容，不以当前编译器重编译替代历史证据。
 
 ## 脚本项目编辑与纯数据只读资料

@@ -1,55 +1,59 @@
-# SQLite 状态存储
+# 运行目录与状态存储
 
-`Platform.Storage.Sqlite` 负责 SQL 语句与数据库连接管理，Core 用例通过类型化端口提交领域事实。`StateDatabase` 是实例级的八库集合与写事务入口，新实例在 `runtime/state` 下创建八个职责独立的数据库文件：
+`runtime/instance.json` 记录实例 ID 和 `dataFormatVersion`，`instance.lock` 独占同一实例。用户文件位于 `runtime/data`，包括 `config`、`judgements`、`profiles`、`logs/host`、`logs/runs`、`screenshots`、`plugins`、`attachments` 与 `backups`。`runtime/secrets` 保管 DPAPI 密文，`extensions` 保存插件载荷及可独立核验的安装回执，`temp` 保存下载、文件交换和工作副本。
 
-| 文件 | 业务归属 |
-|---|---|
-| `automation.db` | 账号、脚本、绑定、队列、日程定义、导入与自动化资产 |
-| `configuration.db` | 配置修订、编辑会话、运行配置组、进度与同步 |
-| `runtime.db` | 幂等操作、journal、writer/Job、资源、effects、恢复容量、调度状态、重试与完成动作 |
-| `records.db` | attempt 回执、全局与账号历史、日志/图片目录、资产关系与内容退役 |
-| `notifications.db` | 通知目录、来源、路由、投递记录与回执 |
-| `extensions.db` | 插件安装、版本、激活、扩展文档与图片元数据 |
-| `system.db` | 宿主设置、开机自启、秘密引用、更新信任与维护事务 |
-| `content.db` | 共享不可变 blob 登记（原始字节由内容存储独立管理） |
+## JSON 配置
 
-每个库写入 `nexus.state.domain` v1、领域名、实例 ID 与本库 SQL 契约摘要，集合摘要绑定全部八库契约。SQL 均显式限定领域（`main` 为 `runtime.db`，其余别名与文件名前缀一致）：只读连接按需挂接业务库；写连接通过 `ATTACH` 挂接完整八库，启用 `PERSIST` 回滚日志、`FULL` 同步、库内外键与有限 busy 等待，经由实例单写门串行化（上限 64 个活跃/等待请求，等待上限 2 秒），跨文件原子提交依赖 SQLite 回滚与 super-journal（见 [SQLite 原子提交](https://www.sqlite.org/atomiccommit.html)）。
+`data/config` 包含 `settings.json`、`interface.json`、`notifications.json`、`roots.json`、`accounts.json`、`scripts.json`、`bindings.json`、`queues.json` 和 `schedules.json`。文件采用缩进的 UTF-8 JSON 和 LF 换行。单文件写入先同步同目录的暂存文件，再原子重命名。跨文件更新先写完全部暂存文件，再发布 `.commit-pending.json` 并逐一重命名，完成后记录目录修订并移除提交标记。重启按标记和已发布的文件内容继续，随后验证引用关系。
 
-跨库关系由提交入口在事务内批量核对本次变更的子行与删除家族（跨库父键不可变，跨领域级联删除由业务 owner 在同一事务显式完成，冲突即整体回滚）。数据库初始化仅接受已确认的新空实例，guard 先落盘、八库提交后闭合；缺库、跨实例混用、未知格式、初始化中断或遇到旧单文件 `nexus.db`（提示使用新目录安装）一律拒绝打开并保留原文件字节，严禁补建空库。
+宿主设置和自动化定义从配置文件读取。删除账号会同时更新账号与绑定文件。删除脚本会同时更新脚本、绑定及引用该脚本的队列。判断源码位于 `data/judgements`，`scripts.json` 用 `judgementScriptPath` 记录文件名。Host 将源码内容计入定义修订，自动调度遇到缺失或无法读取的源码时暂停。执行尝试使用准备时冻结的源码文本。
 
-## 启动与恢复准入
+本机 `GET /control/v1/runtime/storage` 返回配置快照、外部编辑感知的修订号和逐文件诊断。`POST /control/v1/runtime/storage/config` 接受该 `expectedRevision` 及以文件名为键的 `changes`。发生冲突时可刷新，或在明确覆盖时传入 `overwrite: true`。发现语法和引用错误时保留文件字节，并在 `/control/v1/status` 的 `storage` 中报告位置与自动化准入状态。宿主设置损坏时启动监听限于 IPv4 回环地址。
 
-- **普通启动 vs 完整诊断**：普通启动调用 `StateDatabase.OpenCurrent`，在实例租约内核验 guard、实例、格式与精确 catalog，补齐已登记的派生读取索引；恢复只核查活动候选及其绑定，不扫描已完成历史。同目录的 `interface.json` 归 `InterfacePreferences` 独立维护，数据库清单、诊断副本与备份均排除该文件并保留原字节；其他未知文件一律阻断。显式完整诊断与维护准入冻结八库、回滚日志与 super-journal 完整文件组并在隔离副本上核验（将副本内绝对 journal 引用重绑定至副本后由 SQLite 恢复，再查完整性、库内外键与跨库关系，并校验全部完成历史；WAL/SHM、未知成员、未知日志头或组外引用均阻断）。
+控制台顶栏显示损坏文件、行号和原因。本机可定位源文件，修复后点「重新检查配置」。设置页可打开数据、配置和宿主日志目录，运行详情提供对应日志和截图目录，脚本编辑页可定位保存后的判断源码。`POST /control/v1/runtime/storage/open` 接收资源类型和资源标识，由 Host 核对文件归属与重解析点，通过资源管理器打开目录或选中文件。
+
+## WAL 状态库
+
+执行终态写入后依据待投影的尝试记录发布 `run.json` 和历史索引。正常启动只处理仍待恢复或发布的尝试。账号摘要按绑定、账号和脚本查询 `binding_latest_results` 索引。坏库恢复在后台逐条重建历史索引，关闭时可停止重建，下次启动继续处理。
+
+`runtime/state/nexus.db` 使用 WAL、`synchronous=NORMAL`、内存临时存储、5 秒 busy timeout 和外键校验。历史运行、步骤、账号与绑定最近结果属于可重建索引。操作去重、秘密字段、通知投递及来源、日程水位、待重试项与活跃备份标记保存持久事实。通往外部动作的写入可提高同步强度。数据库支持在线备份与 `PASSIVE` checkpoint。
+
+启动发现数据库损坏时把原库及伴随文件改名保全，再重建状态库。删除状态库也会触发受限恢复。此时仍可浏览、诊断和修复配置。核对原先的外部操作后，本机可向 `/control/v1/runtime/storage/confirm-recovery` 提交 `{"confirm":true}` 解除恢复限制。配置诊断继续约束依赖相关文件的工作。
+
+## 业务事务与启动准入
+
+Job 关闭回执随 writer 归属写入 `journal_writer_job_closures`。编辑输出 JSON 与引用它的操作状态在同一事务写入 `configuration_edit_outputs` 和 `operation_state_versions`。恢复按操作 ID 校验回执、编辑输出摘要和 writer 归属。
+
+`NexusStateDatabase` 提供实例级写事务。自动化回执、配置修订与会话、运行状态、记录、扩展、设置和维护共享同一个事务。SQLite 原生外键在提交时核验跨领域引用。写操作由实例写门串行化，最多允许 64 个活跃和等待请求，等待上限 2 秒。
+
+插件文档写入 `runtime/data/plugins/<extensionId>/*.json`，图片保存在各插件的 `images/` 目录，使用 PNG、JPEG 或 WebP 扩展名。数据库记录文件摘要、版本、图片引用和操作回执。写入先暂存新文件，持久提交索引和文件发布记录，再原子替换文件。启动继续处理已提交的文件发布。最后一个引用移除后清理对应图片。
+
+- **普通启动与完整诊断**：正常启动在实例租约内核验 `nexus.db` 的实例 ID、`PRAGMA user_version=1` 和 SQL 结构。维护准入通过 SQLite 在线备份创建隔离副本，在副本内核查完整性、外键与恢复事实。
 - **恢复预检与 `RecoveryIndex`**：所有 owner 只读准备完成后才能执行恢复（准备期间 SQL 登记修订变化使本批失效），核验通过后发布不可变 `RecoveryIndex`（公开修订随 holds 严格递增，新验证代次或未知状态使旧完成令牌失效）。活动恢复批次上限 10,000 项，已完成历史在完整诊断中按主键每页 128 项分页验证。
-- **活动恢复容量预留**：持久受理事务同步预留剩余生命周期容量——最多 10,000 个 journal、65,536 条文件 effects、10,000 条 Job 成员记录（同一物理 Job 关联父执行与配置子 journal 分别计入；执行按调用数与配置槽预留，更新预留正反向 effects）。容量不足返回 `recovery_capacity_exceeded`，绝不抢占已受理任务的恢复或回滚余量；同请求重放不重复扣减。家族完整结束且无 pending effect 后释放活动额度，历史行保留；宿主维护另留最多 3 个 Job 成员余量支持候选失败重启，仅在维护彻底结清且全部 writer 确认停止后释放。
+- **活动恢复范围**：单库索引查询未提交的操作、尚未完成的文件效果和维护交接。配置子操作以父执行 ID 关联，恢复读取同一执行家族；历史操作留在 SQLite 中供显式诊断。
 - **创建者与恢复者身份**：受理事务登记真实 creator 的 PID、内核创建时间、映像路径/摘要、SID、提权状态与会话；仅在 creator 已停后查询其 Job 避免延长 `kill-on-close` 句柄寿命。恢复者持有实例独占租约并在首次写入前登记身份，副作用检查仅豁免当前恢复者，早先中断的恢复者仍须证明停止。
 
 ## 操作、不可变证据与计划存储
 
-- **不可变句柄与幂等操作**：同一不可变 blob 并发读取在首次校验摘要后共享私有只读句柄（Windows 句柄拒绝写/删，后续 reader 复核物理身份、长度与引用，最后关闭即释放）。`operations` 的 `operationId` 绑定主体、请求摘要与种类（冲突不泄原请求）；compound 接受事务同步写入 operation、journal、隔离与 pending outbox（SQL 成功不代表物理效果完成）。游戏根进程按独立 target/Job 保存，重试产生新调用与根进程。
-- **物理 journal 与效果门禁**：`JournalStore` 为 `nexus.execution.journal`/1 的每个 revision 独占创建并刷盘独立文件，通过绑定 runtime 物理身份与 journal ID 的当前用户内核互斥量同步（等待上限 30 秒，锁遗弃后仍须核验完整历史）。物理收据领先 SQL 时仅逐修订向前投影；固定 schema 校验与日志相邻文本关系各保留至多 8,192 条 SHA-256/长度证明（解析图缓存 128 份 / 1 MiB）。`runAttempt`、`updateApply`、`extensionApply` 采用单次持久效果门禁；`prepared`/rev 1 缺失物理日志时，仅在前态、plan、pending outbox 与停止证据齐备时才可补建初始证据并终结为 `notExecuted`。
-- **通知分段存储与启动回收**：通知任务定义、目录快照与发布计划以原 JSON 的 SHA-256 与长度标识，`notifications.db` 将其映射至 `blobs/notification-plans` 中的不可变分段与段内偏移，读取核验分段摘要、实例 ID、成员表与逐条摘要（单读作用域缓存原文字节 ≤ 8 MiB，跨操作保留最多 128 个活跃分段物理保护，写事务复核映射并在观测到外部提交后重审）。启动恢复结束后，Host 在独占实例租约与通知库写入保留期内复核分段引用：若存在回收候选，先验证完整发布历史，再按实例 ID、分段成员摘要与物理文件身份回收无引用的封存分段与完整暂存文件；仍被读取的文件留待下次启动，归属不明的残件保留供诊断。
-- **冻结计划与配置归档**：`nexus.execution.plan`/1 冻结定义、源修订、物理映像/runtime、任务与预算（同次输入获取按规范路径与身份复用已校验句柄）；`nexus.execution.run-attempt-plan`/1 绑定独立尝试与配置计划（中断尝试保留 `Interrupted`，仅满足冻结 safe、宿主批准、停止、无隔离与预算才可进入 `retryWaiting`）。`FileTreeArchive` 凭 Windows 卷序列号与文件 ID（[FILE_ID_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)）区分物理对象，跨卷先备后移且不覆盖未知现场；详细规则见[配置生命周期](../architecture/configuration.md)、[执行](execution.md)与[扩展](extensions.md)。
+- **冻结载荷与幂等操作**　计划、回执及小型证据存于 `runtime_payloads` 或对应业务表。读取校验字节长度和摘要，业务事务内写入的载荷与该事务一同提交或回滚。`operations` 的 `operationId` 绑定主体、请求摘要与种类。受理事务写入操作、恢复状态、隔离和待处理文件效果。游戏根进程按目标与 Job 保存，重试产生新调用与根进程。
+- **零引用回收**　普通启动完成当前恢复后，在控制面及后台写入方启动前，按同一事务内的业务表引用以及可达载荷的嵌套引用回收零引用行。维护交接、服务热重启及等待历史重建或恢复确认时跳过此过程。删除提交后执行 `wal_checkpoint(PASSIVE)`，正在读取或备份的 SQLite 快照可继续读取其已有视图。
+- **操作状态与效果门禁**：SQLite 保留受理后的当前修订与用于恢复的状态。追加时校验新状态及其相邻转换，读取当前状态直接按操作 ID 查询最新修订。标记外部文件动作开始时使用同步提交。补建初始状态仍须核对前态、计划、待处理效果和 writer 停止证据。
+- **通知配置与投递**　当前任务和渠道从 `runtime/data/config/notifications.json` 读取。新任务提交时核对渠道秘密 ID 与当前字段一致。已接受的投递正文和状态存于 `nexus.db` 的 `notification_deliveries`，投递的冻结任务输入和操作回执分别存于 `notification_inputs` 与 `operation_deduplication`。发送前同步提交 `Sending`，停机后仍无法核定结果的投递保留 `Unknown`。
+- **冻结计划与配置交换**　执行计划冻结定义、源修订、映像、任务与预算。尝试计划绑定本次配置交换和准备结果。普通文件在复制过程中核对摘要，恢复在写回外部目标前核对物理身份和 writer 停止证据。详细规则见[配置生命周期](../architecture/configuration.md)、[执行](execution.md)与[扩展](extensions.md)。
 
 ## 历史记录、账号投影、退役与清理
 
 - **历史与账号投影**：`attempt_receipts` 不可变追加每次尝试的四维事实；`run_records` 存全局最终结果，`account_run_records` 与 `account_history` 在同一终态事务按冻结 `userId` 发布账号投影（单账号启动亦记冻结账号，详情按冻结 `stepIds` 过滤，日志支持 `invocationOrdinal` 按次过滤）。列表按结束时间与 `runId` 升序使用 keyset 游标（默认 50、最多 200 项，时间区间左闭右开）；元数据查询不打开原始大文件并及时释放读取事务。日志目录按有界分段流读取；图片目录按 attempt 与位置分页，保存每帧独立 capture 身份、尺寸、摘要与状态，原 PNG 独立存储不重编码。资产关系在持有已校验原句柄时提交。
-- **内容退役与精确清理**：`ContentRetirementService` 为日志与图片（按内容 SHA 退役，多帧共用同一 PNG 共享状态）建立不可变证明并经 `fileCleanup` 受理清理：元数据与四维事实保留，原内容读取返回 `Retired`。活动执行、待恢复引用、通知 `Queued`/`Sending`/`Unknown` 与其他共享引用均保护内容。`nexus.file.cleanup-plan`/1 逐对象核验不递归删除，持有原生 DELETE 句柄期间重查传递引用，遇临时写锁最多重试两次，缺失完成收据保持隔离，无效果取消终结为 `NotExecuted`。
+- **媒体留存**　直接按运行退役日志或截图，先在 `run.json` 和状态库发布退役事实，再删除受控目录中的对应媒体文件。历史结果和媒体元数据继续可读。活动执行、待展开的通知、状态为 `Pending`、`Sending` 或 `Unknown` 的投递以及打开的媒体读取租约保护对应运行。
 
-## 秘密、设置与八库备份
+## 秘密、设置与数据库备份
 
 秘密使用当前用户 DPAPI 独立文件，SQL 仅存密文引用：通知编辑器在单次只读事务读取同一任务的五项凭据状态并核验可解密性；已有通知任务按 `keep` 更新时批读修订并保持密文句柄至单事务提交（替换/清除走各自准备与恢复流程）。详见[秘密](secrets.md)与[设置](settings.md)。
 
-数据库快照在实例单写门停写窗口内，通过 SQLite backup API 在同一快照生成完整八库（`runtime.db` 为集合入口，独占创建，任一失败保留现场不报成功）；恢复严禁跨实例拼库，且数据库快照不含 `blobs`、`journals`、实例身份与秘密材料（完整备份请停机复制整个运行目录）。原生测试通过 `tooling/nexus.py test --group storage` 在仓外运行。
+数据库快照通过 SQLite Online Backup API 生成独立的单库文件，读取 WAL 中已提交的页面。完整实例备份请在程序停止后复制整个运行目录，保留实例身份、用户文件、插件以及凭据。原生测试通过 `tooling/nexus.py test --group storage` 在仓外运行。
 
-## 受保护读取、连接池与不可变证据复用
+## 受保护读取与连接池
 
-- **文件与实例租约**：同步读取作用域最多持有 64 个目录句柄与 128 个 blob 只读保护（嵌套读取同步交给最内外同实例根作用域，各用 128 项 LRU），目录拒删、叶文件不跟符号链接，释放后重验。实例独占租约固定根目录与全部祖先并持有身份文件保护。
-- **连接池与缓存失效**：单实例最多保留 9 个缓存连接（1 个全领域写连接 8 MiB 页缓存 + 8 个按领域复用的只读连接各 3 MiB，合计 ≤ 32 MiB；超出普通开关，退出清空）。只读事务按 SQLite 数据库索引顺序用单条 schema 查询建立共享快照；同库嵌套同步读取借用外层连接。缓存失效按逐库提交推进（独立观察者比对自身连接 `data_version`，禁止跨连接比较）；控制面目录、设置与三计数共用独立内存修订（仅核心业务表成功提交推进）。提交遇短暂 `SQLITE_BUSY` 保留原事务最多重试 3 次 COMMIT（间隔 50 ms，遵循 [SQLite 事务语义](https://sqlite.org/lang_transaction.html#implicit_versus_explicit_transactions)）。每实例发布队列按需维护 1 条后台线程（上限 64 项、上下文隔离）。内容引用预检每批最多 256 候选、历史资产每页 128 行读取。
-- **不可变文档与 journal 复用**：≤ 64 KiB 的作业关闭证明、步骤证据、原始输出清单与显式列出的通知不可变文档在私有 blob 保护内复用解码（全局按原字节 8 倍计量上限 8 MiB）；单父 journal 保护上限 256 修订 / 16 MiB（活动 attempt 投影复用见[活动执行读取](execution.md#活动执行读取)）；不可变文本缓存上限 1,024 份 / 4 MiB；契约 schema 图惰性初始化，静态引用并行求值，成功摘要保留 8,192 项。
-
-## 回收引用读取
-
-`BlobReferenceIndex` 按真实 owner 建立传递引用并保全未知内容：已完成 attempt 与已提交配置交换/编辑按计划摘要、修订与规范资源声明复用引用集合（单实例上限 8,192 owner、65,536 引用、32 MiB 计量缓存，变更/退役/淘汰即重验）；未完成 owner 走实时完整证据。无截图运行时的已提交 attempt 由 `CommittedAttemptJournal` 在单事务核验登记、资源、完成操作与终态回执；含截图运行时则沿完整历史保护核验时序。
-
-归档预检先查直接引用，再按候选批次分页遍历历史（每页最多 16 来源 / 256 候选，同批通知引用只扫一次，共用同步历史作用域与弱键目录校验缓存）；预检仅作性能提示，最终受理与删除仍在原生 DELETE 保护句柄内重查完整引用（普通候选全受保护、writer 已停且恢复就绪时，可先发精确候选隔离并在短执行发布段外执行长引用扫描，不阻塞无关业务；退役清理沿用绑定载荷根目录）。自动历史留存遇活动执行、在途通知或未展开通知来源时保留游标等待空闲（未知通知保护其所属运行，不影响其他过期运行退役）；历史到期通过已登记的 `julianday(created_at)` 派生索引定位。冷却与旧树清理见[扩展生命周期](extensions.md)。
+- **文件与实例租约**　同步目录作用域最多持有 64 个句柄。目录拒绝删除共享，叶文件读取拒绝重解析点。实例独占租约固定根目录与祖先，并持有身份文件保护。
+- **连接池与缓存失效**：单实例最多保留 9 个缓存连接。写连接保留 8 MiB 页缓存，8 个只读连接各保留 3 MiB。只读事务在第一条读语句建立 WAL 快照，后续提交可在该快照存续期间完成。业务缓存按关注的表更新修订，独立观察者通过同一连接读取 `data_version`。发布队列按需使用一个后台线程，队列上限为 64 项。
+- **清理归属**　自动化附件和密文候选逐对象核验路径、物理身份和各自的业务引用。自动历史留存通过创建时间索引定位过期运行，并在通知结算和媒体读取结束后推进。

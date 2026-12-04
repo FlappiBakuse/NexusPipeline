@@ -2,7 +2,7 @@
 
 ## 归属、加密与权限边界
 
-Core 的 `SecretMutationPolicy` 负责修订冲突判定及 `keep` / `set` / `clear` 的引用转换；Platform 使用当前 Windows 用户的 DPAPI 加密，并将密文分别绑定 `instanceId` 与 `secretId`。新实例的 `secrets` 根目录配置受保护继承 ACL，仅当前 Windows 用户与 `SYSTEM` 具备完全访问权限，其下密文、密钥与收据均继承该 ACL。状态查询只返回 `revision`、`secretId`、`configured` 与 `readable`，不暴露密文或保护元数据。
+Core 的 `SecretMutationPolicy` 负责修订冲突判定及 `keep` / `set` / `clear` 的引用转换。Platform 使用当前 Windows 用户的 DPAPI 加密，熵绑定实例、归属范围、扩展 ID、主体、字段及秘密 ID。密文保存在 `runtime/secrets/payloads` 的 `.dpapi` 文件中。该目录的受保护继承 ACL 仅授予当前 Windows 用户与 `SYSTEM` 完全访问权限。状态查询返回 `revision`、`secretId`、`configured` 与 `readable`，扩展可调用 `IExtensionSecretPort.ReadVersionedAsync`，单次取得短期内容、秘密 ID 与修订。内容为空时以秘密 ID 区分未配置与已配置但不可读，调用方负责释放内容。
 
 秘密字段显式区分 `Extension` 与 `Host` 两类归属：扩展字段绑定实际激活的 `extensionId`；宿主目前仅使用当前实例下的 `proxy-password`（即使扩展名为 `host` 也无权访问）。两者共用字段表、DPAPI 载荷、准备事务与恢复流程；未知命名空间或跨实例宿主字段在启动预检时只读拒绝。
 
@@ -10,21 +10,17 @@ Core 的 `SecretMutationPolicy` 负责修订冲突判定及 `keep` / `set` / `cl
 
 ## 准备事务、幂等与恢复
 
-密文写入使用专属的 `secretPrepare` 日志类型，遵循[秘密准备的独立恢复类型](../decisions/secret-preparation.md)：
-
-1. **计划与受理**：`PreparationPlanCodec` 冻结 `nexus.secret.preparation-plan`/1（绑定旧修订、加密候选、HMAC 重放校验、父目录身份与旧密文清理计划），期间原字段与旧密文仍可用。受理事务在 SQL 中登记候选、writer、效果门禁与 file outbox。
-2. **落盘与收据**：进入门禁后独占创建密文文件并刷盘，写出绑定 writer、冻结计划、摘要与文件身份的独立 `started` / `completed` 收据（`nexus.secret.preparation.receipt`/1）。
-3. **原子公开**：持有已校验候选密文的只读句柄后，在单次 SQL 事务内同步提交字段新引用、原操作结果与旧密文退役/精确 `fileCleanup` 意图。未完成候选仅占用自身路径，绝不成为已配置字段，也不自行删除未知字节。
+独立字段、扩展文档与通知目录提交先以独占方式创建并刷盘新的 `.dpapi`，随后在一次事务提交字段引用、操作结果和相关文档或目录。提交前中断时旧文档与字段继续可读。提交后的响应丢失可凭 `operationId` 查询原结果。轮换旧密文通过引用核对后回收。
 
 幂等与密钥保护细节：
 
 - 幂等身份包含主体、字段、预期修订与变更种类。`Set` 重放通过绑定操作身份与秘密内容的 HMAC 校验，拒绝同一 `operationId` 传入不同值（普通请求摘要不含明文或其裸摘要）；并发同 `operationId` 请求走有界预留，待原调用完成后仍从 SQL 复核，不另缓秘密。
-- 实例随机密钥在首次建库时经当前用户 DPAPI 保护并单独存盘，数据库仅存身份、摘要、用户与大小；密钥缺失或损坏绝不重建，准备与未闭合恢复期间持续持有只读句柄。原密文退役后仍可凭 HMAC 验证原操作，但当前可读性须另查状态；损坏、缺失或非当前用户的载荷维持 `configured` 状态，读取失败不隐式执行 `Clear`。
-- 完整诊断在隔离副本上核验所有类型并确认原生 creator/Job 停止：未进门禁且确无文件/收据的可取消；已进门禁但证据不全的现场保全隔离；收据完整且原修订匹配的可公开候选；已 `committed` 但 SQL 落后时仅补齐提交事务；未知 writer、摘要或多余收据在打开原库前直接拒绝。真实 `OwnedWriter` 强杀矩阵覆盖 12 个写边界与重复恢复，收据损坏另做逐文件指纹保全校验。
+- 实例随机凭据身份密钥由当前用户的 DPAPI 保护并保存在 `nexus.db`。密钥缺失或损坏时保留现有密文和字段引用。原密文退役后可凭 HMAC 核对原操作。`operation_deduplication` 保存字段变更和秘密文档的原操作回执。启动时在实例租约内核对 `nexus.db`，仅回收路径、物理身份和密文摘要均匹配的无引用候选。数据库恢复期间保全候选密文。
+- 独立字段、扩展文档与通知目录的终止测试分别覆盖密文写入后及发布提交后。前者保留原修订，后者按原操作查询已完成结果。
 
 ## 退役密文清理
 
-`Set` 替换与 `Clear` 在同一事务中登记旧密文退役及精确 `fileCleanup` journal/outbox（密钥文件不在可清理路径内；已缺失、损坏或身份不明的旧密文仅记未验证退役，不签发删除计划）。清理在持有原生 DELETE 保护句柄时复核当前引用（历史重放靠 HMAC，不占旧密文），正常清理要求实例租约、变更租约与已验证的无 worker 当前执行者身份（其余 writer 仍须提供停止证明），发现未知文件身份或字节时保留并隔离。通知与扩展文档的批量秘密变更在进入发布隔离前即预留各旧密文的专属租约，待新引用提交并完成子发布后由同一 owner 清理旧载荷并刷新恢复索引，不以 HTTP 回执是否到达决定清理。
+`Set` 替换与 `Clear` 在同一事务中登记旧密文退役及精确 `fileCleanup` journal/outbox。缺失、损坏或身份不明的旧密文登记为未验证退役。清理在持有原生 DELETE 保护句柄时复核当前引用（历史重放靠 HMAC，不占旧密文），正常清理要求实例租约、变更租约与已验证的无 worker 当前执行者身份（其余 writer 仍须提供停止证明），发现未知文件身份或字节时保留并隔离。通知与扩展文档的批量秘密变更在进入发布隔离前即预留各旧密文的专属租约，待新引用提交并完成子发布后由同一 owner 清理旧载荷并刷新恢复索引，不以 HTTP 回执是否到达决定清理。
 
 ## 控制面入口与远端 Bearer 校验
 

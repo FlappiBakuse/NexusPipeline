@@ -53,7 +53,7 @@ Git 导出仅证明源码固定；正式发布 writer 还必须向 GitHub 服务
 
 ## 旧客户端发现
 
-`metadata/updates/legacy-policy.json` 是历史更新屏障的权威文件，仓库根目录的 `update-policy.json` 为其逐字节投影。`tooling/legacy_updates.py check --base origin/main` 负责校验历史前缀、旧发现 JSON、0.18 屏障与新安装说明，相关改动会自动纳入 Host PR 检查。正式发布前还须核对官方合入、固定地址回读及真实 0.17.6 客户端行为。0.17 升级至 0.18 须使用独立目录与实例，保留旧版本及数据；详见[安装与启动](../user/install.md)。
+`metadata/updates/legacy-policy.json` 是历史更新屏障的权威文件，仓库根目录的 `update-policy.json` 为其逐字节投影。`tooling/legacy_updates.py check --base origin/main` 负责校验历史前缀、旧发现 JSON、`metadata/updates/v1/channels.json` 中的 0.18 发现目标、0.18 屏障与新安装说明，相关改动会自动纳入 Host PR 检查。正式发布前还须核对官方合入、固定地址回读及真实 0.17.6 客户端行为。0.17 升级至 0.18 须使用独立目录与实例，保留旧版本及数据；详见[安装与启动](../user/install.md)。
 
 ## 插件目录元数据
 
@@ -71,7 +71,7 @@ Git 导出仅证明源码固定；正式发布 writer 还必须向 GitHub 服务
 
 装配根目录直接包含 `NexusPipeline.exe`、`NexusPipeline.update.exe`、`README.md`、`resources/desktop` 与 `resources/payload-manifest.json`（内部程序集身份仍为 Host 与 Maintenance）。默认插件作为一次性初始化输入单独登记在装配回执的 `initialExtensions` 中，不计入应用文件清单：Portable 将签名目录、选择清单与两个默认插件包放入 `package-info/initial-extensions`，Setup 则将其封装在安装器内部并于安装时释放到临时区；初始化成功后自动清理，更新包不携带这些材料。运行期唯一插件加载目录为 `runtime/extensions`。无参数启动默认使用装配根下的 `runtime`；本机装配回执与用户数据留在本机，不打入公开 ZIP。
 
-- **公开清单与桌面归档**：公开清单采用 `schemaVersion=2`、`installationGeneration=g0180`，条目记录 `path`、`sizeBytes`、`sha256` 与 `kind`。桌面清单绑定 ASAR、包锁与官方 Electron 归档，运行时裁剪保留 `en-US` 与 `zh-CN` 两个 locale 并校验全部选中文件摘要。桌面 ASAR 独占工作槽按锁文件、平台、Node/npm 身份与安装树内容复用依赖；桌面源码或打包器变化时重新打包，消费前逐字节核对 ASAR 成员。生产源码记录真实 Git commit/tree；本地未提交 Test 清单保留 `null`，生产入口直接拒绝此类身份。SDK、`profile` 与 `storeBinding` 均取自受信准备上下文并核对程序托管身份。
+- **公开清单与桌面归档**：公开清单采用 `schemaVersion=1`、`installationGeneration=g0180`，条目记录 `path`、`sizeBytes`、`sha256` 与 `kind`。桌面清单绑定 ASAR、包锁与官方 Electron 归档，运行时裁剪保留 `en-US` 与 `zh-CN` 两个 locale 并校验全部选中文件摘要。桌面 ASAR 独占工作槽按锁文件、平台、Node/npm 身份与安装树内容复用依赖；桌面源码或打包器变化时重新打包，消费前逐字节核对 ASAR 成员。生产源码记录真实 Git commit/tree；本地未提交 Test 清单保留 `null`，生产入口直接拒绝此类身份。SDK、`profile` 与 `storeBinding` 均取自受信准备上下文并核对程序托管身份。
 - **更新配方**：Portable 与 Update 包均携带 `package-info/recipe.json` 及中英文说明。配方 `schemaVersion=1` 要求包含、复用、删除三类文件集合互斥且精确覆盖目标清单，元数据不落入应用文件树。首个 0.18 发行使用完整包；后续同代增量更新绑定原 manifest、官方 release/asset ID 与包摘要，复用文件取自已校验的原应用，遇到缺失、替换、未知文件或基线不符即拒绝。
 
 ## Setup 打包

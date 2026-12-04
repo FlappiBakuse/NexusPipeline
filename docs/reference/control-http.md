@@ -4,7 +4,7 @@
 
 Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开关后可监听 IPv4 任意地址，但所有远端请求必须通过 Bearer 认证。端口支持显式指定或读取保存值（`0` 由操作系统分配，实际地址随 `host.ready` 输出）；MCP 使用独立的回环监听器。`status` 返回的 `accessAddresses` 仅投影本机已启用网卡的 IPv4 内网与公网地址及实际端口（排除 IANA 特殊用途网段，包括 `198.18.0.0/15` 基准测试网段），不做外网探测或 NAT 推测，地址展示不证明公网可达。未实现的业务资源不返回假成功，全部接口以 `apps/host/Control` 实际路由与 `contracts/schemas` 校验为准。
 
-启动顺序固定为：实例格式与物理路径校验 → 实例独占租约 → 八库状态校验 → 恢复索引发布 → 启动 Kestrel。未知根目录、旧格式与缺失的已初始化数据库绝不用默认数据替代；未知数据库保留原始字节，仅在隔离诊断目录生成检查副本。恢复索引中的资源隔离在 HTTP 就绪后依然生效。
+启动顺序固定为：实例格式与物理路径校验 → 实例独占租约 → WAL 状态库准入 → 恢复索引发布 → 启动 Kestrel。损坏的数据库及其伴随文件会改名保全，缺失的数据库从同实例用户目录重建索引，自动调度与通知等待本机确认。恢复索引中的资源隔离在 HTTP 就绪后依然生效。详见[存储](storage.md#wal-状态库)。
 
 安全校验规则：
 
@@ -41,7 +41,8 @@ Web 控制面默认监听 IPv4 回环地址；开启已保存的远端访问开�
 - **自动化排序与导入结果**：排序请求使用 `nexus.control.automation-reorder` v1（含 `operationId`、`expectedCatalogRevision`、`kind` 与目标顺序的完整 `ids`，`kind` 为 `script`/`user`/`queue`），提交推进目录修订及该类全部成员修订各一次，返回 `operationId`、`catalogRevision`、`isNew`（原主体重放返回 `isNew=false`，通用操作查询标识为 `automation.reorder`）。导入预览的 `requestDigest` 绑定原输入、根映射与目录修订；`GET /control/v1/automation/import/result/{operationId}?requestDigest=…`（需 `automation.exchange` 与 `operations.read`）只读返回原主体的受理、发布、取消或隔离状态。
 - **原生编辑器结果与脚本根校验**：`POST /control/v1/configuration/editor/results/{operationId}`（需 `configuration.native.open` 与 `operations.read`）接收 `action`、原 `request`（保存/继续/取消另传 `sessionId`），返回会话、候选与恢复信息；未成会话的候选随本次 Host 生命周期保留。`POST /control/v1/automation/scripts/root`（需 `automation.read`，格式 `nexus.control.script-root` v1）仅只读检查 `rootPath` 是否为目录，不创建目录或读取配置。
 - **执行预览**：`items` 按实际运行选取顺序返回；队列中因有效绑定停用而被排除的账号单列在 `disabledBindings`（含 `scriptId`、`userId`、`bindingId`），单脚本预览的停用说明随 `items` 返回。
-- **SSE 事件与保活**：事件流按数据库提交序号、恢复修订、活动执行修订与界面偏好变化生成共享快照（自动化修订、设置修订与运行计数在同一只读事务读取，通知目录变化在 `control.status.read` 与 `notifications.read` 下同步发布 `notificationCatalogRevision`）。连接建立后立即发送一条 SSE 注释确认，随后每秒检查内存修订，有变即发、无变每 25 秒保活；日志流同样每 25 秒保活且新帧优先取消保活等待，空闲保活不读历史正文。若丢失序列或连续提交导致快照暂时不稳，发送 `resync` 并结束连接（不推进水位），由客户端重取权威快照；重连不授权重发写操作。
+- **SSE 事件与保活**：数据库、恢复、执行、配置和插件状态发生变化时，Host 发布共享快照并唤醒活跃订阅。连接建立后发送确认注释，然后按序号回放最近 256 条消息。权限和 Bearer 在每次发送前复核，空闲 25 秒发送保活。序号越界或快照暂时不稳时发送 `resync` 后结束连接。写入超过 10 秒时中断连接，客户端可用最后成功收到的序号重连。
+- **开机注册状态**：普通 `GET /control/v1/settings` 返回已保存的设置与缓存状态。设置页打开时发送 `GET /control/v1/settings?refreshStartup=true` 核对 Windows 注册状态。
 - **历史查询与支持包**：历史列表按结束时间与 `runId` 升序分页，下一页须同时传入 `afterEndedAt` 与 `afterRunId`（CLI 对应 `--after-ended-at`、`--after-run-id`），严格排除末行；支持独立的 `business` 与 `lifecycle`（`completed`/`cancelled`/`interrupted`/`blocked`/`skipped`）筛选。`GET /control/v1/records/{runId}/display`（需 `records.read`）仅读取冻结定义与运行预算，缺失计时返回 `null`。历史日志接口支持 `invocationOrdinal=1..99`，`description`/`tail`/`original`/`parts` 须使用一致序号与 `snapshotSha256`。`support` 端点详见[诊断与支持材料](../operations/diagnostics.md)。
 - **通用配置文档与秘密操作**：`GET /control/v1/configuration/generic/{bindingId}/{resourceId}/document`（需 `configuration.read`，查询含 `revision`、`sourceSha256`、`syntax` 及目录 `relativePath`）复用字段补丁解析器返回已校验文档供界面生成 typed selector。代理密码变更结果未知时，本机可经 `GET /control/v1/local/secrets/proxy-password/operations/{operationId}`（需 `secrets.status`）只读核查。本机设置页通过 `POST /control/v1/local/control-token/change-from-settings`（需 `secrets.write`、本机回环、同源 `Origin` 与 `Sec-Fetch-Site: same-origin`）即时更新令牌，CLI 的 `/control/v1/local/control-token/change` 保留原生确认；只有原操作完成证据与对应状态修订同时核验通过才解除未知锁定。
 

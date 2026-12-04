@@ -6,9 +6,9 @@
 
 请完整保留整个运行目录，并同步记录与其配套的应用版本、插件版本以及必要的安装说明。不带参数启动时，软件默认使用应用目录下的 `runtime`；如果你显式指定过其他运行目录，则以实际使用的目录为准。
 
-`runtime/state` 下的八个 `.db` 文件共同组成状态数据库组：`automation`、`configuration`、`runtime`、`records`、`notifications`、`extensions`、`system` 和 `content`。此外，实例身份、`blobs`、`journals`、秘密材料与 `extensions` 插件目录也都属于完整运行数据。复制时请保留所有伴随的回滚日志与 super-journal，以免丢失尚未闭合的操作证据。
+`runtime/data` 保存可浏览的配置和用户文件，`runtime/instance.json` 与 `runtime/secrets` 共同保留实例和凭据。完整备份包含 `runtime/state/nexus.db`、它的伴随文件及 `runtime/extensions` 中的插件文件与安装回执。
 
-应用内置的数据库备份入口会在统一停写窗口下生成完整的八库快照；而完整的实例备份还需要包含运行目录中的其余资源文件。恢复时必须使用同一次完整备份，缺少任意数据库或混拼不同实例的文件都会被软件拒绝，原现场会保持不动。
+内置数据库备份入口使用 SQLite 在线备份生成单个快照文件。还原完整实例时请使用同一次停机备份中的整个运行目录。
 
 ## 备份步骤
 

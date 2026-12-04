@@ -7,7 +7,7 @@
 | 定义、账号、绑定与队列 | [自动化](../reference/automation.md) | `src/core/Automation`、`Storage/Automation`、`apps/host/Control/Automation` | 顺序、修订、引用关系与真实控制入口 |
 | 首次快照、进度、同步与编辑 | [配置](../architecture/configuration.md)、[配置存储](../reference/configuration-storage.md) | `Storage/Configuration`、`Storage/Execution/ExecutionAdmissionPort.cs` | 首次建立、重试接续、CAS 与原现场恢复 |
 | 普通失败、冷恢复与预算 | [状态与重试](../architecture/state-and-retry.md) | `src/core/Execution`、`Storage/Execution` | 所改结果分类与一条实际消费链 |
-| 数据库、备份与回收 | [存储](../reference/storage.md) | `Storage/Sqlite`、`Storage/Journals` | 跨库回滚、身份校验、完整备份与引用保护 |
+| 数据库、备份与回收 | [存储](../reference/storage.md) | `Storage/Sqlite`、`RuntimeLayout` | 单库原子提交、身份校验、完整备份与引用保护 |
 | 日程、通知与完成动作 | [调度](../reference/scheduling.md) | `Storage/Scheduling`、`Storage/Notifications` | occurrence 去重、Unknown 只读核对与授权效果 |
 | HTTP、CLI 与 MCP | [控制面](../reference/control-http.md) | [Program.cs](../../apps/host/Program.cs)、[ApplicationHost.cs](../../apps/host/Composition/ApplicationHost.cs)、[ControlCapabilityPolicy.cs](../../src/core/Control/ControlCapabilityPolicy.cs) | 共享用例、权限策略、错误码与 operation 身份 |
 | 页面、草稿与即时设置 | [前端](../architecture/frontend.md)、[Web 状态](../reference/frontend-state.md) | `apps/web/src/app`、`pages`、`control`、`components` | 真实表单、原操作结算、可见性与资源释放 |
@@ -16,7 +16,7 @@
 | 安装、更新与卸载 | [维护](../operations/installation.md) | `apps/installer`、`apps/maintenance`、`apps/uninstaller` | 受影响的实际成品事务 |
 | 插件目录与激活 | [扩展](../reference/extensions.md) | `Storage/Extensions`、`src/platform/Extensions` | 初始化、撤销、离线恢复与目录变更 |
 | SDK 与项目编译 | [SDK](../reference/sdk.md)、[编译](../reference/compilation.md) | `contracts`、`sdk`、Host producer → Plugins import | 生成一致性、独立消费者编译与必要运行边界 |
-| 性能与读写归因 | [性能](../development/performance.md)、[诊断](../operations/diagnostics.md) | 实际热点所属 owner | 同源输入、绝对读写、CPU/内存与回退对比 |
+| 性能与读写归因 | [性能](../development/performance.md)、[编码规范](../development/coding-standards.md)、[诊断](../operations/diagnostics.md) | 实际热点所属 owner | 同源输入、绝对读写、CPU/内存与回退对比 |
 | 文档维护 | [文档导航](../README.md) | 对应主题的唯一维护位置 | 链接、锚点、源码路径、命令与当前状态 |
 
 上表中的 `Storage/` 均指 `src/platform/Storage`。测试代码分布在 `tests/unit`、`tests/integration`、`tests/frontend`、`tests/windows` 和 `tests/tooling`，具体筛选范围以各 runner 实际支持的能力为准。

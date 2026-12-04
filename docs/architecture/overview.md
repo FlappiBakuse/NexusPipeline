@@ -7,7 +7,7 @@ flowchart LR
   Web[Web / Electron] --> Control[Host HTTP / CLI / MCP]
   Control --> UseCases[应用用例与 Core ports]
   UseCases --> Platform[Platform 适配与领域流程]
-  Platform --> State[八库 / journal / blob]
+  Platform --> State[透明数据文件与单库 WAL]
   Platform --> Effects[Windows / 网络 / 插件]
 ```
 

@@ -10,9 +10,9 @@
 
 ## 独占下载与包验证
 
-插件包与 Host 更新共用 Platform 的 `OwnedDownloadStaging`（独占目录、文件与资源租约、落盘摘要、重开身份核验与逐对象清理），两域各自负责大小上限、命名、错误码与签名核验；插件通过显式物理转移 `Adopt` 发布封存内容。
+插件包与 Host 更新共用 Platform 的 `OwnedDownloadStaging`（独占目录、文件与资源租约、落盘摘要、重开身份核验与逐对象清理），两域各自负责大小上限、命名、错误码与签名核验；插件将已验证的包副本转入 `runtime/extensions/.receipts`，安装清单在同目录保留签名来源材料。
 
-下载独占创建 `runtime/staging/extension-<operationId>/payload.zip`（绝不接管同名旧目录），成功后持续持有只读句柄交 `VerifiedExtensionPackage` 复核；失败清理逐对象核对真实身份、大小、摘要与父目录，发现未知子项则保留并报错，绝不递归强删。ZIP 读取器拒绝路径逃逸、大小写别名、重复节点、符号链接、异常元数据及 CRC/内容不符。候选树直接从持续受保护的已验证 ZIP 物化，成员不再另写 CAS 副本；计划与 footprint 完整记录成员大小与摘要。`prepared authority` 绑定实例、资源根、目录、原 archive 与 manifest，消费前实时复核。
+下载独占创建 `runtime/temp/downloads/extension-<operationId>/payload.zip`（绝不接管同名旧目录），成功后持续持有只读句柄交 `VerifiedExtensionPackage` 复核；失败清理逐对象核对真实身份、大小、摘要与父目录，发现未知子项则保留并报错，绝不递归强删。ZIP 读取器拒绝路径逃逸、大小写别名、重复节点、符号链接、异常元数据及 CRC/内容不符。候选树直接从持续受保护的已验证 ZIP 物化，成员不再另写 CAS 副本；计划与 footprint 完整记录成员大小与摘要。`prepared authority` 绑定实例、资源根、目录、原 archive 与 manifest，消费前实时复核。
 
 实例同卷整体搬移（停写后）时，对于已提交安装，Host 凭原卷号、父目录文件 ID 与扩展名将原安装计划映射至新位置，保留原签名、摘要与物理校验（复制出的新父目录与符号链接一律拒绝；未提交事务仍绑定原路径）。
 
@@ -27,6 +27,8 @@
 本地插件列表的创建时间与更新时间分别取自首次成功安装与最近一次成功安装/升级的操作受理时间：卸载重装仍保留首次时间，重启、启停或目录刷新均不改写。商店列表按日期排序时，缺少发行日期的条目自动置后。详见[插件目录元数据](../operations/release.md#插件目录元数据)。
 
 ## 首次初始化与目录变更
+
+已装插件的来源、安装操作与启用偏好记录在 `runtime/extensions/registry.json`。Host 同目录原子发布清单，并绑定当前实例和 Windows 用户。数据库重建按清单核对现有插件内容及签名来源，按登记 ID 重建 `runtime/data/plugins/<id>/` 的文档、图片和文档图片关联。自动目录导入在恢复实例上暂停。
 
 Portable 的 `package-info/initial-extensions` 与 Setup 的安装临时输入共用 `InitialExtensionInstaller`：初次校验签名目录与选中包并按摘要持有输入，由 `runtime/initial-extensions.json` 绑定实例、输入与原请求；先安装未登记插件再启用默认偏好（安装阶段不启动插件业务），每个保存前冻结操作 ID 与修订以支持中断续做；完成记录落盘后再清理仍匹配的输入，未知文件保留。初始化完成后普通启动不再读取随包目录，也不重装用户已卸载的默认插件；保留数据重装沿用原状态。本机首次手动打开桌面时可先行浏览主界面，见[入口与可见性](../architecture/desktop-startup.md#入口与可见性)。
 
@@ -60,6 +62,6 @@ Portable 的 `package-info/initial-extensions` 与 Setup 的安装临时输入�
 
 ## 编译预览内存预算与验证入口
 
-编译预览的页与索引仅驻留有界内存（最多 8 份、2 分钟过期，替换/取消/释放即回收），绝不向 blobs 写入源文件、资源树或编译图；每次读取仍核验配置 read-set、权限、来源与插件修订。
+编译预览的页与索引仅驻留有界内存（最多 8 份、2 分钟过期，替换/取消/释放即回收），预览直接读取所选来源；每次读取仍核验配置 read-set、权限、来源与插件修订。
 
 测试入口：`tests/policy/storage-extensions.json` 与 `core-extensions.json` 登记原生与 Core 策略用例，托管夹具由 `tests/fixtures/ManagedExtension` 实编并核对产物指纹；组件用例、受控执行与完整产品验收各自独立记录。

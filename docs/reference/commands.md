@@ -42,6 +42,6 @@ python -B tooling/web_build.py --update-lock --output <仓外构建槽>
 
 ## 源码快照与回执
 
-源码快照采用 `nexus-source-manifest-sha256-v2-lf` 格式，按 UTF-8 相对路径排序，记录每份文件的原字节大小、摘要与权限模式。仓外构建槽保存不可变清单与去重原字节，复用更新前先校验旧证据。组件编译复用会核对项目闭包、原回执与完整产物，遇到未知 MSBuild 输入时拒绝复用；同一构建槽支持复用上一份成功回执所覆盖的同配置项目子集。Maintenance 的 Host 映像绑定、Uninstaller 的安装器映像绑定以及测试配置的执行权限级别均计入对应项目的构建身份。
+源码快照采用 `nexus-source-manifest-sha256-v1-lf` 格式，按 UTF-8 相对路径排序，记录每份文件的原字节大小、摘要与权限模式。仓外构建槽保存不可变清单与去重原字节，复用更新前先校验旧证据。组件编译复用会核对项目闭包、原回执与完整产物，遇到未知 MSBuild 输入时拒绝复用；同一构建槽支持复用上一份成功回执所覆盖的同配置项目子集。Maintenance 的 Host 映像绑定、Uninstaller 的安装器映像绑定以及测试配置的执行权限级别均计入对应项目的构建身份。
 
 未提交源码默认记录 `local-uncommitted` 且 commit/tree 为 `null`；固定 Git 导出另执行逐字节校验。原生测试回执保留原始 TRX、退出码与耗时。来源资格与正式发布的服务端校验详见[发布检查与源码来源](../operations/release.md)。

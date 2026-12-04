@@ -8,7 +8,7 @@
 |---|---|
 | 安装使用、配置或备份软件 | [用户指南](user/README.md) |
 | 首次从源码编译启动 | [开发入门](getting-started/development.md) |
-| 了解开发流程与提交规范 | [贡献指南](../CONTRIBUTING.md) |
+| 了解开发流程、编码规范与提交要求 | [贡献指南](../CONTRIBUTING.md)、[编码规范](development/coding-standards.md) |
 | AI Agent 定位代码与验证层 | [AGENTS](../AGENTS.md) → [任务地图](agents/README.md) |
 | 理解系统组件与数据流 | [系统架构](architecture/overview.md) |
 | 选择测试、浏览器场景或性能口径 | [验证](development/validation.md)、[前端验证](development/frontend-testing.md)、[性能](development/performance.md) |
@@ -29,7 +29,7 @@
 | 进程归属与观察 | [进程归属](architecture/process-ownership.md) | `src/platform/Processes` |
 | 页面与公共组件边界 | [前端架构](architecture/frontend.md) | `apps/web/src` |
 | 自动化定义、排序与交换 | [自动化](reference/automation.md) | `src/core/Automation`、`Storage/Automation` |
-| 八库、事务、journal、备份与 GC | [存储](reference/storage.md) | `Storage/Sqlite`、`Storage/Journals` |
+| WAL 状态库、透明文件、事务、备份与回收 | [存储](reference/storage.md) | `Storage/Sqlite`、`RuntimeLayout` |
 | 活动恢复额度的检索入口 | [恢复容量](reference/recovery-capacity.md) | 额度与冻结规则由[存储准入](reference/storage.md#启动与恢复准入)维护 |
 | 快照、CAS、补丁与原生编辑 | [配置存储](reference/configuration-storage.md) | `Storage/Configuration` |
 | 执行计划、日志与截图 | [执行](reference/execution.md) | `Storage/Execution` |
@@ -49,6 +49,7 @@
 | Android 模拟器目标 | [模拟器目标](reference/emulator-targets.md) | `Storage/Emulation`；厂商规则归 Plugins |
 | 工具参数与依赖锁 | [命令参考](reference/commands.md) | `tooling`、`global.json`、原生锁 |
 | 命名与文件组织 | [开发规范](development/naming.md) | 功能内聚、阅读成本、语法与契约门禁 |
+| 性能优先与校验边界 | [编码规范](development/coding-standards.md) | 外部边界一次校验、六条底线与过度防御禁令 |
 
 ## 决策与版本
 

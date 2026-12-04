@@ -15,7 +15,7 @@
 
 ## 工程要求
 
-模块边界见[系统架构](docs/architecture/overview.md)，用例归属见 [Storage owner](docs/architecture/storage-owners.md)，文件职责、命名与阅读成本见[命名与文件组织](docs/development/naming.md)。代码注释重点解释不易从代码本身看出的原因；长期文档只描述最终行为与依然有效的设计背景。
+所有业务代码必须遵守[性能优先编码与校验边界规范](docs/development/coding-standards.md)，以性能为最优先并只在绝对必要边界加入校验，避免银行级过度防御。模块边界见[系统架构](docs/architecture/overview.md)，用例归属见 [Storage owner](docs/architecture/storage-owners.md)，文件职责、命名与阅读成本见[命名与文件组织](docs/development/naming.md)。代码注释重点解释不易从代码本身看出的原因；长期文档只描述最终行为与依然有效的设计背景。
 
 依赖、缓存、构建、测试实例与报告均须使用显式仓外路径，避免与用户数据或测试夹具混放。生成物统一由当前生成器产出；日常开发直接使用仓内依赖锁，仅在明确的依赖更新任务中才执行[锁更新命令](docs/reference/commands.md#工具链与依赖锁)。
 

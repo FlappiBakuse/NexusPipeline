@@ -4,7 +4,7 @@
 
 ## 导出闭包与类型隔离
 
-插件导出包含显式根文档及其精确引用闭包。共享片段可来自内部文档，打包阶段导出的公共契约闭包只保留必要定义或属性，片段根文档使用 `not: {}` 拒绝整文档输入，确保不会借此暴露内部 plan、journal、数据库或恢复 DTO。公共 C# 与 TypeScript 消息由该闭包生成，其余 wire DTO 生成在 Platform 的 `Serialization.Protocol` 中；Core 不引用这两类 wire DTO，控制面类型也不会默认进入插件 API。公共契约闭包不在源码树内重复入库，而是由 `sdk-packages` 在仓外暂存后随 `.nupkg` 打包并核验。
+插件导出包含显式根文档及其精确引用闭包。插件导出拒绝引用内部文档。打包阶段导出的公共契约闭包只保留必要定义或属性，片段根文档使用 `not: {}` 拒绝整文档输入，确保不会借此暴露内部 plan、journal、数据库或恢复 DTO。公共 C# 与 TypeScript 消息由该闭包生成，其余 wire DTO 生成在 Platform 的 `Serialization.Protocol` 中；Core 不引用这两类 wire DTO，控制面类型也不会默认进入插件 API。公共契约闭包不在源码树内重复入库，而是由 `sdk-packages` 在仓外暂存后随 `.nupkg` 打包并核验。
 
 ## 兼容身份与来源指纹
 

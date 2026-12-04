@@ -5,21 +5,24 @@
 | 控制面用例入口 | 流程 owner | Core 纯规则 | SQL 与文件介质 | 恢复与副作用边界 |
 |---|---|---|---|---|
 | `AutomationUseCases` | `AutomationDefinitionService` | `AutomationEdits`、`AutomationCatalogPolicy` | `AutomationDefinitionStore`、`AutomationRows` | 单次 SQL 事务，不启动脚本 |
-| `ExchangeUseCases` | `AutomationImportService`、`AutomationExportService` | 资产准备与定义规则 | 资产准备计划、`ImmutableBlobStore` | 持久受理后按资产准备日志规则发布 |
+| `ExchangeUseCases` | `AutomationImportService`、`AutomationExportService` | 资产准备与定义规则 | WAL 资产计划、`data/attachments` | 持久受理后按资产准备规则发布 |
 | `ExecutionUseCases` | `ExecutionControlService`、`ExecutionAdmissionService`、`ExecutionPlanBuilder` | `ExecutionSelectionPolicy`、准入规则 | 来源行、冻结计划、`runAttempt` journal | 受理后计划冻结，资源租约约束副作用 |
 | `ExecutionRuntimeConsumer` | `AttemptRuntimeSession`、`ExecutionRuntimeStep` | `RetryDecision`、执行与判定规则 | `ExecutionAttemptProjection`、writer 与结果行 | 确认真实 Job 停止并收集输出后再还原配置 |
 | `CompletionActionService` | `CompletionIntentSource`、`ExecutionRunFinality` | 完成动作策略 | 完成 intent 与回执 | 本机授权、排空、原生调用与宿主退出分步核验 |
 | `ConfigurationValueUseCases` | `ValueService`、`NativeEditorService`、`RunCompletionService` | 配置补丁、同步与恢复规则 | 配置修订、交换计划 | 核验 writer 停止与物理身份；业务成功不替代恢复证明 |
 | Host 日程生命周期 | `ScheduleRuntimeService`、`PersistentScheduleService` | `ScheduleMinutePolicy`、`StartupQueuePolicy` | occurrence、水位与已受理来源 | 未受理等待项可重验，已受理计划冻结 |
-| `RecordUseCases` | `ContentRetirementService` | 留存与 owned cleanup 规则 | `RunRecordStore`、引用与清理计划 | 逻辑退役与物理删除分离，删前复核当前引用与对象身份 |
+| `RecordUseCases` | `RunRetentionService` | 运行留存规则 | `RunRecordStore`、`run.json`、直接媒体文件 | 先发布退役事实，再删除已结算运行的媒体 |
 | `NotificationUseCases` | `NotificationCatalogService`、`NotificationDeliveryService` | `NotificationRoutingPolicy` | 通知任务、投递 intent 与回执 | 网络结果未知时禁止自动重放 |
 | `ExtensionUseCases` | `ExtensionPackageService`、`ExtensionApplyCoordinator`、`InstalledActivationService` | 扩展适用性与更新规则 | 已安装修订、候选与发布计划 | 使用期引用、激活门禁与载荷恢复各自独立 |
 | `SettingsUseCases` 与秘密端点 | `HostSettingsService`、`SecretFieldService`、`ControlTokenService` | `HostSettingsPolicy`、秘密 `keep`/`set`/`clear` | 设置修订、密文与秘密准备记录 | 普通 DTO 禁止明文，秘密发布与撤销独立核验 |
 | `HostMaintenanceController` | `HostUpdateService`、`MaintenancePendingStore` | `AutomaticUpdatePolicy` | 可信 feed、维护操作与 payload journal | 排空、跨进程交接与候选载荷校验 |
+| `RuntimeStorageControl` | `RuntimeConfigStore`、`StorageAdmission`、`LocalExplorer` | 本机控制来源与资源归属 | `data/config`、运行媒体目录与 WAL 状态库 | 外部修复检查、数据库恢复确认和受控资源定位 |
 
 ## 共享基础设施与主调用链
 
-`StateDatabase` 单写门、`InstanceLease`、`ResourceLeaseManager` 与 `RecoveryIndex` 提供全局并发与安全基础设施，但不充当第二套业务状态权威。普通启动由 `StateDatabase.OpenCurrent` 与 `StartupJournalRecovery` 负责身份、格式与当前恢复候选核验；显式完整诊断则经 `JournalStartupAdmission` 在单次核验作用域内复用同一只读 `StateDatabase` 检查全部历史库存与停止证明（当前 schema 为唯一准入，旧版或未知原字节只读拒绝）。各 journal 类型的 typed owner 各自维护计划与物理证据，未知副作用一律不自动重放。
+`RuntimePayloadReclamation` 在独占启动恢复窗口内遍历业务表引用和冻结载荷的引用闭包，回收零引用行。业务 owner 各自持有并发布其计划与证据，回收在业务生产者开始前结束。
+
+`NexusStateDatabase` 单写门、`InstanceLease`、`ResourceLeaseManager` 与 `RecoveryIndex` 提供全局并发与安全基础设施，但不充当第二套业务状态权威。普通启动由 `StateDatabase.OpenCurrent` 与 `StartupJournalRecovery` 负责身份、格式与当前恢复候选核验；显式完整诊断则经 `JournalStartupAdmission` 在单次核验作用域内复用同一只读 `NexusStateDatabase` 检查全部历史库存与停止证明（当前 schema 为唯一准入，旧版或未知原字节只读拒绝）。各 journal 类型的 typed owner 各自维护计划与物理证据，未知副作用一律不自动重放。
 
 主要调用链说明：
 
