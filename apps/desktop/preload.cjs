@@ -4,6 +4,9 @@ if (process.isMainFrame) {
   let sessionId;
   let prepareExit;
   let exiting;
+  let prepareReclaim;
+  let unlockReclaim;
+  let detectCredentials;
   const reportExit = (stage, token) => console.info(JSON.stringify({ kind: 'desktop.exit', stage, correlationId: token }));
   function cancelExit(current) {
     if (!current || current.cancelled) return;
@@ -12,6 +15,10 @@ if (process.isMainFrame) {
   }
   ipcRenderer.on('desktop.cancel-exit', (_event, token) => {
     if (exiting?.token === token) cancelExit(exiting);
+    if (unlockReclaim?.token === token) { unlockReclaim.release(); unlockReclaim = undefined; }
+  });
+  ipcRenderer.on('desktop.tray-hidden', () => {
+    if (detectCredentials?.()) void ipcRenderer.invoke('desktop.tray-credentials').catch(() => {});
   });
   ipcRenderer.on('desktop.prepare-exit', async (_event, token, reason) => {
     cancelExit(exiting);
@@ -19,14 +26,26 @@ if (process.isMainFrame) {
     exiting = current;
     reportExit('received', token);
     let readiness = 'pending-writes';
+    let draft;
     try {
       try {
         if (['close', 'maintenance'].includes(reason) && prepareExit)
           readiness = await prepareExit(reason) === 'ready' ? 'ready' : 'pending-writes';
+        if (reason === 'reclaim' && prepareReclaim) {
+          draft = prepareReclaim.capture();
+          if (typeof draft === 'string') {
+            unlockReclaim = { token, release: prepareReclaim.release };
+            readiness = 'ready';
+          }
+        }
       }
       catch { reportExit('preparation-unavailable', token); }
       if (!current.cancelled) {
-        const applied = await ipcRenderer.invoke('desktop.prepared', token, readiness);
+        const applied = draft === undefined ? await ipcRenderer.invoke('desktop.prepared', token, readiness) :
+          await ipcRenderer.invoke('desktop.prepared', token, readiness, draft);
+        if (applied === false && unlockReclaim?.token === token) {
+          unlockReclaim.release(); unlockReclaim = undefined;
+        }
         reportExit(applied === false ? 'retired' : readiness === 'ready' ? 'prepared' : 'pending-writes', token);
       }
     } catch { reportExit('reply-unavailable', token); }
@@ -46,6 +65,8 @@ if (process.isMainFrame) {
     },
     retireFrontend: clientId => ipcRenderer.invoke('desktop.frontend.retire', { clientId }),
     prepareExit: callback => { if (typeof callback !== 'function') throw new Error('desktop_preparation_callback_required'); prepareExit = callback; },
+    prepareReclaim: (capture, release, sensitive) => { prepareReclaim = { capture, release }; detectCredentials = sensitive; },
+    takeTrayDraft: () => ipcRenderer.invoke('desktop.tray-draft'),
     onExitState: callback => {
       if (typeof callback !== 'function') throw new Error('desktop_exit_callback_required');
       const listener = (_event, state) => callback(state);

@@ -73,6 +73,7 @@ function installLoginBridge(config, parent, connect, generation) {
   }
   function invalidate() { for (const state of active.values()) if (state.window) void state.window.cancel(); }
   return Object.freeze({ start: async () => { if (!polling) polling = poll(); }, invalidate,
+    hasPending: () => active.size !== 0,
     dispose: async () => {
       ended = true; stopping.abort(); clearTimeout(timer); invalidate(); await polling;
       await Promise.all([...active.values()].filter(state => state.window).map(state => state.window.cancel()));

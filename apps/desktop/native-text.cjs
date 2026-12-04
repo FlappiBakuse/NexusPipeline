@@ -10,6 +10,7 @@ const words = {
   loginIncomplete: ['登录信息尚未齐全，请继续登录', 'Sign-in values are incomplete; continue signing in'],
   loginRetry: ['验证暂不可用，请重试完成', 'Verification unavailable; try finishing again'],
   show: ['显示', 'Show'], hide: ['隐藏', 'Hide'], quit: ['退出 NexusPipeline', 'Quit NexusPipeline'],
+  credentialExpiry: ['5 分钟后未保存凭据将被清空', 'Unsaved credentials will be cleared in 5 minutes'],
   closing: ['正在安全退出…', 'Quitting safely…'],
   closeRecoveryPending: ['宿主仍有恢复事项需要处理，已取消退出。', 'The Host has recovery items that require attention. Quit was cancelled.'],
   closeRecoveryUnverified: ['宿主的恢复状态待核实，已取消退出。', 'Host recovery is awaiting verification. Quit was cancelled.'],

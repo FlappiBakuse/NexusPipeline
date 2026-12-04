@@ -27,11 +27,15 @@ const identity = { instanceId: crypto.randomUUID(), clientId: crypto.randomUUID(
 const key = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const verificationKey = key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 let locale = 'zh-CN'; let revision = 1; let currentMode = mode;
-let rightClick, leftClick, nextAction = 0, peer, lastMenu;
+let rightClick, leftClick, doubleClick, nextAction = 0, peer, lastMenu;
 const presentations = []; let dismissed = false;
 let modeSaves = 0; let deniedSaves = false; let closePermits = 0;
 let closeRecoveryPending = false;
 const warnings = [], opened = [], cases = [];
+const reclaimMetrics = [], credentialWarnings = [];
+const browserClients = new Set(), nativeClients = new Set(), streams = new Set();
+const pluginFixture = process.env.NEXUS_PLUGIN_TRAY_FIXTURE;
+const editors = new Map();
 const values = { autoStart: false, desktop: { mode, minimizeToTray: true, openOnStartup: false }, extensions: [] };
 const pipeName = 'NexusDesktop-' + crypto.randomUUID().replaceAll('-', '');
 const nonce = crypto.randomUUID().replaceAll('-', '');
@@ -54,19 +58,33 @@ const trayOn = electron.Tray.prototype.on;
 electron.Tray.prototype.on = function(name, callback) {
   if (name === 'right-click') rightClick = callback;
   if (name === 'click') leftClick = callback;
+  if (name === 'double-click') doubleClick = callback;
   return trayOn.call(this, name, callback);
 };
 shell.openExternal = async value => { opened.push(value); };
+electron.Tray.prototype.displayBalloon = value => credentialWarnings.push(value.content);
 dialog.showMessageBox = async options => { warnings.push(options.message); return { response: 0 }; };
 function sign(value) {
   const payload = Buffer.from(JSON.stringify(value));
   return { format: 'nexus.desktop.proof', version: 1, algorithm: 'ES256', payloadBase64: payload.toString('base64'),
     signatureBase64: crypto.sign('sha256', payload, { key: key.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64') };
 }
-const page = `<!doctype html><html><head><meta charset="utf-8"></head><body><input id="draft"><script>
+const page = `<!doctype html><html><head><meta charset="utf-8"></head><body><input id="draft"><input id="secret" type="password"><script>
 window.acceptExit=true;window.exitStates=[];
 nexusDesktopChannel.onExitState(state=>window.exitStates.push(state));
-(async()=>{window.session=await nexusDesktopChannel.connect();nexusDesktopChannel.prepareExit(async()=>{
+(async()=>{window.session=await nexusDesktopChannel.connect();
+const id=crypto.randomUUID(), token=id.replaceAll('-','').repeat(2);
+await nexusDesktopChannel.bindFrontend(id, token);
+window.feed=new EventSource('/fixture/events');
+const trayDraft=await nexusDesktopChannel.takeTrayDraft();
+if (${JSON.stringify(!!pluginFixture)}) {
+  const { mountCheckin }=await import('/fixture/tray.js');
+  window.checkin=await mountCheckin(window.session.instanceId,trayDraft,window.feed,token);
+} else document.querySelector('#draft').value=JSON.parse(trayDraft ?? '""');
+nexusDesktopChannel.prepareReclaim(() => window.checkin ? window.checkin.capture(!!window.pendingSave) :
+  window.pendingSave ? undefined : JSON.stringify(document.querySelector('#draft').value),
+  () => {}, () => window.checkin?.hasCredentials() || Boolean(document.querySelector('#secret').value));
+nexusDesktopChannel.prepareExit(async()=>{
 if(!window.deferExit)return window.acceptExit?'ready':'pending-writes';
 window.waitingForExit=true;
 try{return await new Promise(resolve=>window.resolveExit=resolve);}finally{window.waitingForExit=false;}});
@@ -87,12 +105,38 @@ const server = http.createServer(async (request, response) => {
       response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
       response.end(page.replace('HOLD_PREPARATION', String(holdPage))); holdPage = false; return;
     }
+    if (pluginFixture && ['/fixture/tray.js', '/fixture/checkin.js'].includes(url.pathname)) {
+      response.writeHead(200, { 'Content-Type': 'text/javascript' });
+      response.end(fs.readFileSync(path.join(pluginFixture, path.basename(url.pathname)))); return;
+    }
+    if (pluginFixture && url.pathname === '/fixture/checkin-editor') {
+      assert(browserClients.has(body.clientId));
+      const editor = crypto.randomUUID();
+      editors.set(body.clientId, editor);
+      response.end(editor); return;
+    }
     if (url.pathname.endsWith('/desktop/session')) {
       value = sign({ format: 'nexus.desktop.session', version: 1,
         ...identity, correlationId: url.searchParams.get('correlationId'), capabilities: ['close.request', 'file.select', 'folder.select', 'external.open'] });
     }
     else if (url.pathname.endsWith('/desktop/maintenance')) { response.writeHead(204); response.end(); return; }
     else if (url.pathname.endsWith('/desktop/login')) value = sign({ ...body, type: 'offers', offers: [] });
+    else if (url.pathname === '/fixture/events') {
+      streams.add(response);
+      response.on('close', () => streams.delete(response));
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write(': connected\n\n'); return;
+    }
+    else if (url.pathname.endsWith('/desktop/frontend/bind')) {
+      browserClients.add(request.headers['x-nexus-frontend-client']); nativeClients.add(body.frontendClientId);
+      value = sign(body);
+    }
+    else if (url.pathname.endsWith('/desktop/frontend/retire')) {
+      nativeClients.delete(body.frontendClientId); value = sign(body);
+    }
+    else if (url.pathname.endsWith('/extensions/clients/retire')) {
+      editors.delete(request.headers['x-nexus-frontend-client']);
+      browserClients.delete(request.headers['x-nexus-frontend-client']); response.writeHead(204); response.end(); return;
+    }
     else if (url.pathname.endsWith('/desktop/mode')) { currentMode = body.mode; value = sign(body); }
     else if (url.pathname.endsWith('/desktop/authorize')) {
       if (['file.select', 'folder.select'].includes(body.type)) value = sign({ ...body, type: 'reply', isApproved: true });
@@ -128,7 +172,8 @@ function receipt(status, error) {
     initialMode: mode, command: process.argv, electronVersion: process.versions.electron, processId: process.pid,
     runtimeSha256: crypto.createHash('sha256').update(fs.readFileSync(process.execPath)).digest('hex'),
     files, sourceUnchanged: unchanged, fixtureSha256: crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex'),
-    cases, modeSaves, currentMode, closePermits, opened, warnings, elapsedMilliseconds: performance.now() - started,
+    cases, modeSaves, currentMode, closePermits, opened, warnings, reclaimMetrics, credentialWarnings,
+    elapsedMilliseconds: performance.now() - started,
     processMetrics: app.isReady() ? app.getAppMetrics() : [], error: error?.stack }, null, 2) + '\n');
 }
 async function waitFor(condition) {
@@ -144,6 +189,100 @@ async function renderer() {
   return BrowserWindow.getAllWindows()[0];
 }
 async function click(action) { nextAction = action; await rightClick(); }
+
+let accelerateTray = false;
+const trayReclaim = require(path.join(source, 'tray-reclaim.cjs'));
+assert.equal(trayReclaim.TRAY_RECLAIM_MS, 300_000);
+const createReclaim = trayReclaim.createTrayReclaim;
+trayReclaim.createTrayReclaim = release => createReclaim(release,
+  (callback, delay) => setTimeout(callback, accelerateTray && delay === trayReclaim.TRAY_RECLAIM_MS ? 400 : delay));
+
+async function editPluginTask(window) {
+  const execute = script => window.webContents.executeJavaScript(script);
+  await waitFor(() => execute("!!document.querySelector('nexus-icon-button[data-action=edit]')"));
+  await execute("document.querySelector('nexus-icon-button[data-action=edit]').click()");
+  await waitFor(() => execute("!!document.querySelector('.checkin-editor .checkin-note')"));
+  return execute(`(() => {
+    const change = (selector, value) => {
+      const field = document.querySelector(selector);
+      field.value = value;
+      field.dispatchEvent(new CustomEvent('nexus-change', { detail: { value } }));
+    };
+    change('.checkin-main-fields nexus-text-input', 'Tray check-in');
+    change('.checkin-note', 'Tray note');
+    change('.checkin-main-fields nexus-switch-setting', false);
+    const schedule = document.querySelector('nexus-schedule-card');
+    schedule.expanded = true;
+    schedule.dispatchEvent(new CustomEvent('nexus-toggle', { detail: { expanded: true } }));
+    schedule.dispatchEvent(new CustomEvent('nexus-schedule-change',
+      { detail: { weekdays: [2,3], time: '13:45', enabled: false } }));
+    document.querySelector('.checkin-game-entry').click();
+    change('.checkin-credential nexus-text-input', 'synthetic-plugin-cookie');
+    return checkin.session();
+  })()`);
+}
+
+async function checkPluginTask(window, oldEditor) {
+  const execute = script => window.webContents.executeJavaScript(script);
+  await waitFor(() => execute("!!document.querySelector('.checkin-editor .editor-breadcrumb') && checkin.count() === 2"));
+  const restored = await execute(`(() => {
+    const schedule = document.querySelector('nexus-schedule-card');
+    return { name: document.querySelector('.checkin-main-fields nexus-text-input').value,
+      remark: document.querySelector('.checkin-note').value,
+      enabled: document.querySelector('.checkin-main-fields nexus-switch-setting').value,
+      schedule: [schedule.time, schedule.weekdays, schedule.enabled, schedule.expanded],
+      credential: document.querySelector('.checkin-credential nexus-text-input').value };
+  })()`);
+  assert.deepEqual(restored, { name: 'Tray check-in', remark: 'Tray note', enabled: false,
+    schedule: ['13:45', [2, 3], false, true], credential: '' });
+  assert.notEqual(await execute('checkin.session()'), oldEditor);
+  assert.equal(editors.size, 1);
+  cases.push('checkin-frontend-reopens-a-clean-editor-after-tray-reclaim');
+}
+
+async function reclaimWindow(window) {
+  accelerateTray = true;
+  const record = (stage, renderer) => reclaimMetrics.push({ stage, renderer, at: performance.now(), epochMs: Date.now(),
+    browserClients: browserClients.size, nativeClients: nativeClients.size, streams: streams.size, processes: app.getAppMetrics() });
+  const rendererPid = window.webContents.getOSProcessId();
+  await window.webContents.executeJavaScript(`document.querySelector('#draft').value='ordinary-draft';
+    document.querySelector('#secret').value=${JSON.stringify(pluginFixture ? '' : 'synthetic-secret')}; window.pendingSave=true;`);
+  const oldEditor = pluginFixture ? await editPluginTask(window) : undefined;
+  record('visible', rendererPid);
+  window.minimize();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(window.isDestroyed(), false);
+  window.restore();
+  cases.push('taskbar-minimize-never-schedules-tray-reclamation');
+  window.close();
+  await waitFor(() => credentialWarnings.length !== 0);
+  assert.match(credentialWarnings.at(-1), /5 分钟|5 minutes/);
+  record('hidden', rendererPid);
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.equal(window.isDestroyed(), false);
+  await window.webContents.executeJavaScript('window.pendingSave=false; void 0');
+  await waitFor(() => window.isDestroyed());
+  const exited = () => {
+    try { process.kill(rendererPid, 0); return false; }
+    catch (error) { if (error.code === 'ESRCH') return true; throw error; }
+  };
+  await waitFor(exited);
+  await waitFor(() => browserClients.size === 0 && nativeClients.size === 0 && streams.size === 0 && editors.size === 0);
+  record('released', rendererPid);
+  await doubleClick();
+  const rebuilt = await renderer();
+  await waitFor(() => browserClients.size === 1 && nativeClients.size === 1 && streams.size === 1);
+  assert.notEqual(rebuilt.webContents.getOSProcessId(), rendererPid);
+  assert.equal(await rebuilt.webContents.executeJavaScript("document.querySelector('#draft').value"), 'ordinary-draft');
+  assert.equal(await rebuilt.webContents.executeJavaScript("document.querySelector('#secret').value"), '');
+  assert.equal(await rebuilt.webContents.executeJavaScript('nexusDesktopChannel.takeTrayDraft()'), undefined);
+  if (pluginFixture) await checkPluginTask(rebuilt, oldEditor);
+  record('rebuilt', rebuilt.webContents.getOSProcessId());
+  cases.push('tray-waits-for-save-retires-renderer-and-restores-only-ordinary-draft');
+  accelerateTray = false;
+  return rebuilt;
+}
+
 async function run() {
   await new Promise(resolve => pipes.listen('\\\\.\\pipe\\' + pipeName, resolve));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -265,6 +404,7 @@ async function run() {
   await leftClick(); await waitFor(() => window.isVisible());
   assert.equal(await window.webContents.executeJavaScript('document.querySelector("input").value'), 'ordinary-draft');
   cases.push('actual-hide-show-retains-document-and-draft');
+  if (mode === 'desktop') window = await reclaimWindow(window);
   await window.webContents.executeJavaScript('window.acceptExit=false');
   await click(2);
   assert.equal(await window.webContents.executeJavaScript('document.querySelector("input").value'), 'ordinary-draft');

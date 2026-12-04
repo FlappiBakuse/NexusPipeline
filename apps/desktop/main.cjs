@@ -8,6 +8,7 @@ const { strictJson } = require('./strict-json.cjs');
 const { installNativeBridge } = require('./native-bridge.cjs');
 const { installFilePermissions } = require('./file-permissions.cjs');
 const { createTrayLifecycle } = require('./tray-lifecycle.cjs');
+const { createTrayReclaim } = require('./tray-reclaim.cjs');
 const { setLocale, text } = require('./native-text.cjs');
 const { chooseWindowPlacement, MIN_WIDTH, MIN_HEIGHT, CAPTION_HEIGHT } = require('./window-placement.cjs');
 const { createWindowState } = require('./window-state.cjs');
@@ -78,6 +79,18 @@ if (process.platform === 'win32') app.commandLine.appendSwitch('disable-gpu-proc
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   const windowState = createWindowState(config.profilePath, screen);
+  const reclaim = createTrayReclaim(async (target, current) => {
+    const stillHidden = () => current() && window === target && !target.isDestroyed() && !target.isVisible();
+    if (!stillHidden()) return true;
+    if (starting || !bridge) return false;
+    return await bridge.reclaim(stillHidden, () => windows.release());
+  });
+  function hideWindow(target) {
+    if (!target.isVisible() && !target.isMinimized()) return;
+    target.hide();
+    reclaim.hide(target);
+    bridge?.notifyHidden();
+  }
   let loadedPage = false;
   async function createWindow() {
     if (window && !window.isDestroyed()) return window;
@@ -96,10 +109,11 @@ app.whenReady().then(async () => {
       windowState.flush();
       if (quitting) return;
       event.preventDefault();
-      if (starting || config.minimizeToTray) created.hide();
+      if (starting || config.minimizeToTray) hideWindow(created);
       else bridge.requestClose().catch(() => {});
     });
-    created.on('closed', () => { if (window === created) window = undefined; });
+    created.on('show', () => reclaim.cancel(created));
+    created.on('closed', () => { reclaim.cancel(created); if (window === created) window = undefined; });
     if (starting) {
       overlay = createStartupView(created, startup, config);
       await overlay.loaded;
@@ -107,6 +121,7 @@ app.whenReady().then(async () => {
     return created;
   }
   async function showWindow() {
+    reclaim.cancel();
     const current = await createWindow();
     const outer = current.getBounds(), content = current.getContentBounds();
     const placement = chooseWindowPlacement({ displays: screen.getAllDisplays(), primaryDisplayId: screen.getPrimaryDisplay().id,
@@ -142,7 +157,7 @@ app.whenReady().then(async () => {
   const windows = {
     show: showWindow,
     reload: async () => { if (window) await loadHostPage(window, page); else await createWindow(); },
-    release: () => { windowState.flush(); window?.destroy(); }
+    release: () => { reclaim.cancel(); windowState.flush(); window?.destroy(); }
   };
   const lifecycle = {
     requestClose: () => bridge.requestClose(),
@@ -205,7 +220,10 @@ app.whenReady().then(async () => {
       quitting = true; windowState.dispose();
       screen.removeListener('display-removed', displayChanged); screen.removeListener('display-metrics-changed', displayChanged);
       tray?.dispose(); overlay?.dispose(); startup.dispose(); await bridge.dispose(); window?.destroy(); app.quit();
-    }, locale => { config.locale = locale; setLocale(locale); tray?.refreshMenu(); }, value => tray?.exitState(value));
+    }, locale => { config.locale = locale; setLocale(locale); tray?.refreshMenu(); }, value => tray?.exitState(value), {
+      hide: hideWindow,
+      warn: () => tray?.warnCredentialExpiry()
+    });
     if (window) {
       await loadHostPage(window, page); loadedPage = true;
       measure('document');

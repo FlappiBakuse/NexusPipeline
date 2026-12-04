@@ -123,6 +123,7 @@ function createTrayLifecycle(config, bridge, windows, electron, startup) {
     return true;
   }
   return Object.freeze({ start, complete, show: activate, refreshMenu: menu, applyRestartMode,
+    warnCredentialExpiry() { tray?.displayBalloon({ title: 'NexusPipeline', content: text('credentialExpiry') }); },
     exitState(value) { exitState = value; menu(); }, dispose() { ended = true; tray?.destroy(); } });
 }
 module.exports = { createTrayLifecycle };

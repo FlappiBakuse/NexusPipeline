@@ -4,6 +4,43 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { createTrayReclaim, TRAY_RECLAIM_MS } = require('../../apps/desktop/tray-reclaim.cjs');
+
+test('tray reclamation is fixed to five minutes and cancels late work when recalled', async () => {
+  assert.equal(TRAY_RECLAIM_MS, 300_000);
+  const callbacks = [];
+  const released = [];
+  let finish;
+  const reclaim = createTrayReclaim((window, current) => new Promise(resolve => {
+    finish = () => { if (current()) released.push(window); resolve(true); };
+  }), (callback, delay) => { callbacks.push({ callback, delay }); return callback; }, () => {});
+  const first = {}, next = {};
+  assert.equal(callbacks.length, 0);
+  reclaim.hide(first);
+  assert.equal(callbacks[0].delay, 300_000);
+  const late = callbacks[0].callback();
+  reclaim.cancel(first);
+  reclaim.hide(next);
+  finish();
+  await late;
+  assert.deepEqual(released, []);
+  const due = callbacks[1].callback();
+  finish();
+  await due;
+  assert.deepEqual(released, [next]);
+});
+
+test('tray reclamation retries a window with unsettled writes or native login', async () => {
+  const callbacks = [];
+  let calls = 0;
+  const reclaim = createTrayReclaim(async () => ++calls === 2,
+    (callback, delay) => { callbacks.push({ callback, delay }); return callback; }, () => {});
+  reclaim.hide({});
+  await callbacks[0].callback();
+  assert.equal(callbacks[1].delay, 1000);
+  await callbacks[1].callback();
+  assert.equal(callbacks.length, 2);
+});
 
 function fixture(mode = 'desktop') {
   const state = { menus: [], shown: 0, released: 0, reloaded: 0, quit: 0, warnings: [],

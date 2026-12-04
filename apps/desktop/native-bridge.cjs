@@ -6,7 +6,7 @@ const path = require('node:path/win32');
 const { readProof, readSession, readClosePermit, readCloseRejection, readFrontend, readMode, responseText } = require('./proof-reader.cjs');
 const { installLoginBridge } = require('./native-login.cjs');
 
-function installNativeBridge(window, config, authorizedQuit, setLocale = () => {}, exitChanged = () => {}) {
+function installNativeBridge(window, config, authorizedQuit, setLocale = () => {}, exitChanged = () => {}, tray) {
   let session;
   let generation = 0;
   let preparing;
@@ -19,6 +19,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
   let connecting;
   let frontend;
   let login;
+  let trayDraft;
   const pickers = new Map();
   const stopping = new AbortController();
   function publishExit(stage, code) {
@@ -80,15 +81,16 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     if (!window) return;
     if (preparing || window.isDestroyed() || window.webContents.isCrashed()) throw new Error('desktop_draft_preparation_unavailable');
     const token = crypto.randomUUID(), current = generation, target = window;
-    await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       let timeout;
       const preparation = {
         token,
-        resolve: readiness => {
+        reason,
+        resolve: (readiness, draft) => {
           if (preparing !== preparation) return;
           clearTimeout(timeout); preparing = undefined;
           if (current !== generation) reject(new Error('desktop_document_changed'));
-          else if (readiness === 'ready') resolve();
+          else if (readiness === 'ready') resolve({ draft, token });
           else reject(new Error('desktop_writes_pending'));
         },
         reject: error => {
@@ -193,11 +195,24 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     validateSender(event);
     return { ...await connectWhenReady(), route: config.route };
   });
-  ipcMain.handle('desktop.prepared', (event, token, readiness) => {
+  ipcMain.handle('desktop.tray-draft', event => {
+    validateSender(event);
+    const draft = trayDraft;
+    trayDraft = undefined;
+    return draft;
+  });
+  ipcMain.handle('desktop.tray-credentials', event => {
+    validateSender(event);
+    if (!window.isVisible()) tray?.warn();
+  });
+  ipcMain.handle('desktop.prepared', (event, token, readiness, draft) => {
     validateSender(event);
     if (!['ready', 'pending-writes'].includes(readiness)) throw new Error('desktop_preparation_mismatch');
     if (preparing?.token !== token) return false;
-    preparing.resolve(readiness);
+    if (draft !== undefined && (preparing.reason !== 'reclaim' || readiness !== 'ready' ||
+        typeof draft !== 'string' || Buffer.byteLength(draft) > 4 * 1024 * 1024))
+      throw new Error('desktop_draft_invalid');
+    preparing.resolve(readiness, draft);
     return true;
   });
   ipcMain.handle('desktop.locale', (event, locale) => {
@@ -226,7 +241,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     }
     if (input.type === 'window.close') { window.close(); return; }
     if (input.type === 'close.request') return await requestClose();
-    if (input.type === 'hide') { window.hide(); return; }
+    if (input.type === 'hide') { if (tray) tray.hide(window); else window.hide(); return; }
     if (input.type === 'show') { window.show(); return; }
     if (busy || !['file.select', 'folder.select', 'external.open'].includes(input.type)) throw new Error('desktop_action_unavailable');
     busy = true;
@@ -261,7 +276,8 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
   async function dispose() {
     frontend.dispose();
     ended = true; stopping.abort(); clearTimeout(timer); invalidate();
-    for (const name of ['desktop.connect', 'desktop.prepared', 'desktop.action', 'desktop.locale', 'desktop.theme']) ipcMain.removeHandler(name);
+    for (const name of ['desktop.connect', 'desktop.prepared', 'desktop.action', 'desktop.locale', 'desktop.theme',
+      'desktop.tray-draft', 'desktop.tray-credentials']) ipcMain.removeHandler(name);
     await login.dispose();
   }
   async function changeWindow(change) {
@@ -272,6 +288,26 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     catch (error) { failure = error.message; throw error; }
     finally { busy = false; publishExit('idle', failure); }
   }
+  async function reclaim(current, release) {
+    if (busy || preparing || login.hasPending()) return false;
+    const target = window;
+    const document = generation;
+    busy = true;
+    try {
+      const prepared = await prepareRenderer('reclaim');
+      if (!current() || document !== generation || login.hasPending()) {
+        if (document === generation && !target.isDestroyed()) target.webContents.send('desktop.cancel-exit', prepared.token);
+        return false;
+      }
+      trayDraft = prepared.draft;
+      release();
+      return true;
+    } catch (error) {
+      if (!['desktop_writes_pending', 'desktop_document_changed', 'desktop_draft_preparation_timeout',
+        'desktop_draft_preparation_unavailable'].includes(error.message)) recordFailure('desktop-tray', 'reclaim', error);
+      return false;
+    } finally { busy = false; }
+  }
   async function publishMode(mode) {
     if (!['desktop', 'browser'].includes(mode)) throw new Error('desktop_mode_invalid');
     await connectWhenReady();
@@ -280,7 +316,8 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal: AbortSignal.timeout(5000) });
     readMode(await responseText(response), config.verificationKey, request);
   }
-  return Object.freeze({ requestClose, changeWindow, publishMode, attachWindow, dispose, invalidate, start: async () => {
+  return Object.freeze({ requestClose, changeWindow, publishMode, attachWindow, dispose, invalidate, reclaim,
+    notifyHidden: () => window?.webContents.send('desktop.tray-hidden'), start: async () => {
     await connectWhenReady();
     await login.start();
     if (!ended) timer = setTimeout(pollMaintenance, 2000);
@@ -290,44 +327,52 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function installFrontendBridge(config, validateSender, connect, generation) {
   const clients = new Map();
+  let retiring = Promise.resolve();
   const identity = session => ({ format: 'nexus.desktop.frontend', version: 1, instanceId: session.instanceId,
     nativeClientId: session.clientId, sessionId: session.sessionId, correlationId: crypto.randomUUID() });
-  async function post(path, request, clientId, token) {
+  async function post(path, request, clientId, token, address = config.address) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers['X-Nexus-Frontend-Client'] = token;
-    const response = await fetch(new URL(path, config.address), { method: 'POST', headers, body: JSON.stringify(request),
+    const response = await fetch(new URL(path, address), { method: 'POST', headers, body: JSON.stringify(request),
       redirect: 'error', signal: AbortSignal.timeout(5000) });
     return readFrontend(await responseText(response), config.verificationKey, request, clientId);
   }
-  async function retire(clientId, session) {
+  async function retire(clientId, { session, token, address }) {
     const request = { ...identity(session), frontendClientId: clientId };
-    await post('control/v1/desktop/frontend/retire', request, clientId);
+    await Promise.allSettled([
+      post('control/v1/desktop/frontend/retire', request, clientId, undefined, address),
+      fetch(new URL('control/v1/extensions/clients/retire', address), {
+        method: 'POST', headers: { 'X-Nexus-Frontend-Client': token }, redirect: 'error', signal: AbortSignal.timeout(5000)
+      }).then(response => response.body?.cancel())
+    ]);
   }
   ipcMain.handle('desktop.frontend.bind', async (event, input) => {
     validateSender(event);
     if (!input || Object.keys(input).length !== 3 || Object.keys(input).some(key => !['clientId', 'token', 'sessionId'].includes(key)) ||
         !uuid.test(input.clientId) || typeof input.token !== 'string' || !/^[a-f0-9]{64}$/.test(input.token))
       throw new Error('desktop_frontend_request_invalid');
-    const current = generation(); const session = await connect(); validateSender(event);
+    const current = generation(); await retiring;
+    const session = await connect(); validateSender(event);
     if (input.sessionId !== session.sessionId || current !== generation()) throw new Error('desktop_document_changed');
     if (clients.size >= 128 && !clients.has(input.clientId)) throw new Error('desktop_frontend_limit');
     const request = { ...identity(session), frontendClientId: input.clientId };
+    const client = { session, token: input.token, address: config.address };
     try {
       await post('control/v1/desktop/frontend/bind', request, input.clientId, input.token);
       if (current !== generation()) throw new Error('desktop_document_changed');
-      validateSender(event); clients.set(input.clientId, session); return { clientId: input.clientId };
+      validateSender(event); clients.set(input.clientId, client); return { clientId: input.clientId };
     } catch (error) {
-      await retire(input.clientId, session).catch(() => {}); throw error;
+      await retire(input.clientId, client); throw error;
     }
   });
   ipcMain.handle('desktop.frontend.retire', async (event, input) => {
     validateSender(event);
     if (!input || Object.keys(input).length !== 1 || !uuid.test(input.clientId)) throw new Error('desktop_frontend_request_invalid');
-    const session = clients.get(input.clientId); if (!session) return;
-    clients.delete(input.clientId); await retire(input.clientId, session); validateSender(event);
+    const client = clients.get(input.clientId); if (!client) return;
+    clients.delete(input.clientId); await retire(input.clientId, client); validateSender(event);
   });
   function invalidate() {
-    for (const [id, session] of clients) void retire(id, session).catch(() => {});
+    if (clients.size) retiring = Promise.allSettled([retiring, ...[...clients].map(([id, client]) => retire(id, client))]);
     clients.clear();
   }
   return Object.freeze({ invalidate, dispose: () => {
