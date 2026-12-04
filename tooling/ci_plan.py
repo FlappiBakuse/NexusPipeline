@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from git_source import clean_commit, git, git_identity
-from source_snapshot import source_files
+from source_snapshot import ALGORITHM, source_files
 
 REPOSITORIES = {"host": "FlappiBakuse/NexusPipeline", "plugins": "FlappiBakuse/NexusPipeline-Plugins"}
 DEFAULTS = ["@bundled"]
@@ -13,7 +13,7 @@ DEFAULTS = ["@bundled"]
 
 def source_identity(root, commit=None):
     records = source_files(root)
-    manifest = (json.dumps({"manifestAlgorithm": "nexus-source-manifest-sha256-v2-lf", "files": records},
+    manifest = (json.dumps({"manifestAlgorithm": ALGORITHM, "files": records},
                            ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     identity = git_identity(root, commit, records) if commit else {
         "sourceMode": "local-uncommitted", "sourceCommit": None, "sourceTree": None}

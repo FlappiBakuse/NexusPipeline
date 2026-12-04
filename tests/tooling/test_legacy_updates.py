@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 
 from ci_fixture import GitFixture, HOST
-from legacy_updates import CANONICAL, PROJECTION, REPOSITORY, channels, check, parse, published_policy
+from legacy_updates import CANONICAL, CURRENT_CHANNELS, PROJECTION, PUBLISHED_CHANNELS, REPOSITORY, channels, check, parse, published_policy
 
 
 class LegacyUpdateTests(GitFixture):
@@ -13,9 +13,11 @@ class LegacyUpdateTests(GitFixture):
         previous = deepcopy(self.current)
         previous["barriers"] = previous["barriers"][:-1]
         self.write(CANONICAL, self.encode(previous))
+        for name in PUBLISHED_CHANNELS:
+            self.write(name, (HOST / name).read_bytes())
         self.base_commit = self.commit()
         self.save_policy(self.current)
-        for name in ("metadata/updates/channels.json", "metadata/updates/v2/channels.json", "docs/users/install-018.md"):
+        for name in (CURRENT_CHANNELS, "docs/users/install-018.md"):
             self.write(name, (HOST / name).read_bytes())
 
     def encode(self, value):
@@ -46,18 +48,20 @@ class LegacyUpdateTests(GitFixture):
             self.assertEqual(before, (self.repo / PROJECTION).read_bytes())
 
     def test_rejects_targets(self):
-        path = "metadata/updates/v2/channels.json"
+        path = CURRENT_CHANNELS
         original = json.loads((self.repo / path).read_bytes())
-        for fault in ("name", "capabilities", "hint", "schema", "current"):
+        for fault in ("name", "capabilities", "hint", "schema", "reader", "previous-generation", "current"):
             altered = deepcopy(original)
             pending = altered["channels"]["prerelease"]["pendingTarget"]
             if fault == "name": pending["assets"]["setup"] = "other.exe"
             if fault == "capabilities": pending["requiredCapabilities"] = []
             if fault == "hint": pending["basePayloadManifestSha256"] = "../unknown"
-            if fault == "schema": altered["schemaVersion"] = True
+            if fault == "schema": altered["schemaVersion"] = 2
+            if fault == "reader": pending["readerProtocol"] = 2
+            if fault == "previous-generation": pending["releaseTag"] = "v0.17.6"
             if fault == "current": altered["channels"]["prerelease"]["pendingTarget"] = None
             with self.subTest(fault=fault), self.assertRaises(ValueError):
-                channels(self.encode(altered), 2, "0.18.0")
+                channels(self.encode(altered), "0.18.0")
         with self.assertRaises(ValueError):
             parse(b'{"schemaVersion":1,"schemaVersion":2}')
 

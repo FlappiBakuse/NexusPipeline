@@ -15,7 +15,7 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation': ('ManagedExtension',),
     'NexusPipeline.StorageTests.InstalledActivationTests.RejectsRevokedKeys': ('ManagedExtension',),
     'NexusPipeline.StorageTests.PayloadRecoveryTests.ReadsMovedNoEffectReceipt': (),
-    'NexusPipeline.StorageTests.WalEvidenceTests.PreservesUnverifiedGroups': ('NexusPipeline.Host',),
+    'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation': ('NexusPipeline.Host',),
 }
 
 

@@ -8,7 +8,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
-from application_manifest import ASAR, ENTRY, HELPER, HOST, MANIFEST, canonical, create_manifest, kind
+from application_manifest import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, create_manifest, kind
 from product_assets import transport, write_archive
 from update_recipe import CAPABILITIES, GUIDES, RECIPE, create, encode, parse, validate
 
@@ -18,7 +18,7 @@ class RecipeTests(unittest.TestCase):
         self.scope = tempfile.TemporaryDirectory(prefix='recipe-', dir=os.environ['NEXUS_TEST_ROOT'])
         self.root = Path(self.scope.name)
         self.files = {}
-        for name in (HOST, HELPER, 'README.md', ENTRY, ASAR, 'resources/desktop/obsolete.bin'):
+        for name in (HOST, HELPER, LAUNCHER, 'README.md', ENTRY, ASAR, 'resources/desktop/obsolete.bin'):
             self.write(name, name.encode())
         self.application = self.manifest('0.18.0')
 
@@ -32,7 +32,7 @@ class RecipeTests(unittest.TestCase):
         self.files[name] = dict(path=name, sizeBytes=len(content), sha256=hashlib.sha256(content).hexdigest(), kind=kind(name))
 
     def manifest(self, version):
-        return dict(schemaVersion=2, installationGeneration='g0180', productVersion=version,
+        return dict(schemaVersion=1, installationGeneration='g0180', productVersion=version,
             buildId='a' * 64, frontendHash='b' * 64, files=sorted(self.files.values(), key=lambda item:item['path']))
 
     def test_writes_complete(self):
@@ -71,7 +71,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(base, recipe['base'])
         self.assertEqual({'README.md', MANIFEST, 'resources/desktop/new.bin'}, {item['path'] for item in recipe['includedFiles']})
         self.assertEqual({'resources/desktop/obsolete.bin'}, {item['path'] for item in recipe['removedFiles']})
-        self.assertEqual({HOST, HELPER, ENTRY, ASAR}, {item['path'] for item in recipe['reusedFiles']})
+        self.assertEqual({HOST, HELPER, LAUNCHER, ENTRY, ASAR}, {item['path'] for item in recipe['reusedFiles']})
         self.assertFalse(recipe['manualCover']['allowed'])
         self.assertEqual(recipe, parse(encode(recipe)))
 

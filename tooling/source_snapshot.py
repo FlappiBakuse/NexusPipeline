@@ -7,7 +7,7 @@ import subprocess
 from source_evidence import preserve_source
 from git_source import clean_commit, git_identity
 
-ALGORITHM = "nexus-source-manifest-sha256-v2-lf"
+ALGORITHM = "nexus-source-manifest-sha256-v1-lf"
 
 
 def write_json(path, value):

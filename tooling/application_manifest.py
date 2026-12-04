@@ -70,7 +70,7 @@ def create_manifest(root, source, profile, published, desktop, frontend):
     runtime = dict(desktop['runtimeIdentity'])
     # The final desktop closure also owns the GUI launcher. Keep the Electron archive/profile
     # identity intact and bind every final helper byte, without claiming it came from that archive.
-    runtime_inventory = dict(schemaVersion=2, electronVersion=desktop['runtime']['version'],
+    runtime_inventory = dict(schemaVersion=1, electronVersion=desktop['runtime']['version'],
         electronArchiveSha256=desktop['runtime']['sha256'], runtimeProfileId=runtime['runtimeProfileId'],
         runtimeProfileSha256=runtime['runtimeProfileSha256'],
         files=[dict(path=item['path'][18:], sizeBytes=item['sizeBytes'], sha256=item['sha256'])
@@ -82,6 +82,6 @@ def create_manifest(root, source, profile, published, desktop, frontend):
         bootstrapProtocolVersion=1, **runtime)
     inputs = dict(sourceSnapshotHash=source['sourceSnapshotHash'], sourceSha=commit, sourceTreeSha=tree,
         hostVersion='0.18.0', sdkVersion='0.1.0', profile=profile, frontendHash=frontend, desktop=desktop_identity, files=rows)
-    return dict(schemaVersion=2, product='NexusPipeline', productVersion='0.18.0', installationGeneration='g0180', rid='win-x64',
+    return dict(schemaVersion=1, product='NexusPipeline', productVersion='0.18.0', installationGeneration='g0180', rid='win-x64',
         sourceSha=commit, sourceTreeSha=tree, buildId=hashlib.sha256(canonical(inputs)).hexdigest(), frontendHash=frontend,
         desktop=desktop_identity, files=rows)

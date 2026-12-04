@@ -3,7 +3,8 @@
 本目录维护面向既有客户端的更新发现与跨代屏障配置：
 
 - `updates/channels.json`：保留历史客户端发现协议。
-- `updates/v2/channels.json`：描述三资产发现目标，0.x 系列 Host 使用 `prerelease` 通道。
+- `updates/v1/channels.json`：记录 g0180 三资产发现目标，0.x 系列 Host 使用 `prerelease` 通道。
+- `updates/v2/channels.json`：保留已发布的 0.17 三资产发现目标。
 - `updates/legacy-policy.json`：只追加更新屏障的权威文件；仓库根目录的 `update-policy.json` 为其逐字节投影。
 
 以上公开文件仅服务既有客户端的发现流程，当前 0.18 运行时仍使用各自独立的数据、插件与签名协议。

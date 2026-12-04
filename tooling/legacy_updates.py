@@ -9,12 +9,14 @@ from urllib.parse import urlsplit
 
 from desktop_bundle import require_no_links
 from git_source import git
+from update_recipe import CAPABILITIES
 
 CANONICAL = "metadata/updates/legacy-policy.json"
 PROJECTION = "update-policy.json"
 REPOSITORY = "FlappiBakuse/NexusPipeline"
 GUIDE = "https://github.com/FlappiBakuse/NexusPipeline/blob/main/docs/users/install-018.md"
-CAPABILITIES = ["payload-manifest-v2", "single-delta-v1", "transaction-recovery-v1"]
+CURRENT_CHANNELS = "metadata/updates/v1/channels.json"
+PUBLISHED_CHANNELS = ("metadata/updates/channels.json", "metadata/updates/v2/channels.json")
 
 
 def parse(data):
@@ -71,35 +73,25 @@ def policy(data, previous=None):
     return value
 
 
-def target(value, schema):
-    names = ("releaseTag", "readerProtocol", "requiredCapabilities", "assets", "basePayloadManifestSha256") \
-        if schema == 2 else ("releaseTag", "readerProtocol", "requiredCapabilities", "manifestAssetName")
-    fields(value, names)
+def target(value):
+    fields(value, ("releaseTag", "readerProtocol", "requiredCapabilities", "assets", "basePayloadManifestSha256"))
     tag = value["releaseTag"]
-    if type(tag) is not str or not tag.startswith("v"):
+    if type(tag) is not str or not tag.startswith("v") or version_key(tag[1:]) < version_key("0.18.0"):
         raise ValueError("Invalid discovery release tag")
-    version_key(tag[1:])
-    if type(value["readerProtocol"]) is not int or value["readerProtocol"] < 1 or \
-            type(value["requiredCapabilities"]) is not list or len(value["requiredCapabilities"]) > 16 or \
-            any(type(item) is not str or not 1 <= len(item) <= 256 for item in value["requiredCapabilities"]) or \
-            len(set(value["requiredCapabilities"])) != len(value["requiredCapabilities"]):
-        raise ValueError("Invalid discovery reader capabilities")
-    if schema == 2:
-        expected = {kind: f"NexusPipeline-{tag}-win-x64-{suffix}" for kind, suffix in
-                    (("setup", "Setup.exe"), ("portable", "Portable.zip"), ("update", "Update.zip"))}
-        hint = value["basePayloadManifestSha256"]
-        if value["assets"] != expected or value["readerProtocol"] != 2 or value["requiredCapabilities"] != CAPABILITIES or \
-                hint is not None and (type(hint) is not str or not re.fullmatch("[0-9a-f]{64}", hint)):
-            raise ValueError("Invalid three-asset discovery target")
-    elif value["manifestAssetName"] != f"NexusPipeline-{tag}-win-x64-update.json":
-        raise ValueError("Invalid historical manifest asset")
+    expected = {kind: f"NexusPipeline-{tag}-win-x64-{suffix}" for kind, suffix in
+                (("setup", "Setup.exe"), ("portable", "Portable.zip"), ("update", "Update.zip"))}
+    hint = value["basePayloadManifestSha256"]
+    if (value["assets"] != expected or type(value["readerProtocol"]) is not int or value["readerProtocol"] != 1 or
+            value["requiredCapabilities"] != CAPABILITIES or
+            hint is not None and (type(hint) is not str or not re.fullmatch("[0-9a-f]{64}", hint))):
+        raise ValueError("Invalid three-asset discovery target")
     return tag
 
 
-def channels(data, schema, current=None):
+def channels(data, current):
     value = parse(data)
-    fields(value, ("schemaVersion", "channels") if schema == 2 else ("schemaVersion", "channels", "bridges"))
-    if type(value["schemaVersion"]) is not int or value["schemaVersion"] != schema:
+    fields(value, ("schemaVersion", "channels"))
+    if type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1:
         raise ValueError("Invalid discovery schema")
     fields(value["channels"], ("stable", "prerelease"))
     pending = []
@@ -108,42 +100,30 @@ def channels(data, schema, current=None):
         for slot, item in channel.items():
             if item is None:
                 continue
-            tag = target(item, schema)
+            tag = target(item)
             if name == "stable" and (tag.startswith("v0.") or "-" in tag):
                 raise ValueError("A prerelease cannot enter the stable Host channel")
             if slot == "pendingTarget":
                 pending.append(tag)
-    bridges = value.get("bridges", [])
-    if type(bridges) is not list or len(bridges) > 8:
-        raise ValueError("Invalid historical discovery bridges")
-    seen = set()
-    for bridge in bridges:
-        fields(bridge, ("sourceReaderProtocol", "sourceCapabilities", "targetReaderProtocol", "targetCapabilities", "entryTarget"))
-        for side in ("source", "target"):
-            capabilities = bridge[side + "Capabilities"]
-            if type(bridge[side + "ReaderProtocol"]) is not int or bridge[side + "ReaderProtocol"] < 1 or \
-                    type(capabilities) is not list or len(capabilities) > 16 or \
-                    any(type(item) is not str or not 1 <= len(item) <= 256 for item in capabilities) or len(set(capabilities)) != len(capabilities):
-                raise ValueError("Invalid historical bridge capabilities")
-        tag = target(bridge["entryTarget"], 1)
-        if tag in seen:
-            raise ValueError("Duplicate historical bridge target")
-        seen.add(tag)
-    if current is not None and "v" + current not in pending:
+    if "v" + current not in pending:
         raise ValueError("The current Host is missing its pending discovery target")
     return value
 
 
 def check(root, base="origin/main", generate=False):
-    for name in (CANONICAL, PROJECTION, "metadata/updates/channels.json", "metadata/updates/v2/channels.json", "docs/users/install-018.md"):
+    names = (CANONICAL, PROJECTION, *PUBLISHED_CHANNELS, CURRENT_CHANNELS, "docs/users/install-018.md")
+    for name in names:
         require_no_links(root / name)
         if not (root / name).is_file():
             raise ValueError("Required published discovery input is missing: " + name)
     original = git(root, "show", base + ":" + CANONICAL) if base else None
     data = (root / CANONICAL).read_bytes()
     policy(data, original)
-    channels((root / "metadata/updates/channels.json").read_bytes(), 1)
-    channels((root / "metadata/updates/v2/channels.json").read_bytes(), 2, "0.18.0")
+    if base:
+        for name in PUBLISHED_CHANNELS:
+            if (root / name).read_bytes() != git(root, "show", base + ":" + name):
+                raise ValueError("Published discovery target changed: " + name)
+    channels((root / CURRENT_CHANNELS).read_bytes(), "0.18.0")
     if generate:
         (root / PROJECTION).write_bytes(data)
     elif (root / PROJECTION).read_bytes() != data:

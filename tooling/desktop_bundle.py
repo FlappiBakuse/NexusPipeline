@@ -54,7 +54,7 @@ def runtime_identity(root, lock, records):
             any(item['sizeBytes'] > 256 * 1024 * 1024 for item in files)):
         raise ValueError('Desktop runtime inventory differs from its declared profile')
     profile_hash = hashlib.sha256((root / 'apps/desktop/runtime-profile.json').read_bytes()).hexdigest()
-    inventory = dict(schemaVersion=2, electronVersion=lock['version'], electronArchiveSha256=lock['sha256'],
+    inventory = dict(schemaVersion=1, electronVersion=lock['version'], electronArchiveSha256=lock['sha256'],
         runtimeProfileId=profile['id'], runtimeProfileSha256=profile_hash, files=files)
     encoded = json.dumps(inventory, sort_keys=True, separators=(',', ':')).encode('utf-8')
     return dict(runtimeProfileId=profile['id'], runtimeProfileSha256=profile_hash,

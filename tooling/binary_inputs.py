@@ -35,7 +35,7 @@ for projects in PROJECTS.values():
         projects.append("TargetGame")
 for group in ("storage", "storage-execution", "storage-android"):
     PROJECTS[group].append("AndroidTool")
-PROJECTS["storage"].extend(["ManagedExtension", "NexusPipeline.Maintenance", "NexusPipeline.Installer"])
+PROJECTS["storage"].extend(["ManagedExtension", "NexusPipeline.Maintenance", "NexusPipeline.Installer", "NexusPipeline.Launcher"])
 
 
 def read_build_binaries(receipt):

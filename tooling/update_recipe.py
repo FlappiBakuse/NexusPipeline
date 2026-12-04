@@ -3,14 +3,14 @@ import hashlib
 import json
 import re
 
-from application_manifest import ASAR, ENTRY, HELPER, HOST, MANIFEST, canonical, kind
+from application_manifest import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, kind
 from desktop_bundle import safe_name
 from initial_extensions import valid_name
 
 
 RECIPE = 'package-info/recipe.json'
 GUIDES = ('package-info/README.zh-CN.md', 'package-info/README.en-US.md')
-CAPABILITIES = ['payload-manifest-v2', 'single-delta-v1', 'transaction-recovery-v1']
+CAPABILITIES = ['payload-manifest-v1', 'single-delta-v1', 'transaction-recovery-v1']
 FIELDS = {'schemaVersion', 'packageKind', 'product', 'rid', 'installationGeneration', 'target', 'base', 'requirements',
           'includedFiles', 'reusedFiles', 'removedFiles', 'bundledFiles', 'manualCover'}
 
@@ -64,15 +64,15 @@ def validate(recipe):
     require(version_key(target['version']) >= version_key('0.18.0') and
         all(digest(target[name]) for name in ('buildId', 'frontendHash', 'payloadManifestSha256')), 'target identity')
     fields(recipe['requirements'], ('readerProtocol', 'requiredCapabilities', 'routeId'))
-    require(recipe['requirements'] == dict(readerProtocol=2, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'), 'reader requirements')
+    require(recipe['requirements'] == dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'), 'reader requirements')
     included, reused, removed = (file_map(recipe[name]) for name in ('includedFiles', 'reusedFiles', 'removedFiles'))
     bundled = file_map(recipe['bundledFiles'], bundled=True)
     require(not bundled or recipe['packageKind'] == 'portable', 'bundled update files')
     names = [name.casefold() for name in (*included, *reused, *removed)]
     require(len(names) == len(set(names)) and len(names) <= 4096, 'overlapping application sets')
     combined = included | reused
-    require({HOST, HELPER, 'README.md', ENTRY, ASAR} <= combined.keys() and
-        all(combined[name]['sizeBytes'] > 0 for name in (HOST, HELPER, 'README.md', ENTRY, ASAR)), 'required application files')
+    required = {HOST, HELPER, LAUNCHER, 'README.md', ENTRY, ASAR}
+    require(required <= combined.keys() and all(combined[name]['sizeBytes'] > 0 for name in required), 'required application files')
     require(MANIFEST in included and included[MANIFEST]['sha256'] == target['payloadManifestSha256'], 'manifest identity')
     target_names = {name.casefold() for name in (*combined, *bundled)}
     require(not any('/'.join(name.split('/')[:index]) in target_names for name in target_names for index in range(1, len(name.split('/')))), 'file directory collision')
@@ -96,7 +96,7 @@ def validate(recipe):
 
 
 def create(application, manifest_bytes, package_kind, base=None, base_files=None, bundled_files=None):
-    require(application['schemaVersion'] == 2 and application['installationGeneration'] == 'g0180' and
+    require(application['schemaVersion'] == 1 and application['installationGeneration'] == 'g0180' and
         json.loads(manifest_bytes) == application, 'application manifest')
     target_files = [{key: item[key] for key in ('path', 'sizeBytes', 'sha256')} for item in application['files']]
     target_files.append(dict(path=MANIFEST, sizeBytes=len(manifest_bytes), sha256=hashlib.sha256(manifest_bytes).hexdigest()))
@@ -112,7 +112,7 @@ def create(application, manifest_bytes, package_kind, base=None, base_files=None
     return validate(dict(schemaVersion=1, packageKind=package_kind, product='NexusPipeline', rid='win-x64', installationGeneration='g0180',
         target=dict(version=application['productVersion'], buildId=application['buildId'], frontendHash=application['frontendHash'],
             payloadManifestSha256=target[MANIFEST]['sha256']), base=base,
-        requirements=dict(readerProtocol=2, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'),
+        requirements=dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'),
         includedFiles=sorted(included, key=lambda item:item['path']), reusedFiles=sorted(reused, key=lambda item:item['path']),
         removedFiles=sorted(removed, key=lambda item:item['path']), bundledFiles=sorted(bundled_files or [], key=lambda item:item['path']),
         manualCover=dict(allowed=manual, minimumSourceVersion='0.18.0', exactBaseRequired=base is not None,

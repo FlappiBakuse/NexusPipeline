@@ -20,18 +20,20 @@ class ContractFingerprintTests(unittest.TestCase):
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "https://schemas.nexuspipeline.invalid/1/example.schema.json",
             "type": "object", "properties": {"value": {"type": "string"},
-                "shared": {"$ref": "internal.schema.json#/$defs/publicPart"},
-                "outcome": {"$ref": "internal.schema.json#/properties/businessOutcome"}}, "required": ["value"]})
-        self.write("contracts/schemas/internal.schema.json", {
+                "shared": {"$ref": "shared.schema.json#/$defs/publicPart"},
+                "outcome": {"$ref": "shared.schema.json#/properties/businessOutcome"}}, "required": ["value"]})
+        self.write("contracts/schemas/shared.schema.json", {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://schemas.nexuspipeline.invalid/1/internal.schema.json",
+            "$id": "https://schemas.nexuspipeline.invalid/1/shared.schema.json",
             "type": "object", "properties": {"privateValue": {"type": "string"},
                 "businessOutcome": {"enum": ["succeeded", "failed"]}},
             "$defs": {"publicPart": {"type": "object", "properties": {"name": {"type": "string"}}}}})
+        self.write("contracts/schemas/internal.schema.json", {
+            "type": "object", "properties": {"privateValue": {"type": "string"}}})
         self.write("contracts/sdk-exports.json", {"format": "nexus.sdk.exports", "version": 1,
             "pluginRoots": ["example.schema.json"], "controlRoots": [], "internalRoots": ["internal.schema.json"],
-            "sharedDocuments": [], "sharedFragments": ["internal.schema.json#/$defs/publicPart",
-                "internal.schema.json#/properties/businessOutcome"]})
+            "sharedDocuments": ["shared.schema.json"], "sharedFragments": ["shared.schema.json#/$defs/publicPart",
+                "shared.schema.json#/properties/businessOutcome"]})
         self.write("contracts/web-roots.json", {"format": "nexus.web.schema-roots", "version": 1,
             "types": ["example.schema.json"], "runtime": ["example.schema.json"]})
         for name, kind in (("sdk-public-api.json", "dotnet"), ("sdk-frontend-api.json", "frontend")):
@@ -75,11 +77,11 @@ class ContractFingerprintTests(unittest.TestCase):
         self.assertNotEqual(frontend_changed, self.fingerprint())
         outputs = expected_outputs(self.root)
         self.assertNotIn("sdk/dotnet/Protocol/Internal.g.cs", outputs)
-        self.assertIn("sdk/dotnet/Protocol/InternalPublicPart.g.cs", outputs)
+        self.assertIn("sdk/dotnet/Protocol/SharedPublicPart.g.cs", outputs)
         self.assertFalse(any(key.startswith("contracts/sdk-public/") for key in outputs))
         self.assertNotIn("contracts/source-fingerprint.json", outputs)
         staged = public_contract_files(self.root)
-        mirror = json.loads(staged["schemas/internal.schema.json"])
+        mirror = json.loads(staged["schemas/shared.schema.json"])
         self.assertEqual({"businessOutcome"}, set(mirror["properties"]))
         self.assertEqual(["succeeded", "failed"], mirror["properties"]["businessOutcome"]["enum"])
         self.assertEqual({}, mirror["not"])
@@ -112,23 +114,32 @@ class ContractFingerprintTests(unittest.TestCase):
         self.write("contracts/schemas/example.schema.json", public)
         self.assertNotEqual(before, self.fingerprint())
 
+    def test_refuses_internal_reference_even_if_listed(self):
+        schemas = {path.name: json.loads(path.read_bytes()) for path in (self.root / "contracts/schemas").glob("*.json")}
+        exports = json.loads((self.root / "contracts/sdk-exports.json").read_bytes())
+        reference = "internal.schema.json#/properties/privateValue"
+        schemas["shared.schema.json"]["$defs"]["publicPart"]["properties"]["name"] = {"$ref": reference}
+        exports["sharedFragments"].append(reference)
+        with self.assertRaisesRegex(ValueError, "internal schema"):
+            public_schemas(schemas, exports)
+
     def test_preserves_document(self):
         schemas = {path.name: json.loads(path.read_bytes()) for path in (self.root / "contracts/schemas").glob("*.json")}
         public = schemas["example.schema.json"]
         properties = public["properties"]
-        properties["metadata"] = {"$ref": "internal.schema.json"}
-        schemas["internal.schema.json"]["required"] = ["businessOutcome"]
+        properties["metadata"] = {"$ref": "shared.schema.json"}
+        schemas["shared.schema.json"]["required"] = ["businessOutcome"]
         exports = json.loads((self.root / "contracts/sdk-exports.json").read_bytes())
-        exports["sharedFragments"].append("internal.schema.json")
+        exports["sharedFragments"].append("shared.schema.json")
         results = []
         for order in (list(properties), list(reversed(properties))):
             public["properties"] = {key: properties[key] for key in order}
-            result = public_schemas(schemas, exports)["internal.schema.json"]
+            result = public_schemas(schemas, exports)["shared.schema.json"]
             with self.subTest(order=order):
                 self.assertNotIn("not", result)
                 self.assertEqual("object", result["type"])
                 self.assertEqual(["businessOutcome"], result["required"])
-                self.assertEqual(schemas["internal.schema.json"]["properties"], result["properties"])
+                self.assertEqual(schemas["shared.schema.json"]["properties"], result["properties"])
                 self.assertEqual({"publicPart"}, set(result["$defs"]))
             results.append(result)
         self.assertEqual(results[0], results[1])

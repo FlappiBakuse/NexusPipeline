@@ -71,7 +71,7 @@ internal static class SourceBoundaries
                 foreach (var creation in syntax.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
                     if (model.GetTypeInfo(creation).Type is INamedTypeSymbol type &&
                         type.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Sqlite" &&
-                        (type.Name.EndsWith("Store", StringComparison.Ordinal) || type.Name == "StateDatabase"))
+                        (type.Name.EndsWith("Store", StringComparison.Ordinal) || type.Name == "NexusStateDatabase"))
                         Error("HTTP_USE_CASE_REQUIRED", creation, type.ToDisplayString());
             if (source.StartsWith("src/platform/Storage/Execution/", StringComparison.Ordinal))
                 foreach (var creation in syntax.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
@@ -92,6 +92,14 @@ internal static class SourceBoundaries
                         dependency.Name is "AttemptPreparedBinding" or "AttemptPreparedProjection" or "RunConfigurationBinding"))
                     Error("CONFIGURATION_RUN_EVIDENCE_REQUIRED", identifier, dependency.ToDisplayString());
                 var ownerNamespace = dependency?.ContainingNamespace.ToDisplayString();
+                if (identifier.Identifier.ValueText == "RuntimePayloadReclamation" &&
+                    referencedType is INamedTypeSymbol { Name: "RuntimePayloadReclamation" } && ownerNamespace == "NexusPipeline.Platform.Storage.Sqlite" &&
+                    source is not ("src/platform/Storage/Sqlite/RuntimePayloadReclamation.cs" or "apps/host/Composition/ApplicationHost.cs"))
+                    Error("PAYLOAD_RECLAMATION_STARTUP_OWNER_REQUIRED", identifier, referencedType.ToDisplayString());
+                if (identifier.Identifier.ValueText == "LocalExplorer" &&
+                    referencedType is INamedTypeSymbol { Name: "LocalExplorer" } && ownerNamespace == "NexusPipeline.Platform.Storage" &&
+                    source is not ("src/platform/Storage/LocalExplorer.cs" or "apps/host/Control/Http/RuntimeStorageControl.cs"))
+                    Error("LOCAL_EXPLORER_CONTROL_REQUIRED", identifier, referencedType.ToDisplayString());
                 if (dependency is not null &&
                     (ownerNamespace == "NexusPipeline.Platform.Storage.Configuration" &&
                         (dependency.Name.EndsWith("Codec", StringComparison.Ordinal) || dependency.Name == "ConfigurationRunRows") ||

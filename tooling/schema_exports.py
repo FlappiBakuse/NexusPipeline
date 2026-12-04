@@ -75,6 +75,8 @@ def public_schemas(schemas, exports):
                 if "$ref" in value:
                     doc, part, _ = resolve(schemas, value["$ref"], name)
                     reference = doc + ("#" + part if part else "")
+                    if doc in exports["internalRoots"]:
+                        raise ValueError("SDK reference reaches an internal schema: " + reference)
                     if doc not in roots and reference not in allowed:
                         raise ValueError("SDK reference exceeds its reviewed export closure: " + reference)
                     pending.append((doc, part))

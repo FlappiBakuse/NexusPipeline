@@ -110,7 +110,7 @@ def application_manifest(directory, assembly, version):
     manifest = json.loads(manifest_bytes)
     expected = [dict(**item, kind=kind(item['path'])) for item in assembly['files']
                 if item['path'] != MANIFEST]
-    if (manifest['schemaVersion'] != 2 or manifest['installationGeneration'] != 'g0180' or
+    if (manifest['schemaVersion'] != 1 or manifest['installationGeneration'] != 'g0180' or
             manifest['productVersion'] != version or manifest['files'] != expected):
         raise ValueError('Public manifest differs from the assembled application')
     return manifest, manifest_bytes

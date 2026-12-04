@@ -247,7 +247,7 @@ def web_inputs(root, environment=None, *, verified_files=None):
     paths.update(root / 'apps/desktop' / name for name in ('startup-content.css', 'nexuspipeline.ico'))
     paths.update(python_inputs(root, ["web_build.py"]))
     paths.update(root / "tooling" / name for name in ("frontend_syntax.mjs", "frontend_boundaries.mjs", "generated_sources.json"))
-    value = {"algorithm": "nexus-web-inputs-v2", "files": file_records(root, paths, verified_files),
+    value = {"algorithm": "nexus-web-inputs-v1", "files": file_records(root, paths, verified_files),
              "node": runtime_identity("node"), "context": web_context(environment)}
     return {**value, "sha256": digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())}
 

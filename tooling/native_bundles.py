@@ -36,7 +36,7 @@ def prepare_bundles(source, build_root, run_root, methods):
     run.mkdir(parents=True)
     published = {}
     try:
-        for project in ('Host', 'Maintenance'):
+        for project in ('Host', 'Maintenance', 'Launcher'):
             publish_component(source, build_root, output, 'test', build, build['source'], source, run,
                               env, report, published, project)
         report.update(status='PASS', published=published)
