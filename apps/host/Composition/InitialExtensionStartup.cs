@@ -7,7 +7,11 @@ internal sealed class InitialExtensionStartup(bool pending)
     private int _pending = pending ? 1 : 0;
     internal bool Pending => Volatile.Read(ref _pending) != 0;
 
-    internal void Complete() => Volatile.Write(ref _pending, 0);
+    internal event Action? Changed;
+    internal void Complete()
+    {
+        if (Interlocked.Exchange(ref _pending, 0) != 0) Changed?.Invoke();
+    }
 
     internal Task InvokeAsync(HttpContext context, RequestDelegate next)
     {

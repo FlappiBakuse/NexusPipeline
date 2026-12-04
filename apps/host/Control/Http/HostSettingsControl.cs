@@ -16,8 +16,12 @@ internal sealed class HostSettingsControl(ControlAuthentication authority, Setti
     {
         app.MapGet("/control/v1/settings", (HttpContext context) =>
         {
-            NoQuery(context);
-            return Results.Json(settings.Read(authority.Require(context, ControlCapability.SettingsRead)), NotificationUseCases.Json);
+            var request = authority.Require(context, ControlCapability.SettingsRead);
+            var query = new ControlQueryValues(context.Request.Query, ["refreshStartup"]);
+            query.Validate();
+            var refresh = query.Text("refreshStartup");
+            if (refresh is not (null or "true")) throw new ControlRequestException(400, "request_query_invalid");
+            return Results.Json(settings.Read(request, refresh == "true"), NotificationUseCases.Json);
         });
         app.MapPost("/control/v1/settings", async (HttpContext context) =>
         {

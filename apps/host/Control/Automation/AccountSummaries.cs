@@ -14,6 +14,11 @@ namespace NexusPipeline.Host.Control.Automation;
 internal sealed class AccountSummaries(AutomationDefinitionService definitions, RecordSummaryReader records,
     ExecutionRuntimeConsumer execution, TimeProvider clock)
 {
+    private readonly object _gate = new();
+    private ScheduleProjection? _schedule;
+    private sealed record ScheduleProjection(long Revision, DateTimeOffset CalculatedAt, DateTimeOffset? ExpiresAt,
+        TimeZoneInfo Zone, IReadOnlyDictionary<Guid, AccountNextRun> Items);
+
     internal object Read(AuthenticatedControlRequest request)
     {
         Require(request);
@@ -24,7 +29,7 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
         var bindings = catalog.Bindings.Select(binding => AutomationBindingPolicy.Resolve(users[binding.UserId], binding))
             .Where(binding => binding.IsEnabled && scripts.Contains(binding.ScriptId)).ToArray();
         var latest = records.ReadBindings(bindings).ToDictionary(item => item.BindingId);
-        var next = ScheduleMinutePolicy.NextForUsers(catalog, now).ToDictionary(item => item.UserId);
+        var next = NextRuns(catalog, now);
         var active = execution.ReadActive(request.SubjectId).SelectMany(run => run.Steps.Where(step => step.HasTaskReport && step.UserId is not null &&
                 step.BindingId is not null && step.Phase is "preparing" or "running" or "collecting" or "restoring")
                 .Select(step => (run.RunId, step.BindingId, UserId: Guid.Parse(step.UserId!))))
@@ -43,6 +48,19 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
         }).ToArray();
         Require(request);
         return new { catalogRevision = catalog.Revision, progressRevision = execution.ProgressRevision, observedAt = now, items };
+    }
+
+    private IReadOnlyDictionary<Guid, AccountNextRun> NextRuns(AutomationCatalog catalog, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            var zone = TimeZoneInfo.Local;
+            if (_schedule is { } prior && prior.Revision == catalog.Revision && now >= prior.CalculatedAt &&
+                (prior.ExpiresAt is null || now < prior.ExpiresAt) && ReferenceEquals(prior.Zone, zone)) return prior.Items;
+            var items = ScheduleMinutePolicy.NextForUsers(catalog, now).ToDictionary(item => item.UserId);
+            _schedule = new(catalog.Revision, now, items.Values.Select(item => (DateTimeOffset?)item.NextRunAt).Min(), zone, items);
+            return items;
+        }
     }
     private static int Rank(string tone) => tone switch { "bad" => 0, "warn" => 1, "muted" => 2, _ => 3 };
     private static void Require(AuthenticatedControlRequest request)

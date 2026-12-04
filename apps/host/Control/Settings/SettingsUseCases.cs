@@ -17,8 +17,11 @@ internal sealed class SettingsUseCases(HostSettingsService settings)
         PropertyNameCaseInsensitive = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, false) }
     };
-    internal SettingsRuntimeSnapshot Read(AuthenticatedControlRequest request)
-    { request.Require(ControlCapability.SettingsRead); return settings.Read(); }
+    internal SettingsRuntimeSnapshot Read(AuthenticatedControlRequest request, bool refreshStartup = false)
+    {
+        request.Require(ControlCapability.SettingsRead);
+        return refreshStartup ? settings.RefreshStartupRegistration() : settings.Read();
+    }
     internal Task<SettingsSaveResult> SaveAsync(AuthenticatedControlRequest request, JsonElement root, CancellationToken cancellation)
     {
         request.Require(ControlCapability.SettingsWrite);

@@ -15,7 +15,7 @@ namespace NexusPipeline.Host.Control.Runtime;
 [SupportedOSPlatform("windows")]
 internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionRuntimeConsumer execution, NotificationRuntime notifications,
     HostAutomaticUpdates automaticUpdates, NexusPipeline.Platform.Storage.Scheduling.PersistentScheduleService scheduling,
-    RecordHistoryRetention retention, RuntimeChecks checks)
+    RecordHistoryRetention retention, RuntimeChecks checks, StorageAdmission storage)
 {
     internal RuntimeDoctorReport Doctor(AuthenticatedControlRequest request, CancellationToken cancellation = default)
     {
@@ -74,6 +74,7 @@ internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionRuntimeCon
             execution = new { execution.FailureCode, execution.PendingReconciliationCount },
             notifications = new { notifications.FailureCode },
             scheduling = new { scheduling.IsRunning, scheduling.FailureCode, scheduling.Diagnostics },
+            storage = storage.Read(request.Origin == ControlOrigin.Local),
             retention = retention.Status,
             updates = automaticUpdates.Status
         };

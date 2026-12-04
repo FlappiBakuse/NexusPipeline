@@ -15,6 +15,15 @@ internal sealed class AutomationControl(ControlAuthentication authority, Automat
 {
     internal void Map(WebApplication app)
     {
+        app.MapGet("/control/v1/automation/scripts/{id:guid}/icon", (HttpContext context, Guid id) =>
+        {
+            var request = authority.Require(context, ControlCapability.AutomationRead);
+            new ControlQueryValues(context.Request.Query).Validate();
+            var image = useCases.ReadScriptIcon(request, id);
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            return image is null ? Results.NoContent() : Results.Bytes(image, "image/png");
+        }).WithMetadata(ControlRequestLimits.ResponseStream);
         app.MapGet("/control/v1/automation/users/summary", (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationRead);

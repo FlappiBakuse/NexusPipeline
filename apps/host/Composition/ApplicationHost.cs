@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
+using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage.Operations;
 using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Storage.Journals;
@@ -42,19 +43,22 @@ internal static class ApplicationHost
         var progress = serviceRestart.Previous is null ? startup : null;
         var runtime = RuntimeReadiness.Verify(instance, contracts, instanceLease, payloadRoots,
             stage => progress?.Advance(stage));
+        using var configuration = new RuntimeConfigStore(instance);
+        var storageAdmission = new StorageAdmission(configuration, runtime.Database);
         if (!NexusPipeline.Platform.Storage.Sqlite.ExtensionInstalledRows.ReadIds(runtime.Database).Any())
             Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(payloadRoots.ExtensionPayloadRoot));
         var lifecycle = new HostLifecycle(runtime.Recovery, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
-        var controlSettings = new NexusPipeline.Platform.Storage.Sqlite.HostSettingsStore(runtime.Database);
         progress?.Advance(StartupStage.LoadingSettings);
-        var savedStartup = controlSettings.Read().Values;
-        var controlStartup = savedStartup.Service;
+        var startupConfig = configuration.Read();
+        var savedStartup = startupConfig.Settings ?? HostSettings.Default;
+        var controlStartup = startupConfig.SettingsInvalid ? HostSettings.Default.Service : savedStartup.Service;
         var port = requestedPort ?? controlStartup.WebPort;
         int? mcpPort = controlStartup.McpEnabled ? controlStartup.McpPort : null;
         if (port != 0 && port == mcpPort) throw new ArgumentException("control_listener_ports_conflict");
+        if (startupConfig.SettingsInvalid) serviceRestart.Previous?.Listener.Dispose();
         using var listener = new ControlListener(controlStartup.AllowRemoteAccess ? IPAddress.Any : IPAddress.Loopback,
-            port, mcpPort, serviceRestart.Previous?.Listener);
+            port, mcpPort, startupConfig.SettingsInvalid ? null : serviceRestart.Previous?.Listener);
         port = listener.Port;
         var windowIntent = startup?.Intent ?? resumeWindow;
         using var headlessSigner = startup is null ? new NexusPipeline.Platform.Security.DesktopResponseSigner() : null;
@@ -64,12 +68,17 @@ internal static class ApplicationHost
         progress?.Advance(StartupStage.RestoringExecution);
         using (StartupProfile.Begin("execution.reconcile"))
             new RecoveryCompletionService(instance, runtime.Database, contracts, instanceLease, resources, runtime.Recovery).ReconcilePending();
+        if (maintenanceOrigin is null && serviceRestart.Previous is null &&
+            runtime.Recovery.Current is { IsReady: true, Isolations.Count: 0, ResourceHolds.Count: 0 })
+            using (StartupProfile.Begin("storage.payload_reclamation"))
+                NexusPipeline.Platform.Storage.Sqlite.RuntimePayloadReclamation.AfterRecovery(instance, runtime.Database, instanceLease);
         var providers = new ExecutionProviderRegistry();
         using (StartupProfile.Begin("providers.restore"))
             providers.RestoreSavedReferences(instance, runtime.Database, contracts, instanceLease, resources);
         var secretService = new SecretFieldService(instance, runtime.Database, instanceLease, resources, runtime.Recovery, contracts);
         var secrets = new SecretsControl(secretService, instance.InstanceId);
-        var settingsService = HostStartupSettings.Create(instance, runtime.Database, instanceLease, resources, runtime.Recovery);
+        var settingsService = HostStartupSettings.Create(instance, runtime.Database, instanceLease, resources, runtime.Recovery,
+            configuration, new(savedStartup.Desktop.Mode, controlStartup, savedStartup.Updates.PluginSource));
         var updateNetwork = new ExtensionStoreNetwork(instance, runtime.Database, instanceLease, resources,
             () => settingsService.Read().Effective.Proxy, secretService);
         await using var updates = new Platform.Storage.Maintenance.HostUpdateService(instance, runtime.Database, instanceLease,
@@ -85,7 +94,9 @@ internal static class ApplicationHost
         var operations = new OperationQueryService(instance, instanceLease, runtime.Database);
         progress?.Advance(StartupStage.PreparingServices);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = payloadRoots.HostPayloadRoot });
-        await using var services = new ExecutionRuntimeServices(instance, runtime.Database, contracts, instanceLease, resources, lifecycle, runtime.Recovery, providers, secretService, payloadRoots, nativeBinding, runtime.Notifications);
+        await using var services = new ExecutionRuntimeServices(instance, runtime.Database, contracts, instanceLease, resources,
+            lifecycle, runtime.Recovery, providers, secretService, nativeBinding, runtime.Notifications,
+            storageAdmission.AllowsAutomation, storageAdmission.AllowsNotifications);
         var extensionSecrets = new SecretAccessPolicy(instance, runtime.Database, instanceLease, resources);
         var desktopPresence = new NexusPipeline.Core.Desktop.DesktopPresence();
         using var nativeClients = new NexusPipeline.Core.Desktop.NativeClientSessions(instance.InstanceId);
@@ -182,7 +193,7 @@ internal static class ApplicationHost
         using var editShutdown = app.Lifetime.ApplicationStopping.Register(configurationEdits.PreventNewBegins);
         using var bearerVerifier = new ControlBearerVerifier(instance, runtime.Database, instanceLease, runtime.Recovery, secretService);
         var controlAuthority = new ControlAuthentication(instance.InstanceId, controlStartup.AllowRemoteAccess,
-            mcpPort, controlSettings.Read, bearerVerifier, TimeProvider.System, serviceRestart.Previous);
+            mcpPort, settingsService.ReadControlSettings, bearerVerifier, TimeProvider.System, serviceRestart.Previous);
         await using var controlTokens = new ControlTokenService(instance, runtime.Database, instanceLease, resources,
             secretService, nativeBinding, app.Lifetime.ApplicationStopping);
         app.Use((HttpContext context, RequestDelegate next) => ControlExceptionBoundary.InvokeAsync(context, next, instance.InstanceId));
@@ -239,7 +250,7 @@ internal static class ApplicationHost
         new NotificationControl(controlAuthority, notificationUseCases, contracts).Map(app);
         new ServiceSettingsControl(controlAuthority, settingsService, contracts).Map(app);
         new HostSettingsControl(controlAuthority, new NexusPipeline.Host.Control.Settings.SettingsUseCases(settingsService), contracts).Map(app);
-        var interfacePreferences = new InterfacePreferences(instanceLease, resources);
+        var interfacePreferences = new InterfacePreferences(instanceLease, resources, configuration);
         new InterfaceControl(controlAuthority, interfacePreferences, contracts).Map(app);
         var exchange = new NexusPipeline.Host.Control.Automation.ExchangeUseCases(definitions, automationImports, new AutomationBundleCodec(contracts));
         new AutomationExchangeControl(controlAuthority, exchange, contracts).Map(app);
@@ -257,20 +268,24 @@ internal static class ApplicationHost
         new ConfigurationImportControl(controlAuthority, configurationImports).Map(app);
         await using var mediaControl = new NexusPipeline.Host.Control.Media.MediaUseCases(instance.InstanceId, services.LiveMedia);
         new MediaControl(controlAuthority, mediaControl, contracts).Map(app);
-        var doctor = new NexusPipeline.Platform.Storage.Sqlite.RuntimeDoctor(instance, runtime.Database, runtime.Recovery);
+        var doctor = new NexusPipeline.Platform.Storage.Sqlite.RuntimeDoctor(instance, runtime.Database, runtime.Recovery)
+            { Configuration = configuration };
         var runtimeUseCases = new NexusPipeline.Host.Control.Runtime.RuntimeUseCases(doctor, services.Consumer, services.Notifications,
-            automaticUpdates, services.Scheduling, services.Retention, new(payloadRoots.HostPayloadRoot, port, mcpPort, definitions.Read, extensions));
+            automaticUpdates, services.Scheduling, services.Retention, new(payloadRoots.HostPayloadRoot, port, mcpPort, definitions.Read, extensions),
+            storageAdmission);
+        new RuntimeStorageControl(controlAuthority, configuration, runtime.Database, instance).Map(app);
         var recordUseCases = new NexusPipeline.Host.Control.Records.RecordUseCases(
             new NexusPipeline.Platform.Storage.Sqlite.RunRecordStore(runtime.Database),
-            new NexusPipeline.Platform.Storage.Sqlite.AttemptHistoryReader(runtime.Database),
-            new LogCatalogReader(instance, runtime.Database, contracts),
+            new NexusPipeline.Platform.Storage.Sqlite.AttemptHistoryReader(runtime.Database, instance),
+            new LogCatalogReader(instance, runtime.Database),
             new ExecutionLogReader(instance, runtime.Database, contracts),
-            new ImageCatalogReader(instance, runtime.Database, contracts),
-            new NexusPipeline.Platform.Storage.Records.ContentRetirementService(instance, runtime.Database,
-                contracts, instanceLease, resources, runtime.Recovery, payloadRoots), services.History);
+            new ImageCatalogReader(instance, runtime.Database),
+            new NexusPipeline.Platform.Storage.Records.RunRetentionService(instance, runtime.Database,
+                contracts, instanceLease, resources, runtime.Recovery));
         var eventFeed = new NexusPipeline.Host.Control.Events.ControlEventFeed(instance.InstanceId,
             () => new(runtime.Database.CommitSequence, runtime.Recovery.Current.Revision, execution.ProgressRevision,
-                interfacePreferences.ChangeVersion, ExtensionFrontendControl.Identity(extensions.Activator), initialStartup.Pending), () =>
+                interfacePreferences.ChangeVersion, ExtensionFrontendControl.Identity(extensions.Activator), initialStartup.Pending,
+                configuration.Read(refresh: false).Revision), () =>
         {
             var statistics = doctor.ReadControlSnapshot();
             var recovery = runtime.Recovery.Current;
@@ -284,7 +299,19 @@ internal static class ApplicationHost
                 recoveryRevision = recovery.Revision, pendingOperations = statistics.Counts.PendingOperations,
                 attempts = statistics.Counts.Attempts, completedRuns = statistics.Counts.CompletedRuns };
         });
-        new ControlEvents(controlAuthority, eventFeed, execution).Map(app);
+        runtime.Database.Committed += eventFeed.NotifyChanged;
+        runtime.Recovery.Changed += eventFeed.NotifyChanged;
+        execution.ProgressChanged += eventFeed.NotifyChanged;
+        interfacePreferences.PublishedChanged += eventFeed.NotifyChanged;
+        configuration.Changed += eventFeed.NotifyChanged;
+        configuration.Changed += runtime.Database.NotifyAdmissionChanged;
+        extensions.Activator.PublishedChanged += eventFeed.NotifyChanged;
+        extensions.Activator.PublishedChanged += services.Scheduling.InvalidateProviderPlans;
+        services.Scheduling.Configuration = configuration;
+        initialStartup.Changed += eventFeed.NotifyChanged;
+        using var eventStopping = CancellationTokenSource.CreateLinkedTokenSource(app.Lifetime.ApplicationStopping);
+        var eventProjection = eventFeed.RunAsync(eventStopping.Token);
+        new ControlEvents(controlAuthority, eventFeed).Map(app);
         new ExecutionReadControl(controlAuthority, execution, new LiveLogReader(instance, instanceLease)).Map(app);
         WebAssets.Map(app);
         new RuntimeQueries(controlAuthority, runtimeUseCases).Map(app);
@@ -308,7 +335,7 @@ internal static class ApplicationHost
         new ProjectControl(controlAuthority, projectUseCases).Map(app);
         new ProjectFrontendControl(instance.InstanceId, controlAuthority, extensionFrontend, projectUseCases, contracts, configurationEdits.Drafts).Map(app);
         new RecordControl(controlAuthority, recordUseCases, contracts).Map(app);
-        new RecordSummaryControl(controlAuthority, new NexusPipeline.Platform.Storage.Sqlite.RecordSummaryReader(runtime.Database),
+        new RecordSummaryControl(controlAuthority, new NexusPipeline.Platform.Storage.Sqlite.RecordSummaryReader(runtime.Database, instance),
             new NexusPipeline.Platform.Storage.Records.RecordDisplayReader(instance, runtime.Database, contracts)).Map(app);
         new ExecutionReportControl(controlAuthority, new ExecutionLogReader(instance, runtime.Database, contracts)).Map(app);
         new NexusPipeline.Host.Control.Mcp.McpControl(controlAuthority,
@@ -343,20 +370,15 @@ internal static class ApplicationHost
                 await extensions.StartAsync(CancellationToken.None);
             if (!showBeforeInitialExtensions) await StartControlAsync();
 
-            progress?.Advance(StartupStage.StartupUpdates);
-            var startupUpdating = serviceRestart.Previous is null && await automaticUpdates.ApplyStartupAsync();
-            if (!startupUpdating)
-            {
-                services.Start(app.Lifetime); automaticUpdates.Start(); packages.StartCleanup();
-                initialStartup.Complete();
-                _ = packages.ScanLocalIntakeAsync().ContinueWith(fault =>
-                    app.Logger.LogWarning(fault.Exception, "Local extension scan failed"),
-                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-                if (progress is not null) await progress.CompleteAsync();
-                serviceRestart.Ready();
-                if (serviceRestart.Previous is not null && startup is not null)
-                    await startup.RefreshAsync(port, savedStartup.Desktop);
-            }
+            services.Start(app.Lifetime); packages.StartCleanup();
+            initialStartup.Complete();
+            _ = packages.ScanLocalIntakeAsync().ContinueWith(fault =>
+                app.Logger.LogWarning(fault.Exception, "Local extension scan failed"),
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            if (progress is not null) await progress.CompleteAsync();
+            serviceRestart.Ready();
+            if (serviceRestart.Previous is not null && startup is not null)
+                await startup.RefreshAsync(port, savedStartup.Desktop);
             var webAddress = app.Urls.Single(value => new Uri(value).Port != mcpPort);
             var advertised = new UriBuilder(webAddress) { Host = IPAddress.Loopback.ToString() }.Uri.GetLeftPart(UriPartial.Authority);
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -366,10 +388,11 @@ internal static class ApplicationHost
                 desktopVerificationKey = desktop?.VerificationKeyBase64
             }));
             using var windowStop = CancellationTokenSource.CreateLinkedTokenSource(app.Lifetime.ApplicationStopping);
-            var updateWindow = !startupUpdating && UpdateWindowHost.IsDefault(payloadRoots.HostPayloadRoot, instance)
+            var updateWindow = UpdateWindowHost.IsDefault(payloadRoots.HostPayloadRoot, instance)
                 ? UpdateWindowHost.ServeAsync(payloadRoots.HostPayloadRoot, updates, maintenance, settingsService,
                     windowIntent ?? new(UpdateWindowMode.Headless, false, "/"), windowStop.Token)
                 : Task.CompletedTask;
+            automaticUpdates.Start(serviceRestart.Previous is null && !startupConfig.SettingsInvalid);
             try { await app.WaitForShutdownAsync(); }
             finally { windowStop.Cancel(); await updateWindow; }
         }
@@ -380,7 +403,12 @@ internal static class ApplicationHost
             try
             {
                 try { await app.StopAsync(deadline.Token); }
-                finally { await packages.StopAsync(TimeSpan.FromSeconds(10)); }
+                finally
+                {
+                    await eventStopping.CancelAsync();
+                    try { await eventProjection; }
+                    finally { await packages.StopAsync(TimeSpan.FromSeconds(10)); }
+                }
             }
             finally
             {

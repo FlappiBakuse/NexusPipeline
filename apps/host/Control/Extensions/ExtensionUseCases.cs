@@ -17,7 +17,7 @@ internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeli
     internal async Task<object> ReadAsync(AuthenticatedControlRequest request)
     {
         request.Require(ControlCapability.ExtensionsRead);
-        if (!initialExtensionsPending()) await runtime.ReconcileFilesAsync(hostStopping);
+        if (!initialExtensionsPending()) await runtime.ReconcileChangedFilesAsync(hostStopping);
         request.Require(ControlCapability.ExtensionsRead);
         return new { packages.HasReleaseTrust, items = runtime.ReadStates() };
     }

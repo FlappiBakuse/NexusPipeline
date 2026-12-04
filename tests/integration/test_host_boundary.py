@@ -15,7 +15,7 @@ import concurrent.futures
 import http.client
 import sqlite3
 import contextlib
-from host_boundary_state import database_snapshot, DOMAINS
+from host_boundary_state import database_snapshot
 
 
 class HostBoundaryTests(unittest.TestCase):
@@ -71,14 +71,13 @@ class HostBoundaryTests(unittest.TestCase):
         result = {}
         active = any(path == root.resolve() and process.poll() is None for path, process in self.ready_processes)
         if active:
-            result["state/databases"] = {"committedDataSha256": database_snapshot(root)}
+            result["state/nexus.db"] = {"committedDataSha256": database_snapshot(root)}
         native = self.native_path(root)
         for path in native.rglob("*"):
             if not path.is_file():
                 continue
             relative = path.relative_to(native).as_posix()
-            if active and relative.startswith("state/") and (path.name in {domain + suffix for domain in DOMAINS
-                for suffix in (".db", ".db-journal")} or path.name.startswith("runtime.db-mj")):
+            if active and relative in {"state/nexus.db", "state/nexus.db-wal", "state/nexus.db-shm"}:
                 continue
             if path.name == "instance.lock":
                 stat = path.stat()
@@ -117,6 +116,58 @@ class HostBoundaryTests(unittest.TestCase):
                 self.assertEqual(404, self.request(identity["address"], route)[0])
         self.assertEqual(baseline, self.files(runtime))
 
+    def test_local_storage_repair_and_recovery(self):
+        runtime = self.scope / "runtime"
+        process, identity = self.start(runtime)
+        address = identity["address"]
+        route = "/control/v1/runtime/storage"
+
+        def read_storage():
+            code, body = self.request(address, "/control/v1/status")
+            self.assertEqual(200, code, body)
+            return json.loads(body)["storage"]
+
+        def post(path, value, origin=None):
+            request = urllib.request.Request(address + route + path, data=json.dumps(value).encode(), method="POST",
+                headers={"Content-Type": "application/json", "Origin": origin or address})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as error:
+                return error.code, json.load(error)
+
+        self.assertTrue(read_storage()["localActions"])
+        self.assertEqual(403, post("/open", {"kind": "data"}, "http://localhost:1")[0])
+        self.assertEqual(400, post("/open", {"kind": "config-file", "id": "../settings.json"})[0])
+        self.assertEqual(400, post("/open", {"kind": "data", "path": str(runtime)})[0])
+
+        settings = runtime / "data" / "config" / "settings.json"
+        original = settings.read_bytes()
+        settings.write_bytes(b'{\n  "broken": ,\n}\n')
+        repair = read_storage()
+        self.assertEqual("repair", repair["mode"])
+        self.assertTrue(any(item["fileName"] == "settings.json" and item["line"] == 2 for item in repair["diagnostics"]))
+        settings.write_bytes(original)
+        self.assertEqual("ready", read_storage()["mode"])
+
+        process.terminate()
+        process.wait(timeout=15)
+        database = runtime / "state" / "nexus.db"
+        damaged = b"phase5 owned database recovery fixture"
+        database.write_bytes(damaged)
+        _, fresh = self.start(runtime)
+        address = fresh["address"]
+        recovery = read_storage()
+        self.assertEqual("recovery", recovery["mode"])
+        self.assertFalse(recovery["automaticScheduling"])
+        self.assertFalse(recovery["automaticNotifications"])
+        self.assertEqual(damaged, database.with_name(recovery["database"]["preservedDatabase"]).read_bytes())
+        self.assertEqual(original, settings.read_bytes())
+        self.assertEqual(400, post("/confirm-recovery", {"confirm": False})[0])
+        code, confirmed = post("/confirm-recovery", {"confirm": True})
+        self.assertEqual(200, code, confirmed)
+        self.assertEqual("ready", confirmed["mode"])
+
     def test_rejects_origin(self):
         """untrusted origin and unsupported write do not modify the instance."""
         runtime = self.scope / "runtime"
@@ -126,17 +177,17 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertEqual(405, self.request(identity["address"], "/control/v1/capabilities", method="POST")[0])
         self.assertEqual(200, self.request(identity["address"], "/control/v1/capabilities", identity["address"])[0])
         self.assertEqual(before, self.files(runtime))
-        with contextlib.closing(sqlite3.connect((runtime / "state/runtime.db").as_uri() + "?mode=ro", uri=True)) as database:
+        with contextlib.closing(sqlite3.connect((runtime / "state/nexus.db").as_uri() + "?mode=ro", uri=True)) as database:
             self.assertEqual(0, database.execute("SELECT count(*) FROM schedule_minute_claims;").fetchone()[0])
         process.terminate()
         process.wait(timeout=15)
         verified = database_snapshot(runtime)
-        with sqlite3.connect(runtime / "state/runtime.db") as database:
-            created = database.execute("SELECT created_at FROM schema_info;").fetchone()[0]
-            database.execute("UPDATE schema_info SET created_at=?;", (created + "-changed",))
+        with sqlite3.connect(runtime / "state/nexus.db") as database:
+            revision = database.execute("SELECT revision FROM recovery_index_state;").fetchone()[0]
+            database.execute("UPDATE recovery_index_state SET revision=?;", (revision + 1,))
         self.assertNotEqual(verified, database_snapshot(runtime))
-        with sqlite3.connect(runtime / "state/runtime.db") as database:
-            database.execute("UPDATE schema_info SET created_at=?;", (created,))
+        with sqlite3.connect(runtime / "state/nexus.db") as database:
+            database.execute("UPDATE recovery_index_state SET revision=?;", (revision,))
             database.execute("INSERT INTO operations(operation_id,subject_id,request_digest,operation_kind,status,created_at) "
                 "VALUES(?,?,?,'schedule.minute','completed',?);", (str(uuid.uuid4()), "host:scheduler", "a" * 64, "2026-11-13T00:00:00Z"))
         with self.assertRaises(ValueError):
@@ -199,37 +250,6 @@ class HostBoundaryTests(unittest.TestCase):
         first.wait(timeout=15)
         _, restarted = self.start(runtime)
         self.assertEqual(identity["instanceId"], restarted["instanceId"])
-
-    def test_rejects_missing(self):
-        """missing initialized database is not rebuilt during host startup."""
-        runtime = self.scope / "runtime"
-        first, _ = self.start(runtime)
-        first.terminate()
-        first.wait(timeout=15)
-        database = runtime / "state/configuration.db"
-        self.assertTrue((runtime / "state-initialization.guard").is_file())
-        database.unlink()
-        before = self.files(runtime)
-        rejected = self.spawn(runtime)
-        rejected.communicate(timeout=30)
-        self.assertEqual(1, rejected.returncode)
-        self.assertFalse(database.exists())
-        self.assertEqual(before, self.files(runtime))
-
-    def test_preserves_database(self):
-        """unknown database bytes are preserved before native recovery or serving."""
-        runtime = self.scope / "runtime"
-        first, _ = self.start(runtime)
-        first.terminate()
-        first.wait(timeout=15)
-        (runtime / "state/runtime.db").write_bytes(b"Unknown storage generation; preserve exact bytes\x00\xff")
-        before = self.files(runtime)
-        rejected = self.spawn(runtime)
-        rejected.communicate(timeout=30)
-        self.assertEqual(1, rejected.returncode)
-        after = {path: value for path, value in self.files(runtime).items() if not path.startswith("diagnostics/")}
-        self.assertEqual(before, after)
-        self.assertFalse((runtime / "diagnostics/state-inspection").exists())
 
     @staticmethod
     def secret_request(address, route, body=None, headers=None, method="POST"):
@@ -350,7 +370,7 @@ class HostBoundaryTests(unittest.TestCase):
         status, body, _ = self.secret_request(address, route + "/change", b"fixture-cipher-corruption", self.mutation())
         self.assertEqual(200, status)
         saved = json.loads(body)
-        payloads = list((runtime / "secrets/payloads").glob(saved["secretId"] + "-*.bin"))
+        payloads = list((runtime / "secrets/payloads").glob(saved["secretId"] + "-*.dpapi"))
         self.assertEqual(1, len(payloads))
         self.native_path(payloads[0]).write_bytes(b"unknown-cipher-bytes-preserve")
         before = self.durable_state(runtime)
@@ -381,7 +401,7 @@ class HostBoundaryTests(unittest.TestCase):
             self.assertEqual(409, status)
             self.assertEqual("operation_conflict", json.loads(error)["code"])
             self.assertNotIn("secretId", json.loads(error))
-        self.assertEqual(1, len(list((runtime / "secrets/payloads").glob("*.bin"))))
+        self.assertEqual(1, len(list((runtime / "secrets/payloads").glob("*.dpapi"))))
 
     def test_rejects_duplicates(self):
         """secret duplicate operation header is rejected before acceptance."""

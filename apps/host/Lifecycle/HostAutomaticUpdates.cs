@@ -20,7 +20,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 {
     internal const string Subject = "host:automatic-updates";
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly HostSettingsService _settings;
     private readonly HostUpdateService _updates;
     private readonly HostMaintenanceController _maintenance;
@@ -39,7 +39,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
     internal AutomaticUpdateStatus Status => Volatile.Read(ref _status);
     internal bool HasStartupPending => _startupPending.Count != 0;
 
-    internal HostAutomaticUpdates(RuntimeInstance instance, StateDatabase database,
+    internal HostAutomaticUpdates(RuntimeInstance instance, NexusStateDatabase database,
         HostSettingsService settings, HostUpdateService updates, HostMaintenanceController maintenance,
         ExtensionPackageService packages, ExtensionRuntimeLifecycle extensions, CancellationToken stopping, TimeProvider? clock = null)
     {
@@ -68,10 +68,21 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
         catch (Exception error) when (Expected(error)) { Fail("automatic_startup_update_blocked"); return false; }
     }
 
-    internal void Start()
+    internal void Start(bool applyStartup)
     {
         if (_loop is not null) throw new InvalidOperationException("automatic_updates_already_started");
-        _loop = RunLoopAsync(TickAsync, Fail, _clock, _stop.Token);
+        _loop = RunAsync(applyStartup);
+    }
+
+    private async Task RunAsync(bool applyStartup)
+    {
+        await Task.Yield();
+        try
+        {
+            if (applyStartup && await ApplyStartupAsync().ConfigureAwait(false)) return;
+            await RunLoopAsync(TickAsync, Fail, _clock, _stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     }
 
     internal static async Task RunLoopAsync(Func<Task<bool>> cycle, Action<string> fail, TimeProvider clock, CancellationToken stopping)
@@ -174,7 +185,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
         {
             if (!_settings.Read().Effective.Updates.PluginAutoUpdateEnabled) return;
             ExtensionInstalledMetadata original;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { original = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, state.ExtensionId) ?? throw new IOException("automatic_extension_missing"); transaction.Commit(); }
             var candidate = catalog.Entries.SingleOrDefault(item => item.ExtensionId == state.ExtensionId);

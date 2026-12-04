@@ -2,7 +2,6 @@ using System.Reflection;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Host.Composition;
 using NexusPipeline.Host.Desktop;
-using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
 
 if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] is "serve" or "control" or "--version")
@@ -36,9 +35,6 @@ if (args is ["--mumu-capture-worker"] && OperatingSystem.IsWindows())
 
 if (args is ["--window-capture-worker"] && OperatingSystem.IsWindows())
     return await NexusPipeline.Platform.Media.WindowCaptureWorker.RunAsync();
-
-if (args is ["--execution-judgement-worker"] && OperatingSystem.IsWindows())
-    return await JudgementWorkerHost.RunAsync();
 
 if (args is ["control", .. var command])
 {

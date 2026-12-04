@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace NexusPipeline.Host.Control.Events;
 
 internal sealed record ControlEventRevision(long Mutation, long Recovery, long Execution = 0, long Interface = 0, string Extensions = "",
-    bool InitialExtensionsPending = false);
+    bool InitialExtensionsPending = false, string Configuration = "");
 internal sealed record ControlEventMessage(long Sequence, string Kind, string Frame);
 
 internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevision> readRevision, Func<object> readSnapshot)
@@ -14,6 +14,36 @@ internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevisio
     private long _sequence;
     private ControlEventRevision? _revision;
     private EncodedControlJson? _snapshot;
+    private bool _captureFailed;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _inputs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task ObserveChange() => Volatile.Read(ref _changed).Task;
+    internal void NotifyChanged() =>
+        Interlocked.Exchange(ref _inputs, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+
+    internal async Task RunAsync(CancellationToken stopping)
+    {
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                var input = Volatile.Read(ref _inputs).Task;
+                lock (_gate)
+                {
+                    if (_snapshot is not null)
+                    {
+                        try { _ = Capture(); }
+                        catch (IOException error) when (error.Message == "control_event_snapshot_changed")
+                        { _captureFailed = true; Publish(); }
+                    }
+                }
+                await input.WaitAsync(stopping).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+    }
+
+    private void Publish() => Interlocked.Exchange(ref _changed, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     internal object Snapshot()
     {
@@ -24,16 +54,16 @@ internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevisio
         }
     }
 
-    internal IReadOnlyList<ControlEventMessage> Read(Guid stream, long after)
+    internal IReadOnlyList<ControlEventMessage> Read(Guid stream, long after, bool capture = true)
     {
         lock (_gate)
         {
-            try { _ = Capture(); }
+            try { if (capture) _ = Capture(); }
             catch (IOException error) when (error.Message == "control_event_snapshot_changed")
             {
                 return [Message(_sequence, "resync", new { requiresSnapshot = true })];
             }
-            if (stream != _stream || after > _sequence || after < 0 ||
+            if (_captureFailed || stream != _stream || after > _sequence || after < 0 ||
                 _retained.Count != 0 && after < _retained.Peek().Sequence - 1)
                 return [Message(_sequence, "resync", new { requiresSnapshot = true })];
             return _retained.Where(item => item.Sequence > after).ToArray();
@@ -54,8 +84,10 @@ internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevisio
             if (_sequence >= 9007199254740991) throw new IOException("control_event_sequence_exhausted");
             var message = Message(_sequence + 1, "state", snapshot);
             _sequence = message.Sequence; _revision = revision; _snapshot = snapshot;
+            _captureFailed = false;
             _retained.Enqueue(message);
             while (_retained.Count > 256) _retained.Dequeue();
+            Publish();
             return snapshot;
         }
         throw new IOException("control_event_snapshot_changed");

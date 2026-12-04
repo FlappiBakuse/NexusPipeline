@@ -26,8 +26,8 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     private Task _retentionTask = Task.CompletedTask;
     private Task _configurationCleanupTask = Task.CompletedTask;
     private readonly ConfigurationWorkspaceCleanup _configurationCleanup;
+    private readonly NexusStateDatabase _state;
     private int _stopped;
-    internal HistoryProjection History { get; }
     internal ExecutionAdmissionService Admission { get; }
     internal ExecutionRuntimeConsumer Consumer { get; }
     internal ExecutionLiveMedia LiveMedia { get; }
@@ -39,21 +39,20 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     internal RecordHistoryRetention Retention { get; }
     internal HostCompletionExit Exit { get; } = new();
 
-    internal ExecutionRuntimeServices(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal ExecutionRuntimeServices(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, HostLifecycle lifecycle, RecoveryIndex recovery, ExecutionProviderRegistry providers, SecretFieldService secrets,
-        NexusPipeline.Platform.Storage.Journals.PayloadApplyRoots payloadRoots,
-        NativeClientBinding? nativeBinding = null, NotificationStartupState? notifications = null)
+        NativeClientBinding? nativeBinding = null, NotificationStartupState? notifications = null,
+        Func<bool>? automationAllowed = null, Func<bool>? notificationsAllowed = null)
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
-        using var blobs = BlobReadScope.Hold(instance);
         var inbox = new ExecutionAdmissionInbox();
-        Retention = new(database, new(instance, database, contracts, lease, resources, recovery, payloadRoots));
+        _state = lease.OpenState();
+        Retention = new(database, new(instance, database, contracts, lease, resources, recovery));
         _configurationCleanup = new(instance, database, contracts, lease, resources);
         Admission = new(instance, database, contracts, lease, resources, recovery, inbox, new(5, 5, 30),
             judgementRuntime: new(PhysicalPathPolicy.RuntimeProcessPath(),
                 JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers);
-        History = new(instance, database, contracts, lease);
-        Notifications = new(instance, database, contracts, lease, resources, recovery, secrets);
+        Notifications = new(instance, database, contracts, lease, resources, recovery, secrets) { AutomaticAllowed = notificationsAllowed };
         try { Notifications.InitializeStartup(notifications); }
         catch { Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
         var finality = new ExecutionRunFinality(instance, database, contracts);
@@ -65,13 +64,14 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
             Authorization.DisposeAsync().AsTask().GetAwaiter().GetResult();
             Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw;
         }
-        var terminal = new TerminalObserver(Notifications, Completion);
+        var terminal = new TerminalObserver(Notifications, Completion, () => Retention.OnRunEnded());
         LiveMedia = new(instance.InstanceId);
         Consumer = new(instance, database, contracts, lease, resources, recovery, inbox, terminal, LiveMedia, new(instance, database, contracts, lease, recovery));
-        Retry = new(instance, database, contracts, lease, Admission, terminal);
+        Retry = new(instance, database, contracts, lease, Admission, terminal, automationAllowed, recovery);
         try
         {
-            Scheduling = new(instance, database, lease, resources, lifecycle, recovery, Admission, contracts: contracts);
+            Scheduling = new(instance, database, lease, resources, lifecycle, recovery, Admission, contracts: contracts,
+                automaticAllowed: automationAllowed);
             Notifications.BindSchedules(Scheduling);
         }
         catch
@@ -96,11 +96,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         Scheduling.Start();
         _retryTask = Retry.RunAsync(_retryStopping.Token);
         _configurationCleanupTask = _configurationCleanup.RunAsync(_retryStopping.Token);
-        _retentionTask = Task.Run(async () =>
-        {
-            await History.RunAsync(_retryStopping.Token).ConfigureAwait(false);
-            if (History.IsComplete) await Retention.RunAsync(_retryStopping.Token).ConfigureAwait(false);
-        });
+        _retentionTask = Task.Run(() => RunHistoryMaintenanceAsync(_retryStopping.Token));
     }
 
     internal async Task StopAsync()
@@ -128,10 +124,20 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     }
     public ValueTask DisposeAsync() => new(StopAsync());
 
-    private sealed class TerminalObserver(NotificationRuntime notifications, CompletionActionService completion)
+    private async Task RunHistoryMaintenanceAsync(CancellationToken stopping)
+    {
+        try
+        {
+            await _state.RebuildHistoryAsync(stopping).ConfigureAwait(false);
+            await Retention.RunAsync(stopping).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+    }
+
+    private sealed class TerminalObserver(NotificationRuntime notifications, CompletionActionService completion, Action runEnded)
         : IAttemptTerminalObserver
     {
         public void OnCommitted(AttemptReceipt receipt)
-        { notifications.OnCommitted(receipt); completion.OnCommitted(receipt); }
+        { notifications.OnCommitted(receipt); completion.OnCommitted(receipt); runEnded(); }
     }
 }

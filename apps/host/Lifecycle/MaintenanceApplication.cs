@@ -12,7 +12,7 @@ namespace NexusPipeline.Host.Lifecycle;
 [SupportedOSPlatform("windows")]
 internal static class RestoredHostStart
 {
-    internal static async Task<int> RunAsync(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static async Task<int> RunAsync(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, UpdateFeedVerifier verifier, InstanceLease lease,
         HelperBootstrapConnection parent, MaintenanceEntryArguments options, MaintenanceStartupBinding binding)
     {
@@ -68,7 +68,7 @@ internal static class MaintenanceApplication
             observedInstance = instance; operationId = options.OperationId;
             MaintenanceDiagnostic.Record(instance, operationId, "helper", "opened");
             var roots = new PayloadApplyRoots(options.InstalledRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
-            var observed = StateDatabase.ObserveMaintenancePeer(instance);
+            var observed = NexusStateDatabase.ObserveMaintenancePeer(instance);
             failureExit = 11;
             using var initial = MaintenanceBootstrapPayload.OpenExisting(instance, observed, contracts, roots, verifier,
                 options.OperationId, options.HandoffId, CancellationToken.None);
@@ -85,7 +85,7 @@ internal static class MaintenanceApplication
                 var binding = MaintenanceHelperFrames.Binding(initial.Inputs);
                 failureExit = 14;
                 using var effectDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
-                var database = StateDatabase.OpenExisting(instance, Path.Combine(instance.RuntimeRoot, "diagnostics", "maintenance-inspection"),
+                var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(instance.RuntimeRoot, "diagnostics", "maintenance-inspection"),
                     new MaintenanceDatabaseAdmission(instance, contracts, roots, trust, binding, JournalPhase.Prepared,
                         parent.Actor.RequireNativeBound,
                         (connection, transaction) => parent.Actor.RequireRegisteredInside(connection, transaction, binding.JournalId)), lease);

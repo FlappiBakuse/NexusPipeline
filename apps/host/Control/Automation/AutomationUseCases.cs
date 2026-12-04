@@ -5,6 +5,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Configuration;
 
@@ -13,6 +14,18 @@ namespace NexusPipeline.Host.Control.Automation;
 [SupportedOSPlatform("windows")]
 internal sealed class AutomationUseCases(AutomationDefinitionService definitions, AutomationBundleCodec bundles)
 {
+    internal byte[]? ReadScriptIcon(AuthenticatedControlRequest request, Guid id)
+    {
+        request.Require(ControlCapability.AutomationRead);
+        var catalog = definitions.Read();
+        var script = catalog.Scripts.SingleOrDefault(item => item.Id == id && item.Kind == AutomationKind.Generic)
+            ?? throw new ControlRequestException(404, "automation_script_not_found");
+        var root = catalog.Roots.Single(item => item.Id == script.Executable.RootId);
+        var bytes = ExecutableIcon.Read(root.Path, script.Executable.RelativePath);
+        request.Require(ControlCapability.AutomationRead);
+        return bytes;
+    }
+
     internal object Read(AuthenticatedControlRequest request)
     {
         request.Require(ControlCapability.AutomationRead);

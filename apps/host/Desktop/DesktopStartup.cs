@@ -49,6 +49,7 @@ internal static class DesktopStartup
         }) : null;
         if (desktopRequested && activation is null) return 0;
         using var lease = startupLease ?? InstanceLease.Acquire(instance, new());
+        using var diagnostics = HostDiagnosticWriter.Install(instance);
         try
         {
             if (desktopRequested)

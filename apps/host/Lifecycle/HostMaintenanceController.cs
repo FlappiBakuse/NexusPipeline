@@ -31,7 +31,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
 {
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -63,7 +63,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     internal string? FailureCode { get; private set; }
     internal bool HasDesktop => _ownedDesktop is not null;
 
-    internal HostMaintenanceController(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal HostMaintenanceController(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, HostLifecycle lifecycle, ResourceLeaseManager resources,
         IHostApplicationLifetime application, NativeClientBinding? desktop, MaintenanceStartupOrigin? inheritedOrigin,
         NexusPipeline.Host.Desktop.OwnedDesktop? ownedDesktop = null,
@@ -324,9 +324,8 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         if (operation is { State: HostUpdateState.Starting, JournalId: { } journal })
         {
             if (new JournalEffectGate(_database).Read(journal).State != EffectGateState.Unentered) throw Invalid();
-            var registered = new RecoveryJournalRegistry(_database).ReadJournal(journal);
-            var directory = Path.Combine(_instance.RuntimeRoot, "journals", journal.ToString("D"));
-            if (!Directory.Exists(directory))
+            var registered = new OperationRecoveryStore(_database).ReadJournal(journal);
+            if (!new OperationStateStore(_instance, _contracts).Exists(journal))
                 new PayloadApplyAcceptance(_instance, _contracts, _database, _roots).MaterializeInitial(registered);
             var writers = new JournalWriterStore(_database);
             _ = new PreparedPayloadRecovery(new PreparedPayloadSession(_instance, journal, _contracts, _database, _roots, () =>

@@ -1,12 +1,11 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Events;
-using NexusPipeline.Platform.Storage.Execution;
 
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ControlEvents(ControlAuthentication authority, ControlEventFeed feed, ExecutionRuntimeConsumer execution)
+internal sealed class ControlEvents(ControlAuthentication authority, ControlEventFeed feed)
 {
     internal void Map(WebApplication app)
     {
@@ -31,34 +30,51 @@ internal sealed class ControlEvents(ControlAuthentication authority, ControlEven
             var lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                await context.Response.StartAsync(deadline.Token);
-                await context.Response.WriteAsync(": connected\n\n", deadline.Token);
-                await context.Response.Body.FlushAsync(deadline.Token);
+                await SendAsync(": connected\n\n");
                 while (!deadline.IsCancellationRequested)
                 {
-                    request.Require(ControlCapability.StatusRead);
-                    request.Require(ControlCapability.NotificationsRead);
-                    var executionRevision = execution.ProgressRevision;
-                    var values = feed.Read(stream, after);
+                    Require();
+                    var changed = feed.ObserveChange();
+                    var values = feed.Read(stream, after, capture: false);
                     foreach (var value in values)
                     {
-                        await context.Response.WriteAsync(value.Frame, deadline.Token);
+                        await SendAsync(value.Frame);
                         after = value.Sequence;
                         if (value.Kind == "resync") return;
                     }
-                    if (values.Count > 0 || System.Diagnostics.Stopwatch.GetElapsedTime(lastSent) >= TimeSpan.FromSeconds(25))
+                    if (values.Count > 0) lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var heartbeat = TimeSpan.FromSeconds(25) - System.Diagnostics.Stopwatch.GetElapsedTime(lastSent);
+                    if (heartbeat > TimeSpan.Zero)
                     {
-                        if (values.Count == 0) await context.Response.WriteAsync(": keepalive\n\n", deadline.Token);
-                        await context.Response.Body.FlushAsync(deadline.Token);
-                        lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
+                        try { await changed.WaitAsync(heartbeat, deadline.Token); continue; }
+                        catch (TimeoutException) { }
                     }
-                    using var sample = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-                    sample.CancelAfter(TimeSpan.FromSeconds(1));
-                    try { await execution.WaitForProgressAsync(executionRevision, sample.Token); }
-                    catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
+                    await SendAsync(": keepalive\n\n");
+                    lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
                 }
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+            catch (TimeoutException) { context.Abort(); }
+
+            void Require()
+            {
+                request.Require(ControlCapability.StatusRead);
+                request.Require(ControlCapability.NotificationsRead);
+            }
+
+            async Task SendAsync(string frame)
+            {
+                Require();
+                using var write = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                write.CancelAfter(TimeSpan.FromSeconds(10));
+                try
+                {
+                    await context.Response.WriteAsync(frame, write.Token);
+                    await context.Response.Body.FlushAsync(write.Token);
+                }
+                catch (OperationCanceledException) when (!deadline.IsCancellationRequested && write.IsCancellationRequested)
+                { throw new TimeoutException("control_event_write_deadline"); }
+            }
         }).WithMetadata(ControlRequestLimits.EventSubscription);
     }
     private static ControlQueryValues Query(HttpContext context, params string[] names)

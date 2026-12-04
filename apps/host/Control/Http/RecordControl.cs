@@ -184,7 +184,7 @@ internal sealed class ExecutionReportControl(ControlAuthentication authority, Ex
         {
             _ = authority.Require(context, ControlCapability.RecordsRead);
             new ControlQueryValues(context.Request.Query).Validate();
-            return Results.Json(reader.ReadReport(ControlQueryValues.Id(runId), ControlQueryValues.Id(attemptId)), NotificationUseCases.Json);
+            return Results.Json(reader.ReadArchivedReport(ControlQueryValues.Id(runId), ControlQueryValues.Id(attemptId)), NotificationUseCases.Json);
         });
     }
 }

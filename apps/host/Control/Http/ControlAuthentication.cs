@@ -50,14 +50,14 @@ internal sealed class ControlAuthentication
         var isMcp = context.Connection.LocalPort == _effectiveMcpPort;
         if (isMcp != (context.Request.Path.Value == "/control/v1/mcp"))
         { await ControlErrors.Result(404, "control_not_found").ExecuteAsync(context); return; }
-        if (!isMcp && WebAssets.IsPublic(context)) { await next(context); return; }
         var current = isMcp || !local ? _settings().Values.Service : null;
         if (isMcp && (!local || !current!.McpEnabled))
         { await ControlErrors.Result(403, "access_denied").ExecuteAsync(context); return; }
+        if (!local && (!_effectiveRemoteListener || !current!.AllowRemoteAccess)) { await Deny(context, 403); return; }
+        if (!isMcp && WebAssets.IsPublic(context)) { await next(context); return; }
         VerifiedControlBearer? credential = null;
         if (!local)
         {
-            if (!_effectiveRemoteListener || !current!.AllowRemoteAccess) { await Deny(context, 403); return; }
             if (!_throttle.IsAllowed(peer)) { await Deny(context, 429); return; }
             Exception? dependencyFailure = null;
             var header = context.Request.Headers.Authorization;

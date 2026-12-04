@@ -33,7 +33,7 @@ internal static class MaintenanceHostStart
             }
             Enter("entry");
             var roots = new PayloadApplyRoots(options.InstalledRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
-            var observed = StateDatabase.ObserveMaintenancePeer(instance);
+            var observed = NexusStateDatabase.ObserveMaintenancePeer(instance);
             Enter("bootstrap");
             using var bootstrap = MaintenanceBootstrapPayload.OpenExisting(instance, observed, contracts, roots, verifier,
                 options.OperationId, options.HandoffId, CancellationToken.None);
@@ -52,7 +52,7 @@ internal static class MaintenanceHostStart
                 if (!producer.IsLive || !producer.IsRegistered(helper)) throw new IOException("maintenance_helper_changed");
             }
             Enter("database");
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(instance.RuntimeRoot, "diagnostics", "candidate-inspection"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(instance.RuntimeRoot, "diagnostics", "candidate-inspection"),
                 new MaintenanceDatabaseAdmission(instance, contracts, roots, trust, binding,
                     restored is null ? JournalPhase.Applied : JournalPhase.Committed, RequireProducer,
                     (connection, transaction) =>
