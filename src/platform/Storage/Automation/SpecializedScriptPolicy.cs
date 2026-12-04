@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 internal static class SpecializedScriptPolicy
 {
-    internal static IDisposable? HoldAndRequire(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static IDisposable? HoldAndRequire(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots? roots, IEnumerable<AutomationScript> scripts)
     {
         Listings? listings = null;
@@ -26,7 +26,7 @@ internal static class SpecializedScriptPolicy
         catch { listings?.Dispose(); throw; }
     }
 
-    internal static Listings? Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static Listings? Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots? roots, string[] extensionIds)
     {
         if (extensionIds.Length == 0) return null;
@@ -47,7 +47,7 @@ internal static class SpecializedScriptPolicy
         else if (specialized.Any()) throw new AutomationConflictException();
     }
 
-    internal sealed class Listings(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal sealed class Listings(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots) : IDisposable
     {
         private readonly ExtensionInstalledEvidence _installed = new(instance, database, contracts, roots);

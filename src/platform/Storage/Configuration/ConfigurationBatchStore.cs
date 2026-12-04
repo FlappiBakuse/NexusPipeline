@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
@@ -11,11 +12,11 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 public sealed class ConfigurationBatchStore
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ConfigurationRevisionStore _revisions;
     private readonly IBatchPersistenceObserver? _observer;
 
-    public ConfigurationBatchStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationBatchStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         IBatchPersistenceObserver? observer = null)
     { _instance = instance; _database = database; _revisions = new(instance, database, contracts); _observer = observer; }
 
@@ -44,7 +45,7 @@ public sealed class ConfigurationBatchStore
     internal ConfigurationBatchResult? LookupImported(Guid operationId, string subject, long bindingRevision,
         IReadOnlyList<(ConfigurationAddress Address, long ExpectedRevision, string Digest)> sources)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT subject_id,operation_kind,status,request_digest FROM main.operations WHERE operation_id=$operation;";
@@ -77,7 +78,7 @@ public sealed class ConfigurationBatchStore
     {
         batch = RevisionBatchPolicy.Freeze(batch);
         RequireIdentity(operation, batch);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId, batch);
     }
@@ -85,7 +86,7 @@ public sealed class ConfigurationBatchStore
     internal ConfigurationBatchResult? LookupSource(Guid operationId, string subject,
         IReadOnlyList<BatchSourceRequest> sources)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT subject_id,operation_kind,status,request_digest FROM main.operations WHERE operation_id=$operation;";
@@ -116,7 +117,8 @@ public sealed class ConfigurationBatchStore
         CommitChecked(operation, prepared, [], acceptedAt);
 
     internal ConfigurationBatchResult CommitChecked(OperationIdentity operation, PreparedConfigurationBatch prepared,
-        IReadOnlyList<ConfigurationReadStamp> readSet, DateTimeOffset acceptedAt, Action? requireCurrent = null) =>
+        IReadOnlyList<ConfigurationReadStamp> readSet, DateTimeOffset acceptedAt, Action? requireCurrent = null,
+        IReadOnlyDictionary<ConfigurationAddress, AutomationPath>? upstream = null) =>
         prepared.Use((batch, manifests) =>
         {
             if (prepared.InstanceId != _instance.InstanceId || prepared.RuntimeRoot != _instance.RuntimeRoot)
@@ -131,7 +133,7 @@ public sealed class ConfigurationBatchStore
                 _revisions.RequireReadSet(connection, transaction, readSet);
                 _observer?.Reached(BatchPersistencePoint.OperationAccepted, operation.OperationId, -1);
                 requireCurrent?.Invoke();
-                var published = PublishInside(connection, transaction, operation.OperationId, batch, manifests);
+                var published = PublishInside(connection, transaction, operation.OperationId, batch, manifests, upstream);
                 requireCurrent?.Invoke();
                 using var complete = connection.CreateCommand();
                 complete.Transaction = transaction;
@@ -139,18 +141,19 @@ public sealed class ConfigurationBatchStore
                 complete.Parameters.AddWithValue("$operation", operation.OperationId.ToString("D"));
                 complete.ExecuteNonQuery();
                 return published;
-            });
+            }, durable: true);
             if (result.IsNew) _observer?.Reached(BatchPersistencePoint.TransactionCommitted, operation.OperationId, -1);
             return result;
         });
 
     internal ConfigurationBatchResult PublishInside(SqliteConnection connection, SqliteTransaction transaction, Guid operationId,
-        ConfigurationRevisionBatch batch, IReadOnlyList<BlobReference> manifests)
+        ConfigurationRevisionBatch batch, IReadOnlyList<BlobReference> manifests,
+        IReadOnlyDictionary<ConfigurationAddress, AutomationPath>? upstream = null)
     {
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "INSERT INTO configuration.configuration_batch_results(operation_id,resource_count,source_request_digest) VALUES($operation,$count,$source);";
+            command.CommandText = "INSERT INTO main.configuration_batch_results(operation_id,resource_count,source_request_digest) VALUES($operation,$count,$source);";
             command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
             command.Parameters.AddWithValue("$count", batch.Changes.Length);
             command.Parameters.AddWithValue("$source", (object?)SourceDigest(batch) ?? DBNull.Value);
@@ -158,9 +161,10 @@ public sealed class ConfigurationBatchStore
         }
         for (var index = 0; index < batch.Changes.Length; index++)
         {
-            var (saved, changed) = _revisions.Publish(connection, transaction, batch.Changes[index], manifests[index]);
+            var change = batch.Changes[index];
+            var (saved, changed) = _revisions.Publish(connection, transaction, change, manifests[index], upstream?.GetValueOrDefault(change.Address));
             using var command = ConfigurationRevisionRows.KeyCommand(connection, transaction, saved.Address);
-            command.CommandText = "INSERT INTO configuration.configuration_batch_items(operation_id,ordinal,binding_id,resource_id,revision,has_changes) " +
+            command.CommandText = "INSERT INTO main.configuration_batch_items(operation_id,ordinal,binding_id,resource_id,revision,has_changes) " +
                 "VALUES($operation,$ordinal,$binding,$resource,$revision,$changed);";
             command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
             command.Parameters.AddWithValue("$ordinal", index);
@@ -228,7 +232,7 @@ internal static class BatchResultRows
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        command.CommandText = "SELECT resource_count,source_request_digest FROM configuration.configuration_batch_results WHERE operation_id=$operation;";
+        command.CommandText = "SELECT resource_count,source_request_digest FROM main.configuration_batch_results WHERE operation_id=$operation;";
         int count;
         string? digest;
         using (var row = command.ExecuteReader())
@@ -238,7 +242,7 @@ internal static class BatchResultRows
             if (count is < 1 or > 32 || digest is not null && !FileTreePolicy.Digest(digest))
                 throw new IOException("configuration_batch_result_unrecognized");
         }
-        command.CommandText = "SELECT ordinal,binding_id,resource_id,revision,has_changes FROM configuration.configuration_batch_items " +
+        command.CommandText = "SELECT ordinal,binding_id,resource_id,revision,has_changes FROM main.configuration_batch_items " +
             "WHERE operation_id=$operation ORDER BY ordinal LIMIT 33;";
         var items = new List<BatchResultItem>();
         using (var row = command.ExecuteReader())

@@ -15,7 +15,7 @@ public enum ConfigurationOutputBoundary { ContentArchived, PlanFrozen, JournalFl
 public interface IConfigurationOutputObserver { void Reached(ConfigurationOutputBoundary boundary, Guid journalId); }
 
 [SupportedOSPlatform("windows")]
-public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, IConfigurationOutputObserver? observer = null)
 {
     public FileTreeSnapshot Seal(Guid journalId, StoppedConfigurationEditor stopped)
@@ -26,12 +26,12 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
         return SealCore(journalId, stopped.Closure, stopped.Reference) ?? throw new IOException("configuration_edit_output_scene_unverified");
     }
 
-    internal void SealRecoveredRun(Guid journalId)
+    internal void SealRecoveredRun(Guid journalId, Func<string, bool>? matchesStoppedScene = null)
     {
         lease.VerifyHeld(instance);
         var session = RunRecoveryBinding.Read(instance, database, contracts, journalId);
         if (session is null) return;
-        var physical = new JournalStore(instance, contracts).Read(journalId);
+        var physical = new OperationStateStore(instance, contracts).Read(journalId);
         if (physical.Phase != JournalPhase.Applied || physical.Root.GetProperty("participants").GetArrayLength() != 1) return;
         var state = AttemptWriterState.Read(instance, database, contracts, session.ParentJournalId);
         if (!state.IsExecutionStart) return;
@@ -58,17 +58,18 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
         }
         if (actual.Count == 0) return;
         var stopped = actual.LastOrDefault(item => item.WasExecuted) ?? actual[^1];
-        _ = SealCore(journalId, stopped, closures.RequireStoredReference(journalId, stopped), recovering: true);
+        _ = SealCore(journalId, stopped, closures.RequireStoredReference(journalId, stopped), recovering: true, matchesStoppedScene);
     }
 
-    private FileTreeSnapshot? SealCore(Guid journalId, FrozenJobClosure closure, BlobReference stopReference, bool recovering = false)
+    private FileTreeSnapshot? SealCore(Guid journalId, FrozenJobClosure closure, BlobReference stopReference, bool recovering = false,
+        Func<string, bool>? matchesStoppedScene = null)
     {
         lease.VerifyHeld(instance);
         var closures = new JobClosureStore(instance, database, contracts);
         var parent = closures.ReadAttemptBinding(closure);
         StepWritersEvidence.RequireConfigurationStopped(instance, database, contracts, journalId, parent);
         closures.RequireReference(journalId, closure, stopReference, parent);
-        var store = new JournalStore(instance, contracts); var registry = new RecoveryJournalRegistry(database);
+        var store = new OperationStateStore(instance, contracts); var registry = new OperationRecoveryStore(database);
         var physical = store.Read(journalId);
         var binding = ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database, verifyOutputContent: true);
         var prepared = binding.Prepared ?? throw new IOException("configuration_edit_workspace_missing");
@@ -81,15 +82,13 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
         if (!writers.IsComplete || writers.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
         if (binding.Document["participants"]!.AsArray().Count == 2) return prepared.Plan.Candidate.Snapshot;
         var observed = new ConfigurationWriterObservation(instance.InstanceId, journalId, true, WriterState.Stopped);
-        var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new ImmutableBlobStore(instance, contracts);
-        var archive = new FileTreeArchive(scanner, blobs); var swap = new ConfigurationSwap(scanner, archive);
-        using var scene = HoldOutput(prepared, observed, swap, archive, recovering, out var output);
+        var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new RuntimePayloadStore(instance, contracts);
+        var archive = new RuntimeTreeTransfer(scanner, blobs); var swap = new ConfigurationSwap(scanner, archive);
+        using var scene = HoldOutput(prepared, observed, swap, archive, recovering, matchesStoppedScene, out var output);
         if (scene is null) return null;
         observer?.Reached(ConfigurationOutputBoundary.ContentArchived, journalId);
         var codec = new EditOutputCodec(instance, contracts, blobs);
-        var reference = codec.Write(prepared, physical.PlanDigest, output, stopReference, database, parent);
-        using var plans = StableDirectoryLease.Acquire(Path.Combine(instance.RuntimeRoot, "blobs/plans"));
-        using var plan = blobs.OpenVerified(reference); using var stop = blobs.OpenVerified(stopReference);
+        var (reference, bytes) = codec.Encode(prepared, physical.PlanDigest, output, stopReference, database, parent);
         observer?.Reached(ConfigurationOutputBoundary.PlanFrozen, journalId);
         lease.VerifyHeld(instance);
         scene.RequireNamespace();
@@ -103,7 +102,13 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
         document["revision"] = previous + 1; document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
         document["receipts"]!.AsArray().Add(new JsonObject { ["receiptId"] = Guid.NewGuid().ToString("D"),
             ["recordedAt"] = document["updatedAt"]!.GetValue<string>(), ["stepId"] = "seal-output", ["effect"] = "completed", ["detailCode"] = "configuration_editor_output_frozen" });
-        physical = store.Append(journalId, previous, BoundedJson.Serialize(document));
+        var stateBytes = BoundedJson.Serialize(document);
+        physical = database.Write((connection, transaction) =>
+        {
+            DatabaseConnections.Execute(connection, transaction,
+                "INSERT INTO main.configuration_edit_outputs VALUES($0,$1,$2);", journalId.ToString("D"), reference.Sha256, bytes);
+            return store.Append(journalId, previous, stateBytes);
+        });
         observer?.Reached(ConfigurationOutputBoundary.JournalFlushed, journalId);
         var registered = registry.ReadJournal(journalId);
         registry.Advance(registered with { Revision = physical.Revision }, previous);
@@ -112,7 +117,8 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
     }
 
     private static TreeReadLease? HoldOutput(PreparedConfigurationExchange prepared, ConfigurationWriterObservation observed,
-        ConfigurationSwap swap, FileTreeArchive archive, bool recovering, out ArchivedFileTree output)
+        ConfigurationSwap swap, RuntimeTreeTransfer archive, bool recovering, Func<string, bool>? matchesStoppedScene,
+        out ArchivedFileTree output)
     {
         TreeReadLease? scene = null;
         try
@@ -120,6 +126,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, StateDatabase d
             swap.VerifyEditableScene(prepared, observed);
             var plan = prepared.Plan;
             scene = archive.CaptureProtected(plan.TargetPath, plan.ParentIdentity, default, out output);
+            if (matchesStoppedScene?.Invoke(plan.TargetPath) == false) throw new IOException("configuration_backup_scene_changed");
             if (recovering) ConfigurationOutputEvidence.Require(prepared, output);
             return scene;
         }

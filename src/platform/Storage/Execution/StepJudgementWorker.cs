@@ -1,279 +1,145 @@
-using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Execution.Judgement;
-using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class StepJudgementWorker : IDisposable
+internal sealed class StepJudgementWorker(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    ExecutionPlan total, StepEvidenceBinding primary, AttemptBusinessJudgement owner, Func<bool> stopRequested,
+    Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>> observeProbe) : IDisposable
 {
     private readonly object _gate = new();
-    private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
-    private readonly ContractReader _contracts;
-    private readonly InstanceLease _lease;
-    private readonly ExecutionPlan _total;
-    private readonly StepEvidenceBinding _primary;
-    private readonly AttemptBusinessJudgement _owner;
-    private readonly Func<bool> _stopRequested;
-    private readonly ExecutionProviderRegistry.PreparedExecutionProvider? _provider;
-    private readonly ImmutableBlobStore _blobs;
-    private readonly List<ExecutionJudgementExchange> _exchanges = [];
-    private readonly List<IDisposable> _held = [];
-    private readonly JudgementLogReader _log = new();
-    private readonly CancellationTokenSource _transportStopping = new();
-    private ConfigurationWriterProcess? _writer;
-    private StepWriterScope? _scope;
-    private OwnedProcessOutput? _output;
-    private JudgementWorkerClient? _client;
-    private JudgementWorkerInitialization? _initialization;
-    private JudgementInterpreterLease? _inputs;
-    private StoppedConfigurationEditor? _stopped;
-    private Task _ready = Task.CompletedTask, _pending = Task.CompletedTask;
-    private Func<Task<BlobReference>>? _capture;
-    private Func<Task>? _publish;
-    private bool _started, _closing, _faulted, _released;
-    private long _lastBytes, _lastInvocation, _recordedBytes;
-    private BlobReference? _periodicRejectedRaw;
-    private readonly Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>>? _observeProbe;
-
-    internal StepJudgementWorker(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
-        ExecutionPlan total, StepEvidenceBinding primary, AttemptBusinessJudgement owner, Func<bool> stopRequested,
-        Func<JudgementProbeRequest, CancellationToken, Task<JudgementProbeReply>>? observeProbe = null,
-        ExecutionProviderRegistry.PreparedExecutionProvider? provider = null)
-    {
-        _instance = instance; _database = database; _contracts = contracts; _lease = lease; _total = total;
-        _primary = primary; _owner = owner; _stopRequested = stopRequested; _provider = provider; _observeProbe = observeProbe; _blobs = new(instance, contracts);
-    }
-
-    internal void Prepare()
-    {
-        _scope = new(_instance, _database, _contracts, _lease, _primary.ParentJournalId, _primary.StepId, "judgement", _owner.InputIdentity.OwnerId, _provider);
-        _writer = new(_instance, _lease, _scope, deferRegistration: true);
-        _output = new(redirectInput: true);
-        _initialization = new ExecutionJudgementInputs(_instance, _contracts).ReadInitialization(_total, _primary.StepId,
-            _primary, _writer.JobName, _owner.InputIdentity.OwnerId);
-        _inputs = new(_initialization);
-        _client = new(_output, _initialization, (child, cancellation) =>
-        {
-            cancellation.ThrowIfCancellationRequested();
-            if (_stopRequested()) throw new IOException("judgement_python_child_admission_closed");
-            _writer.RequireInterpreterChild(child); return Task.CompletedTask;
-        }, (write, cancellation) => _writer.AdmitJudgementWrite(write, cancellation, _output,
-            TimeSpan.FromSeconds(_total.Budget.JudgementTimeoutSeconds)), _observeProbe);
-        _writer.RegisterPreparedJob();
-    }
-
-    internal void Bind(Func<Task<BlobReference>> capture, Func<Task> publish)
-    { _capture = capture; _publish = publish; }
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly JudgementWorkerInitialization _settings = new ExecutionJudgementInputs(instance, contracts)
+        .ReadInitialization(total, primary.StepId, primary, owner.InputIdentity.OwnerId);
+    private Task _pending = Task.CompletedTask;
+    private JudgementRunner? _runner;
+    private Func<(string Text, bool Truncated)>? _readLog;
+    private Action<BusinessJudgementDecision>? _accept;
+    private bool _started, _closing;
+    private long _lastBytes, _lastInvocation, _generation;
+    private string? _fault;
 
     internal Task WhenIdle { get { lock (_gate) return _pending; } }
 
-    internal void Start()
-    {
-        if (_started || _writer is null || _client is null) throw new IOException("execution_judgement_start_unavailable");
-        _started = true;
-        var root = _writer.Start(_output);
-        _ready = Task.Run(() => _client.InitializeAsync(root, CancellationToken.None));
-    }
-
-    internal void Poll(long observedBytes)
+    internal TimeSpan NextCheckDelay(long observedBytes)
     {
         lock (_gate)
         {
-            if (!_started || _closing || _faulted || observedBytes == 0 || _capture is null ||
-                _initialization is null || _exchanges.Count >= _initialization.MaximumInvocations - 1 || !_pending.IsCompleted) return;
-            if (observedBytes == _lastBytes && (_lastInvocation == 0 || Stopwatch.GetElapsedTime(_lastInvocation) < TimeSpan.FromSeconds(30))) return;
-            if (_owner.Decision is not null || _stopRequested()) return;
-            _lastBytes = observedBytes; _lastInvocation = Stopwatch.GetTimestamp();
+            if (!_started || _closing || owner.IsCancelled || observedBytes == 0 || !_pending.IsCompleted ||
+                _generation >= _settings.MaximumInvocations - 1 || owner.Decision is not null) return TimeSpan.MaxValue;
+            return observedBytes != _lastBytes ? TimeSpan.Zero : TimeSpan.FromSeconds(30) - Stopwatch.GetElapsedTime(_lastInvocation);
+        }
+    }
+
+    internal void Bind(Func<(string Text, bool Truncated)> readLog, Action<BusinessJudgementDecision> accept)
+    {
+        _readLog = readLog;
+        _accept = accept;
+    }
+
+    internal void Start()
+    {
+        if (_started || _readLog is null) throw new IOException("execution_judgement_start_unavailable");
+        _runner = new(_settings, observeProbe);
+        _started = true;
+    }
+
+    internal bool Poll(long observedBytes)
+    {
+        lock (_gate)
+        {
+            if (!_started || _closing || owner.IsCancelled || observedBytes == 0 || !_pending.IsCompleted ||
+                _generation >= _settings.MaximumInvocations - 1 || owner.Decision is not null || stopRequested()) return false;
+            if (observedBytes == _lastBytes && Stopwatch.GetElapsedTime(_lastInvocation) < TimeSpan.FromSeconds(30)) return false;
+            _lastBytes = observedBytes;
+            _lastInvocation = Stopwatch.GetTimestamp();
             _pending = Task.Run(() => InvokeAsync(final: false));
+            return true;
         }
     }
 
     private async Task InvokeAsync(bool final)
     {
         JudgementInvocation? accepted = null;
-        BlobReference? invocationReference = null, raw = null;
-        JudgementWorkerInvocation? invocation = null;
-        var probes = new List<BlobReference>();
-        var probeArchivingAttempted = false;
-        long probeAllowance = 0;
         try
         {
-            await _ready.ConfigureAwait(false);
-            if (_stopRequested()) { _owner.Cancel(); return; }
-            raw = await _capture!().ConfigureAwait(false);
-            if (!final && IsPeriodicallyRejected(raw)) return;
-            var draft = new JudgementInputBuilder(_instance, _database, _contracts, _log).Prepare(_total, _initialization!.Identity, raw, final);
+            if (stopRequested()) { owner.Cancel(); return; }
+            var draft = new JudgementInputBuilder(instance, database, contracts).Prepare(total, _settings.Identity, _readLog!());
             lock (_gate)
             {
-                if (!final && _closing || _owner.IsCancelled || _stopRequested() ||
-                    _exchanges.Count >= _initialization.MaximumInvocations - (final ? 0 : 1)) return;
-                var available = JudgementEvidenceBudget.MaximumInputBytes(_initialization.MaximumEvidenceBytes, _recordedBytes, final);
-                probeAllowance = JudgementEvidenceBudget.AllocateProbes(_initialization.MaximumEvidenceBytes, _recordedBytes, draft.MaximumEncodedBytes, final);
-                var transcript = new ExecutionJudgementEvidence(JudgementEvidenceCodec.Format, 1, _initialization.Identity,
-                    _initialization.Language, _initialization.ScriptSha256, _exchanges.ToImmutableArray(), null);
-                if (probeAllowance == 0 || draft.MaximumEncodedBytes > available || !JudgementEvidenceCodec.CanAppend(transcript, final))
-                {
-                    if (!final && draft.StableMinimumEncodedBytes > available) _periodicRejectedRaw = raw;
-                    return;
-                }
-                accepted = final ? _owner.TryBeginFinal() : _owner.TryBeginPeriodic();
+                if (!final && _closing || owner.IsCancelled || _stopping.IsCancellationRequested) return;
+                accepted = final ? owner.TryBeginFinal() : owner.TryBeginPeriodic();
+                if (accepted is not null) _generation = accepted.Generation;
             }
             if (accepted is null) return;
-            invocation = draft.Bind(accepted) with { ProbeEvidenceAllowance = probeAllowance };
-            using var frame = new JudgementInvocationFrame(invocation);
-            var size = frame.Bytes.Length;
-            lock (_gate)
+            var invocation = draft.Bind(accepted) with { ProbeEvidenceAllowance = JudgementProbeProtocol.MaximumEvidenceBytes };
+            var exchange = await _runner!.InvokeAsync(invocation, _stopping.Token).ConfigureAwait(false);
+            _fault = exchange.Response.FaultCode;
+            if (stopRequested() || _stopping.IsCancellationRequested) owner.Cancel();
+            if (exchange.Response.Result is { } result)
             {
-                if (size > _initialization.MaximumEvidenceBytes - _recordedBytes) throw new IOException("judgement_evidence_capacity_exhausted");
-                _recordedBytes += size;
+                if (owner.Complete(accepted, result) && owner.Decision is { } decision) _accept!(decision);
             }
-            invocationReference = JudgementInvocationArchive.Write(_blobs, frame, Hold);
-            var exchange = await _client!.InvokeAsync(frame, _transportStopping.Token).ConfigureAwait(false);
-            probeArchivingAttempted = true;
-            ArchiveProbes(invocation, probes);
-            if (exchange.Response.Diagnostics is { } diagnostics) ExecutionFailureTrace.RecordJudgement(invocation, diagnostics);
-            var responseBytes = JudgementWorkerProtocol.Encode(exchange.Response with { Diagnostics = null });
-            lock (_gate)
-            {
-                if (responseBytes.LongLength > _initialization.MaximumEvidenceBytes - _recordedBytes)
-                    throw new IOException("judgement_evidence_capacity_exhausted");
-                _recordedBytes += responseBytes.LongLength;
-            }
-            var response = _blobs.PersistPlan(responseBytes); Hold(response);
-            lock (_gate) _exchanges.Add(new(raw, invocationReference, response, null) { InterpreterChildren = exchange.InterpreterChildren.ToImmutableArray(), ProbeObservations = probes.ToImmutableArray() });
-            if (_stopRequested()) _owner.Cancel();
-            if (exchange.Response.Result is { } result) _owner.Complete(accepted, result);
-            else _owner.CompleteFault(accepted);
-            if (_publish is not null) await _publish().ConfigureAwait(false);
+            else owner.CompleteFault(accepted);
         }
-        catch (Exception error) when (error is IOException or OperationCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
+            System.Text.Json.JsonException or InvalidOperationException)
         {
-            if (!probeArchivingAttempted && invocation is not null && _client is not null)
-            {
-                probeArchivingAttempted = true;
-                try { ArchiveProbes(invocation, probes); }
-                catch (Exception archiveError) when (archiveError is IOException or System.Text.Json.JsonException or InvalidOperationException) { }
-            }
-            lock (_gate)
-            {
-                _faulted = true;
-                if (invocationReference is not null && raw is not null) _exchanges.Add(new(raw, invocationReference, null, "judgement_worker_transport_faulted") { ProbeObservations = probes.ToImmutableArray() });
-            }
-            if (_stopRequested()) _owner.Cancel();
-            if (accepted is not null) _owner.CompleteFault(accepted);
+            if (stopRequested() || _stopping.IsCancellationRequested) owner.Cancel();
+            if (accepted is not null) owner.CompleteFault(accepted);
+            _fault = "execution_judgement_unavailable";
         }
-    }
-
-    private void ArchiveProbes(JudgementWorkerInvocation invocation, List<BlobReference> references) =>
-        _client!.UseProbeFrames(invocation, frame =>
-        {
-            lock (_gate)
-            {
-                var size = frame.Bytes.Length;
-                if (size > _initialization!.MaximumEvidenceBytes - _recordedBytes)
-                    throw new IOException("judgement_evidence_capacity_exhausted");
-                _recordedBytes += size;
-            }
-            references.Add(JudgementProbeArchive.Write(_blobs, frame, Hold));
-        });
-
-    private bool IsPeriodicallyRejected(BlobReference raw)
-    {
-        lock (_gate)
-        {
-            if (_periodicRejectedRaw != raw) { _periodicRejectedRaw = null; return false; }
-        }
-        _lease.VerifyHeld(_instance);
-        // The rejection concerns immutable log bytes, never a prior files/locale sampling.
-        var manifest = RawOutputCodec.Read(_blobs, _primary, raw);
-        var held = new List<IDisposable>();
-        try
-        {
-            held.Add(_blobs.OpenVerified(raw));
-            foreach (var content in manifest.Parts.Select(part => part.Content).Distinct()) held.Add(_blobs.OpenVerified(content));
-            return true;
-        }
-        finally { foreach (var handle in held) handle.Dispose(); }
     }
 
     internal async Task FinalizeAsync()
     {
         lock (_gate) _closing = true;
-        if (!_started || _owner.Decision is not null || _faulted || _owner.IsCancelled) return;
-        while (!_pending.IsCompleted)
-        {
-            if (_stopRequested()) { _owner.Cancel(); return; }
-            await Task.WhenAny(_pending, Task.Delay(50)).ConfigureAwait(false);
-        }
-        if (_stopRequested()) { _owner.Cancel(); return; }
-        _owner.RequestFinal();
+        if (!_started) return;
+        await WaitOrCancelAsync(WhenIdle).ConfigureAwait(false);
+        if (owner.Decision is not null || owner.IsCancelled) return;
+        owner.RequestFinal();
         lock (_gate) _pending = Task.Run(() => InvokeAsync(final: true));
-        while (!_pending.IsCompleted)
+        await WaitOrCancelAsync(WhenIdle).ConfigureAwait(false);
+    }
+
+    private async Task WaitOrCancelAsync(Task invocation)
+    {
+        while (!invocation.IsCompleted)
         {
-            if (_stopRequested()) { _owner.Cancel(); return; }
-            await Task.WhenAny(_pending, Task.Delay(50)).ConfigureAwait(false);
+            var changed = database.OperationsChanged.Observe();
+            if (stopRequested())
+            {
+                owner.Cancel();
+                await _stopping.CancelAsync().ConfigureAwait(false);
+                return;
+            }
+            await Task.WhenAny(invocation, changed).ConfigureAwait(false);
         }
+        await invocation.ConfigureAwait(false);
     }
 
     internal async Task StopAsync(TimeSpan timeout)
     {
         lock (_gate) _closing = true;
-        if (_writer is null || _released) return;
-        var registered = _lease.PublishExecution(() => _scope!.VerifyReadOnly().Jobs.Any(job => job.JobName == _writer.JobName));
-        if (!registered)
-        {
-            _writer.ReleaseEmptyJob(); _released = true; _output?.CloseUnstartedEnds();
-        }
-        else
-        {
-            if (!_started) _output?.CloseUnstartedEnds();
-            _stopped = await _writer.StopAsync(timeout).ConfigureAwait(false);
-        }
-        await _transportStopping.CancelAsync().ConfigureAwait(false);
-        // Stop the real family before waiting for anonymous pipe reads to leave the transport.
-        try { await _ready.WaitAsync(timeout).ConfigureAwait(false); } catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException) { _faulted = true; }
-        await _pending.WaitAsync(timeout).ConfigureAwait(false);
-        if (_client is not null)
-            try { await _client.DrainAfterStopAsync().WaitAsync(timeout).ConfigureAwait(false); }
-            catch (IOException) { _faulted = true; }
+        await _stopping.CancelAsync().ConfigureAwait(false);
+        await WhenIdle.WaitAsync(timeout).ConfigureAwait(false);
     }
 
-    internal BlobReference? Snapshot()
+    internal void Publish()
     {
-        if (_writer is null || _initialization is null || _released) return null;
-        return _writer.UseJudgementEvidence(_primary, _stopped, _ =>
-        {
-            lock (_gate)
-            {
-                var value = new ExecutionJudgementEvidence(JudgementEvidenceCodec.Format, 1, _initialization.Identity,
-                    _initialization.Language, _initialization.ScriptSha256, _exchanges.ToImmutableArray(), _stopped?.Reference);
-                var reference = JudgementEvidenceCodec.Write(_blobs, value); Hold(reference); return reference;
-            }
-        });
-    }
-
-    private void Hold(BlobReference reference)
-    {
-        var stream = _blobs.OpenVerified(reference);
-        lock (_gate) _held.Add(stream);
+        if (!_started || !WhenIdle.IsCompleted) return;
+        RunJudgementStore.Write(instance, new(primary, _generation, owner.Decision, _fault));
     }
 
     public void Dispose()
     {
-        if (_writer is not null && _stopped is null && !_released || !_pending.IsCompleted) throw new IOException("execution_judgement_collection_pending");
-        _writer?.Dispose(); _output?.Dispose(); _inputs?.Dispose();
-        foreach (var held in _held) held.Dispose();
-        _log.Dispose();
-        _transportStopping.Dispose();
+        if (!WhenIdle.IsCompleted) throw new IOException("execution_judgement_collection_pending");
+        _stopping.Dispose();
     }
 }

@@ -48,7 +48,7 @@ public sealed class AttemptCrashTests(ITestOutputHelper output)
         inputPath = WriteInput(fixture, input, stopped, "complete-input.json");
         var first = await Recover(fixture, inputPath, "first");
         Assert.Equal((revision == 3 ? JournalRecoveryResult.AlreadyCompleted : JournalRecoveryResult.NotExecuted).ToString(), first.GetProperty("result").GetString());
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Equal(JournalPhase.Committed, Assert.Single(snapshot.Journals).Phase);
         Assert.Empty(snapshot.Isolations);
         Assert.Empty(snapshot.FileEffects);
@@ -68,7 +68,7 @@ public sealed class AttemptCrashTests(ITestOutputHelper output)
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted.ToString(), second.GetProperty("result").GetString());
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Database).Read(Guid.Parse(fixture.Plan.AttemptId)));
         Assert.Equal(beforeRepeat, JournalBytes(fixture));
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         output.WriteLine(JsonSerializer.Serialize(new { point, revision, stopped, first, second, snapshot, receipt,
             scope = "Actual owned Job kills during prepared attempt acceptance and recovery; no engine launch or applying-phase recovery approval" }));
     }
@@ -113,7 +113,5 @@ public sealed class AttemptCrashTests(ITestOutputHelper output)
         return path;
     }
 
-    private static string[] JournalBytes(AttemptTestFixture fixture) => Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "journals"), "*", SearchOption.AllDirectories)
-        .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" +
-            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] JournalBytes(AttemptTestFixture fixture) => OperationStateFixture.Fingerprints(fixture.Instance);
 }

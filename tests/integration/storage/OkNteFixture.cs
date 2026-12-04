@@ -62,7 +62,7 @@ internal sealed class OkNteFixture : IAsyncDisposable
         definitions = Source.Definitions.Read(); script = definitions.Scripts.Single(item => item.Id == Source.OtherScriptId);
         resource = script.AdapterResources.Single();
         var binding = definitions.Bindings.Single(item => item.Id == Source.OtherBinding);
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(Configuration, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(Configuration, default).Snapshot;
         var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
             AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
         new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -19,6 +20,71 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class ProviderLauncherTests(ITestOutputHelper output)
 {
+    [Fact(DisplayName = "A Retained Launcher Releases Its Claims Only After The Last Game Child Exits")]
+    public async Task WaitsForRetainedGameAfterLauncherExit()
+    {
+        await using var fixture = await ProviderRuntimeFixture.CreateAsync("retained-child", launcher: true);
+        var running = fixture.RunAsync();
+        var source = fixture.Source;
+        var terminalRelease = fixture.Marker + ".terminal-release";
+        var gameMarker = fixture.LauncherMarker + ".game";
+        var gameRelease = fixture.LauncherRelease + ".game";
+        try
+        {
+            await UntilAsync(() => File.Exists(fixture.LauncherMarker) && Launcher().Stage == "started");
+            var started = Launcher();
+            var root = ProviderLauncherRows.Root(source.Database, started.Binding)!;
+            // Hold the game suspended until the Host has admitted its original identity to the Job inventory.
+            var command = WindowsCommandLine.Build(root.ImagePath, [gameMarker, Guid.NewGuid().ToString("D"), "-", gameRelease],
+                CommandLineSyntax.ArgumentVector);
+            var startup = new JobNative.StartupInfo { Size = (uint)Marshal.SizeOf<JobNative.StartupInfo>() };
+            Assert.True(JobNative.CreateProcessW(root.ImagePath, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000004,
+                IntPtr.Zero, Path.GetDirectoryName(root.ImagePath)!, ref startup, out var process));
+            using var game = new SafeKernelHandle(process.Process);
+            using var thread = new SafeKernelHandle(process.Thread);
+            try
+            {
+                using (var job = JobNative.OpenJobObjectW(1, false, started.Binding.JobName))
+                    Assert.True(!job.IsInvalid && JobNative.AssignProcessToJobObject(job, game));
+                File.WriteAllText(fixture.LauncherRelease, "release");
+                await UntilAsync(() => WriterStopEvidence.ObserveProcess(root) == WriterState.Stopped);
+                File.WriteAllText(terminalRelease, "release");
+                _ = await running;
+                var retained = Launcher();
+                Assert.Equal("retained", retained.Stage);
+                var evidence = new ProviderLauncherEvidence(source.Instance, source.Database, new());
+                var intent = evidence.Read<ProviderLauncherRetention>(evidence.Read<ProviderLauncherRetained>(retained.Artifact!).Intent);
+                var member = Assert.Single(intent.Inventory.LivingFamily);
+                Assert.Equal((int)process.ProcessId, member.ProcessId);
+                Assert.Equal(1U, JobNative.ResumeThread(thread));
+                await UntilAsync(() => File.Exists(gameMarker));
+                Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(member));
+                Assert.Equal(1, fixture.Registry.RetainedCount);
+                Assert.Null(ProviderLauncherRows.Ended(source.Database, retained.Binding, retained.Artifact!));
+                var admission = fixture.Base.Resources.TryAcquire(Guid.NewGuid(),
+                    [new("extension:provider-fixture", ResourceClaimMode.Mutation)]);
+                using var unexpected = admission.Lease;
+                Assert.Equal(ResourceLeaseDenial.Conflict, admission.Denial);
+                File.WriteAllText(gameRelease, "release");
+                await UntilAsync(() => fixture.Registry.RetainedCount == 0);
+                Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member));
+                Assert.NotNull(ProviderLauncherRows.Ended(source.Database, retained.Binding, retained.Artifact!));
+            }
+            finally { if (JobNative.WaitForSingleObject(game, 0) == 258) _ = JobNative.TerminateProcess(game, 1); }
+        }
+        finally
+        {
+            File.WriteAllText(terminalRelease, "release");
+            if (!running.IsCompleted) _ = await running;
+        }
+
+        ProviderLauncherState Launcher()
+        {
+            var state = fixture.State;
+            return Assert.Single(ProviderLauncherCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
+        }
+    }
+
     [Fact(DisplayName = "Launcher Projection Reads Its Bound Root Once And Rechecks New Ending Facts After The Snapshot")]
     public async Task ReadsLauncherProjectionOnce()
     {
@@ -32,7 +98,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
         var journalId = state.Journal.JournalId.ToString("D");
         var launcherId = launcher.Binding.LauncherId.ToString("D");
         Assert.Null(ProviderLauncherRows.Ended(database, launcher.Binding, launcher.Artifact!));
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false);
         var queries = new List<string>();
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
@@ -63,7 +129,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
             transaction.Commit();
         }
 
-        using (var write = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime))
+        using (var write = DatabaseConnections.Open(database.DatabasePath))
         {
             using (var transaction = write.BeginTransaction())
             {
@@ -170,7 +236,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
             Assert.Equal(2, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address!)!.Revision);
         }
         var capacity = JournalCapacityPolicy.Measure(state.Total);
-        var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
+        var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
         Assert.True(history.Count <= capacity.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= capacity.HistoryBytes);
         Assert.All(history, item => Assert.True(item.Export().LongLength <= capacity.MaximumDocumentBytes));
     }
@@ -282,7 +348,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
                 Assert.Contains(reference, closure);
             else
             {
-                using var input = new ImmutableBlobStore(fixture.Source.Instance, new()).OpenVerified(reference);
+                using var input = new RuntimePayloadStore(fixture.Source.Instance, new()).OpenVerified(reference);
                 Assert.Equal(reference.SizeBytes, input.Length);
             }
         });

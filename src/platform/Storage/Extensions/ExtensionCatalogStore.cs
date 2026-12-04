@@ -12,17 +12,17 @@ internal sealed class ExtensionCatalogStore
 {
     private readonly RuntimeInstance _instance;
     internal RuntimeInstance Instance => _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ExtensionCatalogVerifier _verifier;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private static readonly ResourceClaim[] WriteClaims = [new("extensions:catalog", ResourceClaimMode.Mutation),
-        new("blobs:content", ResourceClaimMode.Reference)];
+        new("runtime:payloads", ResourceClaimMode.Reference)];
     private static readonly ResourceClaim[] ReadClaims = [new("extensions:catalog", ResourceClaimMode.Reference),
-        new("blobs:content", ResourceClaimMode.Reference)];
+        new("runtime:payloads", ResourceClaimMode.Reference)];
 
-    internal ExtensionCatalogStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ExtensionCatalogStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, ExtensionCatalogVerifier verifier)
     {
         lease.VerifyHeld(instance);
@@ -88,13 +88,13 @@ internal sealed class ExtensionCatalogStore
         return borrow.Use(() =>
         {
             ExtensionCatalogSaved? saved;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { saved = ExtensionCatalogRows.ReadHead(connection, transaction, channel); transaction.Commit(); }
             if (saved is null) return null;
             var verified = _verifier.Verify(Read(saved.Pointer), Read(saved.Catalog), Read(saved.Signature), channel);
             if (verified.Identity != saved.Identity || verified.KeyId != saved.KeyId) throw Invalid();
-            using var fresh = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+            using var fresh = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var tx = DatabaseConnections.BeginRead(fresh);
             if (ExtensionCatalogRows.ReadHead(fresh, tx, channel) != saved) throw Invalid();
             tx.Commit(); return verified;
@@ -112,14 +112,13 @@ internal sealed class ExtensionCatalogStore
             return borrow.Use(() =>
             {
                 ExtensionCatalogSaved current;
-                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions))
+                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
                 using (var transaction = DatabaseConnections.BeginRead(connection))
                 {
                     ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, original);
                     current = ExtensionCatalogRows.ReadHead(connection, transaction, original.Identity.Channel) ?? throw Invalid();
                     transaction.Commit();
                 }
-                held.Add(StableDirectoryLease.Acquire(Path.Combine(_instance.RuntimeRoot, "blobs", "plans")));
                 var bytes = new Dictionary<BlobReference, byte[]>();
                 foreach (var reference in new[] { original.Pointer, original.Catalog, original.Signature,
                     current.Pointer, current.Catalog, current.Signature }.Distinct())

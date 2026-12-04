@@ -27,7 +27,7 @@ public sealed class ScheduledContextTests
         var evidence = new PausedEvidence(new SnapshotCompletionEvidence(source.Instance, source.Database, new(), fixture.Installed.Roots),
             () => { entered.SetResult(); release.Task.WaitAsync(timeout.Token).GetAwaiter().GetResult(); });
         var verification = Task.Run(() => source.Lease.PublishExecution(() =>
-            new RecoveryCoordinator(new RecoveryJournalRegistry(source.Database), evidence, index).VerifyAndPublish()));
+            new RecoveryCoordinator(new OperationRecoveryStore(source.Database), evidence, index).VerifyAndPublish()));
         try
         {
             await entered.Task.WaitAsync(timeout.Token);

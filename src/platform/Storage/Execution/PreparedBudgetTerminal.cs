@@ -9,17 +9,17 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class PreparedBudgetTerminal : IDisposable
 {
     private readonly InstanceLease _lease;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly AcceptedExecutionAdmission _accepted;
     private readonly ResourceOperationBorrow _borrow;
     private readonly TimeProvider _clock;
     private bool _disposed;
 
-    private PreparedBudgetTerminal(InstanceLease lease, StateDatabase database,
+    private PreparedBudgetTerminal(InstanceLease lease, NexusStateDatabase database,
         AcceptedExecutionAdmission accepted, ResourceOperationBorrow borrow, TimeProvider clock)
     { _lease = lease; _database = database; _accepted = accepted; _borrow = borrow; _clock = clock; }
 
-    internal static PreparedBudgetTerminal Capture(InstanceLease lease, StateDatabase database,
+    internal static PreparedBudgetTerminal Capture(InstanceLease lease, NexusStateDatabase database,
         AcceptedExecutionAdmission accepted, ResourceLeaseManager resources, TimeProvider clock)
     {
         lease.VerifyHeld(lease.Instance); lease.RunBudgets.RequireMeasured(accepted);
@@ -41,7 +41,7 @@ internal sealed class PreparedBudgetTerminal : IDisposable
                 document.Phase != NexusPipeline.Core.Configuration.JournalPhase.Committed)
                 throw RunBudgetRows.Invalid();
             var result = AttemptResultCodec.Read(document.Root, state.Attempt) ?? throw RunBudgetRows.Invalid();
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var saved = RunBudgetRows.Read(connection, transaction, result.Facts.RunId) ?? throw RunBudgetRows.Invalid();
             var wire = prepared.Total.Plan.ReadWire();

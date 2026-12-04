@@ -20,7 +20,7 @@
         "sourceRootId": {"$ref": "common.schema.json#/$defs/uuid"},
         "targetRootId": {"$ref": "common.schema.json#/$defs/uuid"},
         "path": {"type": "string", "minLength": 1, "maxLength": 32767},
-        "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+        "identity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
       }
     },
     "definitionRevision": {
@@ -42,8 +42,8 @@
         "packagePath": {"$ref": "common.schema.json#/$defs/relativePath"},
         "content": {"$ref": "#/$defs/blob"},
         "wasPresent": {"type": "boolean"},
-        "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-        "existingIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+        "parentIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
+        "existingIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
       },
       "allOf": [
         {"if": {"properties": {"wasPresent": {"const": true}}},

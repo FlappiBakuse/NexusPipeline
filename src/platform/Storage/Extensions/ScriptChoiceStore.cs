@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed record ScriptProjectChoice(long Revision, long ScriptRevision, JsonElement Selection);
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScriptChoiceStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ScriptChoiceStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources)
 {
     private const string Format = "nexus.project.script-choice";
@@ -24,8 +24,8 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, StateDatabase 
         source.RequireOwner(instance, database, lease, resources);
         if (!source.IsScriptAuthority) throw new IOException("project_script_authority_required");
         ExtensionIdentifiers.Require(providerId);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.Content);
-        var saved = ExtensionDocumentRows.Read(connection, null, providerId, Name(source.Script.Id));
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        var saved = ExtensionDocumentRows.Read(connection, null, providerId, Name(source.Script.Id), database.ExtensionAssets);
         if (saved is null) return null;
         using var parsed = StrictJson.Parse(saved.Json);
         var value = JsonSerializer.Deserialize<Document>(parsed.RootElement) ?? throw Invalid();
@@ -57,8 +57,8 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, StateDatabase 
         return database.Write((connection, transaction) =>
         {
             requireCurrent(); source.RequireCurrent();
-            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, bytes, digest);
-        });
+            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, bytes, digest, database.ExtensionAssets);
+        }, durable: true);
     }
 
     internal DocumentCommit? ReadAccepted(Guid operationId, string subject, Guid scriptId, long scriptRevision,
@@ -66,7 +66,7 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, StateDatabase 
     {
         lease.VerifyHeld(instance);
         var identity = Identity(operationId, subject, scriptId, scriptRevision, expectedRevision, extensionId, providerId, selection);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadExisting(connection, transaction, identity) is null) return null;
         return ExtensionDocumentRows.ReadCommit(connection, transaction, operationId, providerId, subject)

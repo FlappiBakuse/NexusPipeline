@@ -28,7 +28,7 @@ public sealed class ProviderRecoveryTests
         var journal = original.Latest.Root.GetRawText();
         for (var repetition = 0; repetition < 2; repetition++)
         {
-            var error = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance,
+            var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
                 Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new())));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", error.Message);
             var state = AttemptWriterState.Read(instance, fixture.Source.Database, new(), fixture.Parent);
@@ -50,7 +50,7 @@ public sealed class ProviderRecoveryTests
         var marker = File.ReadAllBytes(fixture.Fixture.Marker);
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var index = recovery.Recover(lease);
@@ -70,12 +70,7 @@ public sealed class ProviderRecoveryTests
         var control = new ProviderControlReader(instance, database, new()).Read(terminal.Binding, terminal.Artifact);
         Assert.Equal(terminal.Decision, control.Terminal);
         var raw = Assert.Single(control.Archive.Parts);
-        var blobs = new ImmutableBlobStore(instance, new());
-        var references = new BlobReferenceIndex(instance, new(), database, blobs);
-        using (var exclusive = new FileStream(Path.Combine(instance.RuntimeRoot, raw.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.True(references.IsReferenced(raw));
-        var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [raw]).Items);
-        Assert.Equal(CleanupStepResult.SkippedReferenced, new BlobCleanup(instance, blobs, references).RemoveVerified(candidate));
+        var blobs = new RuntimePayloadStore(instance, new());
         blobs.Verify(raw);
         Assert.Equal(marker, File.ReadAllBytes(fixture.Fixture.Marker));
         _ = recovery.Recover(lease);

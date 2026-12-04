@@ -44,7 +44,7 @@ public sealed class LogCatalogTests
         Assert.Equal(9, state.AllJobs.Count());
         var projection = new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease);
         projection.OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         var first = reader.ReadPage(new(run, attempt, Limit: 1));
         var page = reader.ReadPage(new(run, attempt));
         Assert.Equal(first.Items.Single(), page.Items[0]);
@@ -95,23 +95,23 @@ public sealed class LogCatalogTests
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
             var source = fixture.Source;
             new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-            entries = new LogCatalogReader(source.Instance, source.Database, new())
+            entries = new LogCatalogReader(source.Instance, source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items.ToArray();
             instance = source.Instance; root = source.Root;
             runId = receipt.Facts.RunId; attemptId = receipt.Facts.AttemptId;
         }
-        var databasePath = Path.Combine(instance.RuntimeRoot, "state", "runtime.db");
+        var databasePath = Path.Combine(instance.RuntimeRoot, "state", "nexus.db");
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
-            var reopened = StateDatabase.OpenExisting(instance, Path.Combine(root, "log-limit-migration-inspection"),
+            var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "log-limit-migration-inspection"),
                 new JournalStartupAdmission(instance, new()), lease);
-            Assert.Equal(entries, new LogCatalogReader(instance, reopened, new())
+            Assert.Equal(entries, new LogCatalogReader(instance, reopened)
                 .ReadPage(new(runId, attemptId)).Items.ToArray());
             Assert.NotNull(new AttemptReceiptStore(reopened).Read(attemptId));
         }
-        Assert.Equal(StateDatabase.SchemaDigest,
+        Assert.Equal(NexusStateDatabase.SchemaDigest,
             DatabaseInspector.Inspect(databasePath, instance.InstanceId, Path.Combine(root, "new-catalog-inspection")).SchemaDigest);
-        _ = StateDatabase.OpenExisting(instance, Path.Combine(root, "idempotent-log-limit-inspection"));
+        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "idempotent-log-limit-inspection"));
     }
 
     private static string[] DatabaseGroup(string path) => new[] { "", "-wal", "-shm", "-journal" }
@@ -128,7 +128,7 @@ public sealed class LogCatalogTests
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
         var source = fixture.Source; var projection = new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease);
         projection.OnCommitted(receipt); projection.OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         var first = reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, Limit: 1));
         Assert.Equal(RunLogRole.PreHook, Assert.Single(first.Items).Key.Role); Assert.Equal(0, first.NextPosition);
         var second = reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, first.NextPosition!.Value, 1));
@@ -151,18 +151,20 @@ public sealed class LogCatalogTests
         using var fixture = new ExecutionHooksFixture(false);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()); var source = fixture.Source;
         new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         var page = reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId));
-        var raw = new ExecutionLogReader(source.Instance, source.Database, new()).Describe(page.Items[0].Key);
-        var original = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
+        var originalLog = Assert.Single(RunLogIndex.ReadAttempt(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId),
+            item => item.Key == page.Items[0].Key);
+        var logPath = RunLogFile.PathFor(source.Instance, originalLog.Output.RelativePath);
+        var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
         var selected = $"attempt_id='{receipt.Facts.AttemptId:D}' AND position=0";
         switch (fault)
         {
-            case "binding": fixture.Base.Execute("UPDATE records.execution_log_entries SET step_id='foreign-step' WHERE " + selected + ";"); break;
-            case "snapshot": fixture.Base.Execute("UPDATE records.execution_log_entries SET raw_sha256='" + new string('0', 64) + "' WHERE " + selected + ";"); break;
-            case "missing": fixture.Base.Execute("DELETE FROM records.execution_log_entries WHERE " + selected + ";"); break;
-            case "header": fixture.Base.Execute("UPDATE records.execution_log_catalog SET terminal_sha256='" + new string('0', 64) + "';"); break;
-            case "raw": File.WriteAllText(Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", raw.Parts[0].Sha256 + ".bin"), "preserve-unknown-bytes"); break;
+            case "binding": fixture.Base.Execute("UPDATE main.execution_log_entries SET step_id='foreign-step' WHERE " + selected + ";"); break;
+            case "snapshot": fixture.Base.Execute("UPDATE main.execution_log_entries SET raw_sha256='" + new string('0', 64) + "' WHERE " + selected + ";"); break;
+            case "missing": fixture.Base.Execute("DELETE FROM main.execution_log_entries WHERE " + selected + ";"); break;
+            case "header": fixture.Base.Execute("UPDATE main.execution_log_catalog SET terminal_sha256='" + new string('0', 64) + "';"); break;
+            case "raw": File.WriteAllText(logPath, "?"); break;
         }
         if (fault == "raw")
         {
@@ -175,10 +177,9 @@ public sealed class LogCatalogTests
             Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)));
             Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, AfterPosition: 0, Limit: 1)));
         }
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
-        if (fault == "raw") Assert.Equal("preserve-unknown-bytes",
-            File.ReadAllText(Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", raw.Parts[0].Sha256 + ".bin")));
+        if (fault == "raw") Assert.Equal("?", File.ReadAllText(logPath));
     }
 
     [Fact(DisplayName = "A Projection Sql Rollback Publishes No Partial Index And Exact Retry Does Not Change The Receipt Or Raw")]
@@ -186,19 +187,19 @@ public sealed class LogCatalogTests
     {
         using var fixture = new ExecutionHooksFixture(false);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()); var source = fixture.Source;
-        var original = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
+        var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
         var projection = new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-        fixture.Base.Execute("CREATE TRIGGER records.fail_log_catalog BEFORE INSERT ON execution_log_entries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fail_log_catalog BEFORE INSERT ON execution_log_entries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
             Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => projection.OnCommitted(receipt));
             Assert.Equal(0, fixture.Base.Count("execution_log_catalog")); Assert.Equal(0, fixture.Base.Count("execution_log_entries"));
         }
-        finally { fixture.Base.Execute("DROP TRIGGER records.fail_log_catalog;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fail_log_catalog;"); }
         projection.OnCommitted(receipt); projection.OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         Assert.Equal(3, reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items.Count);
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
     }
 
@@ -210,7 +211,7 @@ public sealed class LogCatalogTests
         var source = fixture.Source; var first = await fixture.RunInterruptedAsync();
         var projection = new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease);
         projection.OnCommitted(first);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         var old = Assert.Single(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId)).Items);
         var retries = new ExecutionRetryService(source.Instance, source.Database, new(), source.Lease, fixture.Service);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
@@ -250,9 +251,9 @@ public sealed class LogCatalogTests
         terminal.MarkApplied(fixture.JournalId);
         var receipt = terminal.Commit(fixture.JournalId, LifecycleOutcome.Interrupted, "host_interrupted");
         new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-        var row = Assert.Single(new LogCatalogReader(source.Instance, source.Database, new())
+        var row = Assert.Single(new LogCatalogReader(source.Instance, source.Database)
             .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
-        Assert.False(row.IsComplete); Assert.Equal(saved.RawOutput!.Sha256, row.SnapshotSha256); Assert.Equal(raw.ObservedBytes, row.ObservedBytes);
+        Assert.False(row.IsComplete); Assert.Equal(raw.ObservedBytes, row.ObservedBytes);
         using var original = new ExecutionLogReader(source.Instance, source.Database, new()).OpenOriginal(row.Key, row.SnapshotSha256);
         using var text = new StreamReader(original, Encoding.UTF8);
         var value = await text.ReadToEndAsync(); Assert.Equal("ready\n", value);
@@ -265,12 +266,14 @@ public sealed class LogCatalogTests
         using var fixture = new ExecutionHooksFixture(false);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()); var source = fixture.Source;
         new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database, new());
+        var reader = new LogCatalogReader(source.Instance, source.Database);
         var page = reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId));
         var selected = page.Items.Single(item => item.Key.Role == RunLogRole.PreHook);
         var logs = new ExecutionLogReader(source.Instance, source.Database, new());
         var part = Assert.Single(logs.Describe(selected.Key).Parts.Take(1));
-        var path = Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", part.Sha256 + ".bin");
+        var raw = Assert.Single(RunLogIndex.ReadAttempt(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId),
+            item => item.Key == selected.Key);
+        var path = RunLogFile.PathFor(source.Instance, raw.Output.RelativePath);
         using (var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             Assert.Equal(page.Items.ToArray(), reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items.ToArray());

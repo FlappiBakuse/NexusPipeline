@@ -18,7 +18,7 @@ internal static class RuntimeFingerprint
 
     internal static string[] Capture(string root)
     {
-        var database = Path.Combine(root, "state", "runtime.db");
+        var database = Path.Combine(root, "state", "nexus.db");
         var result = new List<string>();
         using (var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder
         {
@@ -29,18 +29,13 @@ internal static class RuntimeFingerprint
             connection.Open();
             using var transaction = connection.BeginTransaction(deferred: true);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            foreach (var domain in DatabaseLayout.Domains)
-            {
-                var alias = DatabaseLayout.Alias(domain);
-                var name = "state/" + DatabaseLayout.Name(domain) + ".db";
-                CaptureDatabase(command, alias, name, result);
-            }
+            CaptureDatabase(command, "main", "state/nexus.db", result);
             transaction.Commit();
         }
         foreach (var path in Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
         {
             if (Path.GetFileName(path) == "instance.lock" || Path.GetDirectoryName(path) == Path.GetDirectoryName(database) &&
-                DatabaseJournals.Known(Path.GetFileName(path))) continue;
+                IsDatabaseFile(Path.GetFileName(path))) continue;
             result.Add(Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))));
         }
         return result.Order(StringComparer.Ordinal).ToArray();
@@ -48,20 +43,16 @@ internal static class RuntimeFingerprint
 
     internal static string[] CaptureDatabaseFiles(string coordinator, DatabaseDomain domains)
     {
-        var state = Path.GetDirectoryName(coordinator)!;
-        var databases = DatabaseLayout.Domains.Where(domain => (domains & domain) != 0)
-            .Select(domain => DatabaseLayout.PathFor(coordinator, domain));
-        var sidecars = new[] { "", "-journal", "-wal", "-shm" };
-        var files = databases.SelectMany(path => sidecars.Select(suffix => path + suffix))
-            .Concat(Directory.EnumerateFiles(state, "runtime.db-mj*").Where(path => DatabaseJournals.Known(Path.GetFileName(path))));
+        var files = new[] { "", "-wal", "-shm" }.Select(suffix => coordinator + suffix);
         return files.Where(File.Exists).Order(StringComparer.Ordinal)
             .Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))
             .ToArray();
     }
 
-    internal static bool IsDatabaseFile(string name) => DatabaseJournals.Known(name) ||
-        (name.EndsWith("-wal", StringComparison.Ordinal) || name.EndsWith("-shm", StringComparison.Ordinal)) &&
-        DatabaseJournals.Known(name[..^4]);
+    internal static bool IsTransientWalMetadata(string path) => Path.GetFileName(path) == "nexus.db-shm" ||
+        Path.GetFileName(path) == "nexus.db-wal" && new FileInfo(path).Length == 0;
+
+    internal static bool IsDatabaseFile(string name) => name is "nexus.db" or "nexus.db-wal" or "nexus.db-shm";
 
     private static void CaptureDatabase(SqliteCommand command, string alias, string name, List<string> result)
     {

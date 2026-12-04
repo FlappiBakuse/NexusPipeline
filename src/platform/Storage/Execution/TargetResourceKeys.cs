@@ -1,5 +1,6 @@
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Extensibility.Protocol;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
@@ -7,14 +8,10 @@ internal static class TargetResourceKeys
 {
     internal const string AndroidControl = "target:android:control";
 
-    internal static ResourceClaim Pc(ExecutionPlanInterpreterImage image)
+    internal static ResourceClaim Pc(string path)
     {
-        var identity = image.Identity;
-        if (identity is null || identity.VolumeSerial.Length != 16 || identity.FileId.Length != 32 ||
-            !identity.VolumeSerial.All(Uri.IsHexDigit) || !identity.FileId.All(Uri.IsHexDigit))
-            throw new IOException("execution_target_image_identity_invalid");
-        return new("target:pc:object:" + identity.VolumeSerial.ToLowerInvariant() + ":" + identity.FileId.ToLowerInvariant(),
-            ResourceClaimMode.Mutation);
+        var identity = PhysicalPathPolicy.NormalizeSyntax(path).ToUpperInvariant();
+        return new("target:pc:path:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.Unicode.GetBytes(identity))), ResourceClaimMode.Mutation);
     }
 
     internal static IReadOnlyList<ResourceClaim> Android(string endpoint, ResourceClaimMode mode)

@@ -1,260 +1,199 @@
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Processes;
+using NexusPipeline.Core.Records;
+using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Media;
+using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExecutionCaptureStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
-    InstanceLease lease, ExecutionCaptureBinding binding, ExecutionTimeBudget? budget = null, ITargetPersistenceObserver? observer = null)
+internal sealed class ExecutionCaptureStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    InstanceLease lease, ExecutionCaptureBinding binding, ExecutionTimeBudget budget, ITargetPersistenceObserver? observer)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
-    private BlobReference? _sourceReference, _rootReference;
-    private (AttemptWriterState Before, JournalDocument Appended)? _childAdmission;
+    private ExecutionValuesInterpreterImage? _image;
+    private AttemptWriterState? _sourceState;
+    private ProcessIdentity? _nativeRoot;
+    private string? _sourceDigest;
+    private int _childSequence;
+    private bool _kernelHelper;
+    private bool _published;
 
-    internal bool HasSource => _sourceReference is not null || lease.PublishExecution(() => Current(ReadFresh()) is not null);
+    internal bool HasSource => _sourceDigest is not null;
 
-    internal BlobReference Source(PcWindowFacts window, OwnedWorkerIdentity primary)
+    internal bool Source(PcWindowFacts window, OwnedWorkerIdentity primary) => lease.PublishExecution(() =>
     {
-        var reference = lease.PublishExecution(() =>
-        {
-            var state = ReadFresh();
-            if (Current(state) is not null || window.Binding.StepId != binding.Primary.StepId) throw Invalid();
-            RequireNewEffect(state, primary);
-            return Publish(state, "source", new CaptureSourceDocument(ExecutionCaptureCodec.Format + "-source", 1,
-                binding, window, state.Total.CaptureRuntime!.Broker, JournalWriterStore.CurrentWriter));
-        });
-        _sourceReference = reference;
-        observer?.Reached(TargetPersistencePoint.CaptureSourcePublished, binding);
-        return reference;
-    }
-
-    internal BlobReference Source(PreparedCaptureContext android, OwnedWorkerIdentity primary)
-    {
-        var reference = android.Use(facts => lease.PublishExecution(() =>
-        {
-            var state = ReadFresh();
-            if (Current(state) is not null || android.Primary != binding.Primary) throw Invalid();
-            RequireNewEffect(state, primary);
-            var target = state.Total.Steps.Single(step => step.StepId == binding.Primary.StepId).Target?.Android ?? throw Invalid();
-            var tool = target.Driver switch
-            {
-                "genericAdb" => target.Tool,
-                "mumu" => state.Total.CaptureRuntime?.Broker ?? throw Invalid(),
-                _ => throw Invalid()
-            };
-            return Publish(state, "source", new CaptureSourceDocument(ExecutionCaptureCodec.Format + "-source", 1,
-                binding, null, tool, JournalWriterStore.CurrentWriter) { Android = facts });
-        }));
-        _sourceReference = reference;
-        observer?.Reached(TargetPersistencePoint.CaptureSourcePublished, binding);
-        return reference;
-    }
-
-    internal void Root(OwnedWorkerJob helper, OwnedWorkerIdentity native, OwnedWorkerIdentity primary)
-    {
-        _ = lease.PublishExecution(() =>
-        {
-            var state = ReadFresh(); var current = Current(state) ?? throw Invalid();
-            if (current.Root is not null || current.Result is not null || helper.Name != binding.HelperJobName ||
-                native.InstanceId != instance.InstanceId || native.AttemptId != binding.Primary.AttemptId) throw Invalid();
-            var step = state.Total.Steps.Single(value => value.StepId == binding.Primary.StepId);
-            var root = Identity(native); var broker = step.Target?.Android is { Driver: "genericAdb" } android
-                ? android.Tool : state.Total.CaptureRuntime!.Broker;
-            using var process = System.Diagnostics.Process.GetProcessById(native.ProcessId);
-            if (!helper.ContainsProcessHandle(process.SafeHandle) || ProcessIdentityReader.Read(native.ProcessId) != root ||
-                helper.GetAccounting() is not { ActiveProcesses: 1, TotalProcesses: 1 } ||
-                !StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, broker.Path) || root.ImageSha256 != broker.Sha256)
-                throw Invalid();
-            RequireNewEffect(state, primary);
-            _rootReference = Publish(state, "root", new CaptureRootDocument(ExecutionCaptureCodec.Format + "-root", 1,
-                binding, current.Source, root));
-            return true;
-        });
-        observer?.Reached(TargetPersistencePoint.CaptureRootPublished, binding);
-    }
-
-    internal (BlobReference Source, BlobReference Root) MuMuContext() =>
-        _sourceReference is not null && _rootReference is not null ? (_sourceReference, _rootReference) : lease.PublishExecution(() =>
-    {
-        var current = Current(ReadFresh()) ?? throw Invalid();
-        if (current.Root is null || current.Result is not null) throw Invalid();
-        return (current.Source, current.Root);
+        var state = ReadState();
+        if (window.Binding.StepId != binding.Primary.StepId) throw Invalid();
+        _kernelHelper = true;
+        SetSource(state, primary, state.Total.CaptureRuntime?.Broker ?? throw Invalid(), window);
+        return true;
     });
 
-    internal BlobReference ChildRoot(OwnedWorkerJob helper, CaptureChildLease child, OwnedWorkerIdentity primary)
+    internal bool Source(PreparedCaptureContext android, OwnedWorkerIdentity primary) => android.Use(facts => lease.PublishExecution(() =>
     {
-        var reference = lease.PublishExecution(() =>
-        {
-            var state = ReadFresh(); var prior = ReadMetadata(state).Single(value => value.State.Binding == binding);
-            if (child.Binding != binding || helper.Name != binding.HelperJobName || prior.State.Root is null ||
-                prior.State.Result is not null || state.Jobs.Any(job => job.JobName == child.JobName)) throw Invalid();
-            child.RequireAwaitingMember(helper);
-            RequireNewEffect(state, primary);
-            new MuMuCaptureEvidence(_blobs).RequirePredecessor(prior, child.Sequence);
-            return Publish(state, MuMuCaptureSequence.Stage(child.Sequence, observed: false),
-                new CaptureCommandRoot(ExecutionCaptureCodec.Format + "-command-root", 1, binding,
-                    prior.State.Source, prior.State.Root, child.Sequence, MuMuCaptureSequence.Purpose(child.Sequence),
-                    child.JobName, child.ProcessIdentity));
-        });
-        observer?.Reached(TargetPersistencePoint.CaptureCommandRootPublished, binding);
-        return reference;
+        var state = ReadState();
+        if (android.Primary != binding.Primary) throw Invalid();
+        var target = state.Total.Steps.Single(step => step.StepId == binding.Primary.StepId).Target?.Android ?? throw Invalid();
+        var tool = target.Driver == "genericAdb" ? target.Tool : state.Total.CaptureRuntime?.Broker ?? throw Invalid();
+        SetSource(state, primary, tool, facts);
+        return true;
+    }));
+
+    private void SetSource<T>(AttemptWriterState state, OwnedWorkerIdentity primary, ExecutionValuesInterpreterImage image, T facts)
+    {
+        if (HasSource) throw Invalid();
+        RequireNewEffect(state, primary);
+        _image = image;
+        _sourceState = state;
+        _sourceDigest = Digest(new { binding, facts });
+        observer?.Reached(TargetPersistencePoint.CaptureSourcePublished, binding);
     }
 
-    internal BlobReference ChildObserved(OwnedWorkerJob helper, MuMuCaptureClient.Observed evidence)
+    internal void Root(OwnedWorkerJob helper, OwnedWorkerIdentity native, OwnedWorkerIdentity primary) => lease.PublishExecution(() =>
     {
-        var reference = lease.PublishExecution(() =>
-        {
-            var state = ReadFresh(); var prior = ReadMetadata(state).Single(value => value.State.Binding == binding);
-            if (prior.State.Result is not null || prior.Root is null || prior.Commands.IsEmpty) throw Invalid();
-            return evidence.Use(helper, binding, prior.State.Source, prior.State.Root!, prior.Root.NativeRoot, observed =>
-            {
-                var command = prior.Commands[^1];
-                if (observed.CommandRoot != command.RootArtifact || command.Observation is not null) throw Invalid();
-                return Publish(state, MuMuCaptureSequence.Stage(command.Root.Sequence, observed: true), observed);
-            });
-        });
-        observer?.Reached(TargetPersistencePoint.CaptureCommandObservedPublished, binding);
-        return reference;
-    }
+        if (!HasSource || _nativeRoot is not null || _image is not { } image || helper.Name != binding.HelperJobName ||
+            native.InstanceId != instance.InstanceId || native.AttemptId != binding.Primary.AttemptId)
+            throw Invalid();
+        var root = Identity(native);
+        using var process = JobNative.OpenProcess(0x101000, false, native.ProcessId);
+        if (!helper.ContainsTargetHandle(process) || helper.GetAccounting() is not { ActiveProcesses: 1, TotalProcesses: 1 } ||
+            !StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, image.Path))
+            throw Invalid();
+        var matches = _kernelHelper
+            ? root.ImageSha256.Length == 0 && ProcessIdentityReader.ReadKernel(process, native.ProcessId) == KernelProcessIdentity.From(root)
+            : root.ImageSha256 == image.Sha256 && ProcessIdentityReader.ReadMetadata(process, native.ProcessId) == ProcessIdentityMetadata.From(root);
+        if (!matches) throw new IOException("execution_capture_native_root_unbound");
+        RequireNewEffect(_sourceState ?? throw Invalid(), primary);
+        _nativeRoot = root;
+        observer?.Reached(TargetPersistencePoint.CaptureRootPublished, binding);
+    });
 
-    internal Task AdmitChildWrite(OwnedWorkerJob helper, CaptureChildLease child, OwnedWorkerIdentity primary,
+    internal void AdmitChildWrite(OwnedWorkerJob helper, CaptureChildLease child, OwnedWorkerIdentity primary,
         Func<CancellationToken, Task> write, TimeSpan remaining, CancellationToken cancellation)
     {
         if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(5)) throw Invalid();
         lease.PublishExecution(() =>
         {
-            var (state, prior) = ReadChildAdmission(); RequireNewEffect(state, primary);
-            if (helper.Name != binding.HelperJobName || child.Binding != binding || prior.State.Result is not null ||
-                prior.Commands.IsEmpty || prior.Commands[^1].Root.Sequence != child.Sequence ||
-                prior.Commands[^1].Root.Process != child.ProcessIdentity || prior.Commands[^1].Observation is not null) throw Invalid();
+            if (_nativeRoot is null || helper.Name != binding.HelperJobName || child.Binding != binding ||
+                child.Sequence != _childSequence + 1) throw Invalid();
             child.RequireAwaitingMember(helper);
+            RequireNewEffect(_sourceState ?? throw Invalid(), primary);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(remaining);
             deadline.Token.ThrowIfCancellationRequested();
-            // Stop belongs to the capture owner after this queue and the caller's Job gates have unwound.
             write(deadline.Token).WaitAsync(deadline.Token).GetAwaiter().GetResult();
+            _childSequence = child.Sequence;
         });
-        return Task.CompletedTask;
     }
 
-    internal BlobReference Collected(OwnedWorkerIdentity? root, OwnedTargetInventory stopped, BlobReference? png,
-        string reason, IExecutionCaptureProcess owner, NexusPipeline.Platform.Media.CapturePngInfo? image = null,
-        IReadOnlyList<CaptureFrameRecord>? frames = null) => lease.PublishExecution(() =>
+    internal bool Collected(OwnedWorkerIdentity? root, OwnedTargetInventory stopped, IReadOnlyList<CapturePngSpool> frames,
+        string reason, IExecutionCaptureProcess owner) => lease.PublishExecution(() =>
     {
-        frames ??= [];
-        var state = ReadFresh(); var current = Current(state) ?? throw Invalid();
-        if (current.Result is not null) return current.Result;
-        var metadata = ReadMetadata(state).Single(value => value.State.Binding == binding);
-        if (metadata.Root is not null && metadata.Root.NativeRoot != (root is null ? null : Identity(root))) throw Invalid();
-        if (metadata.Root is null && (png is not null || frames.Count != 0) || png is not null && frames.Count != 0) throw Invalid();
-        if (png is not null || frames.Count != 0)
+        if (_published) return true;
+        if (_sourceDigest is not { } source || owner.JobName != binding.HelperJobName || stopped.ActiveProcesses != 0 ||
+            frames.Count > ExecutionCaptureInputs.MaximumBatchFrames || _nativeRoot is null && frames.Count != 0 ||
+            _nativeRoot is { } admitted && (root is null || admitted != Identity(root) || !stopped.AllFamily.Contains(admitted)))
+            throw Invalid();
+        var state = ReadState();
+        _ = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding.Primary);
+        if (frames.Count != 0)
         {
-            if (budget is null || budget.Read().Remaining == TimeSpan.Zero)
-            { png = null; frames = []; reason = "execution_capture_deadline"; }
-        }
-        if (png is not null || frames.Count != 0)
-        {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             if (ExecutionCancellationRows.Read(connection, transaction, state.Journal, state.Attempt) is not null)
-            { png = null; frames = []; reason = "execution_capture_context_closed"; }
+            { frames = []; reason = "execution_capture_context_closed"; }
             else ExecutionCaptureProjection.RequireCapturedPublicationInside(connection, transaction, state, state.Latest, binding);
             transaction.Commit();
         }
-        if (png is null && frames.Count == 0 && reason == "execution_capture_frame_pending") reason = "execution_capture_frame_rejected";
-        var closure = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding.Primary);
-        var result = new CaptureResultDocument(ExecutionCaptureCodec.Format + "-result", 1, binding,
-            current.Source, current.Root, png is null && frames.Count == 0 ? "unavailable" : "captured", reason, stopped, closure, png)
-        { Image = png is null && frames.Count == 0 ? null : image, Frames = frames.Count == 0 ? null : frames.ToArray() };
-        return Publish(state, "collected", result, owner);
-    });
-
-    internal void RecoverUnavailable() => lease.PublishExecution(() =>
-    {
-        var state = ReadFresh(); var current = Current(state) ?? throw Invalid();
-        if (current.Result is not null) return true;
-        if (!state.IsDispatchClosed || state.Gate.State != EffectGateState.Entered ||
-            state.Latest.Phase is not (JournalPhase.Applying or JournalPhase.Quarantined)) throw Invalid();
-        AttemptTerminalEvidence.RequireStopped(database, binding.Primary.ParentJournalId);
-        var closure = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding.Primary);
-        _ = Publish(state, "collected", new CaptureResultDocument(ExecutionCaptureCodec.Format + "-result", 1,
-            binding, current.Source, current.Root, "unavailable", "execution_capture_recovered_unavailable", null, closure, null));
+        if (frames.Count != 0 && budget.Read().Remaining == TimeSpan.Zero)
+        { frames = []; reason = "execution_capture_deadline"; }
+        try { Publish(state, frames, source, reason, owner); }
+        catch (IOException error) when (frames.Count != 0 && error.Message == "execution_capture_deadline")
+        { Publish(state, [], source, "execution_capture_deadline", owner); }
+        _published = true;
+        observer?.Reached(TargetPersistencePoint.CaptureCollectedAppended, binding);
         return true;
     });
 
-    private BlobReference Publish<T>(AttemptWriterState state, string stage, T value, IExecutionCaptureProcess? owner = null)
+    private void Publish(AttemptWriterState state, IReadOnlyList<CapturePngSpool> frames, string source, string reason,
+        IExecutionCaptureProcess owner)
     {
-        using var paths = DirectoryAttributeScope.Hold(instance);
-        var reference = _blobs.PersistPlan(BoundedJson.Serialize(value, StepResultCodec.Options));
-        using var held = _blobs.OpenVerified(reference);
-        var intent = new ExecutionCaptureIntent(ExecutionCaptureCodec.Format, 1, binding, stage, state.Latest.Revision, reference);
-        var participant = ExecutionCaptureCodec.Participant(intent, state.Total.Steps.Single(step => step.StepId == binding.Primary.StepId).ScriptId);
-        var node = JsonNode.Parse(state.Latest.Export())!.AsObject();
-        node["revision"] = state.Latest.Revision + 1;
-        node["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
-        node["participants"]!.AsArray().Add(participant);
-        var next = JournalDocument.Read(JsonSerializer.SerializeToUtf8Bytes(node), contracts);
-        var history = state.RequireValidatedRead().History.Append(next).ToArray();
-        var reader = new CaptureEvidenceReader(instance, database, contracts);
-        var collected = stage == "collected";
-        if (!collected) _ = reader.ReadMetadata(state.Journal, state.Attempt, state.Total, history);
-        using var collection = collected ? reader.HoldCollectedForPublication(
-            state.Journal, state.Attempt, state.Total, history, binding, reference) : null;
-        if (collected && value is CaptureResultDocument { Outcome: "captured" } captured)
+        var primary = binding.Primary;
+        var location = RunFileLocation.FromJournal(instance, database, contracts, primary.ParentJournalId) ?? throw Invalid();
+        var existing = RunImageIndex.Read(instance, primary.RunId, primary.AttemptId);
+        if (existing.Any(item => item.Item.Key.CaptureId == binding.CaptureId)) throw Invalid();
+        var invocation = ExecutionInvocationCodec.OrdinalForJob(state.Latest.Root, primary.StepId, primary.JobName);
+        var images = new List<IndexedRunImage>();
+        var staged = new List<(string Staging, string Target)>();
+        var installed = new List<string>();
+        var published = false;
+        try
         {
-            try { database.Write((connection, transaction) =>
+            if (frames.Count == 0) Add(binding.CaptureId, null, null, null, null, null);
+            else
             {
-                (owner ?? throw Invalid()).RequireFramePublication();
-                ExecutionCaptureProjection.RequireCapturedPublicationInside(connection, transaction, state, state.Latest, binding); return true;
-            }); }
-            catch (IOException error) when (error.Message == "execution_capture_deadline")
-            {
-                return Publish(state, stage, captured with
+                var directory = location.Screenshots(instance);
+                Directory.CreateDirectory(directory);
+                var stem = Path.GetFileName(RunFileLocation.ArtifactStem(instance, database, contracts, primary, state.Total));
+                long bytes = 0;
+                var ordinal = 0;
+                for (var index = 0; index < frames.Count; index++)
                 {
-                    Outcome = "unavailable", ReasonCode = "execution_capture_deadline", Png = null, Image = null, Frames = null
-                }, owner);
+                    owner.RequireFramePublication();
+                    string target;
+                    do
+                    {
+                        if (++ordinal > 999) throw Invalid();
+                        target = Path.Combine(directory, FormattableString.Invariant($"{stem}_{ordinal:D3}.png"));
+                    } while (File.Exists(target));
+                    var staging = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    staged.Add((staging, target));
+                    var value = frames[index].WritePng(staging);
+                    bytes = checked(bytes + value.Size);
+                    if (bytes > ExecutionCaptureInputs.MaximumBatchBytes) throw Invalid();
+                    Add(CaptureFramePolicy.FrameId(binding.CaptureId, index), Path.GetRelativePath(instance.RuntimeRoot, target).Replace('\\', '/'),
+                        value.Image.Width, value.Image.Height, value.Size, value.Sha256);
+                }
+                owner.RequireFramePublication();
             }
+            using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: false);
+            using var transaction = connection.BeginTransaction();
+            foreach (var image in images) RunImageIndex.Index(connection, transaction, image);
+            foreach (var (staging, target) in staged)
+            {
+                File.Move(staging, target);
+                installed.Add(target);
+            }
+            transaction.Commit();
+            published = true;
         }
-        new JournalStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, next.Export());
-        if (collected) observer?.Reached(TargetPersistencePoint.CaptureCollectedAppended, binding);
-        ExecutionAttemptProjection.SynchronizeCaptureAppend(instance, database, contracts, state, next);
-        if (MuMuCaptureSequence.IsRoot(stage)) _childAdmission = (state, next);
-        return reference;
-    }
-
-    private (AttemptWriterState State, CaptureSavedEvidence Capture) ReadChildAdmission()
-    {
-        using var paths = DirectoryAttributeScope.Hold(instance);
-        lease.VerifyHeld(instance);
-        var pending = _childAdmission ?? throw Invalid(); _childAdmission = null;
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(binding.Primary.ParentJournalId);
-        var previous = pending.Before.RequireValidatedRead().History;
-        if (history.Count != previous.Length + 1 || !history[^1].HasSameBytes(pending.Appended)) throw Invalid();
-        for (var index = 0; index < previous.Length; index++)
-            if (!history[index].HasSameBytes(previous[index])) throw Invalid();
-        var state = pending.Before with
+        finally
         {
-            Journal = pending.Before.Journal with { Revision = pending.Appended.Revision },
-            Latest = pending.Appended
-        };
-        AttemptWriterState.VerifySql(database, state.Journal, state.Latest, state.Total, state.Attempt.ExecutionPlan.Sha256, state.Gate);
-        // Recheck current capture artifacts and the exact prefix; admission separately checks SQL cancellation and the suspended native child.
-        var capture = new CaptureEvidenceReader(instance, database, contracts)
-            .ReadMetadata(state.Journal, state.Attempt, state.Total, history).Single(value => value.State.Binding == binding);
-        return (state, capture);
+            foreach (var item in staged) if (File.Exists(item.Staging)) File.Delete(item.Staging);
+            if (!published) foreach (var target in installed) File.Delete(target);
+        }
+
+        void Add(Guid frameId, string? path, int? width, int? height, long? size, string? imageDigest)
+        {
+            var key = new RunImageKey(primary.RunId, primary.AttemptId, primary.StepId, frameId);
+            var root = _nativeRoot is null ? null : Digest(_nativeRoot);
+            var outcome = path is null ? RunImageOutcome.Unavailable : RunImageOutcome.Captured;
+            var result = Digest(new { key, outcome, reason, size, imageDigest, source, root });
+            images.Add(new(new(existing.Count + images.Count, key, outcome, reason, width, height, source, root, result, imageDigest, size)
+            { InvocationOrdinal = invocation }, path));
+        }
     }
 
-    private void RequireNewEffect(AttemptWriterState state, OwnedWorkerIdentity primary) => database.Write((connection, transaction) =>
+    private void RequireNewEffect(AttemptWriterState state, OwnedWorkerIdentity primary)
     {
-        if (budget is null || budget.Read().Remaining == TimeSpan.Zero) throw new IOException("execution_capture_deadline");
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        if (budget.Read().Remaining == TimeSpan.Zero) throw new IOException("execution_capture_deadline");
         ExecutionCaptureProjection.RequireNewEffectInside(connection, transaction, state, state.Latest, binding);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT process_id,created_file_time,image_path,image_sha256,user_sid,elevated FROM main.journal_writer_job_roots " +
@@ -266,24 +205,20 @@ internal sealed class ExecutionCaptureStore(RuntimeInstance instance, StateDatab
         if (primary.InstanceId != instance.InstanceId || primary.AttemptId != binding.Primary.AttemptId || !row.Read() ||
             Identity(primary) != new ProcessIdentity(row.GetInt32(0), DateTime.FromFileTimeUtc(row.GetInt64(1)),
                 row.GetString(2), row.GetString(3), row.GetString(4), row.GetBoolean(5))) throw Invalid();
-        return true;
-    });
+        row.Dispose();
+        transaction.Commit();
+    }
 
-    private AttemptWriterState ReadFresh()
+    private AttemptWriterState ReadState()
     {
         lease.VerifyHeld(instance);
         var state = AttemptWriterState.Read(instance, database, contracts, binding.Primary.ParentJournalId);
-        if (state.Latest.Revision != state.Journal.Revision)
-        { ExecutionAttemptProjection.SynchronizeFromValidatedRead(instance, database, contracts, state); state = AttemptWriterState.Read(instance, database, contracts, state.Journal.JournalId); }
+        if (state.Latest.Revision != state.Journal.Revision) throw Invalid();
         return state;
     }
 
-    private ExecutionCaptureState? Current(AttemptWriterState state) =>
-        ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
-            .SingleOrDefault(value => value.Binding == binding);
-    private System.Collections.Immutable.ImmutableArray<CaptureSavedEvidence> ReadMetadata(AttemptWriterState state) =>
-        state.RequireValidatedRead().Captures;
     private static ProcessIdentity Identity(OwnedWorkerIdentity value) =>
         new(value.ProcessId, value.CreatedAtUtc, value.ImagePath, value.ImageSha256, value.UserSid, value.IsElevated);
+    private static string Digest<T>(T value) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
     private static IOException Invalid() => new("execution_capture_owner_unbound");
 }

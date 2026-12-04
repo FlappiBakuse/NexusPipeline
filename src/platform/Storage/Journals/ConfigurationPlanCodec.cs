@@ -17,7 +17,7 @@ public sealed record FrozenConfigurationExchange(Guid InstanceId, Guid Operation
     public ImmutableArray<ResourceClaim> PhysicalClaims { get; init; } = [];
 }
 
-public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
     public PreparedConfigurationPlan Freeze(FrozenConfigurationExchange plan)
     {
@@ -25,7 +25,7 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractRea
         var bytes = JsonSerializer.SerializeToUtf8Bytes(ToWire(plan));
         var frozen = Decode(bytes, null, out var state);
         VerifyContents(frozen, state);
-        var held = new List<FileStream>();
+        var held = new List<Stream>();
         try
         {
             foreach (var reference in References(frozen, state).OrderBy(item => item.Sha256, StringComparer.Ordinal))
@@ -108,7 +108,7 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractRea
 
     private RuntimeInstance Instance => instance;
 
-    private FileStream OpenPlan(BlobReference reference)
+    private Stream OpenPlan(BlobReference reference)
     {
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes || reference.RelativePath != $"blobs/plans/{reference.Sha256}.json")
             throw new IOException("configuration_plan_reference_invalid");
@@ -131,7 +131,7 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractRea
         return plan;
     }
 
-    private FrozenConfigurationExchange DecodeStream(FileStream input, List<IDisposable>? held, out FrozenRunState? state)
+    private FrozenConfigurationExchange DecodeStream(Stream input, List<IDisposable>? held, out FrozenRunState? state)
     {
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
@@ -173,8 +173,8 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractRea
         var root = Path.GetPathRoot(target)!;
         if (target == root || target != plan.TargetPath || IsWithin(instance.RuntimeRoot, target) || IsWithin(target, instance.RuntimeRoot))
             throw new IOException("configuration_plan_target_invalid");
-        FileTreeArchive.ValidateArchive(plan.Before);
-        FileTreeArchive.ValidateArchive(plan.Candidate);
+        RuntimeTreeTransfer.ValidateArchive(plan.Before);
+        RuntimeTreeTransfer.ValidateArchive(plan.Candidate);
         if (plan.RunState is not null)
         {
             state ??= new RunStateCodec(instance, contracts, blobs).ReadStructure(plan.RunState);
@@ -275,11 +275,11 @@ public sealed class ConfigurationPlanCodec(RuntimeInstance instance, ContractRea
 
 public sealed class PreparedConfigurationPlan : IDisposable
 {
-    private List<FileStream>? _held;
+    private List<Stream>? _held;
     private readonly FrozenConfigurationExchange _plan;
     private readonly BlobReference _reference;
 
-    internal PreparedConfigurationPlan(FrozenConfigurationExchange plan, BlobReference reference, List<FileStream> held)
+    internal PreparedConfigurationPlan(FrozenConfigurationExchange plan, BlobReference reference, List<Stream> held)
     {
         _plan = plan;
         _reference = reference;

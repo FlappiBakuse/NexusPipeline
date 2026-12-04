@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Text.Json;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
@@ -15,9 +15,9 @@ internal sealed record FrozenJobClosure(Guid InstanceId, Guid OperationId, Guid 
     internal long? RunElapsedMilliseconds { get; init; }
 }
 
-internal sealed class JobClosureCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+internal sealed class JobClosureCodec(RuntimeInstance instance, ContractReader contracts)
 {
-    internal BlobReference Write(FrozenJobClosure value)
+    internal (BlobReference Reference, byte[] Bytes) Encode(FrozenJobClosure value)
     {
         var wire = new WriterJobClosure
         {
@@ -28,20 +28,18 @@ internal sealed class JobClosureCodec(RuntimeInstance instance, ContractReader c
             TotalProcesses = value.Family.Length, ActiveProcesses = 0, Disposition = value.WasExecuted ? "stopped" : "notExecuted",
             ClosedAt = value.ClosedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), RunElapsedMilliseconds = value.RunElapsedMilliseconds
         };
-        var bytes = BoundedJson.Serialize(wire); _ = Decode(bytes); return blobs.PersistPlan(bytes);
+        var bytes = BoundedJson.Serialize(wire);
+        _ = Decode(bytes);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        return (new($"blobs/plans/{digest}.json", bytes.LongLength, digest), bytes);
     }
 
-    internal FrozenJobClosure Read(BlobReference reference)
+    internal FrozenJobClosure Read(BlobReference reference, byte[] bytes)
     {
-        if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes > StrictJson.MaximumBytes)
+        if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes is < 1 or > StrictJson.MaximumBytes ||
+            reference.SizeBytes != bytes.LongLength || reference.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
             throw new IOException("writer_job_closure_reference_invalid");
-        using var input = blobs.OpenVerified(reference);
-        var value = BlobReadStream.ReadEvidence(input, () =>
-        {
-            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return Decode(bytes);
-        });
-        if (value.InstanceId != instance.InstanceId) throw new IOException("writer_job_closure_unrecognized");
-        return value;
+        return Decode(bytes);
     }
 
     private FrozenJobClosure Decode(ReadOnlyMemory<byte> bytes)
@@ -49,7 +47,7 @@ internal sealed class JobClosureCodec(RuntimeInstance instance, ContractReader c
         var wire = contracts.Read<WriterJobClosure>(bytes, "writer-job-closure.schema.json");
         var result = new FrozenJobClosure(Guid.Parse(wire.InstanceId), Guid.Parse(wire.OperationId), Guid.Parse(wire.WriterId), FromWire(wire.Creator),
             wire.JobName, checked((int)wire.SessionId), wire.JournalIds.Select(Guid.Parse).ToImmutableArray(),
-            wire.Root is null ? null : FromWire(wire.Root), wire.Family.Select(FromWire).ToImmutableArray(), wire.Disposition == "stopped",
+            wire.Root is null ? null : FromWire(wire.Root, allowKernel: true), wire.Family.Select(member => FromWire(member, allowKernel: true)).ToImmutableArray(), wire.Disposition == "stopped",
             DateTimeOffset.Parse(wire.ClosedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind))
             { RunElapsedMilliseconds = wire.RunElapsedMilliseconds };
         if (result.InstanceId != instance.InstanceId || result.OperationId == Guid.Empty || result.WriterId == Guid.Empty ||
@@ -66,15 +64,21 @@ internal sealed class JobClosureCodec(RuntimeInstance instance, ContractReader c
     private static WriterJobClosureProcess ToWire(ProcessIdentity value) => new()
     {
         ProcessId = value.ProcessId, CreatedAtUtc = value.CreatedAtUtc.ToString("O", CultureInfo.InvariantCulture), ImagePath = value.ImagePath,
-        ImageSha256 = value.ImageSha256, UserSid = value.UserSid, Elevated = value.IsElevated
+        ImageSha256 = value.ImageSha256.Length == 0 ? null : value.ImageSha256,
+        UserSid = value.UserSid.Length == 0 ? null : value.UserSid,
+        Elevated = value.ImageSha256.Length == 0 ? null : value.IsElevated
     };
-    private static ProcessIdentity FromWire(WriterJobClosureProcess value)
+    private static ProcessIdentity FromWire(WriterJobClosureProcess value, bool allowKernel = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var created = DateTime.Parse(value.CreatedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-        if (created.Kind != DateTimeKind.Utc || PhysicalPathPolicy.NormalizeSyntax(value.ImagePath) != value.ImagePath ||
+        if (created.Kind != DateTimeKind.Utc || PhysicalPathPolicy.NormalizeSyntax(value.ImagePath) != value.ImagePath)
+            throw new IOException("writer_job_process_identity_invalid");
+        if (allowKernel && value.ImageSha256 is null && value.UserSid is null && value.Elevated is null)
+            return new(checked((int)value.ProcessId), created, value.ImagePath, string.Empty, string.Empty, false);
+        if (value.ImageSha256 is null || value.UserSid is null || value.Elevated is null ||
             new SecurityIdentifier(value.UserSid).Value != value.UserSid)
             throw new IOException("writer_job_process_identity_invalid");
-        return new(checked((int)value.ProcessId), created, value.ImagePath, value.ImageSha256, value.UserSid, value.Elevated);
+        return new(checked((int)value.ProcessId), created, value.ImagePath, value.ImageSha256, value.UserSid, value.Elevated.Value);
     }
 }

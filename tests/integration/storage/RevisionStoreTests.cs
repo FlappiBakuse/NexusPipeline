@@ -34,7 +34,7 @@ public sealed class RevisionStoreTests
         var resources = new ResourceLeaseManager(lifecycle);
         var service = new ConfigurationRevisionService(fixture.Instance, fixture.Database, new(), instanceLease, resources);
         var heldKey = fault == "slot" ? ConfigurationRevisionService.ResourceKey(change.Address)
-            : fault == "definitions" ? "automation:definitions" : fault == "blobs" ? "blobs:content" : null;
+            : fault == "definitions" ? "automation:definitions" : fault == "blobs" ? "runtime:payloads" : null;
         using var conflict = heldKey is null ? null : resources.TryAcquire(Guid.NewGuid(), [new(heldKey, ResourceClaimMode.Mutation)]).Lease;
         if (heldKey is not null) Assert.NotNull(conflict);
         var session = Guid.NewGuid();
@@ -111,7 +111,7 @@ public sealed class RevisionStoreTests
         var main = Capture(fixture, "main", "main-one");
         var extra = Capture(fixture, "extra:settings/profile", "extra-one");
         Save(fixture, main); Save(fixture, extra);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var store = new ConfigurationRevisionStore(fixture.Instance, reopened, new());
         Assert.Equal(main.Tree.Entries, store.Read(main.Address)!.Tree.Entries);
         Assert.Equal(extra.Tree.Entries, store.Read(extra.Address)!.Tree.Entries);
@@ -147,12 +147,12 @@ public sealed class RevisionStoreTests
             ConfigurationRevisionStore.Identity(original.OperationId, "different-actor", first), first, DateTimeOffset.UtcNow));
         var current = fixture.Store.Read(next.Address)!;
         Assert.Equal(2, current.Revision); Assert.Equal(next.Tree.Entries, current.Tree.Entries);
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         var files = replay.Saved.Tree.Entries.Concat(current.Tree.Entries).Where(entry => entry.Kind == FileObjectKind.File);
         foreach (var reference in files.Select(ContentReference).Distinct())
             blobs.Verify(reference);
         var old = replay.Saved.Tree.Entries.Single(entry => entry.RelativePath == "004.json");
-        Assert.True(new BlobReferenceIndex(fixture.Instance, new(), fixture.Database, blobs).IsReferenced(ContentReference(old)));
+        blobs.Verify(ContentReference(old));
     }
 
     [Fact(DisplayName = "Concurrent Configuration Cas Has One Winner And Does Not Consume The Losing Operation Identity")]
@@ -189,15 +189,12 @@ public sealed class RevisionStoreTests
         var change = Capture(fixture, "main", "second") with { ExpectedRevision = 1 };
         using var prepared = fixture.Store.Prepare(change);
         var identity = Identity(change);
-        Execute(fixture, "CREATE TRIGGER configuration.fixture_fail_configuration BEFORE INSERT ON configuration_mutations BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        Execute(fixture, "CREATE TRIGGER main.fixture_fail_configuration BEFORE INSERT ON configuration_mutations BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         Assert.Throws<SqliteException>(() => fixture.Store.Commit(identity, prepared, DateTimeOffset.UtcNow));
         var current = fixture.Store.Read(first.Address)!;
         Assert.Equal(1, current.Revision); Assert.Equal(first.Tree.Entries, current.Tree.Entries);
-        var references = new BlobReferenceIndex(fixture.Instance, new(), fixture.Database, new(fixture.Instance, new()));
-        Assert.True(references.IsReferenced(ContentReference(Assert.Single(first.Tree.Entries))));
-        Assert.False(references.IsReferenced(ContentReference(Assert.Single(change.Tree.Entries))));
         Assert.Null(fixture.Store.Lookup(identity, change));
-        Execute(fixture, "DROP TRIGGER configuration.fixture_fail_configuration;");
+        Execute(fixture, "DROP TRIGGER main.fixture_fail_configuration;");
         Assert.True(fixture.Store.Commit(identity, prepared, DateTimeOffset.UtcNow).IsNew);
         var next = fixture.Store.Read(change.Address)!;
         Assert.Equal(2, next.Revision); Assert.Equal(change.Tree.Entries, next.Tree.Entries);
@@ -242,7 +239,7 @@ public sealed class RevisionStoreTests
         Save(fixture, Capture(fixture, "main", "saved"));
         string? unknownManifest = null;
         byte[]? unknownBytes = null;
-        if (missingPointer) Execute(fixture, "DELETE FROM configuration.configuration_current;");
+        if (missingPointer) Execute(fixture, "DELETE FROM main.configuration_current;");
         else
         {
             var bytes = Encoding.UTF8.GetBytes("{\"format\":\"nexus.configuration.snapshot\",\"version\":2,\"tree\":{}}");
@@ -253,7 +250,7 @@ public sealed class RevisionStoreTests
             File.WriteAllBytes(unknownManifest, unknownBytes);
             using var connection = Connection(fixture);
             using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE configuration.configuration_revisions SET manifest_path=$path,manifest_digest=$digest,manifest_size=$size;";
+            command.CommandText = "UPDATE main.configuration_revisions SET manifest_path=$path,manifest_digest=$digest,manifest_size=$size;";
             command.Parameters.AddWithValue("$path", relative);
             command.Parameters.AddWithValue("$digest", digest);
             command.Parameters.AddWithValue("$size", bytes.Length);
@@ -262,7 +259,7 @@ public sealed class RevisionStoreTests
         string[] CaptureDatabase() => RuntimeFingerprint.CaptureDatabaseFiles(fixture.Database.DatabasePath, DatabaseDomain.Configuration);
         var before = CaptureDatabase();
         Assert.Contains(before, file => file.StartsWith("configuration.db:", StringComparison.Ordinal));
-        var error = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+        var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
             Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new())));
         Assert.Equal(missingPointer ? "configuration_current_missing" : "configuration_snapshot_format_unknown", error.Message);
         Assert.Equal(before, CaptureDatabase());
@@ -284,14 +281,14 @@ public sealed class RevisionStoreTests
     private static ConfigurationRevisionChange CaptureTree(Fixture fixture, string resource, string path)
     {
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var tree = new FileTreeArchive(scanner, new(fixture.Instance, new())).Capture(path, default);
+        var tree = new RuntimeTreeTransfer(scanner, new(fixture.Instance, new())).Capture(path, default);
         return new(new(fixture.Binding, resource), 0, 1, new(1, new('a', 64), null, false), tree.Snapshot, ConfigurationUpdateKind.Manual);
     }
     private static Fixture Create()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "config-revisions-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var changes = AutomationDefinitionSeed.Create(root);
         var definitions = new AutomationDefinitionStore(database);
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
@@ -310,5 +307,5 @@ public sealed class RevisionStoreTests
     }
     private static BlobReference ContentReference(FileTreeEntry entry) =>
         new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, ConfigurationRevisionStore Store, Guid Binding, Guid OtherBinding);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, ConfigurationRevisionStore Store, Guid Binding, Guid OtherBinding);
 }

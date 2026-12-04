@@ -109,7 +109,7 @@ public sealed class PcStageTests
             Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
             Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
             var bound = JournalCapacityPolicy.Measure(state.Total);
-            var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
+            var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
             Assert.True(history.Count <= bound.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= bound.HistoryBytes);
         });
     }

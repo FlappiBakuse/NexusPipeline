@@ -18,7 +18,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class ProviderLauncherStore : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -33,7 +33,7 @@ internal sealed class ProviderLauncherStore : IDisposable
     private IDisposable? _package;
     private bool _transferred, _disposed;
 
-    internal ProviderLauncherStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal ProviderLauncherStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, string stepId, ITargetPersistenceObserver? observer = null)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources;
@@ -135,8 +135,8 @@ internal sealed class ProviderLauncherStore : IDisposable
             if (current.Stage == "stopped")
             { if (!Same(ReadArtifact<ProviderLauncherStopped>(current.Artifact!), document)) throw Invalid(); return true; }
             if (current.Stage == "retained") throw Invalid();
-            var artifact = new ImmutableBlobStore(_instance, _contracts).PersistPlan(BoundedJson.Serialize(document, StepResultCodec.Options));
-            using var held = new ImmutableBlobStore(_instance, _contracts).OpenVerified(artifact);
+            var artifact = new RuntimePayloadStore(_instance, _contracts).PersistPlan(BoundedJson.Serialize(document, StepResultCodec.Options));
+            using var held = new RuntimePayloadStore(_instance, _contracts).OpenVerified(artifact);
             Publish(state, new(ProviderLauncherCodec.Format, 1, binding, "stopped", artifact, LaunchEngine(document))); return true;
         })));
 
@@ -267,9 +267,9 @@ internal static class ProviderLauncherRows
     private const string RootColumns = "step_id,job_name,writer_id,session_id,total_plan_sha256,activation_id,extension_id,entry_id," +
         "process_id,created_file_time,image_path,image_sha256,user_sid,elevated";
 
-    internal static IEnumerable<Guid> ReadRecoveryParents(StateDatabase database)
+    internal static IEnumerable<Guid> ReadRecoveryParents(NexusStateDatabase database)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         var after = "";
         while (true)
         {
@@ -286,9 +286,9 @@ internal static class ProviderLauncherRows
         }
     }
 
-    internal static ProcessIdentity Creator(StateDatabase database, ProviderLauncherBinding binding)
+    internal static ProcessIdentity Creator(NexusStateDatabase database, ProviderLauncherBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT process_id,created_file_time,image_path,image_sha256,user_sid,elevated FROM main.journal_writers " +
             "WHERE journal_id=$journal AND writer_id=$writer;";
@@ -297,9 +297,9 @@ internal static class ProviderLauncherRows
         return row.Read() ? new(row.GetInt32(0), DateTime.FromFileTimeUtc(row.GetInt64(1)), row.GetString(2), row.GetString(3), row.GetString(4), row.GetBoolean(5)) : throw Invalid();
     }
 
-    internal static ProcessIdentity? Root(StateDatabase database, ProviderLauncherBinding binding)
+    internal static ProcessIdentity? Root(NexusStateDatabase database, ProviderLauncherBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = RootInside(connection, transaction, binding); transaction.Commit(); return result;
     }
@@ -362,9 +362,9 @@ internal static class ProviderLauncherRows
         command.Parameters.AddWithValue("$elevated", root.IsElevated); command.ExecuteNonQuery();
     }
 
-    internal static BlobReference? Ended(StateDatabase database, ProviderLauncherBinding binding, BlobReference retained)
+    internal static BlobReference? Ended(NexusStateDatabase database, ProviderLauncherBinding binding, BlobReference retained)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT e.retained_path,e.retained_size,e.retained_sha256,e.artifact_path,e.artifact_size,e.artifact_sha256 " +
             "FROM main.execution_provider_launcher_ended e JOIN main.operations o ON o.operation_id=e.operation_id " +
@@ -403,12 +403,12 @@ internal static class ProviderLauncherRows
         command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation;"; command.ExecuteNonQuery();
     }
 
-    internal static void Verify(StateDatabase database, System.Text.Json.JsonElement journal,
+    internal static void Verify(NexusStateDatabase database, System.Text.Json.JsonElement journal,
         NexusPipeline.Platform.Serialization.Protocol.ExecutionPlan total, string totalSha)
     {
         var jobs = ExecutionInvocationCodec.Views(journal).SelectMany(view => ProviderLauncherCodec.Read(view, total, totalSha))
             .GroupBy(item => item.Binding.LauncherId).Select(group => group.Last()).ToArray();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         VerifyProjectionInside(connection, transaction, journal.GetProperty("journalId").GetString()!, total, jobs);
         transaction.Commit();
@@ -450,7 +450,7 @@ internal static class ProviderLauncherRows
                 if (!jobs.Any(job => job.Binding.LauncherId.ToString("D") == read.GetString(0) && job.Stage == "retained")) throw Invalid();
     }
 
-    internal static void VerifyRetainedEndings(StateDatabase database, SqliteConnection connection, IReadOnlyList<ProviderLauncherState> jobs)
+    internal static void VerifyRetainedEndings(NexusStateDatabase database, SqliteConnection connection, IReadOnlyList<ProviderLauncherState> jobs)
     {
         foreach (var job in jobs.Where(job => job.Stage == "retained"))
         {

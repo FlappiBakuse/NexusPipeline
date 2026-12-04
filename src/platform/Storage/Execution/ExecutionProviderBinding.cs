@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class ExecutionProviderBinding
 {
-    internal static void Require(ExecutionPlan total, ImmutableBlobStore blobs, ContractReader contracts,
+    internal static void Require(ExecutionPlan total, RuntimePayloadStore blobs, ContractReader contracts,
         List<IDisposable> held, IReadOnlyDictionary<string, byte[]>? previewManifests)
     {
         Dictionary<(BlobReference Reference, string ExtensionId), ExtensionManifest>? manifests = null;
@@ -75,7 +75,7 @@ internal static class ExecutionProviderBinding
     }
 
     private static ExtensionManifest ReadManifest(BlobReference reference, string extensionId,
-        ImmutableBlobStore blobs, ContractReader contracts, List<IDisposable> held,
+        RuntimePayloadStore blobs, ContractReader contracts, List<IDisposable> held,
         IReadOnlyDictionary<string, byte[]>? previewManifests)
     {
         byte[] bytes;
@@ -98,7 +98,7 @@ internal static class ExecutionProviderBinding
     internal static IEnumerable<BlobReference> References(ExecutionPlan plan) =>
         plan.Steps.Where(step => step.Provider is not null).Select(step => Reference(step.Provider!.Manifest)).Distinct();
 
-    private static BlobReference Reference(ExecutionPlanPlanReference reference)
+    private static BlobReference Reference(ExecutionValuesPlanReference reference)
     {
         if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes is < 1 or > StrictJson.MaximumBytes)
             throw new IOException("execution_provider_manifest_reference_invalid");
@@ -111,7 +111,7 @@ internal static class ExecutionProviderBinding
         return PhysicalPathPolicy.NormalizeSyntax(Path.Combine(root, relative));
     }
 
-    private static void RequireImage(ExecutionPlanInterpreterImage image, string root)
+    private static void RequireImage(ExecutionValuesInterpreterImage image, string root)
     {
         var relative = Path.GetRelativePath(root, image.Path).Replace('\\', '/');
         PhysicalPathPolicy.ValidateRelativePath(relative);

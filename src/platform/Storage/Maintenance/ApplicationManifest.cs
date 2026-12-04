@@ -29,7 +29,7 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
             if (file.Kind != Kind(file.RelativePath)) throw Invalid();
         }
         foreach (var required in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry, "README.md",
-            ApplicationTree.DesktopEntry, ApplicationTree.DesktopArchive })
+            ApplicationTree.DesktopEntry, ApplicationTree.DesktopArchive, ApplicationTree.LauncherEntry })
             if (!files.Any(file => file.RelativePath == required && file.SizeBytes > 0)) throw Invalid();
         if (files.Single(file => file.RelativePath == ApplicationTree.HostEntry).Sha256 ==
             files.Single(file => file.RelativePath == ApplicationTree.MaintenanceEntry).Sha256) throw Invalid();
@@ -72,7 +72,7 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
             writer.WriteEndArray();
             writer.WriteString("runtimeProfileId", desktop.GetProperty("runtimeProfileId").GetString());
             writer.WriteString("runtimeProfileSha256", desktop.GetProperty("runtimeProfileSha256").GetString());
-            writer.WriteNumber("schemaVersion", 2); writer.WriteEndObject();
+            writer.WriteNumber("schemaVersion", 1); writer.WriteEndObject();
         }
         if (Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray())) != desktop.GetProperty("runtimeInventorySha256").GetString())
             throw Invalid();
@@ -80,7 +80,7 @@ internal sealed record ApplicationManifest(string HostVersion, string? SourceSha
 
     internal static void RequireTree(ArchivedFileTree tree, ApplicationManifest manifest, BlobReference original, bool allowMissing)
     {
-        FileTreeArchive.ValidateArchive(tree);
+        RuntimeTreeTransfer.ValidateArchive(tree);
         RequireSnapshot(tree.Snapshot, manifest, original.SizeBytes, original.Sha256, allowMissing);
     }
 

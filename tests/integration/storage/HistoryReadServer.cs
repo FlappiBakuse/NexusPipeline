@@ -27,12 +27,12 @@ internal sealed class HistoryReadServer : IAsyncDisposable
     private readonly InstanceLease _lease;
     internal string Root { get; }
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal Uri Address { get; }
     internal HttpClient Client { get; }
 
     private HistoryReadServer(WebApplication app, InstanceLease lease, string root,
-        RuntimeInstance instance, StateDatabase database, Uri address)
+        RuntimeInstance instance, NexusStateDatabase database, Uri address)
     {
         _app = app;
         _lease = lease;
@@ -56,7 +56,7 @@ internal sealed class HistoryReadServer : IAsyncDisposable
         WebApplication? app = null;
         try
         {
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             var index = new RecoveryIndex();
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             HistoryReadSeed.Populate(new(database));
@@ -69,9 +69,9 @@ internal sealed class HistoryReadServer : IAsyncDisposable
                 () => new HostSettingsStore(database).Read(), null!, TimeProvider.System);
             app.Use(authority.InvokeAsync);
             var useCases = new RecordUseCases(new RunRecordStore(database), new AttemptHistoryReader(database),
-                new LogCatalogReader(instance, database, contracts), new ExecutionLogReader(instance, database, contracts),
-                new ImageCatalogReader(instance, database, contracts),
-                new ContentRetirementService(instance, database, contracts, lease, resources, index, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))));
+                new LogCatalogReader(instance, database), new ExecutionLogReader(instance, database, contracts),
+                new ImageCatalogReader(instance, database),
+                new RunRetentionService(instance, database, contracts, lease, resources, index));
             new RecordControl(authority, useCases, contracts).Map(app);
             new RecordSummaryControl(authority, new(database), new(instance, database, contracts)).Map(app);
             await app.StartAsync();

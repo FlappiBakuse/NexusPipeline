@@ -77,11 +77,14 @@ public sealed record WriterJobClosureProcess
     public required string ImagePath { get; init; }
     /// <summary>Schema field <c>imageSha256</c>; constraints are owned by writer-job-closure.schema.json.</summary>
     [JsonPropertyName("imageSha256")]
-    public required string ImageSha256 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ImageSha256 { get; init; }
     /// <summary>Schema field <c>userSid</c>; constraints are owned by writer-job-closure.schema.json.</summary>
     [JsonPropertyName("userSid")]
-    public required string UserSid { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UserSid { get; init; }
     /// <summary>Schema field <c>elevated</c>; constraints are owned by writer-job-closure.schema.json.</summary>
     [JsonPropertyName("elevated")]
-    public required bool Elevated { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Elevated { get; init; }
 }

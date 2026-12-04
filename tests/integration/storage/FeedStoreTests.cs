@@ -32,7 +32,7 @@ public sealed class FeedStoreTests
         store.Accept(Guid.NewGuid(), "local", beta);
         Assert.Throws<InvalidOperationException>(() => store.Accept(Guid.NewGuid(), "local", first));
         Assert.Equal(catalog.Identity, owner.Store.ReadCached(ExtensionStoreChannel.Stable)!.Identity);
-        var reopened = StateDatabase.OpenExisting(owner.Instance, Path.Combine(owner.Instance.RuntimeRoot, "update-reopen-diagnostic"));
+        var reopened = NexusStateDatabase.OpenExisting(owner.Instance, Path.Combine(owner.Instance.RuntimeRoot, "update-reopen-diagnostic"));
         var cold = new UpdateFeedStore(owner.Instance, reopened, owner.Lease, owner.Resources, owner.Contracts, verifier);
         Assert.Equal(next.Feed.Identity, cold.ReadCached(HostUpdateChannel.Stable)!.Feed.Identity);
         Assert.Equal(beta.Feed.Identity, cold.ReadCached(HostUpdateChannel.Prerelease)!.Feed.Identity);
@@ -50,9 +50,9 @@ public sealed class FeedStoreTests
         var store = new UpdateFeedStore(owner.Instance, owner.Database, owner.Lease, owner.Resources, owner.Contracts, verifier);
         var bytes = input.Signed(input.Document());
         var verified = verifier.Verify(bytes.Feed, bytes.Signature, HostUpdateChannel.Stable); var operation = Guid.NewGuid();
-        owner.Sql("CREATE TRIGGER system.stop_feed_head BEFORE INSERT ON trusted_update_feed_heads BEGIN SELECT RAISE(ABORT,'controlled'); END;");
+        owner.Sql("CREATE TRIGGER main.stop_feed_head BEFORE INSERT ON trusted_update_feed_heads BEGIN SELECT RAISE(ABORT,'controlled'); END;");
         Assert.Throws<SqliteException>(() => store.Accept(operation, "local", verified));
-        owner.Sql("DROP TRIGGER system.stop_feed_head;");
+        owner.Sql("DROP TRIGGER main.stop_feed_head;");
         Assert.Equal(0, owner.Count("operations")); Assert.Null(store.ReadCached(HostUpdateChannel.Stable));
         store.Accept(operation, "local", verified); store.Accept(operation, "local", verified);
         Assert.Equal(1, owner.Count("operations"));

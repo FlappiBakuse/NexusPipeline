@@ -10,8 +10,8 @@ namespace NexusPipeline.Platform.Storage.Emulation;
 
 internal sealed record EmulatorSourceProof(string Format, int Version, EmulatorTargetSelection Selection,
     string InstallationId, string InstanceIdentity, string? ControlName, int? Index, string Directory,
-    FileTreePhysicalIdentity Physical, ExecutionPlanInterpreterImage Control, ExecutionPlanInterpreterImage Adb,
-    string Endpoint, ExecutionPlanPlanReference Manifest, ExecutionPlanExtensionLocksItem Lock,
+    ExecutionValuesPhysicalIdentity Physical, ExecutionValuesInterpreterImage Control, ExecutionValuesInterpreterImage Adb,
+    string Endpoint, ExecutionValuesPlanReference Manifest, ExecutionPlanExtensionLocksItem Lock,
     string ActivationId, long InstalledRevision, IReadOnlyList<BlobReference> Observations)
 {
     public string? ProviderId { get; init; }
@@ -43,7 +43,7 @@ internal static class EmulatorTargetProof
         return new() { Arguments = command.Arguments.ToArray(), Detached = command.Detached };
     }
 
-    internal static EmulatorTargetFrozen Freeze(EmulatorSourceProof proof, ImmutableBlobStore blobs)
+    internal static EmulatorTargetFrozen Freeze(EmulatorSourceProof proof, RuntimePayloadStore blobs)
     {
         RequireControlMode(proof);
         var saved = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(proof, Options));
@@ -56,7 +56,7 @@ internal static class EmulatorTargetProof
     }
 
     internal static IReadOnlyList<BlobReference> Require(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android,
-        ImmutableBlobStore blobs, bool current)
+        RuntimePayloadStore blobs, bool current)
     {
         var proof = Read(frozen, android, blobs);
         if (current) { if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(); RequireCurrent(frozen); }
@@ -64,7 +64,7 @@ internal static class EmulatorTargetProof
         return proof.Observations.Prepend(new(proof.Manifest.RelativePath, proof.Manifest.SizeBytes, proof.Manifest.Sha256)).Prepend(reference).ToArray();
     }
 
-    internal static EmulatorSourceProof Read(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android, ImmutableBlobStore blobs)
+    internal static EmulatorSourceProof Read(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android, RuntimePayloadStore blobs)
     {
         var reference = new BlobReference(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256);
         using var stream = blobs.OpenVerified(reference);
@@ -95,7 +95,7 @@ internal static class EmulatorTargetProof
         ExecutionLaunchInputs.RequireImage(frozen.Control);
     }
 
-    internal static bool Same(ExecutionPlanInterpreterImage first, ExecutionPlanInterpreterImage second) =>
+    internal static bool Same(ExecutionValuesInterpreterImage first, ExecutionValuesInterpreterImage second) =>
         JsonElement.DeepEquals(JsonSerializer.SerializeToElement(first), JsonSerializer.SerializeToElement(second));
     internal static bool SameCommand(EmulatorTargetCommand? first, EmulatorTargetCommand? second) =>
         first is null ? second is null : second is not null && first.Detached == second.Detached && first.Arguments.SequenceEqual(second.Arguments);

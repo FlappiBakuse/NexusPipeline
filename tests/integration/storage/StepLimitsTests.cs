@@ -38,7 +38,7 @@ public sealed class StepLimitsTests
             var stored = Assert.IsType<FrozenJobClosure>(closures.Read(plan.JournalId, primary.WriterId, primary.JobName, primary.SessionId));
             Assert.Equal(primary.Root, stored.Root); Assert.True(primary.Family.SequenceEqual(stored.Family));
         }
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var ordinal = 0;
         foreach (var result in StepResultCodec.Read(fixture.State.Latest.Root, fixture.State.Total))
         {

@@ -2,8 +2,10 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Notifications;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Storage.Settings;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -11,7 +13,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class SelectionStorageTests
 {
-    [Fact(DisplayName = "Actual Catalog Selections Round Trip Sql And Frozen Bundle Without Dropping A Deleted Reference")]
+    [Fact(DisplayName = "Notification routing settings round trip JSON and Exchange with deleted selections")]
     public async Task PreservesDeletedSelections()
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
@@ -22,8 +24,10 @@ public sealed class SelectionStorageTests
             new("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), []);
         var before = source.Definitions.Read(); var binding = before.Bindings.Single(item => item.Id == source.BindingA);
         var queue = before.Queues.Single(item => item.Id == source.QueueId);
+        var account = before.Users.Single(item => item.Id == binding.UserId);
         var changes = Empty(before.Revision) with
         {
+            Users = [account with { BindingOverrides = account.BindingOverrides with { Notification = new(true, true, [taskId]) } }],
             Bindings = [binding with { NotifyEnabled = true, NotificationTaskIds = [taskId] }],
             Queues = [queue with { NotifyEnabled = true, NotificationTaskIds = [] }]
         };
@@ -32,6 +36,14 @@ public sealed class SelectionStorageTests
         var saved = source.Definitions.Read();
         Assert.Equal(new[] { taskId }, saved.Bindings.Single(item => item.Id == binding.Id).NotificationTaskIds);
         Assert.True(saved.Queues.Single().NotifyEnabled); Assert.Empty(saved.Queues.Single().NotificationTaskIds);
+        var config = NotificationConfigDocument.Read(source.Instance);
+        Assert.Equal(taskId, Assert.Single(config.Routes.Single(item => item.Owner == NotificationRouteOwner.Binding).TaskIds));
+        Assert.Equal(taskId, Assert.Single(config.Routes.Single(item => item.Owner == NotificationRouteOwner.Account).TaskIds));
+        Assert.True(config.Routes.Single(item => item.Owner == NotificationRouteOwner.Queue).Enabled);
+        var directory = new RuntimeLayout(source.Instance).Config;
+        Assert.DoesNotContain("notificationTaskIds", File.ReadAllText(Path.Combine(directory, "bindings.json")), StringComparison.Ordinal);
+        Assert.DoesNotContain("notificationTaskIds", File.ReadAllText(Path.Combine(directory, "queues.json")), StringComparison.Ordinal);
+        Assert.DoesNotContain("notificationTaskIds", File.ReadAllText(Path.Combine(directory, "accounts.json")), StringComparison.Ordinal);
         var codec = new AutomationBundleCodec(new());
         void VerifyExport(AutomationCatalog view)
         {
@@ -84,6 +96,26 @@ public sealed class SelectionStorageTests
         var decodedQueue = Assert.Single(selection.Queues);
         Assert.True(decodedQueue.NotifyEnabled);
         Assert.Empty(decodedQueue.NotificationTaskIds);
+    }
+
+    [Fact]
+    public void ResolvesExternalRouteEditsAndRejectsAStaleDefinitionRevision()
+    {
+        using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
+        var before = source.Definitions.Read();
+        var queue = before.Queues.Single();
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, NotificationConfigDocument.FileName);
+        var config = NotificationConfigDocument.Read(source.Instance);
+        File.WriteAllBytes(path, RuntimeConfigStore.Encode(config with
+        {
+            Routes = [new(NotificationRouteOwner.Queue, queue.Id, Enabled: true, SyncEnabled: null, TaskIds: [])]
+        }));
+        var updated = source.Definitions.Read();
+        Assert.True(updated.Queues.Single().NotifyEnabled);
+        Assert.NotEqual(before.Revision, updated.Revision);
+        var stale = Empty(before.Revision) with { Queues = [queue with { Name = "Stale queue" }] };
+        var operation = AutomationDefinitionStore.Identity(Guid.NewGuid(), "local:notification-selection", stale);
+        Assert.Throws<AutomationConflictException>(() => source.Definitions.Commit(operation, stale, DateTimeOffset.UtcNow));
     }
 
     [Theory(DisplayName = "A New Unknown Selection Consumes Neither Definition Revision Nor Operation")]

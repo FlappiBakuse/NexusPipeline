@@ -23,7 +23,7 @@ public sealed class RetryFaultTests
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         var beforeBudget = pending.TimeBudget.Read();
         var operation = pending.Frozen.NextOperationId;
-        var sourceBytes = new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
+        var sourceBytes = new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
         var counts = fixture.Base.Counts();
         var blocked = fixture.Base.Resources.TryAcquire(Guid.NewGuid(),
             [new("automation:" + fixture.Source.OtherScriptId.ToString("D"), ResourceClaimMode.Mutation)]);
@@ -39,7 +39,7 @@ public sealed class RetryFaultTests
             Assert.True(after.ConsumedMilliseconds >= beforeBudget.ConsumedMilliseconds);
             Assert.True(after.Remaining <= beforeBudget.Remaining);
             Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
-            Assert.Equal(sourceBytes, new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
+            Assert.Equal(sourceBytes, new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
         }
         retries.Tick(DateTimeOffset.UtcNow);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
@@ -118,13 +118,13 @@ public sealed class RetryFaultTests
         Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
         Assert.False(fixture.Base.Index.Current.IsReady);
-        var physical = new JournalStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId);
+        var physical = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId);
         Assert.Equal(JournalPhase.Committed, physical.Phase);
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Source.Database).ReadSnapshot().Journals,
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals,
             item => item.JournalId == fixture.Accepted.JournalId);
         Assert.Equal(JournalPhase.Applied, registered.Phase);
         Assert.Equal(registered.Revision + 1, physical.Revision);
-        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$id;";
@@ -135,7 +135,7 @@ public sealed class RetryFaultTests
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
         var blocked = await Assert.ThrowsAsync<IOException>(() => fixture.Consumer.RunNextAsync());
         Assert.Equal("execution_runtime_reconciliation_required", blocked.Message);
-        Assert.Equal(physical.Export(), new JournalStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId).Export());
+        Assert.Equal(physical.Export(), new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId).Export());
         Assert.Equal(0, fixture.Base.Count("attempt_receipts"));
         Assert.Equal(0, fixture.Base.Count("execution_retry_intents"));
         Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);

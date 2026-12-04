@@ -157,7 +157,7 @@ public sealed class AssetPlanTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "asset-preparation-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var definitions = AutomationEdits.Apply(AutomationCatalog.Empty, AutomationDefinitionSeed.Create(root));
         var asset = Path.Combine(root, "source.asset");
         File.WriteAllBytes(asset, [5, 7, 11]);
@@ -166,12 +166,12 @@ public sealed class AssetPlanTests
         var input = new AutomationBundleCodec(new()).Encode(definitions, DateTimeOffset.UtcNow, selectedAttachments: [declared]);
         var selected = definitions.Roots.ToDictionary(value => value.Id, value => value.Path);
         var preview = new AutomationImportPreviewer(instance, new(), database).Preview(Guid.NewGuid(), input, selected, 0);
-        var blobs = new ImmutableBlobStore(instance, new());
+        var blobs = new RuntimePayloadStore(instance, new());
         return new(root, instance, asset, input, preview, blobs, new(instance, new(), blobs));
     }
 
     private static string[] Fingerprints(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
         .Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
     private sealed record Fixture(string Root, RuntimeInstance Instance, string SourceAsset, byte[] Input,
-        AutomationImportPreview Preview, ImmutableBlobStore Blobs, AssetPlanCodec Codec);
+        AutomationImportPreview Preview, RuntimePayloadStore Blobs, AssetPlanCodec Codec);
 }

@@ -25,10 +25,10 @@ public sealed class RetirementRetryTests
             new(source.Instance, source.Database, new()));
         projection.OnCommitted(second);
         new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(first);
-        var catalog = new LogCatalogReader(source.Instance, source.Database, new());
+        var catalog = new LogCatalogReader(source.Instance, source.Database);
         var queries = new LogCatalogQuery[] { new(first.Facts.RunId, first.Facts.AttemptId), new(second.Facts.RunId, second.Facts.AttemptId) };
         var original = queries.Select(query => Assert.Single(catalog.ReadPage(query).Items)).ToArray();
-        var service = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
+        var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
         Assert.NotNull(service.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", second.Facts.RunId));
         Assert.Equal(original.Select(item => item with { ContentAvailability = RecordContentAvailability.Retired }),
             queries.Select(query => Assert.Single(catalog.ReadPage(query).Items)));

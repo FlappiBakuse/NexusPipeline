@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 internal sealed record RunStoppedFacts(TimeSpan Elapsed, bool WasExecuted, BoundConfigurationRun Binding);
 
-internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class RunStopEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     [SupportedOSPlatform("windows")]
     internal RunStoppedFacts ReadRestored(ConfigurationRunStatus session) => ReadClosed(session, requireRestored: true);
@@ -20,7 +20,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase da
     internal RunStoppedFacts ReadClosed(ConfigurationRunStatus session, bool requireRestored = false)
     {
         using var history = new HistoryReadScope(instance, database, contracts);
-        using var parents = JournalReadScope.HoldParents(instance, contracts, database.AttemptReads);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, database.AttemptReads);
         if (!session.IsWriterAdmissionClosed || session.ClosedElapsedMilliseconds is not { } elapsed ||
             elapsed is < 0 or > long.MaxValue / TimeSpan.TicksPerMillisecond)
             throw new IOException("configuration_run_stop_duration_missing");
@@ -34,7 +34,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase da
         foreach (var item in groupJobs)
         {
             StepWritersEvidence.RequireConfigurationStopped(instance, database, contracts, item.Resource.JournalId);
-            var physical = new JournalStore(instance, contracts).Read(item.Resource.JournalId);
+            var physical = new OperationStateStore(instance, contracts).Read(item.Resource.JournalId);
             if (requireRestored && physical.Phase != JournalPhase.Committed) throw new IOException("configuration_run_restoration_required");
             var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(item.Resource.JournalId);
             if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
@@ -65,7 +65,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase da
     internal static bool HasExecutedWriter(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session)
     {
         using var command = ConfigurationRunRows.Command(connection, transaction, session.SessionId);
-        command.CommandText = "SELECT count(*) FROM configuration.configuration_run_resources r JOIN main.journal_writer_job_roots w ON w.journal_id=r.journal_id WHERE r.session_id=$session AND w.job_name=$primary;";
+        command.CommandText = "SELECT count(*) FROM main.configuration_run_resources r JOIN main.journal_writer_job_roots w ON w.journal_id=r.journal_id WHERE r.session_id=$session AND w.job_name=$primary;";
         command.Parameters.AddWithValue("$primary", (object?)session.PrimaryJobName ?? DBNull.Value);
         var count = (long)command.ExecuteScalar()!;
         if (count != 0 && (count != session.Resources.Length || !session.EnteredRunning))
@@ -77,7 +77,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase da
 
     private Dictionary<Guid, List<(Guid Writer, string Name, int Session)>> Jobs(ConfigurationRunStatus session)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         var parameters = session.Resources.Select((resource, index) =>
         {
@@ -119,7 +119,7 @@ internal sealed class RunStopEvidence(RuntimeInstance instance, StateDatabase da
         var (jobs, parent) = StepWritersEvidence.ReadStoppedGroup(instance, database, contracts, session.ParentJournalId, session.StepId);
         var allJobs = Jobs(session);
         var closures = new JobClosureStore(instance, database, contracts);
-        var journals = new JournalStore(instance, contracts);
+        var journals = new OperationStateStore(instance, contracts);
         var childJobs = new HashSet<string>(StringComparer.Ordinal);
         var executed = false;
         foreach (var resource in session.Resources)

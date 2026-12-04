@@ -46,7 +46,7 @@ public sealed class PayloadRecoveryTests
         fixture.Accept();
         var before = fixture.Scanner.Capture(fixture.Plan.TargetPath, default);
         Assert.Equal(JournalRecoveryResult.NotExecuted, fixture.Recover());
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         var journal = Assert.Single(snapshot.Journals, item => item.JournalId == fixture.Plan.JournalId);
         Assert.Equal(JournalPhase.Committed, journal.Phase);
         Assert.Empty(snapshot.Isolations);
@@ -56,7 +56,7 @@ public sealed class PayloadRecoveryTests
         var evidence = JournalBytes(fixture);
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted, fixture.Recover());
         Assert.Equal(evidence, JournalBytes(fixture));
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
     }
 
     [Theory(DisplayName = "Unproven Payload Sites Or Writers Remain Isolated And Never Become A No Effect Commit")]
@@ -83,7 +83,7 @@ public sealed class PayloadRecoveryTests
             File.WriteAllBytes(targetFile, original);
         }
         if (fault == "unknown-workspace") Directory.CreateDirectory(ExtensionWorkspacePath.For(fixture.Plan));
-        if (fault == "gate-entered") new JournalEffectGate(fixture.Database).Enter(new RecoveryJournalRegistry(fixture.Database).ReadJournal(fixture.Plan.JournalId), 1);
+        if (fault == "gate-entered") new JournalEffectGate(fixture.Database).Enter(new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId), 1);
         var before = File.ReadAllBytes(targetFile);
         using var writer = fault == "open-write-handle" ? new FileStream(targetFile, FileMode.Open, FileAccess.Write, FileShare.ReadWrite) : null;
         PayloadWriterObservation Observe(Guid id) => new(fault == "writer-wrong-instance" ? Guid.NewGuid() : fixture.Instance.InstanceId,
@@ -93,13 +93,13 @@ public sealed class PayloadRecoveryTests
             Assert.Throws<IOException>(() => fixture.Recover(Observe));
             Assert.Equal(before, File.ReadAllBytes(targetFile));
             Assert.Equal(EffectGateState.Entered, new JournalEffectGate(fixture.Database).Read(fixture.Plan.JournalId).State);
-            Assert.Equal(JournalPhase.Prepared, new RecoveryJournalRegistry(fixture.Database).ReadJournal(fixture.Plan.JournalId).Phase);
+            Assert.Equal(JournalPhase.Prepared, new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId).Phase);
             return;
         }
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover(Observe));
         writer?.Dispose();
         Assert.Equal(before, File.ReadAllBytes(targetFile));
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Equal(JournalPhase.Quarantined, Assert.Single(snapshot.Journals, item => item.JournalId == fixture.Plan.JournalId).Phase);
         Assert.Equal(fixture.Plan.ResourceKeys.Count, snapshot.Isolations.Count(item => item.JournalId == fixture.Plan.JournalId));
         Assert.All(snapshot.FileEffects.Where(item => item.JournalId == fixture.Plan.JournalId), item => Assert.Equal(FileEffectState.Pending, item.State));
@@ -117,7 +117,7 @@ public sealed class PayloadRecoveryTests
         File.WriteAllText(Path.Combine(target, "same.txt"), "same-payload");
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, new(instance, new()));
+        var archive = new RuntimeTreeTransfer(scanner, new(instance, new()));
         var before = archive.Capture(target, default);
         var plan = new FrozenPayloadApply(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ExtensionApply, PayloadAction.Upgrade,
             "fixture-plugin", target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), before, before with { OriginalObjects = [] },
@@ -154,10 +154,10 @@ public sealed class PayloadRecoveryTests
         var plan = Path.Combine(fixture.Instance.RuntimeRoot, accepted.Plan.RelativePath);
         File.WriteAllText(plan, "{\"format\":\"unknown-preserve-this-intent\"}");
         var evidence = JournalBytes(fixture);
-        var revision = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision;
+        var revision = new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision;
         Assert.ThrowsAny<Exception>(() => fixture.Recover());
         Assert.Equal(evidence, JournalBytes(fixture));
-        Assert.Equal(revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         Assert.Equal(EffectGateState.Unentered, new JournalEffectGate(fixture.Database).Read(fixture.Plan.JournalId).State);
         Assert.Equal("{\"format\":\"unknown-preserve-this-intent\"}", File.ReadAllText(plan));
     }
@@ -171,7 +171,7 @@ public sealed class PayloadRecoveryTests
         var session = new PreparedPayloadSession(fixture.Instance, id, new(), fixture.Database, fixture.Roots,
             () => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped));
         var evidence = JournalBytes(fixture);
-        var registration = new RecoveryJournalRegistry(fixture.Database);
+        var registration = new OperationRecoveryStore(fixture.Database);
         fixture.Database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand();
@@ -195,7 +195,5 @@ public sealed class PayloadRecoveryTests
         Assert.Equal(evidence, JournalBytes(fixture));
     }
 
-    private static string[] JournalBytes(PayloadTestFixture fixture) => Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "journals"), "*", SearchOption.AllDirectories)
-        .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" +
-            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] JournalBytes(PayloadTestFixture fixture) => OperationStateFixture.Fingerprints(fixture.Instance);
 }

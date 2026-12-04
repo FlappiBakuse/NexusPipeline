@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class EnteredRecoverySession(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class EnteredRecoverySession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, Guid parentJournalId, Func<AttemptWriterObservation> writers)
     : IEnteredRecoverySession, IEnteredConfigurationCompletion
 {
@@ -98,7 +98,6 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, StateData
         try
         {
             PreviewDomainRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
-            ExecutionCaptureRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
             ExecutionTargetRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
             ProviderLauncherRecovery.Reconcile(instance, database, contracts, lease, parentJournalId);
             return Collected(_store.Read(parentJournalId));
@@ -109,9 +108,9 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, StateData
 
     private void CloseStoppedGroups()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT s.session_id,o.subject_id FROM configuration.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
+        command.CommandText = "SELECT s.session_id,o.subject_id FROM main.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
             "WHERE s.parent_journal_id=$parent AND s.writer_gate=0 LIMIT 4097;";
         command.Parameters.AddWithValue("$parent", parentJournalId.ToString("D"));
         var groups = new List<(Guid Id, string Subject)>();
@@ -198,7 +197,7 @@ internal sealed class EnteredRecoverySession(RuntimeInstance instance, StateData
     {
         try
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state, completeGroups); transaction.Commit(); return true;
         }

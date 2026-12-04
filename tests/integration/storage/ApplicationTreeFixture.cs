@@ -12,7 +12,7 @@ internal sealed class ApplicationTreeFixture
     internal string Root { get; }
     internal string Target { get; }
     internal string Source { get; }
-    internal FileTreeArchive Archive { get; }
+    internal RuntimeTreeTransfer Archive { get; }
     internal FrozenPayloadApply Plan { get; }
     internal ApplicationTreeEffects Effects { get; }
     internal PayloadTreeScene Saved { get; private set; }

@@ -20,7 +20,7 @@ public sealed class RuntimeLifecycleTests
         await using var fixture = new InstallationCrashFixture("committed");
         await fixture.StartAsync(); var stopped = await fixture.StopAsync(); Assert.True(stopped.CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "lifecycle-inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "lifecycle-inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);

@@ -50,7 +50,7 @@ internal static class PayloadFaultScenario
             journalId = ready.GetProperty("journalId").GetGuid();
             stopped.Add(await creator.StopAsync());
         }
-        var registered = new RecoveryJournalRegistry(owner.Database).ReadJournal(journalId);
+        var registered = new OperationRecoveryStore(owner.Database).ReadJournal(journalId);
         var reference = new BlobReference(registered.PlanPath,
             new FileInfo(Path.Combine(owner.Instance.RuntimeRoot, registered.PlanPath)).Length, registered.PlanDigest);
         var scanner = new FileTreeScanner(new(4096, 268435456));
@@ -74,7 +74,7 @@ internal static class PayloadFaultScenario
         var first = await Recover("first");
         Assert.Equal((revision == 3 ? JournalRecoveryResult.AlreadyCompleted : JournalRecoveryResult.NotExecuted).ToString(),
             first.GetProperty("result").GetString());
-        var snapshot = new RecoveryJournalRegistry(owner.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(owner.Database).ReadSnapshot();
         var current = Assert.Single(snapshot.Journals, item => item.JournalId == journalId);
         Assert.Equal(JournalPhase.Committed, current.Phase);
         Assert.DoesNotContain(snapshot.Isolations, item => item.JournalId == journalId);
@@ -96,7 +96,7 @@ internal static class PayloadFaultScenario
         var second = await Recover("second");
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted.ToString(), second.GetProperty("result").GetString());
         Assert.Equal(beforeRepeat, JournalBytes());
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(owner.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(owner.Database).ReadSnapshot().Revision);
         output.WriteLine(JsonSerializer.Serialize(new { point, revision, journalId, stopped, first, second,
             scope = "Real disabled trusted installation and opaque upgrade acceptance; actual creator/recoverer Job-family kills, no extension effect or activation replay" }));
 

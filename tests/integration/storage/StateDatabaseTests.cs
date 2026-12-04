@@ -31,17 +31,30 @@ public sealed class StateDatabaseTests
         Assert.False(database.Accept(identity, DateTimeOffset.UtcNow).IsNew);
     }
 
-    [Fact(DisplayName = "Fresh Databases Use Persistent Rollback Full And Foreign Keys And Cannot Overwrite Existing State")]
+    [Fact(DisplayName = "Fresh Runtime Uses A Single WAL Database With Native Foreign Keys")]
     public void UsesDurableDefaults()
     {
         var (_, instance, database) = NewDatabase();
         var settings = database.ReadSettings();
-        Assert.Equal("persist", settings.JournalMode);
-        Assert.Equal(2, settings.Synchronous);
+        Assert.Equal("wal", settings.JournalMode);
+        Assert.Equal(1, settings.Synchronous);
+        Assert.Equal(Path.Combine(instance.RuntimeRoot, "state", "nexus.db"), database.DatabasePath);
+        Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "domain-state")));
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var files = connection.CreateCommand())
+        {
+            files.CommandText = "PRAGMA user_version;";
+            Assert.Equal(1L, files.ExecuteScalar());
+            files.CommandText = "PRAGMA database_list;";
+            using var reader = files.ExecuteReader();
+            Assert.True(reader.Read());
+            Assert.Equal("main", reader.GetString(1));
+            Assert.False(reader.Read());
+        }
         Assert.Equal(1, settings.ForeignKeys);
         Assert.False(string.IsNullOrWhiteSpace(settings.NativeVersion));
         var before = Fingerprints(Path.GetDirectoryName(database.DatabasePath)!);
-        Assert.Throws<IOException>(() => StateDatabase.CreateFresh(instance));
+        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance));
         Assert.Equal(before, Fingerprints(Path.GetDirectoryName(database.DatabasePath)!));
     }
 
@@ -72,7 +85,7 @@ public sealed class StateDatabaseTests
         Assert.NotEmpty(result.SourceFiles);
         Assert.Equal(diagnostics, Path.GetDirectoryName(result.DiagnosticCopyRoot));
         using var copy = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(
-            $"Data Source={Path.Combine(result.DiagnosticCopyRoot, "runtime.db")};Mode=ReadOnly;Pooling=False");
+            $"Data Source={Path.Combine(result.DiagnosticCopyRoot, "nexus.db")};Mode=ReadOnly;Pooling=False");
         copy.Open();
         using var query = copy.CreateCommand();
         query.CommandText = "SELECT operation_id,subject_id,request_digest,operation_kind,status FROM main.operations;";
@@ -104,9 +117,9 @@ public sealed class StateDatabaseTests
             using var command = connection.CreateCommand();
             command.CommandText = fault switch
             {
-                "generation" => "PRAGMA user_version=17;",
+                "generation" => "PRAGMA user_version=3;",
                 "catalog" => "CREATE TABLE unexpected(value TEXT);",
-                "identity" => "UPDATE main.schema_info SET instance_id='00000000-0000-4000-8000-000000000001';",
+                "identity" => "UPDATE state_identity SET instance_id='00000000-0000-4000-8000-000000000001';",
                 _ => throw new InvalidOperationException()
             };
             command.ExecuteNonQuery();
@@ -114,22 +127,6 @@ public sealed class StateDatabaseTests
         var before = Fingerprints(Path.GetDirectoryName(database.DatabasePath)!);
         Assert.Throws<IOException>(() => DatabaseInspector.Inspect(database.DatabasePath, instance.InstanceId, Path.Combine(root, "diagnostics")));
         Assert.Equal(before, Fingerprints(Path.GetDirectoryName(database.DatabasePath)!));
-    }
-
-    [Fact(DisplayName = "Active Database Writer Prevents Inspection Before Any Diagnostic Copy Is Created")]
-    public void RejectsActiveWriters()
-    {
-        var (root, instance, database) = NewDatabase();
-        using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={database.DatabasePath};Pooling=False");
-        connection.Open();
-        using var transaction = connection.BeginTransaction();
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT COUNT(*) FROM main.schema_info;";
-        Assert.Equal(1L, command.ExecuteScalar());
-        var diagnostics = Path.Combine(root, "diagnostics");
-        Assert.Throws<IOException>(() => DatabaseInspector.Inspect(database.DatabasePath, instance.InstanceId, diagnostics));
-        Assert.False(Directory.Exists(diagnostics));
     }
 
     [Fact(DisplayName = "Sqlite Backup Keeps The Committed Snapshot Independent Of Later Writes")]
@@ -140,7 +137,7 @@ public sealed class StateDatabaseTests
         database.Accept(new(original, "subject", new string('a', 64), "fixture.command"), DateTimeOffset.UtcNow);
         var backupDirectory = Path.Combine(root, "backup-files");
         Directory.CreateDirectory(backupDirectory);
-        var path = Path.Combine(backupDirectory, "runtime.db");
+        var path = Path.Combine(backupDirectory, "nexus.db");
         var backup = database.BackupTo(path);
         Assert.Equal(instance.InstanceId, backup.InstanceId);
         Assert.True(backup.SizeBytes > 0);
@@ -176,8 +173,8 @@ public sealed class StateDatabaseTests
         if (fault == "unknown") File.WriteAllText(Path.Combine(root, "legacy.json"), "preserve these bytes");
         if (fault == "old-format") File.WriteAllText(Path.Combine(root, "instance.json"), "{\"format\":\"nexus.instance\",\"version\":17}");
         var before = Fingerprints(root);
-        if (fault == "old-format") Assert.Throws<JsonException>(() => StateDatabase.CreateFresh(runtime));
-        else Assert.ThrowsAny<IOException>(() => StateDatabase.CreateFresh(runtime));
+        if (fault == "old-format") Assert.Throws<JsonException>(() => NexusStateDatabase.CreateFresh(runtime));
+        else Assert.ThrowsAny<IOException>(() => NexusStateDatabase.CreateFresh(runtime));
         Assert.False(Directory.Exists(Path.Combine(root, "state")));
         Assert.Equal(before, Fingerprints(root));
     }
@@ -203,20 +200,20 @@ public sealed class StateDatabaseTests
             File.WriteAllText(Path.Combine(root, "user-data.txt"), "preserve user data");
         }
         var before = Fingerprints(instance.RuntimeRoot);
-        Assert.Throws<IOException>(() => StateDatabase.CreateFresh(instance));
-        Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "state")));
+        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance));
         Assert.Equal(before, Fingerprints(instance.RuntimeRoot));
     }
 
-    private static (string Root, RuntimeInstance Instance, StateDatabase Database) NewDatabase()
+    private static (string Root, RuntimeInstance Instance, NexusStateDatabase Database) NewDatabase()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        return (root, instance, StateDatabase.CreateFresh(instance));
+        return (root, instance, NexusStateDatabase.CreateFresh(instance));
     }
 
-    private static string[] Fingerprints(string directory) => Directory.GetFiles(directory).Order().Select(path =>
+    private static string[] Fingerprints(string directory) => Directory.GetFiles(directory)
+        .Where(path => !RuntimeFingerprint.IsTransientWalMetadata(path)).Order().Select(path =>
     {
         using var stream = File.OpenRead(path);
         return Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(stream));

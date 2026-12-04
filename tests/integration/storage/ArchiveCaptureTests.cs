@@ -20,7 +20,7 @@ public sealed class ArchiveCaptureTests
         File.WriteAllBytes(source, original);
         var frozen = Assert.Single(new FileTreeScanner(SnapshotBudget.Default).Capture(source, default).Entries);
         File.WriteAllBytes(source, changed);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         Assert.Equal("blob_source_changed", Assert.Throws<IOException>(() => blobs.PersistContent(source, frozen, default)).Message);
         var candidate = Path.Combine(root, "blobs", "content", $"{frozen.Sha256}.bin");
         Assert.False(Path.Exists(candidate));

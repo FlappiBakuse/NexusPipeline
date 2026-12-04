@@ -71,7 +71,7 @@ public sealed class AcceptedQueueTests
         Assert.Null(resources.TryAcquire(Guid.NewGuid(), [new("notifications:catalog", ResourceClaimMode.Reference)]).Lease);
         using var sender = resources.TryContinueQueue(queue, Guid.NewGuid()).Lease;
         Assert.NotNull(sender);
-        foreach (var resource in new[] { "notifications:catalog", "secrets:fields", "settings:host", "blobs:content" })
+        foreach (var resource in new[] { "notifications:catalog", "secrets:fields", "settings:host", "runtime:payloads" })
             Assert.Contains(sender.Claims, claim => claim.ResourceKey == resource);
         Assert.All(sender.Claims, claim => Assert.Equal(ResourceClaimMode.Reference, claim.Mode));
         queue.Dispose(); Assert.False(drain.TryReserve());

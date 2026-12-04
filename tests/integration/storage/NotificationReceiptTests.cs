@@ -15,52 +15,19 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class NotificationReceiptTests(ITestOutputHelper output)
 {
-    [Fact(DisplayName = "Pending Notification Reads Reuse Protected Catalog Bytes And The Held Instance Identity")]
-    public async Task ReusesPendingCatalog()
+    [Fact]
+    public async Task PendingRunProjectionUsesVerifiedDatabaseReceipts()
     {
         using var fixture = new NotificationReceiptFixture();
         await fixture.Execute(taskCount: 2, queueNotifications: false, repetitions: 3);
         Assert.Equal(3, fixture.Delivery.MaterializePending());
-        var source = fixture.Source;
-        string[] paths;
-        using (var scope = BlobReadScope.Hold(source.Instance))
-        {
-            var catalog = new NotificationCatalogCodec(source.Instance, new()).Read(fixture.Snapshot.Document.Catalog);
-            paths = catalog.Document.Tasks.Select(item => Path.Combine(source.Instance.RuntimeRoot, item.Definition.RelativePath))
-                .Append(Path.Combine(source.Instance.RuntimeRoot, catalog.Reference.RelativePath)).ToArray();
-            Assert.Equal(6, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Queued);
-            var locks = new List<FileStream>();
-            try
-            {
-                foreach (var path in paths.Append(Path.Combine(source.Instance.RuntimeRoot, "instance.json")))
-                {
-                    var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    locks.Add(file); file.Lock(0, file.Length);
-                }
-                var allocated = GC.GetAllocatedBytesForCurrentThread();
-                var clock = Stopwatch.StartNew();
-                for (var index = 0; index < 8; index++)
-                {
-                    var status = fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId);
-                    Assert.True(status.IsExpanded); Assert.Equal(6, status.Queued);
-                }
-                var allocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
-                output.WriteLine("Protected pending reads: count=8, routes=3, targets=6, lockedCatalogFiles={0}, allocatedBytes={1}, elapsedMilliseconds={2:F3}",
-                    paths.Length, allocatedBytes, clock.Elapsed.TotalMilliseconds);
-                fixture.Sql("UPDATE notifications.notification_delivery_secrets SET revision=revision+1;");
-                try { Assert.ThrowsAny<Exception>(() => fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId)); }
-                finally { fixture.Sql("UPDATE notifications.notification_delivery_secrets SET revision=revision-1;"); }
-            }
-            finally
-            {
-                foreach (var file in locks) { file.Unlock(0, file.Length); file.Dispose(); }
-            }
-        }
-        var original = File.ReadAllBytes(paths[0]);
-        File.WriteAllBytes(paths[0], [9]);
-        try { Assert.Throws<IOException>(() => fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId)); }
-        finally { File.WriteAllBytes(paths[0], original); }
-        Assert.Equal(6, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Queued);
+        var runId = fixture.Receipt.Facts.RunId;
+        Assert.Equal(6, fixture.Delivery.ReadPendingForRun(runId).Queued);
+        fixture.Sql("UPDATE main.notification_delivery_secrets SET revision=revision+1;");
+        try { Assert.ThrowsAny<IOException>(() => fixture.Delivery.ReadPendingForRun(runId)); }
+        finally { fixture.Sql("UPDATE main.notification_delivery_secrets SET revision=revision-1;"); }
+        fixture.Sql("UPDATE main.operation_deduplication SET receipt_json='{}' WHERE operation_id IN (SELECT operation_id FROM main.notification_deliveries);");
+        Assert.ThrowsAny<IOException>(() => fixture.Delivery.ReadPendingForRun(runId));
     }
 
     [Fact(DisplayName = "Repeated Protected Receipt Reads Reuse Terminal Decoding And Send Each Frozen Route Once")]
@@ -77,7 +44,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         await fixture.Execute(queueNotifications: false, repetitions: 3,
             edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
         var source = fixture.Source;
-        var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var contents = Directory.EnumerateFiles(Path.Combine(source.Instance.RuntimeRoot, "blobs", "content"))
             .ToDictionary(path => path, File.ReadAllBytes);
         using var reads = new NotificationAttemptReads(source.Instance, source.Database, new(), source.Lease);
@@ -101,7 +68,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         runtime.InitializeStartup(); await runtime.RunPassAsync();
         Assert.False(runtime.HasPendingActivity); Assert.Equal(3, sink.Requests.Count);
         await runtime.RunPassAsync(); Assert.Equal(3, sink.Requests.Count);
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
         foreach (var content in contents) Assert.Equal(content.Value, File.ReadAllBytes(content.Key));
         reads.Dispose();
         var directory = Path.Combine(source.Instance.RuntimeRoot, "journals", fixture.Receipt.JournalId.ToString("D"));
@@ -118,9 +85,9 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         using (var reads = new NotificationAttemptReads(source.Instance, source.Database, new(), source.Lease))
         {
             reads.HoldReceipt(fixture.Snapshot.Reference); _ = ReadReceipt(fixture);
-            fixture.Sql("UPDATE notifications.notification_receipt_sources SET route_count=route_count+1;");
+            fixture.Sql("UPDATE main.notification_receipt_sources SET route_count=route_count+1;");
             try { Assert.Throws<IOException>(() => ReadReceipt(fixture)); }
-            finally { fixture.Sql("UPDATE notifications.notification_receipt_sources SET route_count=route_count-1;"); }
+            finally { fixture.Sql("UPDATE main.notification_receipt_sources SET route_count=route_count-1;"); }
             _ = ReadReceipt(fixture);
         }
         var directory = Path.Combine(source.Instance.RuntimeRoot, "journals", fixture.Receipt.JournalId.ToString("D"));
@@ -145,7 +112,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         var source = fixture.Source;
         using var reads = new NotificationAttemptReads(source.Instance, source.Database, new(), source.Lease);
         reads.HoldReceipt(fixture.Snapshot.Reference);
-        var registered = new RecoveryJournalRegistry(source.Database).ReadJournal(fixture.Receipt.JournalId);
+        var registered = new OperationRecoveryStore(source.Database).ReadJournal(fixture.Receipt.JournalId);
         var metadata = AttemptPreparedBinding.ReadPlanMetadata(source.Instance, new(), registered);
         var planPath = Path.Combine(source.Instance.RuntimeRoot, registered.PlanPath);
         var paths = Directory.EnumerateFiles(Path.Combine(source.Instance.RuntimeRoot, "journals", registered.JournalId.ToString("D")))
@@ -158,14 +125,14 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
                 var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 locks.Add(file); file.Lock(0, file.Length);
             }
-            Assert.Throws<IOException>(() => new JournalStore(source.Instance, new()).Read(registered.JournalId));
+            Assert.Throws<IOException>(() => new OperationStateStore(source.Instance, new()).Read(registered.JournalId));
             new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(fixture.Receipt);
             Assert.Equal(3, fixture.Delivery.MaterializePending(64, reads));
             var status = fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId);
             Assert.True(status.IsExpanded); Assert.Equal(6, status.Queued);
-            fixture.Sql("UPDATE notifications.notification_receipt_sources SET route_count=route_count+1;");
+            fixture.Sql("UPDATE main.notification_receipt_sources SET route_count=route_count+1;");
             try { Assert.ThrowsAny<Exception>(() => fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId)); }
-            finally { fixture.Sql("UPDATE notifications.notification_receipt_sources SET route_count=route_count-1;"); }
+            finally { fixture.Sql("UPDATE main.notification_receipt_sources SET route_count=route_count-1;"); }
             Assert.Throws<IOException>(() => new FileStream(planPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read).Dispose());
         }
         finally
@@ -217,7 +184,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         Assert.ThrowsAny<IOException>(() => Publish(0, (connection, transaction) =>
         {
             using var command = NotificationDeliveryRows.Command(connection, transaction,
-                "DELETE FROM notifications.notification_receipt_deliveries WHERE delivery_operation_id=$0;",
+                "DELETE FROM main.notification_receipt_deliveries WHERE delivery_operation_id=$0;",
                 firstRoute.Deliveries[0].Document.OperationId.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
         }));
@@ -229,11 +196,11 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         var original = Assert.Single(selected.Secrets.Where(field => field.Payload is not null)).Payload!;
         var alien = Assert.Single(other.Secrets.Where(field => field.Payload is not null)).Payload!;
         Assert.NotEqual(original.SecretId, alien.SecretId);
-        fixture.Sql("CREATE TRIGGER notifications.damage_route_refs AFTER INSERT ON notification_receipt_routes " +
+        fixture.Sql("CREATE TRIGGER main.damage_route_refs AFTER INSERT ON notification_receipt_routes " +
             "WHEN NEW.ordinal=1 BEGIN UPDATE notification_receipt_secrets SET secret_id='" + alien.SecretId.ToString("D") +
             "' WHERE operation_id=NEW.operation_id AND task_id='" + selected.TaskId.ToString("D") + "' AND field='webhook-url'; END;");
         try { Assert.ThrowsAny<IOException>(() => fixture.Delivery.MaterializePending(1)); }
-        finally { fixture.Sql("DROP TRIGGER notifications.damage_route_refs;"); }
+        finally { fixture.Sql("DROP TRIGGER main.damage_route_refs;"); }
         Assert.Equal(1, fixture.Count("notification_receipt_routes"));
         Assert.Equal(10, fixture.Count("notification_deliveries"));
         Assert.Equal(first, fixture.Delivery.ReadPendingForRun(run));
@@ -285,8 +252,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         var status = fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId);
         Assert.True(status.IsExpanded);
         Assert.Equal(10, status.Queued);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         NotificationDeliveryRows.RequireSaved(connection, transaction, prior);
         ReceiptRouteRows.RequireMembership(connection, transaction, prior);
@@ -299,7 +265,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
     {
         var source = fixture.Source;
         ReceiptReadContext context;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             context = new NotificationReceiptCodec(source.Instance, source.Database, new())
@@ -319,10 +285,10 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         Save(locale); await fixture.Execute();
         Save(locale == NexusPipeline.Core.Settings.HostLocale.ZhCn ? NexusPipeline.Core.Settings.HostLocale.EnUs : NexusPipeline.Core.Settings.HostLocale.ZhCn);
         Assert.Equal(1, fixture.Delivery.MaterializePending());
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Notifications);
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT relative_path,size_bytes,sha256 FROM notifications.notification_deliveries;";
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT relative_path,size_bytes,sha256 FROM main.notification_deliveries;";
         using var row = command.ExecuteReader(); Assert.True(row.Read());
-        var delivery = new NotificationDeliveryCodec(fixture.Source.Instance, new()).Read(new(row.GetString(0), row.GetInt64(1), row.GetString(2))).Document;
+        var delivery = new NotificationDeliveryCodec(fixture.Source.Instance).Read(new(row.GetString(0), row.GetInt64(1), row.GetString(2))).Document;
         Assert.Contains(locale == NexusPipeline.Core.Settings.HostLocale.ZhCn ? "执行：" : "Execution:", delivery.Body);
         Assert.Contains("Engine=", delivery.Body); Assert.Contains("Reason=", delivery.Body);
         Assert.Equal(locale, fixture.Snapshot.Document.Locale);
@@ -375,14 +341,14 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
     public async Task ReplaysFailedRoutes(string table)
     {
         using var fixture = new NotificationReceiptFixture(); await fixture.Execute();
-        fixture.Sql($"CREATE TRIGGER notifications.fail_route BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Sql($"CREATE TRIGGER main.fail_route BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         Assert.Throws<SqliteException>(() => fixture.Delivery.MaterializePending());
         Assert.Equal(0, fixture.Count("notification_receipt_routes")); Assert.Equal(0, fixture.Count("notification_deliveries"));
         Assert.Equal(1, fixture.Count("notification_receipt_sources"));
         var payload = Assert.Single(Assert.Single(fixture.Snapshot.Document.Tasks).Secrets.Where(item => item.Payload is not null)).Payload!;
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database,
             new(), payload.SecretId, payload.Digest, payload.SizeBytes));
-        fixture.Sql("DROP TRIGGER notifications.fail_route;");
+        fixture.Sql("DROP TRIGGER main.fail_route;");
         Assert.Equal(1, fixture.Delivery.MaterializePending()); Assert.Equal(0, fixture.Delivery.MaterializePending());
         Assert.Equal(1, fixture.Count("notification_deliveries"));
     }
@@ -416,23 +382,22 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(instance, database, new(), payload.SecretId, payload.Digest, payload.SizeBytes));
 
         var lastTarget = $" WHERE task_id='{fixture.TaskIds[^1]:D}';";
-        fixture.Sql("UPDATE notifications.notification_deliveries SET size_bytes=size_bytes+1" + lastTarget);
+        fixture.Sql("UPDATE main.notification_deliveries SET size_bytes=size_bytes+1" + lastTarget);
         try { Assert.ThrowsAny<IOException>(() => fixture.Delivery.ReadPendingForRun(run)); }
-        finally { fixture.Sql("UPDATE notifications.notification_deliveries SET size_bytes=size_bytes-1" + lastTarget); }
+        finally { fixture.Sql("UPDATE main.notification_deliveries SET size_bytes=size_bytes-1" + lastTarget); }
         Assert.Equal(expanded, fixture.Delivery.ReadPendingForRun(run));
 
         if (taskCount > 1)
         {
             var sourceId = fixture.Snapshot.Document.OperationId;
             BlobReference original;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-                domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 original = Assert.IsType<BlobReference>(ReceiptRouteRows.Find(connection, transaction, sourceId, 0));
                 transaction.Commit();
             }
-            var route = new NotificationCatalogCodec(instance, new()).ReadDocument<ReceiptRouteDocument>(original);
+            var route = new NotificationCatalogCodec(instance).ReadDocument<ReceiptRouteDocument>(original);
             var first = route.Targets[0];
             var second = route.Targets[1];
             Assert.NotNull(first.Delivery);
@@ -440,14 +405,14 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
             Assert.NotEqual(first.Delivery, second.Delivery);
             var swapped = route with { Targets = route.Targets.SetItem(0, first with { Delivery = second.Delivery })
                 .SetItem(1, second with { Delivery = first.Delivery }) };
-            var replacement = new ImmutableBlobStore(instance, new()).PersistPlan(NotificationCatalogCodec.Encode(swapped));
+            var replacement = new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(swapped));
             StoreRoute(replacement);
             try { Assert.ThrowsAny<IOException>(() => fixture.Delivery.ReadPendingForRun(run)); }
             finally { StoreRoute(original); }
             Assert.Equal(expanded, fixture.Delivery.ReadPendingForRun(run));
 
             void StoreRoute(BlobReference reference) => fixture.Sql(FormattableString.Invariant(
-                $"UPDATE notifications.notification_receipt_routes SET relative_path='{reference.RelativePath}',size_bytes={reference.SizeBytes},sha256='{reference.Sha256}' WHERE operation_id='{sourceId:D}' AND ordinal=0;"));
+                $"UPDATE main.notification_receipt_routes SET relative_path='{reference.RelativePath}',size_bytes={reference.SizeBytes},sha256='{reference.Sha256}' WHERE operation_id='{sourceId:D}' AND ordinal=0;"));
         }
     }
 
@@ -456,7 +421,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
     {
         using var fixture = new NotificationReceiptFixture(); await fixture.Execute();
         var before = fixture.Count("operations");
-        fixture.Sql("UPDATE notifications.notification_receipt_sources SET route_count=route_count+1;");
+        fixture.Sql("UPDATE main.notification_receipt_sources SET route_count=route_count+1;");
         var payload = Assert.Single(Assert.Single(fixture.Snapshot.Document.Tasks).Secrets.Where(item => item.Payload is not null)).Payload!;
         Assert.ThrowsAny<Exception>(() => DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance,
             fixture.Source.Database, new(), payload.SecretId, payload.Digest, payload.SizeBytes));
@@ -467,7 +432,7 @@ public sealed class NotificationReceiptTests(ITestOutputHelper output)
     private static ReceiptReadContext ReadReceipt(NotificationReceiptFixture fixture)
     {
         var source = fixture.Source;
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = new NotificationReceiptCodec(source.Instance, source.Database, new())
             .ReadContext(fixture.Snapshot.Reference, connection, transaction);

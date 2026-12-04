@@ -59,14 +59,14 @@ internal sealed class ScheduleNativeFixture : IDisposable
 
     internal RunBudgetObservation? Budget(Guid runId)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         return RunBudgetRows.Read(connection, transaction, runId);
     }
 
     internal void RequireActualClosure(Guid operationId)
     {
-        var state = new RecoveryJournalRegistry(Source.Database).ReadSnapshot();
+        var state = new OperationRecoveryStore(Source.Database).ReadSnapshot();
         var journal = Xunit.Assert.Single(state.Journals, item => item.OperationId == operationId);
         var writers = AttemptWriterState.Read(Source.Instance, Source.Database, new(), journal.JournalId);
         var process = Xunit.Assert.Single(writers.Jobs, job => job.Role == "process");
@@ -79,13 +79,13 @@ internal sealed class ScheduleNativeFixture : IDisposable
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 
     internal long Count(string table)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM " + table + ";";
         return (long)command.ExecuteScalar()!;
     }

@@ -98,7 +98,7 @@ public sealed class ProjectSourceTests
         var proof = DraftProjectSecrets.Proofs(host.Instance, host.Database, candidate, "maa-framework", binding.Id, Edits(secret));
         var encrypted = DraftProjectSecrets.Prepare(host.Instance, "maa-framework", binding.Id, [key.Field], Edits(secret), null, proof);
         var protectedFile = Assert.Single(encrypted.Payloads);
-        var file = Path.Combine(host.Instance.RuntimeRoot, "secrets", "payloads", $"{protectedFile.Id:D}-{protectedFile.Payload.Sha256}.bin");
+        var file = Path.Combine(host.Instance.RuntimeRoot, "secrets", "payloads", $"{protectedFile.Id:D}-{protectedFile.Payload.Sha256}.dpapi");
         Assert.Throws<OperationConflictException>(() => encrypted.RequireProofs(
             DraftProjectSecrets.Proofs(host.Instance, host.Database, candidate, "maa-framework", binding.Id, Edits(changed))));
         drafts.StageManaged(candidate, "editor", new string('a', 64), owner, batch, encrypted);
@@ -281,7 +281,7 @@ public sealed class ProjectSourceTests
         Assert.Throws<IOException>(() => File.Delete(Path.Combine(directory, "pipeline-0.json")));
         Assert.Throws<IOException>(() => File.WriteAllText(Path.Combine(directory, "pipeline-0.json"), "changed"));
         var captured = source.Freeze(default); Assert.Empty(captured.Files); Assert.Single(captured.ResourceTrees);
-        foreach (var content in resource.Archive.Contents) new ImmutableBlobStore(fixture.Catalog.Instance, new()).Verify(content);
+        foreach (var content in resource.Archive.Contents) new RuntimePayloadStore(fixture.Catalog.Instance, new()).Verify(content);
         if (changed)
         { File.WriteAllText(Path.Combine(directory, "late.json"), "{}"); Assert.Throws<IOException>(source.RequireCurrent); }
         else source.RequireCurrent();
@@ -300,7 +300,7 @@ public sealed class ProjectSourceTests
         var captured = source.Freeze(default); var file = Assert.Single(captured.Files);
         Assert.Equal(fixture.Binding, captured.BindingId); Assert.Equal("large.json", file.Path);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), file.Content.Sha256);
-        using var stored = new ImmutableBlobStore(fixture.Catalog.Instance, new()).OpenVerified(file.Content);
+        using var stored = new RuntimePayloadStore(fixture.Catalog.Instance, new()).OpenVerified(file.Content);
         Assert.Equal(bytes.LongLength, stored.Length); Assert.Equal(file.Content.Sha256, Convert.ToHexStringLower(SHA256.HashData(stored)));
         Assert.Throws<InvalidOperationException>(() => source.Read("large.json", default)); source.RequireCurrent();
     }
@@ -412,7 +412,8 @@ internal sealed class ProjectSourceFixture : IDisposable
     internal ConfigurationAddress Address => new(Binding, "account");
 
     internal ProjectSourceFixture(bool configuration = false, bool file = false, bool enabled = false, bool taskProjection = false, bool taskRetry = false,
-        ExtensionCatalogFixture? catalog = null, string configurationName = "local.json", string extensionId = "maas")
+        ExtensionCatalogFixture? catalog = null, string configurationName = "local.json", string extensionId = "maas",
+        bool importConfiguration = false)
     {
         _extensionId = extensionId;
         Catalog = catalog ?? new(); _ownsCatalog = catalog is null;
@@ -442,9 +443,18 @@ internal sealed class ProjectSourceFixture : IDisposable
                 ? "{\"account\":\"saved-account\",\"TaskItems\":[],\"taskA\":true,\"taskB\":true,\"unlisted\":true,\"counter\":17}"
                 : "{\"account\":\"saved-account\",\"TaskItems\":[]}");
             var script = store.Read().Scripts[0];
-            var tree = new FileTreeArchive(new FileTreeScanner(SnapshotBudget.Default), new(Catalog.Instance, new()))
-                .Capture(file ? ConfigurationFile : directory, default);
-            Save(new(Address, 0, 1, AdapterConfigurationPolicy.Contract(script, script.AdapterResources[0]), tree.Snapshot, ConfigurationUpdateKind.Manual));
+            if (importConfiguration)
+            {
+                File.AppendAllText(ConfigurationFile, "\n");
+                var importer = new ConfigurationImportService(Catalog.Instance, Catalog.Database, Catalog.Contracts, Catalog.Lease, Catalog.Resources);
+                _ = importer.Import("fixture", new(Guid.NewGuid(), Binding, 1, script.Revision, [new("account", 0)]), DateTimeOffset.UtcNow);
+            }
+            else
+            {
+                var tree = new RuntimeTreeTransfer(new FileTreeScanner(SnapshotBudget.Default), new(Catalog.Instance, new()))
+                    .Capture(file ? ConfigurationFile : directory, default);
+                Save(new(Address, 0, 1, AdapterConfigurationPolicy.Contract(script, script.AdapterResources[0]), tree.Snapshot, ConfigurationUpdateKind.Manual));
+            }
         }
     }
 

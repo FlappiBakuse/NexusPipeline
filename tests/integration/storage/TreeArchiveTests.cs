@@ -108,7 +108,7 @@ public sealed class TreeArchiveTests(ITestOutputHelper output)
         var (root, archive) = Create();
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenExisting(Path.Combine(root, "runtime"));
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var parent = PhysicalObjectIdentity.Read(root);
         var bytes = Enumerable.Range(0, 1024 * 1024 + 1).Select(index => (byte)index).ToArray();
         for (var round = 0; round < 8; round++)
@@ -246,12 +246,12 @@ public sealed class TreeArchiveTests(ITestOutputHelper output)
         Assert.False(Path.Exists(Path.Combine(root, "outside")));
     }
 
-    private static (string Root, FileTreeArchive Archive) Create()
+    private static (string Root, RuntimeTreeTransfer Archive) Create()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        return (root, new(scanner, new ImmutableBlobStore(instance, contracts)));
+        return (root, new(scanner, new RuntimePayloadStore(instance, contracts)));
     }
 }

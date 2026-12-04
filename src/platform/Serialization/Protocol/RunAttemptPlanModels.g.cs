@@ -36,7 +36,7 @@ public sealed record RunAttemptPlan
     public required long AttemptOrdinal { get; init; }
     /// <summary>Schema field <c>executionPlan</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("executionPlan")]
-    public required ExecutionPlanPlanReference ExecutionPlan { get; init; }
+    public required ExecutionValuesPlanReference ExecutionPlan { get; init; }
     /// <summary>Schema field <c>configurationPlans</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("configurationPlans")]
     public required IReadOnlyList<RunAttemptPlanConfigurationPlansItem> ConfigurationPlans { get; init; }
@@ -55,7 +55,7 @@ public sealed record RunAttemptPlan
     /// <summary>Schema field <c>startRequest</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("startRequest")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanPlanReference? StartRequest { get; init; }
+    public ExecutionValuesPlanReference? StartRequest { get; init; }
 }
 
 /// <summary>Wire shape from run-attempt-plan.schema.json; validate the schema before use.</summary>
@@ -67,7 +67,7 @@ public sealed record RunAttemptPlanConfigurationPlansItem
     public required string StepId { get; init; }
     /// <summary>Schema field <c>plan</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("plan")]
-    public required ExecutionPlanPlanReference Plan { get; init; }
+    public required ExecutionValuesPlanReference Plan { get; init; }
 }
 
 /// <summary>Wire shape from run-attempt-plan.schema.json; validate the schema before use.</summary>
@@ -79,7 +79,7 @@ public sealed record RunAttemptPlanInitialLogsItem
     public required string Path { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
     /// <summary>Schema field <c>before</c>; constraints are owned by run-attempt-plan.schema.json.</summary>
     [JsonPropertyName("before")]
     public required FileTree Before { get; init; }

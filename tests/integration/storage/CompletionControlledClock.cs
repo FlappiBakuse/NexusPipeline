@@ -10,6 +10,13 @@ internal sealed class CompletionControlledClock : TimeProvider
     public override long GetTimestamp() { lock (_gate) return _ticks; }
     public override DateTimeOffset GetUtcNow() { lock (_gate) return _origin.AddTicks(_ticks); }
     internal bool HasCountdownTimer { get { lock (_gate) return _timers.Any(timer => timer.Due - _ticks >= TimeSpan.FromSeconds(50).Ticks); } }
+    internal TimeSpan? NextDelay
+    {
+        get
+        {
+            lock (_gate) return _timers.Count == 0 ? null : TimeSpan.FromTicks(_timers.Min(timer => timer.Due) - _ticks);
+        }
+    }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

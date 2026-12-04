@@ -78,7 +78,7 @@ internal static class JournalCapacityPolicy
         history = checked(history + size * phaseOnlyRevisions);
         return new(1L + events.Count + phaseOnlyRevisions, size, history,
             events.Sum(item => item.Participants), events.Sum(item => item.Receipts), plan.Steps.Sum(step => checked((int)(step.MaximumAttempts ?? 1)) *
-                (1 + (step.JudgementWorker is null ? 0 : 1) + (step.Hooks?.Count ?? 0) +
+                (1 + (step.Hooks?.Count ?? 0) +
                 (plan.CaptureRuntime is not null && ExecutionCaptureInputs.IsSupported(step) ? (MuMuCaptureSequence.IsPaired(step) ? MuMuCaptureSequence.MaximumJobs : 1) + 1 : 0) +
                 (step.Target is { Kind: "pc", LaunchByHost: true } ? 1 : 0) + (step.Provider?.Launcher is null ? 0 : 1))) + checked((int)androidJobs));
     }
@@ -90,7 +90,12 @@ internal static class JournalCapacityPolicy
             "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
         var reference = new BlobReference($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest);
         var ids = step.Tasks.Select(task => task.TaskId).ToImmutableArray();
-        return new(binding, reference, reference, new(ids, ids));
+        var path = "data/logs/runs/9999-12-31/23-59-59_" + new string('名', 32) + "_ffffffff/a99_256_" +
+            new string('名', 32) + "_" + new string('名', 32) + "_main.log";
+        var raw = new RawOutputReference(path, Placeholder, long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue,
+            RawOutputCodec.MaximumObservedBytes, long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue, true, true,
+            new string('x', 80), new(path, long.MaxValue - 100, long.MaxValue));
+        return new(binding, raw, reference, new(ids, ids));
     }
 
     private static void AddStep(List<(long Bytes, int Participants, int Receipts)> events, ExecutionPlanStep step)
@@ -112,12 +117,7 @@ internal static class JournalCapacityPolicy
         foreach (var stage in new[] { "registered", "closed" })
             Add(events, WriterIntentCodec.Participant(new(WriterIntentCodec.Format, 1, step.StepId, stage, job,
                 Placeholder, int.MaxValue, stage == "closed" ? 922337203685477 : null)
-                { FileLogBaseline = step.LogTargets.Count == 0 ? null : new($"blobs/plans/{Digest}.json", StrictJson.MaximumBytes, Digest) }, step.ScriptId));
-        if (step.JudgementWorker is not null)
-            foreach (var stage in new[] { "registered", "closed" })
-                Add(events, WriterIntentCodec.Participant(new(WriterIntentCodec.Format, 1, step.StepId, stage, job,
-                    Placeholder, int.MaxValue, stage == "closed" ? 922337203685477 : null)
-                    { Role = "judgement", JudgementOwnerId = Placeholder }, step.ScriptId));
+                { FileLogBaseline = step.LogTargets.Count == 0 ? null : new("data/logs/runs/2026-01-01/run/a01_01_user_script_main.log", long.MaxValue - 100, long.MaxValue) }, step.ScriptId));
         foreach (var _ in step.Hooks ?? [])
             for (var count = 0; count < ExecutionHookInputs.MaximumJournalEvents; count++)
                 events.Add((ExecutionHookInputs.MaximumJournalEventBytes, 1, 0));
@@ -159,7 +159,7 @@ internal static class JournalCapacityPolicy
         var primary = new StepEvidenceBinding(Placeholder, Placeholder, Placeholder, Placeholder, Placeholder, step.StepId,
             "Local\\NexusWorker-" + Placeholder.ToString("N"), Placeholder, int.MaxValue, Digest);
         var root = producer with { ProcessId = int.MaxValue, CreatedAtUtc = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
-            ImagePath = step.ExecutablePath, ImageSha256 = step.ImageSha256 };
+            ImagePath = step.ExecutablePath };
         var source = new PreviewDomainSource(primary, Digest, PreviewDomainCodec.Name(primary, Digest),
             producer, root, 0x2208, 64, 268435456);
         foreach (var stage in new[] { "open", "closed" })

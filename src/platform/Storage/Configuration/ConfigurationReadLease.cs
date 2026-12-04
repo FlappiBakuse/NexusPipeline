@@ -7,12 +7,11 @@ internal sealed class ConfigurationReadLease : IDisposable
     private readonly List<IDisposable> _held = [];
 
     internal ConfigurationReadLease(RuntimeInstance instance, ConfigurationRevisionStore revisions,
-        ImmutableBlobStore blobs, IReadOnlyList<ConfigurationReadStamp> readSet)
+        RuntimePayloadStore blobs, IReadOnlyList<ConfigurationReadStamp> readSet)
     {
         if (readSet.Count == 0) return;
         try
         {
-            _held.Add(StableDirectoryLease.Acquire(Path.Combine(instance.RuntimeRoot, "blobs/content")));
             var resources = new Dictionary<ConfigurationAddress, ConfigurationReadFiles>();
             long total = 0;
             foreach (var item in readSet)

@@ -20,11 +20,11 @@ internal sealed record ExtensionWorkPage(string Format, int Version, Guid Instan
 internal sealed record BoundExtensionWork(BlobReference Reference, ExtensionWorkProof Proof, BoundExtensionPayload Producer);
 internal sealed record BoundWorkPage(BlobReference Reference, ExtensionWorkPage Page, BoundExtensionWork Origin);
 
-internal sealed class ExtensionWorkCodec(RuntimeInstance instance, StateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
+internal sealed class ExtensionWorkCodec(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
 {
     internal const string ProofFormat = "nexus.extension.work-proof";
     internal const string PageFormat = "nexus.extension.work-page";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

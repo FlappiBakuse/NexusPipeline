@@ -18,7 +18,7 @@ internal sealed record InstallationCommitIntent(string Format, int Version, long
 internal sealed class InstallationCommitCodec(RuntimeInstance instance, ContractReader contracts)
 {
     internal const string Format = "nexus.extension.installation-commit";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

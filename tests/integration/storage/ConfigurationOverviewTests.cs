@@ -54,8 +54,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         Assert.Equal(1, Assert.Single(resources).Revision);
 
         var address = new ConfigurationAddress(binding.Id, saved.ResourceId);
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: false,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: false))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var statements = new List<string>();
@@ -63,9 +62,9 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
             SQLitePCL.raw.sqlite3_trace(connection.Handle!, trace, null);
             try
             {
-                _ = ConfigurationRevisionRows.Binding(connection, transaction, address.BindingId);
+                _ = ConfigurationRevisionRows.Binding(fixture.Database, transaction, address.BindingId);
                 Assert.NotNull(ConfigurationRevisionRows.Current(connection, transaction, address,
-                    new(new ImmutableBlobStore(fixture.Instance, new()))));
+                    new(new RuntimePayloadStore(fixture.Instance, new()))));
             }
             finally { SQLitePCL.raw.sqlite3_trace(connection.Handle!, (SQLitePCL.strdelegate_trace?)null, null); }
             Assert.Equal(4, statements.Count);
@@ -82,7 +81,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         fixture.Database.Write((connection, transaction) =>
         {
             using var command = DatabaseConnections.Command(connection, transaction,
-                "DELETE FROM configuration.configuration_revision_assets WHERE binding_id=$0 AND resource_id=$1;",
+                "DELETE FROM main.configuration_revision_assets WHERE binding_id=$0 AND resource_id=$1;",
                 address.BindingId.ToString("D"), address.ResourceId);
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
@@ -113,7 +112,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         var path = script.ConfigurationPaths[declaration.DeclarationIndex];
         var root = catalog.Roots.Single(item => item.Id == path.RootId);
         var target = Path.Combine(root.Path, path.RelativePath);
-        var captured = new FileTreeArchive(new(SnapshotBudget.Default), new(fixture.Instance, new()))
+        var captured = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(fixture.Instance, new()))
             .Capture(target, CancellationToken.None).Snapshot;
         var change = new ConfigurationRevisionChange(new(binding.Id, declaration.ResourceId), 0, binding.Revision,
             AdapterConfigurationPolicy.Contract(script, declaration), captured, ConfigurationUpdateKind.Manual);

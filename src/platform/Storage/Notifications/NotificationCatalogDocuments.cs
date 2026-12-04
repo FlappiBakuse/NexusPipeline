@@ -20,6 +20,8 @@ internal sealed record NotificationCatalogSnapshot(NotificationTaskCatalog Catal
     NotificationCatalogDocument Document, BlobReference Reference);
 
 internal enum NotificationCatalogChange { Save, Delete, Reorder, Limit }
+internal sealed record NotificationSecretRequest(NotificationSecretField Field, SecretDisposition Disposition,
+    SecretFieldReference Before, string? ReplayProof);
 internal sealed record NotificationCatalogRequest(
     [property: JsonRequired] NotificationCatalogChange Change,
     [property: JsonRequired] long ExpectedCatalogRevision,
@@ -32,7 +34,6 @@ internal sealed record NotificationSecretChange(
     [property: JsonRequired] SecretDisposition Disposition,
     [property: JsonRequired] SecretFieldReference Before, [property: JsonRequired] SecretFieldReference After,
     [property: JsonRequired] bool ResultReadable, [property: JsonRequired] string? ReplayProof,
-    [property: JsonRequired] Guid? JournalId, [property: JsonRequired] BlobReference? Preparation,
     [property: JsonRequired] NotificationSecretRetirement? Retirement = null);
 internal sealed record NotificationPublicationDocument(
     [property: JsonRequired] string Format, [property: JsonRequired] int Version,

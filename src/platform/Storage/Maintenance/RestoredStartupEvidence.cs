@@ -11,18 +11,18 @@ namespace NexusPipeline.Platform.Storage.Maintenance;
 [SupportedOSPlatform("windows")]
 internal sealed class RestoredStartupEvidence : IDisposable
 {
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly MaintenancePayloadBinding _binding;
     private IDisposable? _contents;
     internal BoundMaintenancePayload Bound { get; }
     internal HelperFailureFacts Helper { get; }
     internal ProcessIdentity OriginalHost { get; }
 
-    private RestoredStartupEvidence(StateDatabase database, MaintenancePayloadBinding binding,
+    private RestoredStartupEvidence(NexusStateDatabase database, MaintenancePayloadBinding binding,
         BoundMaintenancePayload bound, HelperFailureFacts helper, ProcessIdentity originalHost)
     { _database = database; _binding = binding; Bound = bound; Helper = helper; OriginalHost = originalHost; }
 
-    internal static RestoredStartupEvidence Hold(RuntimeInstance instance, StateDatabase database,
+    internal static RestoredStartupEvidence Hold(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier, MaintenanceStartupBinding expected)
     {
         var binding = new MaintenancePayloadBinding(instance, database, contracts, roots, verifier);
@@ -33,7 +33,7 @@ internal sealed class RestoredStartupEvidence : IDisposable
             bound.Operation.TerminalCode != "maintenance_original_restored" || bound.Restoration.IsEmpty ||
             bound.Restoration[^1].Record.Stage != "committed" || bound.Restoration[0].Record.Failure is not { } helper)
             throw Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT w.process_id,w.created_file_time,w.image_path,w.image_sha256,w.user_sid,w.elevated " +
             "FROM main.journal_writers w LEFT JOIN main.journal_writer_jobs b USING(journal_id,writer_id) " +
@@ -65,7 +65,7 @@ internal sealed class RestoredStartupEvidence : IDisposable
     internal void RequireCurrent()
     {
         if (_contents is null) throw Invalid();
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireInside(connection, transaction); transaction.Commit();
     }

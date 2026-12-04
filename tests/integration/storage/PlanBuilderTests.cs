@@ -25,10 +25,7 @@ public sealed class PlanBuilderTests
         Assert.Equal(fixture.Instance.InstanceId.ToString("D"), plan.InstanceId);
         Assert.Equal(fixture.ScriptId.ToString("D"), step.ScriptId); Assert.Equal(fixture.UserA.ToString("D"), step.UserId);
         Assert.Equal(fixture.BindingA.ToString("D"), step.BindingId); Assert.Equal("process", step.EngineKind);
-        Assert.Equal(fixture.Image, step.ExecutablePath); Assert.Equal(new FileInfo(fixture.Image).Length, step.ImageSizeBytes);
-        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(fixture.Image))), step.ImageSha256);
-        var identity = PhysicalObjectIdentity.Read(fixture.Image);
-        Assert.Equal(identity.VolumeSerial, step.ImageIdentity.VolumeSerial); Assert.Equal(identity.FileId, step.ImageIdentity.FileId);
+        Assert.Equal(fixture.Image, step.ExecutablePath);
         Assert.Equal(Path.GetDirectoryName(fixture.Image), step.WorkingDirectory);
         Assert.Equal(new[] { "--fixture-input-only" }, step.Arguments);
         Assert.Equal(new[] { fixture.Configuration }, step.ConfigurationTargets); Assert.Equal(new[] { fixture.Log }, step.LogTargets.Select(log => log.ScopePath));
@@ -174,8 +171,7 @@ public sealed class PlanBuilderTests
         var read = draft.ReadPlan()!; var wire = read.ReadWire();
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(before)), digest);
         Assert.Equal(fixture.ScriptId.ToString("D"), wire.Steps[0].ScriptId);
-        using (var image = File.OpenRead(fixture.Image))
-            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(image)), wire.Steps[0].ImageSha256);
+        Assert.Equal(fixture.Image, wire.Steps[0].ExecutablePath);
         var expectedArguments = wire.Steps[0].Arguments.ToArray();
         var expectedTasks = wire.Steps[0].SelectedTaskIds?.ToArray();
         var expectedReason = wire.Selection[0].ReasonCode;
@@ -197,11 +193,11 @@ public sealed class PlanBuilderTests
         Assert.Equal(ExecutionSelectionPolicy.InputsVerified, draft.Explanation.Items[0].ReasonCode);
     }
 
-    [Theory(DisplayName = "Real Image Changes After Dry Run Are Rejected Before Any Frozen Input Is Persisted")]
+    [Theory(DisplayName = "A Dry Run Requires The Canonical Main Executable File At Admission")]
     [InlineData("replace")]
     [InlineData("delete")]
     [InlineData("empty")]
-    public void RejectsChangedImages(string change)
+    public void RequiresMainExecutable(string change)
     {
         using var fixture = new PlanBuilderFixture();
         using var draft = fixture.Prepare(new BindingTarget(fixture.BindingA)); var original = draft.ReadPlan()!.ReadWire();
@@ -212,21 +208,17 @@ public sealed class PlanBuilderTests
         }
         else if (change == "delete") File.Delete(fixture.Image);
         else File.WriteAllBytes(fixture.Image, []);
-        var before = fixture.Snapshot();
-        Assert.IsAssignableFrom<IOException>(Record.Exception(() => fixture.Builder.Freeze(draft)));
-        AssertUnchanged(fixture, before);
-        using var refreshed = fixture.Prepare(new BindingTarget(fixture.BindingA));
-        if (change == "replace")
+        if (change is "delete" or "replace")
         {
-            var step = Assert.Single(refreshed.ReadPlan()!.ReadWire().Steps);
-            Assert.NotEqual(original.Steps[0].ImageIdentity.FileId, step.ImageIdentity.FileId);
-            Assert.Equal(original.Steps[0].ImageSha256, step.ImageSha256);
+            var before = fixture.Snapshot();
+            Assert.IsAssignableFrom<IOException>(Record.Exception(() => fixture.Builder.Freeze(draft)));
+            AssertUnchanged(fixture, before);
         }
         else
         {
-            Assert.Null(refreshed.ReadPlan()); Assert.Equal("execution_input_unavailable", Assert.Single(refreshed.Explanation.Items).ReasonCode);
+            using var prepared = fixture.Builder.Freeze(draft);
+            Assert.Equal(original.Steps[0].ExecutablePath, prepared.Plan.ReadWire().Steps[0].ExecutablePath);
         }
-        AssertUnchanged(fixture, before);
     }
 
     [Fact(DisplayName = "Disposed Draft Rejects Further Reads Without Removing Its Independent Explanation")]

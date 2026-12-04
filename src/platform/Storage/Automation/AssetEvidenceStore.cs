@@ -25,7 +25,7 @@ public sealed class AssetEvidenceSnapshot : IDisposable
     }
 }
 
-public sealed class AssetEvidenceStore(RuntimeInstance instance, ContractReader contracts, StateDatabase database)
+public sealed class AssetEvidenceStore(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     private readonly AssetEvidenceCodec _codec = new(instance, contracts);
 
@@ -72,11 +72,24 @@ public sealed class AssetEvidenceStore(RuntimeInstance instance, ContractReader 
         var path = PathFor(workspace.RelativePath);
         using var parent = new PhysicalDirectoryLease(Path.GetDirectoryName(path)!, AssetEvidenceCodec.Physical(workspace.ParentIdentity));
         using var directory = new PhysicalDirectoryLease(path, AssetEvidenceCodec.Physical(workspace.Identity));
-        if (receipt.Stage == "completed") VerifyStarted(path, plan, planDigest, asset, receipt.WriterId);
-        var target = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(path, FileName(asset, receipt.Stage)));
-        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
-        output.Write(bytes);
-        output.Flush(flushToDisk: true);
+        database.Write((connection, transaction) =>
+        {
+            var journal = Guid.Parse(plan.JournalId);
+            if (receipt.Stage == "completed")
+            {
+                using var started = DatabaseConnections.Command(connection, transaction,
+                    "SELECT receipt_json FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;",
+                    journal.ToString("D"), FileName(asset, "started"));
+                var verified = _codec.DecodeReceipt(
+                    started.ExecuteScalar() as byte[] ?? throw new IOException("asset_started_receipt_unbound"), plan, planDigest, asset);
+                if (verified.Stage != "started" || verified.WriterId != receipt.WriterId)
+                    throw new IOException("asset_started_receipt_unbound");
+            }
+            DatabaseConnections.Execute(connection, transaction,
+                "INSERT INTO asset_preparation_receipts VALUES($0,$1,$2);",
+                journal, FileName(asset, receipt.Stage), bytes);
+            return true;
+        }, durable: receipt.Stage == "started");
         return new(receipt, Convert.ToHexStringLower(SHA256.HashData(bytes)));
     }
 
@@ -96,14 +109,19 @@ public sealed class AssetEvidenceStore(RuntimeInstance instance, ContractReader 
             var allowed = plan.Assets.Where(value => !value.WasPresent).DistinctBy(value => value.Content.Sha256)
                 .SelectMany(asset => new[] { (Name: FileName(asset, "started"), Asset: asset, Stage: "started"),
                     (Name: FileName(asset, "completed"), Asset: asset, Stage: "completed") }).ToDictionary(value => value.Name, StringComparer.Ordinal);
-            var entries = Directory.EnumerateFileSystemEntries(path).Take(513).Order(StringComparer.Ordinal).ToArray();
-            if (entries.Length > 512) throw new IOException("asset_evidence_inventory_limit");
+            if (Directory.EnumerateFileSystemEntries(path).Any())
+                throw new IOException("asset_evidence_entry_unknown");
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+            using var command = DatabaseConnections.Command(connection, null,
+                "SELECT name,receipt_json FROM asset_preparation_receipts WHERE journal_id=$0 ORDER BY name LIMIT 513;", plan.JournalId);
+            using var entries = command.ExecuteReader();
             var receipts = new Dictionary<string, AssetReceiptEvidence>(StringComparer.Ordinal);
-            foreach (var entry in entries)
+            while (entries.Read())
             {
-                var name = Path.GetFileName(entry);
+                if (receipts.Count == 512) throw new IOException("asset_evidence_inventory_limit");
+                var name = entries.GetString(0);
                 if (!allowed.TryGetValue(name, out var item)) throw new IOException("asset_evidence_entry_unknown");
-                var bytes = Open(entry, held);
+                var bytes = (byte[])entries.GetValue(1);
                 var receipt = _codec.DecodeReceipt(bytes, plan, planDigest, item.Asset);
                 if (receipt.Stage != item.Stage || receipt.WriterId != expected.WriterId) throw new IOException("asset_evidence_scope_unbound");
                 receipts.Add(name, new(receipt, Convert.ToHexStringLower(SHA256.HashData(bytes))));
@@ -128,35 +146,13 @@ public sealed class AssetEvidenceStore(RuntimeInstance instance, ContractReader 
         if (plan.InstanceId != instance.InstanceId.ToString("D") || database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("asset_evidence_instance_unbound");
         var id = Guid.Parse(plan.JournalId);
-        var registered = new RecoveryJournalRegistry(database).ReadJournal(id);
+        var registered = new OperationRecoveryStore(database).ReadJournal(id);
         var gate = new Sqlite.JournalEffectGate(database).Read(id);
         if (registered.OperationId.ToString("D") != plan.OperationId || registered.PlanDigest != planDigest ||
             registered.Kind.ToString() != "AssetPrepare" || registered.Phase != JournalPhase.Applying ||
             !registered.ResourceKeys.SequenceEqual(plan.ResourceKeys) || gate.State != EffectGateState.Entered ||
             !new JournalWriterStore(database).IsRegistered(id, JournalWriterStore.CurrentWriter.WriterId))
             throw new IOException("asset_evidence_execution_unbound");
-    }
-
-    private void VerifyStarted(string path, AssetPreparationPlan plan, string digest, AssetPreparationDefsAsset asset, string writer)
-    {
-        var held = new List<IDisposable>();
-        try
-        {
-            var receipt = _codec.DecodeReceipt(Open(Path.Combine(path, FileName(asset, "started")), held), plan, digest, asset);
-            if (receipt.Stage != "started" || receipt.WriterId != writer) throw new IOException("asset_started_receipt_unbound");
-        }
-        finally { foreach (var file in held) file.Dispose(); }
-    }
-
-    private static byte[] Open(string path, List<IDisposable> held)
-    {
-        PhysicalPathPolicy.NormalizeWithoutLinks(path);
-        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        held.Add(input);
-        if (input.Length is 0 or > 8192) throw new IOException("asset_evidence_byte_limit");
-        var bytes = new byte[checked((int)input.Length)];
-        input.ReadExactly(bytes);
-        return bytes;
     }
 
     private string PathFor(string relative) => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, relative));

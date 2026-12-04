@@ -10,15 +10,15 @@ internal sealed class UpdateFeedStore
     private readonly RuntimeInstance _instance;
     internal RuntimeInstance Instance => _instance;
     internal string PayloadProfile => _verifier.PayloadProfile;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly UpdateFeedVerifier _verifier;
-    private readonly ImmutableBlobStore _blobs;
-    private static readonly ResourceClaim[] WriteClaims = [new("maintenance:feed", ResourceClaimMode.Mutation), new("blobs:content", ResourceClaimMode.Reference)];
-    private static readonly ResourceClaim[] ReadClaims = [new("maintenance:feed", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)];
+    private readonly RuntimePayloadStore _blobs;
+    private static readonly ResourceClaim[] WriteClaims = [new("maintenance:feed", ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference)];
+    private static readonly ResourceClaim[] ReadClaims = [new("maintenance:feed", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)];
 
-    internal UpdateFeedStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal UpdateFeedStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, UpdateFeedVerifier verifier)
     {
         lease.VerifyHeld(instance);
@@ -62,13 +62,13 @@ internal sealed class UpdateFeedStore
         return borrow.Use(() =>
         {
             SavedUpdateFeed? saved;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { saved = UpdateFeedRows.ReadHead(connection, transaction, channel); transaction.Commit(); }
             if (saved is null) return null;
             var verified = _verifier.Verify(Read(saved.Feed), Read(saved.Signature), channel);
             if (verified.Feed.Identity != saved.Identity || verified.KeyId != saved.KeyId) throw Invalid();
-            using var fresh = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+            using var fresh = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var tx = DatabaseConnections.BeginRead(fresh);
             if (UpdateFeedRows.ReadHead(fresh, tx, channel) != saved) throw Invalid();
             tx.Commit(); return verified;
@@ -85,7 +85,7 @@ internal sealed class UpdateFeedStore
             if (current.Feed.Identity != expected) throw Invalid();
             var release = current.Feed.Releases.SingleOrDefault(item => item.HostVersion == hostVersion) ?? throw Invalid();
             if (!Version.TryParse(release.MinReaderVersion.Split('-')[0], out var minimum) || minimum > _verifier.ReaderVersion) throw Invalid();
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var saved = UpdateFeedRows.ReadHead(connection, transaction, expected.Channel) ?? throw Invalid();
             if (saved.Identity != expected || saved.KeyId != current.KeyId) throw Invalid();

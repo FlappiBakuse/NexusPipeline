@@ -33,9 +33,9 @@ public sealed class ExecutionRuntimeTests
         foreach (var result in results)
         {
             _ = reader.Read(result.Binding, result.Latest.Artifact, collected: true);
-            var evidence = StepEvidenceCodec.Read(new ImmutableBlobStore(source.Instance, new()), result.Binding, result.Latest.Artifact);
+            var evidence = StepEvidenceCodec.Read(new RuntimePayloadStore(source.Instance, new()), result.Binding, result.Latest.Artifact);
             Assert.Equal(37, evidence.ExitCode); Assert.NotNull(evidence.Root);
-            var manifest = RawOutputCodec.Read(new ImmutableBlobStore(source.Instance, new()), result.Binding, evidence.RawOutput!);
+            var manifest = RawOutputCodec.Read(new RuntimePayloadStore(source.Instance, new()), result.Binding, evidence.RawOutput!);
             Assert.NotNull(manifest.StandardOutputEofOffset); Assert.NotNull(manifest.StandardErrorEofOffset); Assert.True(manifest.IsComplete);
         }
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
@@ -46,7 +46,7 @@ public sealed class ExecutionRuntimeTests
         Assert.True(fixture.Base.Index.Current.IsReady); Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         Assert.Null(await fixture.Consumer.RunNextAsync()); Assert.Null(fixture.Consumer.FailureCode);
         var capacity = JournalCapacityPolicy.Measure(state.Total);
-        var history = new JournalStore(source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
+        var history = new OperationStateStore(source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
         Assert.True(history.Count <= capacity.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= capacity.HistoryBytes);
         Assert.All(history, item => Assert.True(item.Export().LongLength <= capacity.MaximumDocumentBytes));
         var next = fixture.Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject,

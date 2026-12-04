@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 
 internal sealed class ScheduledProviderCodec(RuntimeInstance instance, ContractReader contracts)
 {
-    internal BlobReference Persist<T>(T document) => new ImmutableBlobStore(instance, contracts).PersistPlan(Encode(document));
+    internal BlobReference Persist<T>(T document) => new RuntimePayloadStore(instance, contracts).PersistPlan(Encode(document));
     internal static byte[] Encode<T>(T document)
     {
         using var timing = StartupProfile.Measure("schedule.codec.encode");
@@ -18,7 +18,7 @@ internal sealed class ScheduledProviderCodec(RuntimeInstance instance, ContractR
     internal T ReadDocument<T>(BlobReference reference)
     {
         if (!StoredPlanFormat.IsReference(reference)) throw Invalid();
-        using var held = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var held = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)held.Length)]; held.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
         var root = parsed.RootElement;

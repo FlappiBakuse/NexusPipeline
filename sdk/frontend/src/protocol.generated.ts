@@ -80,23 +80,6 @@ export interface ExecutionDeviceResponse {
   readonly text?: string;
 }
 
-export interface ExecutionPlanInterpreterImage {
-  readonly path: string;
-  readonly sizeBytes: number;
-  readonly sha256: string;
-  readonly identity: FileTreePhysicalIdentity;
-  readonly parentIdentity: FileTreePhysicalIdentity;
-  readonly runtimeFiles: ReadonlyArray<ExecutionPlanRuntimeFile>;
-}
-
-export interface ExecutionPlanRuntimeFile {
-  readonly relativePath: string;
-  readonly sizeBytes: number;
-  readonly sha256: string;
-  readonly identity: FileTreePhysicalIdentity;
-  readonly parentIdentity: FileTreePhysicalIdentity;
-}
-
 export interface ExecutionProject {
   readonly fingerprint: string;
   readonly pipeName: string;
@@ -121,6 +104,7 @@ export interface ExecutionProjectResponse {
   readonly rootIndex?: string;
   readonly view?: Readonly<Record<string, unknown>>;
   readonly assetCount?: number;
+  readonly readOnlyResources?: ExecutionProjectResponseReadOnlyResources;
   readonly trees?: ReadonlyArray<ExecutionProjectResponseTreesItem>;
   readonly assets?: ReadonlyArray<ExecutionProjectResponseAssetsItem>;
   readonly entries?: ReadonlyArray<ExecutionProjectResponseEntriesItem>;
@@ -143,6 +127,11 @@ export interface ExecutionProjectResponseEntriesItem {
   readonly kind: "file" | "directory";
   readonly sizeBytes: number;
   readonly sha256?: string;
+}
+
+export interface ExecutionProjectResponseReadOnlyResources {
+  readonly sourceRoot: string;
+  readonly paths: ReadonlyArray<string>;
 }
 
 export interface ExecutionProjectResponseSelection {
@@ -168,7 +157,7 @@ export interface ExecutionProviderBootstrap {
   readonly version: 1;
   readonly identity: ExecutionProviderEventIdentity;
   readonly pipeName: string;
-  readonly upstream: ExecutionPlanInterpreterImage;
+  readonly upstream: ExecutionValuesInterpreterImage;
   readonly upstreamArguments: ReadonlyArray<string>;
   readonly workingDirectory: string;
   readonly configurationTargets: ReadonlyArray<string>;
@@ -220,11 +209,33 @@ export interface ExecutionProviderUse {
   readonly entryId: string;
 }
 
+export interface ExecutionValuesInterpreterImage {
+  readonly path: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly identity: ExecutionValuesPhysicalIdentity;
+  readonly parentIdentity: ExecutionValuesPhysicalIdentity;
+  readonly runtimeFiles: ReadonlyArray<ExecutionValuesRuntimeFile>;
+}
+
+export interface ExecutionValuesPhysicalIdentity {
+  readonly volumeSerial: string;
+  readonly fileId: string;
+}
+
+export interface ExecutionValuesRuntimeFile {
+  readonly relativePath: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly identity: ExecutionValuesPhysicalIdentity;
+  readonly parentIdentity: ExecutionValuesPhysicalIdentity;
+}
+
 export interface ExecutionWorkspace {
   readonly path: string;
-  readonly identity: FileTreePhysicalIdentity;
-  readonly inputIdentity: FileTreePhysicalIdentity;
-  readonly outputIdentity: FileTreePhysicalIdentity;
+  readonly identity: ExecutionValuesPhysicalIdentity;
+  readonly inputIdentity: ExecutionValuesPhysicalIdentity;
+  readonly outputIdentity: ExecutionValuesPhysicalIdentity;
 }
 
 export interface ExtensionLocalization {
@@ -330,11 +341,6 @@ export interface ExtensionMetadata {
   readonly locales: Readonly<Record<string, unknown>>;
   readonly createdAt?: string | null;
   readonly updatedAt?: string | null;
-}
-
-export interface FileTreePhysicalIdentity {
-  readonly volumeSerial: string;
-  readonly fileId: string;
 }
 
 export interface FrontendHandshake {

@@ -5,10 +5,10 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed class PlanInputLease : IDisposable
 {
-    private sealed record InputFile(long Size, string Sha256, FileTreePhysicalIdentity Identity, FileTreePhysicalIdentity Parent);
+    private sealed record InputFile(long Size, string Sha256, ExecutionValuesPhysicalIdentity Identity, ExecutionValuesPhysicalIdentity Parent);
     private readonly List<IDisposable> _held = [];
     private readonly Dictionary<string, InputFile> _files = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, FileTreePhysicalIdentity> _directories = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ExecutionValuesPhysicalIdentity> _directories = new(StringComparer.Ordinal);
     private bool _disposed;
 
     internal static void Acquire(ExecutionPlan plan, List<IDisposable> held)
@@ -25,28 +25,40 @@ internal sealed class PlanInputLease : IDisposable
             ExecutionCaptureInputs.RequireCurrentHost(capture);
             RequireImage(capture.Broker);
         }
-        foreach (var root in plan.RootBindings) RequireDirectory(root.Path, root.Identity);
+        foreach (var root in plan.RootBindings)
+            if (ReadDirectoryIdentity(root.Path) != root.Identity) throw new IOException("execution_directory_changed");
         foreach (var step in plan.Steps)
         {
-            RequireDirectory(step.WorkingDirectory, step.WorkingDirectoryIdentity);
-            if (step.Target?.Pc is { } pc) RequireDirectory(pc.Launch.WorkingDirectory, pc.Launch.WorkingDirectoryIdentity);
-            RequireFile(step.ExecutablePath, step.ImageSizeBytes, step.ImageSha256, step.ImageIdentity, step.ParentIdentity, executable: true);
+            if (ReadDirectoryIdentity(step.WorkingDirectory) != step.WorkingDirectoryIdentity) throw new IOException("execution_directory_changed");
+            if (step.Target?.Pc is { } pc)
+                foreach (var path in new[] { pc.Launch.SourcePath, pc.Launch.CommandPath, pc.ReadyExecutable })
+                    if (PhysicalPathPolicy.NormalizeWithoutLinks(path) != path || !File.Exists(path))
+                        throw new IOException("execution_target_image_missing");
+            if (step.Provider is null && (PhysicalPathPolicy.NormalizeWithoutLinks(step.ExecutablePath) != step.ExecutablePath ||
+                !File.Exists(step.ExecutablePath))) throw new IOException("execution_image_missing");
             if (step.Provider is { } provider) RequireDirectory(provider.PackageRoot, provider.PackageRootIdentity);
             foreach (var providerImage in ExecutionProviderInputs.Images(step)) RequireImage(providerImage);
             if (step.Target?.Android?.Emulator is { } emulator) RequireDirectory(emulator.InstanceDirectory, emulator.InstancePhysicalId);
-            foreach (var file in ExecutionJudgementImages.Files(step).Concat(ExecutionHookImages.Files(step)).Concat(ExecutionTargetInputs.Files(step)).Concat(ExecutionAdapterBinding.SourceFiles(step)))
+            foreach (var file in ExecutionHookImages.Files(step).Concat(ExecutionTargetInputs.Files(step)).Concat(ExecutionAdapterBinding.SourceFiles(step)))
                 RequireFile(file.Path, file.Size, file.Sha256, file.Identity, file.Parent);
         }
     }
 
-    internal static void AcquireImage(ExecutionPlanInterpreterImage image, List<IDisposable> held)
+    internal static ExecutionValuesPhysicalIdentity ReadDirectoryIdentity(string path)
+    {
+        if (PhysicalPathPolicy.NormalizeWithoutLinks(path) != path || !Directory.Exists(path))
+            throw new IOException("execution_directory_not_canonical");
+        return FileTreeProtocol.ToWire(PhysicalObjectIdentity.Read(path));
+    }
+
+    internal static void AcquireImage(ExecutionValuesInterpreterImage image, List<IDisposable> held)
     {
         var inputs = new PlanInputLease();
         try { inputs.RequireImage(image); held.Add(inputs); }
         catch { inputs.Dispose(); throw; }
     }
 
-    private void RequireImage(ExecutionPlanInterpreterImage image)
+    private void RequireImage(ExecutionValuesInterpreterImage image)
     {
         RequireFile(image.Path, image.SizeBytes, image.Sha256, image.Identity, image.ParentIdentity);
         foreach (var file in image.RuntimeFiles)
@@ -54,15 +66,15 @@ internal sealed class PlanInputLease : IDisposable
                 file.SizeBytes, file.Sha256, file.Identity, file.ParentIdentity);
     }
 
-    internal ExecutionPlanInterpreterImage ReadImage(string path, string sizeError)
+    internal ExecutionValuesInterpreterImage ReadImage(string path, string sizeError)
     {
         var input = ReadFile(path, sizeError, executable: false);
         return new() { Path = path, SizeBytes = input.Size, Sha256 = input.Sha256, Identity = input.Identity,
             ParentIdentity = input.Parent, RuntimeFiles = [] };
     }
 
-    private void RequireFile(string path, long size, string sha256, FileTreePhysicalIdentity identity,
-        FileTreePhysicalIdentity parent, bool executable = false)
+    private void RequireFile(string path, long size, string sha256, ExecutionValuesPhysicalIdentity identity,
+        ExecutionValuesPhysicalIdentity parent, bool executable = false)
     {
         var expected = new InputFile(size, sha256, identity, parent);
         if (_files.TryGetValue(path, out var previous))
@@ -98,7 +110,7 @@ internal sealed class PlanInputLease : IDisposable
         catch { file.Dispose(); throw; }
     }
 
-    internal FileTreePhysicalIdentity HoldDirectory(string path)
+    internal ExecutionValuesPhysicalIdentity HoldDirectory(string path)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_directories.TryGetValue(path, out var previous)) return previous;
@@ -109,7 +121,7 @@ internal sealed class PlanInputLease : IDisposable
         return identity;
     }
 
-    private void RequireDirectory(string path, FileTreePhysicalIdentity identity)
+    private void RequireDirectory(string path, ExecutionValuesPhysicalIdentity identity)
     {
         if (HoldDirectory(path) != identity) throw new IOException("execution_directory_changed");
     }

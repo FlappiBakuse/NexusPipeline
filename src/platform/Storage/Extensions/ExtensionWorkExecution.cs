@@ -13,7 +13,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class ExtensionWorkExecution
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -26,7 +26,7 @@ internal sealed class ExtensionWorkExecution
     internal IReadOnlySet<int>? ProtectedPrevious => _evidence?.Previous;
     internal ProcessIdentityLease? Executor { get; }
 
-    private ExtensionWorkExecution(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    private ExtensionWorkExecution(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, BoundWorkPage work, BlobReference planReference, Action authority,
         JournalRecoveryOwnership.CompletedExtensionProof stop, ProcessIdentityLease? executor = null)
     { _instance = instance; _database = database; _lease = lease; _contracts = contracts; _roots = roots; _work = work; _planReference = planReference; _authority = authority; _stop = stop;
@@ -34,7 +34,7 @@ internal sealed class ExtensionWorkExecution
         _installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadCurrent(work.Origin.Producer.Source.ExtensionId)?.Metadata; }
 
     [SupportedOSPlatform("windows")]
-    internal static ExtensionWorkExecution Owned(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static ExtensionWorkExecution Owned(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, BoundWorkPage work, ResourceOperationLease root,
         ResourceOperationBorrow borrow, WorkScopeProtection inventory, ResourceLeaseManager resources,
         BlobReference planReference, ProcessIdentityLease executor) =>
@@ -47,7 +47,7 @@ internal sealed class ExtensionWorkExecution
             work.Origin.Proof.ProducerJournalId, resources, root, work.Origin.Producer.Source.ExtensionId, executor), executor);
 
     [SupportedOSPlatform("windows")]
-    internal static ExtensionWorkExecution Recovery(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static ExtensionWorkExecution Recovery(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, BoundWorkPage work, JournalRecoveryOwnership ownership, BlobReference planReference) =>
         new(instance, database, lease, contracts, roots, work, planReference, () =>
         {
@@ -71,7 +71,7 @@ internal sealed class ExtensionWorkExecution
         _authority();
         if (_evidence is not null)
         {
-            using var heldConnection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+            using var heldConnection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var heldTransaction = DatabaseConnections.BeginRead(heldConnection);
             RequireInside(heldConnection, heldTransaction, allowUnaccepted); heldTransaction.Commit();
             return;
@@ -87,7 +87,7 @@ internal sealed class ExtensionWorkExecution
             var protectedIds = current.Footprint.Payload.OriginalObjects.Select(item => item.Identity).ToHashSet();
             if (actual.Origin.Proof.Nodes.Any(node => protectedIds.Contains(node.Identity))) throw Pending();
         }
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireInside(connection, transaction, allowUnaccepted); transaction.Commit();
     }
@@ -96,7 +96,7 @@ internal sealed class ExtensionWorkExecution
     {
         _stop.RequireInside(connection, transaction, _work.Origin.Proof.ProducerJournalId);
         _evidence?.RequireInside(connection, transaction);
-        var producer = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, _work.Origin.Proof.ProducerJournalId);
+        var producer = OperationRecoveryStore.ReadJournalInside(connection, transaction, _work.Origin.Proof.ProducerJournalId);
         if (producer.Phase != NexusPipeline.Core.Configuration.JournalPhase.Committed ||
             producer.Revision != _work.Origin.Proof.ProducerRevision || producer.PlanPath != _work.Origin.Proof.ProducerPlan.RelativePath ||
             producer.PlanDigest != _work.Origin.Proof.ProducerPlan.Sha256 ||
@@ -110,7 +110,7 @@ internal sealed class ExtensionWorkExecution
             if (!allowUnaccepted) throw Pending();
             return;
         }
-        var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, _work.Page.JournalId);
+        var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, _work.Page.JournalId);
         var claims = ExtensionWorkClaims.Read(_work.Origin);
         if (current.Kind != NexusPipeline.Core.Configuration.JournalKind.FileCleanup ||
             current.OperationId != _work.Page.OperationId || current.PlanPath != _planReference.RelativePath ||
@@ -125,7 +125,7 @@ internal sealed class ExtensionWorkExecution
     internal IDisposable? ProtectEvidence(FrozenFileCleanup plan)
     {
         if (_evidence is not null) throw new IOException("extension_work_evidence_scope_already_active");
-        var latest = new JournalStore(_instance, _contracts).Read(plan.JournalId);
+        var latest = new OperationStateStore(_instance, _contracts).Read(plan.JournalId);
         if (latest.Revision != 1 || latest.Phase != NexusPipeline.Core.Configuration.JournalPhase.Prepared) return null;
         var held = WorkEvidenceScope.TryAcquire(_instance, _database, _contracts, _roots, plan, _installed);
         if (held is null) return null;

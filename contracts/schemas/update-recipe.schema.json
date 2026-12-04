@@ -136,7 +136,7 @@
       ],
       "properties": {
         "readerProtocol": {
-          "const": 2
+          "const": 1
         },
         "requiredCapabilities": {
           "type": "array",
@@ -144,7 +144,7 @@
           "maxItems": 3,
           "items": {
             "enum": [
-              "payload-manifest-v2",
+              "payload-manifest-v1",
               "single-delta-v1",
               "transaction-recovery-v1"
             ]

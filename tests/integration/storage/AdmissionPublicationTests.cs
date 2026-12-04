@@ -21,7 +21,7 @@ public sealed class AdmissionPublicationTests
         var identity = PhysicalObjectIdentity.Read(source.Configuration); var operation = Guid.NewGuid();
         var accepted = admission.Service.Start(operation, "execution-publication", source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
         Assert.True(accepted.Acceptance.IsNew); Assert.Equal(1, admission.Inbox.PendingCount); Assert.True(admission.Index.Current.IsReady);
-        var snapshot = new RecoveryJournalRegistry(source.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(source.Database).ReadSnapshot();
         var edit = Assert.Single(snapshot.Journals, item => item.JournalId == fixture.Edit.Resources[0].JournalId);
         Assert.Equal(JournalPhase.Prepared, edit.Phase); Assert.Equal(1, edit.Revision); Assert.False(Directory.Exists(fixture.JournalDirectory));
         Assert.Contains(admission.Index.Current.Isolations, item => item.JournalId == edit.JournalId &&
@@ -35,7 +35,7 @@ public sealed class AdmissionPublicationTests
         var startup = new StartupJournalRecovery(source.Instance, new(), source.Database, fixture.Roots);
         startup.InspectBindings(snapshot);
         Assert.Throws<IOException>(() => startup.VerifyReadOnly(snapshot));
-        Assert.Throws<IOException>(() => new JournalRecoveryEvidence(source.Instance, new(source.Instance, new())).VerifyAll(snapshot.Journals));
+        Assert.Throws<IOException>(() => new OperationStateRecoveryEvidence(source.Instance, new(source.Instance, new())).VerifyAll(snapshot.Journals));
         Assert.Equal(ConfigurationEditPhase.Prepared, fixture.Store.Read(fixture.Edit.SessionId, "admission-edit")!.Phase);
     }
 
@@ -48,7 +48,7 @@ public sealed class AdmissionPublicationTests
     {
         using var fixture = new AdmissionPublicationFixture(); var admission = fixture.Admission; var source = admission.Source;
         fixture.DamageInitialPlan(fault); var before = source.Snapshot();
-        var registry = new RecoveryJournalRegistry(source.Database);
+        var registry = new OperationRecoveryStore(source.Database);
         Assert.ThrowsAny<IOException>(() => new RecoveryCoordinator(registry, fixture.Evidence(), admission.Index).VerifyAndPublish());
         var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
         Assert.False(admission.Index.Current.IsReady); Assert.Empty(admission.Index.Current.SnapshotCompletions);

@@ -59,7 +59,7 @@ public sealed class TerminalRecoveryTests(ITestOutputHelper output)
 
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
             new JournalStartupAdmission(instance, new()), lease);
         var previousOutput = Console.Error;
         using var captured = new StringWriter();
@@ -104,18 +104,18 @@ public sealed class TerminalRecoveryTests(ITestOutputHelper output)
         Assert.False(finality.IsFinal(receipt));
         Assert.Throws<IOException>(() => new ExecutionRecordProjection(instance, database, new(), lease, finality)
             .ReconcileStopped(receipt with { Facts = receipt.Facts with { ReasonCode = "forged_recovery" } }));
-        Assert.DoesNotContain(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, item => item.JournalId == journalId);
+        Assert.DoesNotContain(new OperationRecoveryStore(database).ReadSnapshot().Isolations, item => item.JournalId == journalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total)); Assert.True(result.IsCollected);
         var reader = new StepEvidenceReader(instance, database, new());
         Assert.Equal(EngineOutcome.Failed, reader.Read(binding, result.Latest.Artifact, true).Engine);
         var references = StepResultCodec.ReadAll(state.Latest.Root).SelectMany(item => reader.ReadReferences(binding, item.Artifact)).Distinct().ToArray();
         Assert.NotEmpty(references);
-        var blobs = new ImmutableBlobStore(instance, new());
+        var blobs = new RuntimePayloadStore(instance, new());
         Assert.All(references, reference => { using var content = blobs.OpenVerified(reference); Assert.Equal(reference.SizeBytes, content.Length); });
         var persisted = new JobClosureStore(instance, database, new()).ReadForExecutionEvidence(journalId, binding.WriterId, binding.JobName, binding.SessionId);
         Assert.NotNull(persisted); Assert.Equal(closure.Root, persisted.Root); Assert.True(closure.Family.SequenceEqual(persisted.Family));
         Assert.Equal(originalIdentity, PhysicalObjectIdentity.Read(source.Configuration)); Assert.Equal(originalBytes, File.ReadAllBytes(source.Configuration));
-        var journals = new JournalStore(instance, new());
+        var journals = new OperationStateStore(instance, new());
         var before = journals.ReadAllRevisions(journalId).Select(revision => revision.Export()).ToArray();
         var reopened = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);

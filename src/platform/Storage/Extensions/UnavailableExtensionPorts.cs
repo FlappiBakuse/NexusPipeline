@@ -17,6 +17,8 @@ internal sealed class UnavailableExtensionPorts : IScheduleRegistrationPort, IEx
         => throw Unavailable();
     public ValueTask<SecretDraft> ReadAsync(Guid subjectId, string field, CancellationToken cancellationToken)
         => throw Unavailable();
+    public ValueTask<(SecretDraft? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        Guid subjectId, string field, CancellationToken cancellationToken) => throw Unavailable();
     public ValueTask<SecretFieldState> ApplyAsync(Guid operationId, Guid subjectId, string field, long expectedRevision,
         SecretChange change, CancellationToken cancellationToken)
     { change?.Dispose(); throw Unavailable(); }

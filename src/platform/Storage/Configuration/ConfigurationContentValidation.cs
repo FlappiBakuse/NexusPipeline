@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Configuration;
 
-internal sealed class ConfigurationContentValidation(ImmutableBlobStore blobs)
+internal sealed class ConfigurationContentValidation(RuntimePayloadStore blobs)
 {
     internal void Require(Guid operationId, ConfigurationAddress address, long revision, EditWritePolicy policy, FileTreeSnapshot tree)
         => Require(operationId, address, revision, policy, tree, validated: null);
@@ -12,7 +12,7 @@ internal sealed class ConfigurationContentValidation(ImmutableBlobStore blobs)
     internal FileTreeSnapshot RequireTransformed(Guid operationId, ConfigurationAddress address, long revision, EditWritePolicy policy,
         FileTreeSnapshot raw, Func<FileTreeSnapshot, FileTreeSnapshot> transform)
     {
-        var validated = new Dictionary<FileTreeEntry, FileStream>();
+        var validated = new Dictionary<FileTreeEntry, Stream>();
         try
         {
             Require(operationId, address, revision, policy, raw, validated);
@@ -24,7 +24,7 @@ internal sealed class ConfigurationContentValidation(ImmutableBlobStore blobs)
     }
 
     private void Require(Guid operationId, ConfigurationAddress address, long revision, EditWritePolicy policy, FileTreeSnapshot tree,
-        Dictionary<FileTreeEntry, FileStream>? validated)
+        Dictionary<FileTreeEntry, Stream>? validated)
     {
         foreach (var rule in policy.Documents)
         {
@@ -39,7 +39,7 @@ internal sealed class ConfigurationContentValidation(ImmutableBlobStore blobs)
             if (entry.SizeBytes > StrictJson.MaximumBytes) throw new ConfigurationException("configuration_document_limit");
             if (validated?.ContainsKey(entry) == true) continue;
             using var timing = StartupProfile.Measure("configuration.content.validate");
-            FileStream? input = blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
+            Stream? input = blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
             try
             {
                 RequireDocument(operationId, address, revision, rule.Syntax, entry, input);
@@ -52,7 +52,7 @@ internal sealed class ConfigurationContentValidation(ImmutableBlobStore blobs)
     }
 
     private static void RequireDocument(Guid operationId, ConfigurationAddress address, long revision, ConfigurationSyntax syntax,
-        FileTreeEntry entry, FileStream input)
+        FileTreeEntry entry, Stream input)
     {
         var bytes = new byte[checked((int)entry.SizeBytes)];
         try

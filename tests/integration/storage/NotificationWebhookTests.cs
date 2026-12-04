@@ -61,7 +61,7 @@ public sealed class NotificationWebhookTests
         Assert.Equal(1, fixture.Delivery.MaterializePending());
         await using var sender = Create(fixture, sink.Address);
         var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
-        var message = new NotificationDeliveryCodec(fixture.Source.Instance, new()).Read(reference).Document.Body;
+        var message = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference).Document.Body;
         Assert.False(string.IsNullOrWhiteSpace(message));
         var earliestSignature = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var state = await Send(fixture, sender, reference);
@@ -256,7 +256,7 @@ public sealed class NotificationWebhookTests
         Assert.Single(sink.Requests);
         Assert.False(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(fixture.Source.Database).Read(fixture.Receipt.Facts.AttemptId));
-        var delivery = new NotificationDeliveryCodec(fixture.Source.Instance, new()).Read(reference);
+        var delivery = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference);
         var secret = Assert.Single(delivery.Document.Secrets.Where(item => item.Payload is not null)).Payload!;
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database,
             new(), secret.SecretId, secret.Digest, secret.SizeBytes));
@@ -273,13 +273,13 @@ public sealed class NotificationWebhookTests
         fixture.Delivery.MaterializePending();
         await using var sender = Create(fixture, sink.Address);
         var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
-        fixture.Sql("CREATE TRIGGER notifications.fail_notify_result BEFORE INSERT ON notification_delivery_transitions WHEN NEW.ordinal=2 BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Sql("CREATE TRIGGER main.fail_notify_result BEFORE UPDATE OF terminal_json ON notification_deliveries WHEN NEW.terminal_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
             Assert.Equal(NotificationDeliveryState.Sending, await Send(fixture, sender, reference));
             Assert.Equal("notification_result_publication_pending", sender.FailureCode); Assert.Single(sink.Requests);
         }
-        finally { fixture.Sql("DROP TRIGGER notifications.fail_notify_result;"); }
+        finally { fixture.Sql("DROP TRIGGER main.fail_notify_result;"); }
         Assert.Equal(1, sender.ReconcilePendingResults()); Assert.Equal(0, sender.ReconcilePendingResults());
         Assert.Single(sink.Requests); Assert.True(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
     }
@@ -291,7 +291,7 @@ public sealed class NotificationWebhookTests
 
     internal static async Task<NotificationDeliveryState> Send(NotificationReceiptFixture fixture, NotificationSender sender, BlobReference reference)
     {
-        var saved = new NotificationDeliveryCodec(fixture.Source.Instance, new()).Read(reference);
+        var saved = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference);
         using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
         Assert.NotNull(root);
         return await sender.SendOwnedAsync(root, fixture.Base.Resources, reference);

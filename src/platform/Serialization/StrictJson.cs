@@ -15,7 +15,8 @@ public static class StrictJson
     public static JsonDocument Parse(ReadOnlyMemory<byte> bytes)
         => Parse(bytes, MaximumBytes, MaximumStringBytes);
 
-    internal static JsonDocument Parse(ReadOnlyMemory<byte> bytes, int maximumBytes, int maximumStringBytes)
+    internal static JsonDocument Parse(ReadOnlyMemory<byte> bytes, int maximumBytes, int maximumStringBytes,
+        bool preserveSyntaxLocation = false)
     {
         if (maximumBytes is < 1 or > 32 * 1024 * 1024 || maximumStringBytes < 1 || maximumStringBytes > maximumBytes ||
             bytes.Length == 0 || bytes.Length > maximumBytes)
@@ -30,7 +31,7 @@ public static class StrictJson
                 MaxDepth = MaximumDepth
             });
         }
-        catch (JsonException)
+        catch (JsonException) when (!preserveSyntaxLocation)
         {
             throw new JsonException("invalid_json");
         }

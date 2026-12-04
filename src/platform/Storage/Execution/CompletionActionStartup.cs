@@ -8,17 +8,17 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class CompletionActionStartup
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         CompletionIntentSource source)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw CompletionActionCodec.Invalid();
         VerifyInventory(database, source.Require);
     }
 
-    internal static void VerifyReadOnly(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyReadOnly(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw CompletionActionCodec.Invalid();
         var finality = new ExecutionRunFinality(instance, database, contracts);
@@ -29,9 +29,9 @@ internal static class CompletionActionStartup
         });
     }
 
-    private static void VerifyInventory(StateDatabase database, Action<BoundCompletionIntent> requireSource)
+    private static void VerifyInventory(NexusStateDatabase database, Action<BoundCompletionIntent> requireSource)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         foreach (var page in Pages(connection, transaction, "completion_candidates", "run_id"))
             foreach (var id in page) VerifyCandidate(connection, transaction, id, requireSource);
@@ -53,11 +53,11 @@ internal static class CompletionActionStartup
         if (command.ExecuteScalar() is not null) throw CompletionActionCodec.Invalid();
     }
 
-    internal static void ReconcileStoppedOwner(StateDatabase database, InstanceLease lease, RecoveryIndex recovery)
+    internal static void ReconcileStoppedOwner(NexusStateDatabase database, InstanceLease lease, RecoveryIndex recovery)
     {
         lease.VerifyHeld(lease.Instance);
         var holds = new List<RecoveryResourceHold>();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         foreach (var page in Pages(connection, transaction, "completion_actions", "operation_id"))
             foreach (var id in page)

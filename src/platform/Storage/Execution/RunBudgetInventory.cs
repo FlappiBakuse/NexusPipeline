@@ -10,9 +10,9 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class RunBudgetInventory
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var inputs = new BudgetPlanInputs(instance, contracts);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -49,7 +49,7 @@ internal static class RunBudgetInventory
             }
         }
         if (value.JournalId is not { } journalId) return;
-        var journal = RecoveryJournalRegistry.ReadInside(connection, transaction, journalId);
+        var journal = OperationRecoveryStore.ReadInside(connection, transaction, journalId);
         var bound = inputs.Read(journal);
         var attempt = bound.Plan; var total = bound.Total;
         var originalStart = StartSourceRows.Original(connection, transaction,
@@ -64,7 +64,7 @@ internal static class RunBudgetInventory
         command.Parameters.AddWithValue("$subject", value.SubjectId);
         if ((long)command.ExecuteScalar()! != 1) throw RunBudgetRows.Invalid();
         if (value.TerminalReceiptDigest is not { } terminalDigest) return;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM records.attempt_receipts r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.attempt_id=$attempt AND r.run_id=$run AND r.journal_id=$journal AND r.operation_id=$operation AND r.source_receipt_digest=$digest AND o.subject_id=$subject AND o.status='completed');";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.attempt_receipts r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.attempt_id=$attempt AND r.run_id=$run AND r.journal_id=$journal AND r.operation_id=$operation AND r.source_receipt_digest=$digest AND o.subject_id=$subject AND o.status='completed');";
         command.Parameters.AddWithValue("$attempt", attempt.AttemptId); command.Parameters.AddWithValue("$run", attempt.RunId);
         command.Parameters.AddWithValue("$digest", terminalDigest);
         if ((long)command.ExecuteScalar()! != 1) throw RunBudgetRows.Invalid();

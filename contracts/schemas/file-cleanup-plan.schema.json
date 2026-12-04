@@ -18,11 +18,11 @@
         "required": ["stepId", "relativePath", "sizeBytes", "sha256", "parentIdentity", "identity"],
         "properties": {
           "stepId": {"type": "string", "pattern": "^remove-[0-9]{3}$"},
-          "relativePath": {"type": "string", "pattern": "^(blobs/content/[0-9a-f]{64}|secrets/payloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{64})\\.bin$"},
+          "relativePath": {"type": "string", "pattern": "^(blobs/content/[0-9a-f]{64}\\.bin|secrets/payloads/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{64}\\.dpapi)$"},
           "sizeBytes": {"type": "integer", "minimum": 0, "maximum": 1073741824},
           "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
-          "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-          "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+          "parentIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
+          "identity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
         }
       }
     },

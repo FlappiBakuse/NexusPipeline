@@ -15,9 +15,14 @@ public sealed class ResourceLeaseTests
         using var second = Accepted(manager, Guid.NewGuid(), new("blob:a", ResourceClaimMode.Reference));
         Assert.Equal(operation, first.OperationId);
         Assert.NotEqual(first.LeaseId, second.LeaseId);
-        Assert.Equal(ResourceLeaseDenial.Conflict, manager.TryAcquire(Guid.NewGuid(), [new("blob:a", ResourceClaimMode.Mutation)]).Denial);
+        var blocked = manager.TryAcquire(Guid.NewGuid(), [new("blob:a", ResourceClaimMode.Mutation)]);
+        Assert.Equal(ResourceLeaseDenial.Conflict, blocked.Denial);
+        var released = Assert.IsAssignableFrom<Task>(blocked.ConflictReleased);
+        using (Accepted(manager, Guid.NewGuid(), new("scheduling:state", ResourceClaimMode.Mutation))) { }
+        Assert.False(released.IsCompleted);
         first.Dispose();
         Assert.False(first.IsActive);
+        Assert.True(released.IsCompletedSuccessfully);
         Assert.Equal(ResourceLeaseDenial.Conflict, manager.TryAcquire(Guid.NewGuid(), [new("blob:a", ResourceClaimMode.Mutation)]).Denial);
         second.Dispose();
         using var mutation = Accepted(manager, Guid.NewGuid(), new("blob:a", ResourceClaimMode.Mutation));

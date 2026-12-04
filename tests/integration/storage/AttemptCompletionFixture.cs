@@ -35,13 +35,13 @@ internal sealed class AttemptCompletionFixture : IDisposable
 
     internal void Seal()
     {
-        var parent = new RecoveryJournalRegistry(Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == ParentJournalId);
+        var parent = new OperationRecoveryStore(Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == ParentJournalId);
         new JournalEffectGate(Source.Source.Database).SealUnentered(parent, 1);
     }
 
     internal JournalRecoveryResult Recover()
     {
-        var parent = new RecoveryJournalRegistry(Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == ParentJournalId);
+        var parent = new OperationRecoveryStore(Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == ParentJournalId);
         return new PreparedRecoveryHandler(Source.Source.Instance, new(), Source.Source.Database, id =>
         {
             var observed = new JournalWriterStore(Source.Source.Database).ObserveForCurrentExecutor(id);
@@ -49,8 +49,7 @@ internal sealed class AttemptCompletionFixture : IDisposable
         }).Prepare(parent).Execute();
     }
 
-    internal string[] ParentBytes() => Directory.GetFiles(Path.Combine(Source.Source.Instance.RuntimeRoot, "journals", ParentJournalId.ToString("D")), "*", SearchOption.AllDirectories)
-        .Order(StringComparer.Ordinal).Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    internal string[] ParentBytes() => OperationStateFixture.Fingerprints(Source.Source.Instance, ParentJournalId);
 
     public void Dispose()
     {

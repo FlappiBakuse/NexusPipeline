@@ -38,7 +38,7 @@ public sealed class SettingsCrashTests
         if (point != StartupEffectBoundary.Completed)
         {
             var before = Fingerprint(fixture.Instance.RuntimeRoot);
-            Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+            Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
                 Path.Combine(fixture.Root, "live-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
             Assert.Equal(before, Fingerprint(fixture.Instance.RuntimeRoot));
         }
@@ -51,7 +51,7 @@ public sealed class SettingsCrashTests
         Assert.Equal(enable == completes, beforeTask is not null);
         var beforeBytes = beforeTask is null ? null : File.ReadAllBytes(fixture.TaskPath);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "stopped-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "stopped-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(lease);
         var inspector = new ControlledStartupRegistration(fixture.TaskPath)
             { BeforeMutation = () => throw new InvalidOperationException("Recovery must never call an external mutation") };
@@ -75,16 +75,16 @@ public sealed class SettingsCrashTests
         using var fixture = await Start(StartupEffectBoundary.NativeReturned, true);
         Assert.True((await fixture.Owner.StopAsync()).CompleteJobStopped);
         _ = await fixture.Owner.AwaitExitAsync();
-        var databasePath = Path.Combine(fixture.Instance.RuntimeRoot, "state/runtime.db");
+        var databasePath = Path.Combine(fixture.Instance.RuntimeRoot, "state/nexus.db");
         using (var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = false }.ToString()))
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT document FROM system.startup_registration_intents WHERE operation_id=$id;";
+            command.CommandText = "SELECT document FROM main.startup_registration_intents WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$id", fixture.OperationId.ToString("D"));
             var source = (byte[])command.ExecuteScalar()!;
             var bytes = fault == "digest" ? source : FaultedIntent(source, fault);
-            command.CommandText = "UPDATE system.startup_registration_intents SET document=$document,document_digest=$digest WHERE operation_id=$id;";
+            command.CommandText = "UPDATE main.startup_registration_intents SET document=$document,document_digest=$digest WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$document", bytes);
             command.Parameters.AddWithValue("$digest", fault == "digest" ? new string('0', 64) : Convert.ToHexStringLower(SHA256.HashData(bytes)));
             command.ExecuteNonQuery();
@@ -97,7 +97,7 @@ public sealed class SettingsCrashTests
             "digest" => "startup_intent_digest_changed",
             _ => "startup_intent_document_unknown"
         };
-        Assert.Equal(reason, Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+        Assert.Equal(reason, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
             Path.Combine(fixture.Root, "rejected"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
         Assert.Equal(before, Fingerprint(fixture.Instance.RuntimeRoot));
     }
@@ -124,7 +124,7 @@ public sealed class SettingsCrashTests
         File.WriteAllBytes(fixture.TaskPath, [91, 0, 8]);
         var original = PhysicalObjectIdentity.Read(fixture.TaskPath);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(lease);
         var inspector = new ControlledStartupRegistration(fixture.TaskPath)
             { BeforeMutation = () => throw new InvalidOperationException("Foreign registration must remain untouched") };
@@ -134,7 +134,7 @@ public sealed class SettingsCrashTests
         AssertRecovered(fixture.OperationId, true, StartupEffectState.Quarantined, database, index);
     }
 
-    private static void AssertRecovered(Guid operationId, bool enable, StartupEffectState state, StateDatabase database, RecoveryIndex index)
+    private static void AssertRecovered(Guid operationId, bool enable, StartupEffectState state, NexusStateDatabase database, RecoveryIndex index)
     {
         var change = new HostSettingsChange(enable ? 0 : 1, HostSettings.Default with { AutoStart = enable });
         var store = new HostSettingsStore(database);

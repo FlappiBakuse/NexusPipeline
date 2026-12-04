@@ -91,7 +91,7 @@ internal static class InstallerCheckpointCodec
                 target.Objects.Any(item => item is null || item.RelativePath is null)) throw InstallationIdentityCodec.Invalid();
             ApplicationTree.Validate(target.Snapshot, complete: true);
             InstallerTargetManifest.Read(value).RequireInstalled(target.Snapshot);
-            FileTreeArchive.ValidateArchive(InstallerApplicationObjects.Tree(target.Snapshot, target.Objects));
+            RuntimeTreeTransfer.ValidateArchive(InstallerApplicationObjects.Tree(target.Snapshot, target.Objects));
             if (target.Objects.Any(item => !InstallationIdentityCodec.Physical(item.Identity)) ||
                 !target.Objects.Select(item => item.RelativePath).SequenceEqual(target.Snapshot.Entries.Select(item => item.RelativePath)))
                 throw InstallationIdentityCodec.Invalid();

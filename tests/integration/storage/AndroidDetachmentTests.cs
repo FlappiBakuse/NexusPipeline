@@ -28,7 +28,7 @@ public sealed class AndroidDetachmentTests
         var request = AndroidCommandIdentity.Derive(state.Total with { Steps = [candidateStep] }, binding, AndroidRuntimeFixture.Subject,
             0, AndroidCommandPurpose.CleanupReadiness, ExecutionAndroidAction.DeviceState);
         var digest = AndroidCommandIdentity.Digest(request);
-        if (request.Tool.RuntimeFiles is IList<ExecutionPlanRuntimeFile> exposed)
+        if (request.Tool.RuntimeFiles is IList<ExecutionValuesRuntimeFile> exposed)
         {
             try { exposed[0] = original[0] with { RelativePath = "changed-by-caller" }; }
             catch (NotSupportedException) { }

@@ -5,6 +5,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Extensibility.Compilation;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Automation;
@@ -18,7 +19,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class ProjectCompilationService
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
@@ -27,7 +28,7 @@ internal sealed class ProjectCompilationService
     private readonly SecretDocumentService? _secretDocuments;
     private readonly ProjectSaveFlights _saves;
 
-    internal ProjectCompilationService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ProjectCompilationService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots, ExtensionActivator activator,
         SecretDocumentService? secretDocuments = null)
     {
@@ -94,10 +95,10 @@ internal sealed class ProjectCompilationService
                 if (readSelection)
                 {
                     var entry = change.Tree.Entries.Single();
-                    var blobs = new ImmutableBlobStore(_instance, _contracts);
+                    var blobs = new RuntimePayloadStore(_instance, _contracts);
                     using var input = blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
                     var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-                    using var value = StrictJson.Parse(bytes); staged = value.RootElement.Clone();
+                    staged = ProjectChoiceStore.Decode(bytes).Selection;
                 }
             }
             selected.RequireCurrent(); consumer.RequireCurrent(); provider.RequireCurrent(); requireCaller();
@@ -271,7 +272,7 @@ internal sealed class ProjectCompilationService
             return replay;
         }
         using var root = _resources.TryAcquire(operationId, [new(ConfigurationRevisionService.ResourceKey(ProjectChoiceStore.Address(bindingId)),
-            ResourceClaimMode.Mutation), new("blobs:content", ResourceClaimMode.Reference)]).Lease
+            ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("project_selection_unavailable");
         return await UseAsync(bindingId, bindingRevision, extensionId, selection, requireCaller, async (snapshot, current, _) =>
         {
@@ -321,7 +322,15 @@ internal sealed class ProjectCompilationService
                     edits.Values, draft.Secrets, proofs);
                 var saved = mounts.Mounts.Select(mount => new ConfigurationRevisionChange(mount.Saved.Address, 0, 1,
                     mount.Saved.Contract, mount.Saved.Tree, ConfigurationUpdateKind.Manual)).ToList();
-                var content = new ImmutableBlobStore(_instance, _contracts).PersistContent(BoundedJson.Serialize(chosen, null, 65536), lifetime.Token);
+                var programs = graph.ResourceTrees.Where(resource => resource.IncludedPaths is not null)
+                    .OrderBy(resource => resource.Name, StringComparer.Ordinal).Select(resource =>
+                    {
+                        RequireResourceIsolation(resource, mounts);
+                        var archive = source.CaptureResource(resource.Path, resource.IncludedPaths, lifetime.Token).Archive;
+                        return new ProjectProgramVersion(resource.Name, resource.Path,
+                            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(BoundedJson.Serialize(archive))));
+                    }).ToArray();
+                var content = new RuntimePayloadStore(_instance, _contracts).PersistContent(ProjectChoiceStore.Encode(chosen, programs), lifetime.Token);
                 var tree = new FileTreeSnapshot(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]);
                 var contract = ProjectChoiceStore.Contract(source.Script.Revision, source.Root.Id, source.Root.Revision,
                     consumer.Metadata.Package.ManifestSha256, provider.Metadata.Package.ManifestSha256, compilerId);
@@ -345,17 +354,27 @@ internal sealed class ProjectCompilationService
         ProjectCompilerInstallation consumer, ProjectCompilerInstallation provider, string compilerId, JsonElement selection,
         FrozenCompilation graph, CancellationToken cancellation, ProjectChoiceLease? choice)
     {
-        var blobs = new ImmutableBlobStore(_instance, _contracts);
+        var blobs = new RuntimePayloadStore(_instance, _contracts);
         var resources = ImmutableArray.CreateBuilder<CompiledResourceTree>(); var resourceContents = new List<BlobReference>();
         foreach (var resource in graph.ResourceTrees)
         {
-            var included = resource.IncludedPaths is null ? [resource.Path] : resource.IncludedPaths.Select(path => ProjectSubsetPolicy.Combine(resource.Path, path)).ToArray();
-            if (configurations.Mounts.Any(mount => included.Any(path => Overlaps(path, mount.Path))))
-                throw new IOException("project_resource_configuration_overlap");
+            RequireResourceIsolation(resource, configurations);
+            if (resource.ReadOnlySource)
+            {
+                resources.Add(new(resource.Name, resource.Path, null)
+                {
+                    SourceRoot = selected.Root.Path,
+                    SourceIdentity = selected.BindReadOnlyResource(resource.Path, cancellation)
+                });
+                continue;
+            }
             var captured = selected.CaptureResource(resource.Path, resource.IncludedPaths, cancellation);
             resources.Add(new(resource.Name, resource.Path, blobs.PersistPlan(BoundedJson.Serialize(captured.Archive)))
-                { IncludedPaths = resource.IncludedPaths?.ToImmutableArray() });
-            resourceContents.AddRange(captured.Archive.Contents);
+                {
+                    IncludedPaths = resource.IncludedPaths?.ToImmutableArray(),
+                    SourceRoot = resource.IncludedPaths is null ? null : selected.Root.Path
+                });
+            if (resource.IncludedPaths is null) resourceContents.AddRange(captured.Archive.Contents);
         }
         var contents = graph.Persist(blobs, cancellation).ToDictionary(item => item.Name, item => item.Content, StringComparer.Ordinal);
         var source = selected.Freeze(cancellation);
@@ -378,14 +397,21 @@ internal sealed class ProjectCompilationService
             document = document with { Choice = choice.Proof,
                 ReadSet = ConfigurationReadPolicy.Freeze(document.ReadSet.Append(choice.Proof.Source).ToArray()) };
         }
-        var configurationContents = configurations.Mounts.SelectMany(item => item.Saved.Tree.Entries)
-            .Where(item => item.Kind == FileObjectKind.File).Select(item => new BlobReference($"blobs/content/{item.Sha256}.bin", item.SizeBytes, item.Sha256!)).ToArray();
+        var configurationContents = configurations.FreezeContents(cancellation);
         return CompiledProjectSnapshot.Persist(blobs, document, resourceContents, configurationContents, cancellation);
+    }
+
+    private static void RequireResourceIsolation(SourceResourceTree resource, ProjectConfigMounts configurations)
+    {
+        var included = resource.IncludedPaths is null ? [resource.Path] :
+            resource.IncludedPaths.Select(path => ProjectSubsetPolicy.Combine(resource.Path, path)).ToArray();
+        if (configurations.Mounts.Any(mount => included.Any(path => Overlaps(path, mount.Path))))
+            throw new IOException("project_resource_configuration_overlap");
     }
 
     private ResourceOperationLease Hold(string extensionId) => _resources.TryAcquire(Guid.NewGuid(),
         [new("extension:" + extensionId, ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)]).Lease ?? throw new IOException("project_compiler_resources_unavailable");
+            new("runtime:payloads", ResourceClaimMode.Reference)]).Lease ?? throw new IOException("project_compiler_resources_unavailable");
     private ProjectCompilerInstallation Installation(string extensionId) => new(_instance, _database, _contracts, _roots, _activator, extensionId);
     private string ProviderId(string consumerId)
     {

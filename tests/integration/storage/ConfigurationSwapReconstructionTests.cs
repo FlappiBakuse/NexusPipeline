@@ -146,7 +146,7 @@ public sealed partial class ConfigurationSwapTests
         Assert.Equal(JournalRecoveryResult.Restored, fixture.RecoverAtStartup());
         Assert.Equal(JournalPhase.Committed, fixture.Journal.Phase);
         Assert.Equal(plan.Before.Snapshot.Entries, fixture.Site.Scanner.Capture(plan.TargetPath, default).Entries);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Isolations);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Isolations);
     }
 
     [SupportedOSPlatform("windows")]
@@ -176,16 +176,17 @@ public sealed partial class ConfigurationSwapTests
         private readonly ContractReader _contracts = new();
         private readonly RuntimeInstance _instance;
         private readonly InstanceLease _lease;
-        internal StateDatabase Database { get; }
+        internal NexusStateDatabase Database { get; }
         internal Fixture Site { get; }
         internal string Before { get; }
-        internal string BeforeBlob => Path.Combine(Site.RuntimeRoot, Assert.Single(Site.Plan.Before.Contents).RelativePath);
-        internal JournalDocument Journal => new JournalStore(_instance, _contracts).Read(Site.Plan.JournalId);
+        internal string BeforeBlob => new RuntimeFilePayloads(RuntimeFilePayloads.DirectoryFor(_instance), ".bin")
+            .PathFor(Assert.Single(Site.Plan.Before.Contents));
+        internal JournalDocument Journal => new OperationStateStore(_instance, _contracts).Read(Site.Plan.JournalId);
 
         internal AppliedConfiguration()
         {
-            StateDatabase? database = null;
-            Site = Create("directory", "file", instance => database = StateDatabase.CreateFresh(instance));
+            NexusStateDatabase? database = null;
+            Site = Create("directory", "file", instance => database = NexusStateDatabase.CreateFresh(instance));
             _instance = new InstanceRoot(_contracts).OpenExisting(Site.RuntimeRoot);
             _lease = InstanceLease.Acquire(_instance, _contracts);
             Database = database!;
@@ -194,7 +195,7 @@ public sealed partial class ConfigurationSwapTests
             var operation = new OperationIdentity(plan.OperationId, "fixture", new string('a', 64), "configuration.exchange");
             var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared,
                 1, reference.RelativePath, reference.Sha256, ["configuration:restoration-fixture"]);
-            new RecoveryJournalRegistry(Database).AcceptPrepared(operation, registered,
+            new OperationRecoveryStore(Database).AcceptPrepared(operation, registered,
                 ConfigurationFileEffects.Create(plan.JournalId, reference.Sha256), DateTimeOffset.UtcNow);
             new ConfigurationEditExchange(_instance, Database, _contracts).Install(plan.JournalId);
             Before = Path.Combine(Path.GetDirectoryName(plan.TargetPath)!, ".nexus-" + plan.JournalId.ToString("D"), "before");
@@ -205,7 +206,7 @@ public sealed partial class ConfigurationSwapTests
 
         internal JournalRecoveryResult RecoverAtStartup()
         {
-            var journal = new RecoveryJournalRegistry(Database).ReadJournal(Site.Plan.JournalId);
+            var journal = new OperationRecoveryStore(Database).ReadJournal(Site.Plan.JournalId);
             using var work = new ConfigurationRecoveryHandler(_instance, _contracts, Database, journal.Kind, _ => Site.Stopped, _lease).Prepare(journal);
             return work.Execute();
         }

@@ -16,7 +16,7 @@ internal static class ManualCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             using var lease = InstanceLease.Acquire(instance, new());
             var index = new StartupJournalRecovery(instance, new(), database,
                 new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);

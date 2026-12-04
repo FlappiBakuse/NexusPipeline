@@ -3,7 +3,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Settings;
 
@@ -24,28 +23,38 @@ public sealed class InterfacePreferences
         [], ["remote", "proxy", "updates", "diagnostics"], "zh-CN");
     private readonly InstanceLease _owner;
     private readonly ResourceLeaseManager _resources;
-    private readonly string _path;
+    private readonly RuntimeConfigStore _config;
+    private string? _observed;
+    private long _observedRevision;
     private long _changeVersion;
     private long _publishedRevision;
     public long ChangeVersion => Interlocked.Read(ref _changeVersion);
+    internal event Action? PublishedChanged;
     public long PublishedRevision
     {
         get { _owner.VerifyHeld(_owner.Instance); return Interlocked.Read(ref _publishedRevision); }
     }
 
     public InterfacePreferences(InstanceLease owner, ResourceLeaseManager resources)
+        : this(owner, resources, new RuntimeConfigStore(owner.Instance, watch: false)) { }
+
+    internal InterfacePreferences(InstanceLease owner, ResourceLeaseManager resources, RuntimeConfigStore config)
     {
         owner.VerifyHeld(owner.Instance); _owner = owner; _resources = resources;
-        _path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(owner.Instance.RuntimeRoot, "state", FileName));
+        _config = config;
         _ = Read();
     }
 
-    public InterfaceSnapshot Read() => _owner.PublishExecution(() => Observe(Load()));
+    public InterfaceSnapshot Read() => _owner.PublishExecution(() =>
+    {
+        var document = _config.Read();
+        if (!document.Files.TryGetValue(FileName, out var value)) return Snapshot(Initial(_owner.Instance.InstanceId));
+        return Observe(Parse(value, _owner.Instance.InstanceId), value);
+    });
 
     internal static string DefaultTheme => Default.Theme;
-
-    internal static string ReadTheme(InstanceLease owner) => owner.PublishExecution(() =>
-        Load(Path.Combine(owner.Instance.RuntimeRoot, "state", FileName), owner.Instance.InstanceId).Values.Theme);
+    internal static byte[] InitialBytes(Guid instanceId) => RuntimeConfigStore.Encode(Initial(instanceId));
+    internal static InterfaceSnapshot ParseValues(JsonElement value, Guid instanceId) => Snapshot(Parse(value, instanceId));
 
     public InterfaceSnapshot Save(Guid operationId, string subject, long expectedRevision, InterfaceValues values)
     {
@@ -60,107 +69,65 @@ public sealed class InterfacePreferences
         using var lease = admission.Lease ?? throw new InterfaceConflictException();
         return _owner.PublishExecution(() =>
         {
-            var current = Load();
+            var directory = new RuntimeLayout(_owner.Instance).Config;
+            Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(directory));
+            _config.Initialize();
+            var document = _config.Read();
+            if (!document.Files.TryGetValue(FileName, out var previous)) throw new IOException("interface_preferences_invalid");
+            var current = Parse(previous, _owner.Instance.InstanceId);
             if (current.OperationId == operationId)
             {
                 if (current.Subject != subject || current.RequestSha256 != digest) throw new InterfaceConflictException();
-                return Observe(current);
+                return Observe(current, previous);
             }
-            if (current.Revision != expectedRevision || expectedRevision == long.MaxValue) throw new InterfaceConflictException();
+            if (_observed is not null && _observed != previous.GetRawText() ||
+                Math.Max(current.Revision, _observedRevision) != expectedRevision || expectedRevision == long.MaxValue)
+                throw new InterfaceConflictException();
             var next = new Saved("nexus.interface.preferences", 1, _owner.Instance.InstanceId, expectedRevision + 1,
                 values, operationId, subject, digest);
-            var staging = PhysicalPathPolicy.NormalizeWithoutLinks(_path + "." + Guid.NewGuid().ToString("N") + ".tmp");
-            Publish(staging, _path, output => JsonSerializer.Serialize(output, next, Json));
-            return Observe(next);
+            var update = JsonSerializer.SerializeToElement(next, RuntimeConfigStore.Json);
+            try
+            {
+                var published = _config.Save(document.Revision, new Dictionary<string, JsonElement> { [FileName] = update });
+                return Observe(next, published.Files[FileName]);
+            }
+            catch (RuntimeConfigConflictException) { throw new InterfaceConflictException(); }
         });
     }
 
-    internal static void Publish(string staging, string path, Action<FileStream> write)
+    private InterfaceSnapshot Observe(Saved saved, JsonElement value)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        staging = PhysicalPathPolicy.NormalizeWithoutLinks(staging);
-        path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
-        var stagingParent = Path.GetDirectoryName(staging)!;
-        var targetParent = Path.GetDirectoryName(path)!;
-        using var parents = StableDirectoryLease.Acquire(stagingParent);
-        using var target = StringComparer.OrdinalIgnoreCase.Equals(stagingParent, targetParent) ? null : StableDirectoryLease.Acquire(targetParent);
-        using var directory = PhysicalDirectoryHandle.Open(stagingParent);
-        var parentIdentity = directory.ReadIdentity();
-        using var owned = directory.CreateNewOwnedFile(Path.GetFileName(staging), writeThrough: true);
-        using var output = new FileStream(owned, FileAccess.ReadWrite, bufferSize: 1);
-        var identity = PhysicalObjectIdentity.Read(owned);
-        FileObjectDeletion? deletion = null;
-        try
+        var raw = value.GetRawText();
+        if (_observed != raw)
         {
-            write(output);
-            output.Flush(flushToDisk: true);
-            output.Position = 0;
-            deletion = new(staging, parentIdentity, identity, FileObjectKind.File,
-                output.Length, Convert.ToHexStringLower(SHA256.HashData(output)));
-            output.Dispose();
-            using var ready = OpenReadyStage(deletion);
-            File.Move(staging, path, overwrite: true);
-            if (PhysicalObjectIdentity.Read(path) != identity) throw new IOException("interface_stage_publication_unknown");
+            _observedRevision = _observed is null ? saved.Revision : Math.Max(_observedRevision + 1, saved.Revision);
+            _observed = raw;
         }
-        catch (Exception error)
+        if (Interlocked.Exchange(ref _publishedRevision, _observedRevision) != _observedRevision)
         {
-            var failures = new CleanupFailures();
-            failures.Attempt(() =>
-            {
-                if (!owned.IsClosed) PhysicalObjectDeletion.DeleteNewlyCreatedFile(owned);
-                else if (Path.Exists(staging))
-                {
-                    if (deletion is null || PhysicalObjectIdentity.Read(staging) != identity)
-                        throw new IOException("interface_stage_cleanup_unknown");
-                    PhysicalObjectDeletion.DeleteVerified(deletion);
-                }
-            });
-            failures.Attempt(output.Dispose);
-            failures.Preserve(error);
-            throw;
-        }
-    }
-
-    internal static FileStream OpenReadyStage(FileObjectDeletion stage)
-    {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(stage.Path);
-        var ready = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        try
-        {
-            if (PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!) != stage.ParentIdentity ||
-                PhysicalObjectIdentity.Read(ready.SafeFileHandle) != stage.Identity || PhysicalObjectIdentity.Read(path) != stage.Identity ||
-                ready.Length != stage.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(ready)) != stage.Sha256)
-                throw new IOException("interface_stage_publication_unknown");
-            ready.Position = 0;
-            return ready;
-        }
-        catch { ready.Dispose(); throw; }
-    }
-
-    private InterfaceSnapshot Observe(Saved saved)
-    {
-        var snapshot = Snapshot(saved);
-        if (Interlocked.Exchange(ref _publishedRevision, saved.Revision) != saved.Revision)
             Interlocked.Increment(ref _changeVersion);
-        return snapshot;
+            PublishedChanged?.Invoke();
+        }
+        return Snapshot(saved) with { Revision = _observedRevision };
     }
 
-    private Saved Load() => Load(_path, _owner.Instance.InstanceId);
+    private static Saved Initial(Guid instanceId) =>
+        new("nexus.interface.preferences", 1, instanceId, 0, Default, Guid.Empty, "", "");
 
-    private static Saved Load(string path, Guid instanceId)
+    private static Saved Parse(JsonElement value, Guid instanceId)
     {
-        path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
-        if (!File.Exists(path)) return new("nexus.interface.preferences", 1, instanceId, 0, Default, Guid.Empty, "", "");
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is < 1 or > 16384) throw new IOException("interface_preferences_invalid");
-        var bytes = new byte[(int)input.Length]; input.ReadExactly(bytes);
-        using var parsed = StrictJson.Parse(bytes);
-        var saved = parsed.RootElement.Deserialize<Saved>(Json) ?? throw new IOException("interface_preferences_invalid");
+        var saved = value.Deserialize<Saved>(RuntimeConfigStore.Json) ?? throw new JsonException("interface_preferences_invalid");
+        if (saved.Revision == 0 && saved.OperationId == Guid.Empty && saved.Subject == "" && saved.RequestSha256 == "" &&
+            saved.Format == "nexus.interface.preferences" && saved.Version == 1 && saved.InstanceId == instanceId)
+        {
+            Validate(saved.Values);
+            return saved;
+        }
         if (saved.Format != "nexus.interface.preferences" || saved.Version != 1 || saved.InstanceId != instanceId ||
             saved.Revision < 1 || saved.OperationId == Guid.Empty || string.IsNullOrWhiteSpace(saved.Subject) ||
-            saved.Subject.Length > 256 || saved.RequestSha256.Length != 64 ||
+            saved.Subject.Length > 256 || saved.RequestSha256 is not { Length: 64 } ||
             saved.RequestSha256.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
-            throw new IOException("interface_preferences_invalid");
+            throw new JsonException("interface_preferences_invalid");
         Validate(saved.Values); return saved;
     }
 

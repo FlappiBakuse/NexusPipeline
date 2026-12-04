@@ -9,11 +9,11 @@ namespace NexusPipeline.Platform.Storage.Secrets;
 internal sealed class DraftSecretFiles : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly List<string> _markers = [];
     private readonly List<SecretPayloadLease> _holds = [];
 
-    internal DraftSecretFiles(RuntimeInstance instance, StateDatabase database, IEnumerable<DraftProjectSecrets> candidates)
+    internal DraftSecretFiles(RuntimeInstance instance, NexusStateDatabase database, IEnumerable<DraftProjectSecrets> candidates)
     {
         _instance = instance; _database = database;
         try
@@ -53,7 +53,7 @@ internal sealed class DraftSecretFiles : IDisposable
         foreach (var hold in _holds) hold.RequireCurrent();
     }
 
-    internal static void Recover(RuntimeInstance instance, StateDatabase database)
+    internal static void Recover(RuntimeInstance instance, NexusStateDatabase database)
     {
         var directory = Staging(instance);
         if (!Directory.Exists(directory)) return;
@@ -63,20 +63,20 @@ internal sealed class DraftSecretFiles : IDisposable
     private static string Staging(RuntimeInstance instance) => PhysicalPathPolicy.NormalizeWithoutLinks(
         Path.Combine(instance.RuntimeRoot, "secrets", "binding-drafts"));
 
-    private static void Cleanup(RuntimeInstance instance, StateDatabase database, string marker)
+    private static void Cleanup(RuntimeInstance instance, NexusStateDatabase database, string marker)
     {
         var name = Path.GetFileNameWithoutExtension(marker);
         if (name.Length != 101 || name[36] != '-' || !Guid.TryParseExact(name[..36], "D", out var id) || id == Guid.Empty ||
             name[37..].Any(c => c is not (>= 'a' and <= 'f' or >= '0' and <= '9'))) return;
         marker = PhysicalPathPolicy.NormalizeWithoutLinks(marker);
         var digest = name[37..];
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var query = connection.CreateCommand();
-        query.CommandText = "SELECT digest FROM system.secret_payloads WHERE secret_id=$id;";
+        query.CommandText = "SELECT digest FROM main.secret_payloads WHERE secret_id=$id;";
         query.Parameters.AddWithValue("$id", id.ToString("D"));
         var stored = query.ExecuteScalar() as string;
         if (stored is not null && stored != digest) throw new IOException("secret_candidate_owner_changed");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "secrets", "payloads", name + ".bin"));
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "secrets", "payloads", name + ".dpapi"));
         if (stored is null && File.Exists(path))
         {
             using (var input = File.OpenRead(path))

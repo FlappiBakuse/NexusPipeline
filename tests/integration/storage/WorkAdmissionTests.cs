@@ -27,7 +27,7 @@ public sealed class WorkAdmissionTests
         var first = await CommitPage(fixture, null, 1);
         var last = await CommitPage(fixture, first, WorkCleanupService.PageNodeCount);
         Assert.False(Directory.Exists(fixture.Workspace));
-        var registry = new RecoveryJournalRegistry(owner.Database);
+        var registry = new OperationRecoveryStore(owner.Database);
         var registered = registry.ReadJournal(last.JournalId);
         Assert.Equal(JournalPhase.Committed, registered.Phase);
         for (var repeat = 0; repeat < 2; repeat++)
@@ -104,7 +104,7 @@ public sealed class WorkAdmissionTests
         }
         ExtensionProjectionPublication.PublishIfDirty(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, fixture.Original.Roots, owner.Resources, owner.Index);
-        Assert.Equal(JournalPhase.Committed, new RecoveryJournalRegistry(owner.Database).ReadJournal(accepted.JournalId).Phase);
+        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(owner.Database).ReadJournal(accepted.JournalId).Phase);
         Assert.All(new FileEffectOutbox(owner.Database).Read(accepted.JournalId),
             item => Assert.Equal(FileEffectState.Completed, item.State));
         return accepted;

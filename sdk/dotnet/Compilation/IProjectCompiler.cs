@@ -45,4 +45,6 @@ public sealed record SourceResourceTree(string Name, string Path)
     /// <summary>Null captures the complete tree; a nonempty relative selection permits Path to be the selected script root.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? IncludedPaths { get; init; }
+    /// <summary>Grants the worker read-only use of the selected source directory. This directory cannot be a program input or configuration mount.</summary>
+    public bool ReadOnlySource { get; init; }
 }

@@ -27,16 +27,11 @@ public sealed class DeliveryReferenceTests
         }
         await fixture.Replace();
         var old = Assert.Single(fixture.Snapshot.Document.Secrets.Where(field => field.Payload is not null)).Payload!;
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
-        var candidates = Enumerable.Range(0, 31).Select(index => blobs.PersistContent(BitConverter.GetBytes(index), default)).ToHashSet();
-        var credential = new BlobReference($"secrets/payloads/{old.SecretId:D}-{old.Digest}.bin", old.SizeBytes, old.Digest);
-        candidates.Add(credential);
-        var index = new BlobReferenceIndex(fixture.Source.Instance, new(), fixture.Source.Database, blobs);
-        Assert.Equal(credential, Assert.Single(index.ReadReferenced(candidates)));
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var read = new NotificationDeliveryEvidence(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Snapshot.Reference);
         Assert.Equal(fixture.Snapshot.Reference, read.Reference);
         Assert.Equal(NotificationCatalogCodec.Encode(fixture.Snapshot.Document), NotificationCatalogCodec.Encode(read.Document));
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
         var current = SecretFieldRows.ReadField(connection, null,
             SecretFieldKey.NotificationTask(fixture.Source.Instance.InstanceId, fixture.TaskId, NotificationSecretField.WebhookUrl));
         Assert.NotEqual(old.SecretId, current.SecretId);
@@ -51,19 +46,19 @@ public sealed class DeliveryReferenceTests
     {
         using var fixture = new DeliveryReferenceFixture(); await fixture.Prepare();
         var snapshot = fixture.Snapshot;
-        var codec = new NotificationDeliveryCodec(fixture.Source.Instance, new());
+        var codec = new NotificationDeliveryCodec(fixture.Source.Instance);
         if (conflict == "secret-cas")
         {
             await fixture.Replace();
-            using var catalog = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Notifications);
+            using var catalog = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
             var current = NotificationCatalogRows.ReadCurrent(catalog, null)!;
-            var task = Assert.Single(new NotificationCatalogCodec(fixture.Source.Instance, new()).Read(current.Reference).Document.Tasks);
-            snapshot = codec.Persist(snapshot.Document with { Catalog = current.Reference, CatalogRevision = current.Revision, Task = task });
+            var task = Assert.Single(new NotificationCatalogCodec(fixture.Source.Instance).Read(current.Reference).Document.Tasks);
+            snapshot = codec.Prepare(snapshot.Document with { Catalog = current.Reference, CatalogRevision = current.Revision, Task = task });
         }
         else
         {
-            var bytes = new ImmutableBlobStore(fixture.Source.Instance, new()).PersistContent(Encoding.UTF8.GetBytes("unattached"), default);
-            snapshot = codec.Persist(snapshot.Document with
+            var bytes = new RuntimePayloadStore(fixture.Source.Instance, new()).PersistContent(Encoding.UTF8.GetBytes("unattached"), default);
+            snapshot = codec.Prepare(snapshot.Document with
             {
                 Attachment = new RecordAsset(snapshot.Document.Source.Receipt.Facts.RunId, bytes.Sha256, bytes.SizeBytes, RecordAssetKind.Screenshot)
             });
@@ -76,8 +71,8 @@ public sealed class DeliveryReferenceTests
             Assert.Equal("notification_delivery_attachment_unbound", Assert.Throws<IOException>(() => fixture.Accept(snapshot)).Message);
         Assert.Equal(before, fixture.Operations());
         var after = fixture.Source.Snapshot(); Assert.Equal(evidence.Rows, after.Rows); Assert.Equal(evidence.Files, after.Files);
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM notifications.notification_deliveries;";
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM main.notification_deliveries;";
         Assert.Equal(0L, command.ExecuteScalar());
     }
 
@@ -86,13 +81,13 @@ public sealed class DeliveryReferenceTests
     {
         using var fixture = new DeliveryReferenceFixture(); await fixture.Prepare(); fixture.Accept();
         var old = Assert.Single(fixture.Snapshot.Document.Secrets.Where(field => field.Payload is not null)).Payload!;
-        var payload = Path.Combine(fixture.Source.Instance.RuntimeRoot, "secrets", "payloads", $"{old.SecretId:D}-{old.Digest}.bin");
+        var payload = Path.Combine(fixture.Source.Instance.RuntimeRoot, "secrets", "payloads", $"{old.SecretId:D}-{old.Digest}.dpapi");
         var original = File.ReadAllBytes(payload);
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database, new(), old.SecretId, old.Digest, old.SizeBytes));
-        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath))
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "UPDATE notifications.notification_delivery_transitions SET document_json=json_set(document_json,'$.unexpected',true);";
+            command.CommandText = "UPDATE main.notification_deliveries SET queued_json=json_set(queued_json,'$.unexpected',true);";
             Assert.Equal(1, command.ExecuteNonQuery());
         }
         var before = fixture.Source.Snapshot();

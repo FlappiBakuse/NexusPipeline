@@ -10,7 +10,6 @@ public sealed class PreparedConfigurationPatch : IDisposable
     private readonly ConfigurationRevisionChange _change;
     private readonly OperationIdentity _operation;
     private byte[]? _candidate;
-    private IDisposable? _sourceLease;
     internal Guid InstanceId { get; }
     internal string RuntimeRoot { get; }
     public Guid OperationId => _operation.OperationId;
@@ -18,10 +17,10 @@ public sealed class PreparedConfigurationPatch : IDisposable
     public bool HasChanges { get; }
 
     internal PreparedConfigurationPatch(RuntimeInstance instance, ConfigurationRevisionChange change, OperationIdentity operation,
-        byte[] candidate, IDisposable sourceLease, bool changed)
+        byte[] candidate, bool changed)
     {
         InstanceId = instance.InstanceId; RuntimeRoot = instance.RuntimeRoot; _change = change; _operation = operation;
-        _candidate = candidate; _sourceLease = sourceLease; SizeBytes = candidate.Length; HasChanges = changed;
+        _candidate = candidate; SizeBytes = candidate.Length; HasChanges = changed;
     }
 
     internal T Use<T>(Func<ConfigurationRevisionChange, OperationIdentity, ReadOnlyMemory<byte>, T> action)
@@ -39,7 +38,6 @@ public sealed class PreparedConfigurationPatch : IDisposable
         {
             if (_candidate is null) return;
             CryptographicOperations.ZeroMemory(_candidate); _candidate = null;
-            _sourceLease?.Dispose(); _sourceLease = null;
         }
     }
     public override string ToString() => nameof(PreparedConfigurationPatch);

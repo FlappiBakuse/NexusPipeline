@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class AttemptPreparedProjection(JournalStore store, RecoveryJournalRegistry registry, AttemptReceiptStore receipts, IAttemptPersistenceObserver? observer)
+internal sealed class AttemptPreparedProjection(OperationStateStore store, OperationRecoveryStore registry, AttemptReceiptStore receipts, IAttemptPersistenceObserver? observer)
 {
     internal void Synchronize(RunAttemptPlan plan, bool verifiedNoEffects)
     {

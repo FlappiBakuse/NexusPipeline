@@ -36,7 +36,7 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         var recoveryInput = WriteStoppedInput(fixture, stopped, "recovery-input.json");
         var result = await RecoverOnce(fixture, recoveryInput, "first");
         Assert.Equal(expected.ToString(), result.GetProperty("result").GetString());
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Equal(expected == JournalRecoveryResult.Quarantined ? JournalPhase.Quarantined : JournalPhase.Committed, Assert.Single(snapshot.Journals).Phase);
         AssertTerminalReceipt(fixture, Assert.Single(snapshot.FileEffects));
         if (expected == JournalRecoveryResult.NotExecuted) fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
@@ -45,7 +45,7 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         var repeated = await RecoverOnce(fixture, recoveryInput, "second");
         Assert.Equal(expected == JournalRecoveryResult.Quarantined ? "Quarantined" : "AlreadyCompleted", repeated.GetProperty("result").GetString());
         Assert.Equal(fingerprints, Evidence(fixture));
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         output.WriteLine(JsonSerializer.Serialize(new { point, revision, stopped, expected, fault, result, faultEvidence,
             finalEvidence = CaptureRuntime(fixture), finalSnapshot = snapshot,
             scope = "Owned Windows process interruption and new-process typed cleanup recovery; no physical power-loss claim" }));
@@ -75,7 +75,7 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         var result = await RecoverOnce(fixture, secondInput, "final");
         Assert.Equal(revision == 3 ? "AlreadyCompleted" : "NotExecuted", result.GetProperty("result").GetString());
         fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Empty(snapshot.Isolations);
         var effect = Assert.Single(snapshot.FileEffects);
         Assert.Equal(FileEffectState.NotExecuted, effect.State);
@@ -88,7 +88,7 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
     {
         if (effect.State is not (FileEffectState.Completed or FileEffectState.NotExecuted)) return;
         var state = effect.State == FileEffectState.Completed ? "completed" : "notExecuted";
-        var journal = new JournalStore(fixture.Instance, new());
+        var journal = new OperationStateStore(fixture.Instance, new());
         var first = journal.ReadAllRevisions(fixture.Plan.JournalId).First(document => document.Root.GetProperty("receipts")
             .EnumerateArray().Any(receipt => receipt.GetProperty("effect").GetString() == state &&
                 (receipt.GetProperty("stepId").GetString() == effect.StepId ||
@@ -127,8 +127,8 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "cleanup-crash-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var database = NexusStateDatabase.CreateFresh(instance);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var source = Path.Combine(root, "source.bin");
         File.WriteAllBytes(source, [0, 255, 1, 3, 12]);
         var blob = blobs.PersistContent(source, Assert.Single(new FileTreeScanner(SnapshotBudget.Default).Capture(source, default).Entries), default);
@@ -141,9 +141,10 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         return new(root, inputPath, input, instance, database, blobs, plan);
     }
 
-    private static string[] Evidence(Fixture fixture) => Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "journals"), "*", SearchOption.AllDirectories)
-        .Concat(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "blobs"), "*", SearchOption.AllDirectories)).Order(StringComparer.Ordinal)
-        .Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] Evidence(Fixture fixture) => OperationStateFixture.Fingerprints(fixture.Instance)
+        .Concat(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "blobs"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" +
+                Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))).ToArray();
 
     private static object CaptureRuntime(Fixture fixture)
     {
@@ -151,6 +152,6 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         return new { fixture.Root, tree, objects = PhysicalTreeIdentity.Capture(fixture.Instance.RuntimeRoot, tree) };
     }
 
-    private sealed record Fixture(string Root, string InputPath, JsonObject Input, RuntimeInstance Instance, StateDatabase Database,
-        ImmutableBlobStore Blobs, FrozenFileCleanup Plan);
+    private sealed record Fixture(string Root, string InputPath, JsonObject Input, RuntimeInstance Instance, NexusStateDatabase Database,
+        RuntimePayloadStore Blobs, FrozenFileCleanup Plan);
 }

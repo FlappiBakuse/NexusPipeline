@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Maintenance;
 internal sealed class HostUpdateService : IAsyncDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
@@ -23,7 +23,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     internal bool HasReleaseTrust => _feeds is not null;
 
-    internal HostUpdateService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal HostUpdateService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots,
         UpdateReleaseTrust? trust, Func<HttpClient> createClient, Func<string?>? readSourceRoot = null)
     {
@@ -74,7 +74,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
         {
             RequireAvailable();
             var pending = new MaintenancePendingStore(_instance, _database, _lease, _resources, _contracts, _roots, _verifier);
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 if (OperationRows.ReadExisting(connection, transaction, identity) is not null)

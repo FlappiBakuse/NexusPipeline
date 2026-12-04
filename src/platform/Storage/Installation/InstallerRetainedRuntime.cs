@@ -49,7 +49,7 @@ internal sealed class InstallerRetainedRuntime(InstallerPaths paths)
         var runtime = RequireRuntime(identity);
         using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), setup);
         _ = new InstallerRuntimeAdmission(runtime, new(), new(identity.ApplicationRoot, Path.Combine(runtime.RuntimeRoot, "extensions")))
-            .Open(lease, workRoot);
+            .Open(lease, workRoot, identity);
     }
 
     internal void RequireManager(bool checkpoint)

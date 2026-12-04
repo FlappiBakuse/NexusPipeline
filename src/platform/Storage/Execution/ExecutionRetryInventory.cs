@@ -10,17 +10,17 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class ExecutionRetryInventory
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         ExecutionRetryCancellation.VerifyInventory(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         foreach (var id in ReadIds(connection, transaction, retries: true))
         {
             var retry = ExecutionRetryRows.Read(connection, transaction, id);
             var source = StartSourceRows.Read(connection, transaction, retry.PreviousOperationId);
-            var parent = RecoveryJournalRegistry.ReadInside(connection, transaction, retry.PreviousJournalId);
+            var parent = OperationRecoveryStore.ReadInside(connection, transaction, retry.PreviousJournalId);
             using var inputs = AttemptPreparedBinding.ReadPlanInputs(instance, contracts, parent);
             var attempt = inputs.Plan;
             StartSourceRows.RequireAttempt(source, attempt);
@@ -33,7 +33,7 @@ internal static class ExecutionRetryInventory
             var receipt = AttemptReceiptStore.ReadInside(connection, transaction, Guid.Parse(attempt.AttemptId))
                 ?? throw RetryIntentCodec.Invalid();
             var terminal = Terminal(connection, transaction, receipt);
-            var decision = Decision(instance, database, contracts, attempt, total, receipt, terminal, new JournalStore(instance, contracts).Read(receipt.JournalId).Root);
+            var decision = Decision(instance, database, contracts, attempt, total, receipt, terminal, new OperationStateStore(instance, contracts).Read(receipt.JournalId).Root);
             if (!decision.IsEligible && decision.ReasonCode != "retry_backoff" ||
                 retry.Frozen.NotBefore != decision.NotBefore || retry.Frozen.DeadlineUtc != DateTimeOffset.Parse(total.RetryPolicy.DeadlineUtc, CultureInfo.InvariantCulture) ||
                 retry.Frozen.IdempotencyKey != total.RetryPolicy.IdempotencyKey) throw RetryIntentCodec.Invalid();
@@ -43,7 +43,7 @@ internal static class ExecutionRetryInventory
             if ((long)command.ExecuteScalar()! == 0) continue;
             if (declined) throw RetryIntentCodec.Invalid();
             var next = StartSourceRows.Read(connection, transaction, retry.Frozen.NextOperationId);
-            var nextParent = RecoveryJournalRegistry.ReadInside(connection, transaction, next.JournalId);
+            var nextParent = OperationRecoveryStore.ReadInside(connection, transaction, next.JournalId);
             var nextAttempt = AttemptPreparedBinding.ReadPlan(instance, contracts, nextParent);
             if (next.RetrySourceOperationId != source.Identity.OperationId || next.JournalId != retry.Frozen.NextJournalId ||
                 next.RunId != retry.Frozen.RunId || next.AttemptOrdinal != retry.Frozen.NextOrdinal ||
@@ -61,12 +61,12 @@ internal static class ExecutionRetryInventory
                 if (boundary.TerminalReceiptDigest is null || boundary.JournalId is not { } journal) return;
                 var receipt = ReadTerminal(connection, transaction, run, journal, boundary.TerminalReceiptDigest);
                 if (RetryDecision.Classify(receipt.Facts) != AttemptOutcome.Interrupted) return;
-                var parent = RecoveryJournalRegistry.ReadInside(connection, transaction, journal);
+                var parent = OperationRecoveryStore.ReadInside(connection, transaction, journal);
                 using var inputs = AttemptPreparedBinding.ReadPlanInputs(instance, contracts, parent);
                 var attempt = inputs.Plan;
                 if (receipt.Facts.AttemptId.ToString("D") != attempt.AttemptId) throw RetryIntentCodec.Invalid();
                 var total = inputs.Total;
-                var decision = Decision(instance, database, contracts, attempt, total, receipt, boundary, new JournalStore(instance, contracts).Read(receipt.JournalId).Root);
+                var decision = Decision(instance, database, contracts, attempt, total, receipt, boundary, new OperationStateStore(instance, contracts).Read(receipt.JournalId).Root);
                 if ((decision.IsEligible || decision.ReasonCode == "retry_backoff") &&
                     ExecutionRetryRows.After(connection, transaction, receipt.Facts.AttemptId) is null) throw RetryIntentCodec.Invalid();
             });
@@ -76,7 +76,7 @@ internal static class ExecutionRetryInventory
         Guid run, Guid journal, string digest)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT attempt_id FROM records.attempt_receipts WHERE journal_id=$journal AND run_id=$run AND source_receipt_digest=$digest;";
+        command.CommandText = "SELECT attempt_id FROM main.attempt_receipts WHERE journal_id=$journal AND run_id=$run AND source_receipt_digest=$digest;";
         command.Parameters.AddWithValue("$journal", journal.ToString("D"));
         command.Parameters.AddWithValue("$run", run.ToString("D")); command.Parameters.AddWithValue("$digest", digest);
         var id = command.ExecuteScalar() as string ?? throw RetryIntentCodec.Invalid();
@@ -109,7 +109,7 @@ internal static class ExecutionRetryInventory
         return found ?? throw RetryIntentCodec.Invalid();
     }
 
-    internal static RetryDecision Decision(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static RetryDecision Decision(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         NexusPipeline.Platform.Serialization.Protocol.RunAttemptPlan attempt, NexusPipeline.Platform.Serialization.Protocol.ExecutionPlan total, AttemptReceipt receipt,
         RunBudgetObservation boundary, JsonElement journal)
     {

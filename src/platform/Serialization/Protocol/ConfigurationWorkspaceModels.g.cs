@@ -30,7 +30,7 @@ public sealed record ConfigurationWorkspace
     public required string WorkPath { get; init; }
     /// <summary>Schema field <c>workIdentity</c>; constraints are owned by configuration-workspace.schema.json.</summary>
     [JsonPropertyName("workIdentity")]
-    public required FileTreePhysicalIdentity WorkIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity WorkIdentity { get; init; }
     /// <summary>Schema field <c>candidateObjects</c>; constraints are owned by configuration-workspace.schema.json.</summary>
     [JsonPropertyName("candidateObjects")]
     public required IReadOnlyList<ConfigurationWorkspaceCandidateObjectsItem> CandidateObjects { get; init; }
@@ -45,5 +45,5 @@ public sealed record ConfigurationWorkspaceCandidateObjectsItem
     public required string RelativePath { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by configuration-workspace.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }

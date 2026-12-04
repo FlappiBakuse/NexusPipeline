@@ -31,7 +31,7 @@ internal static class InstallerSourceBinding
             throw InstallationIdentityCodec.Invalid();
         var contents = files.Select(file => new BlobReference("blobs/content/" + file.Sha256 + ".bin", file.SizeBytes, file.Sha256!))
             .Distinct().ToArray();
-        FileTreeArchive.ValidateArchive(new(source.Application, source.ApplicationObjects, contents));
+        RuntimeTreeTransfer.ValidateArchive(new(source.Application, source.ApplicationObjects, contents));
         if (!source.ApplicationObjects.Select(item => item.RelativePath).SequenceEqual(source.Application.Entries.Select(entry => entry.RelativePath)) ||
             source.ApplicationObjects.Any(item => !InstallationIdentityCodec.Physical(item.Identity)) ||
             source.ApplicationObjects.Single(item => item.RelativePath.Length == 0).Identity != identity.RootIdentity)

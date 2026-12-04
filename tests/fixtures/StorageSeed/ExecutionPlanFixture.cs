@@ -10,14 +10,14 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.StorageTests;
 
 internal sealed record ExecutionPlanFixture(string Root, string Image, RuntimeInstance Instance,
-    ImmutableBlobStore Blobs, ExecutionPlan Plan, ExecutionPlanCodec Codec, JsonObject Bundle, StateDatabase Database)
+    RuntimePayloadStore Blobs, ExecutionPlan Plan, ExecutionPlanCodec Codec, JsonObject Bundle, NexusStateDatabase Database)
 {
     internal static ExecutionPlanFixture Create()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "execution-plan-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var scriptRoot = Path.Combine(root, "script");
         Directory.CreateDirectory(scriptRoot);
         var image = Path.Combine(scriptRoot, "owned.bin");
@@ -45,10 +45,10 @@ internal sealed record ExecutionPlanFixture(string Root, string Image, RuntimeIn
                 notifyEnabled = false, notificationTaskIds = Array.Empty<string>() } },
             queues = Array.Empty<object>(), schedules = Array.Empty<object>(), attachments = Array.Empty<object>()
         })!.AsObject();
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var content = PersistBundle(root, bundle, blobs);
         var identity = PhysicalObjectIdentity.Read(scriptRoot);
-        FileTreePhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
+        ExecutionValuesPhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
         var runId = Guid.NewGuid().ToString("D");
         var plan = new ExecutionPlan
         {
@@ -62,8 +62,7 @@ internal sealed record ExecutionPlanFixture(string Root, string Image, RuntimeIn
             Steps = [new()
             {
                 StepId = stepId, ScriptId = scriptId, UserId = userId, BindingId = bindingId, EngineKind = "process", DependsOn = [],
-                ExecutablePath = image, ImageSizeBytes = 3, ImageSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(image))),
-                ImageIdentity = Wire(PhysicalObjectIdentity.Read(image)), ParentIdentity = Wire(identity), WorkingDirectory = scriptRoot,
+                ExecutablePath = image, WorkingDirectory = scriptRoot,
                 WorkingDirectoryIdentity = Wire(identity), Arguments = ["--fixture"],
                 Tasks = [new() { TaskId = "one", Title = "First", IsEnabled = true, IsSelected = true, Dependencies = [], RetrySafety = "safe" }],
                 SelectedTaskIds = ["one"], ConfigurationTargets = [], LogTargets = [], UpdateConfigurationAtFinish = true,
@@ -106,7 +105,7 @@ internal sealed record ExecutionPlanFixture(string Root, string Image, RuntimeIn
         return fixture with { Plan = plan, Bundle = bundle };
     }
 
-    private static ExecutionPlanContentReference PersistBundle(string root, JsonObject bundle, ImmutableBlobStore blobs)
+    private static ExecutionPlanContentReference PersistBundle(string root, JsonObject bundle, RuntimePayloadStore blobs)
     {
         var path = Path.Combine(root, "definition-input.json");
         File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(bundle));

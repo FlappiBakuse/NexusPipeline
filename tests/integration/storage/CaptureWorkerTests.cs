@@ -118,9 +118,26 @@ public sealed class CaptureWorkerTests
     {
         await using var fixture = new CaptureFixture();
         var request = (await fixture.Ready()) with { CaptureMethod = method };
-        var result = await fixture.Capture(request with { Target = request.Target with { ImageSha256 = new string('0', 64) } }, TimeSpan.FromSeconds(10));
+        var result = await fixture.Capture(request with { Target = request.Target with { CreatedAtUtc = request.Target.CreatedAtUtc.AddTicks(1) } }, TimeSpan.FromSeconds(10));
         Assert.Equal(1, result.ExitCode); Assert.True(result.Stopped); Assert.False(result.TimedOut);
         Assert.Equal(0, new FileInfo(result.Path).Length);
+    }
+
+    [Fact(DisplayName = "The Window Worker Emits Preview Size Pixels As Its First PNG")]
+    public async Task EncodesPreviewPixels()
+    {
+        await using var fixture = new CaptureFixture();
+        var request = (await fixture.Ready()) with { Preview = true };
+        var result = await fixture.Capture(request, TimeSpan.FromSeconds(10));
+        Assert.Equal(0, result.ExitCode);
+        var stream = await File.ReadAllBytesAsync(result.Path);
+        var width = BinaryPrimitives.ReadInt32LittleEndian(stream.AsSpan(24));
+        var height = BinaryPrimitives.ReadInt32LittleEndian(stream.AsSpan(28));
+        Assert.Equal(Math.Min(fixture.Height, 360), height);
+        Assert.Equal(Math.Max(1, (int)Math.Round(fixture.Width * (double)height / fixture.Height)), width);
+        var pixels = await DecodePng(stream[32..], width, height);
+        Assert.Equal(0xff0000ffu, Pixel(pixels, width, 0, height / 2));
+        Assert.Equal(0xffff0000u, Pixel(pixels, width, width - 1, height / 2));
     }
 
     [Fact(DisplayName = "A Stalled Capture Request Is Stopped As A Complete Owned Helper Family")]
@@ -132,6 +149,21 @@ public sealed class CaptureWorkerTests
         var result = await fixture.Capture(request, TimeSpan.FromSeconds(2), completeInput: false);
         Assert.True(result.TimedOut); Assert.True(result.Stopped); Assert.Null(result.ExitCode);
         Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(10));
+        Assert.Equal(0, new FileInfo(result.Path).Length);
+    }
+
+    [Fact(DisplayName = "An Unresponsive PrintWindow Target Cannot Keep Its Isolated Worker Alive")]
+    public async Task StopsBlockedPrintWindow()
+    {
+        await using var fixture = new CaptureFixture();
+        var request = (await fixture.Ready(blockedPrint: true)) with { FrameCount = 2 };
+        var elapsed = Stopwatch.StartNew();
+        var result = await fixture.Capture(request, TimeSpan.FromSeconds(4));
+        Assert.True(File.Exists(Path.Combine(fixture.Root, "window.json.printing")),
+            $"Capture exit: {result.ExitCode}; worker output: {File.ReadAllText(Path.Combine(fixture.Root, "capture-stderr.bin"))}");
+        Assert.True(result.TimedOut);
+        Assert.True(result.Stopped);
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(15));
         Assert.Equal(0, new FileInfo(result.Path).Length);
     }
 
@@ -157,10 +189,12 @@ public sealed class CaptureWorkerTests
         internal int Width { get; private set; }
         internal int Height { get; private set; }
         internal CaptureFixture() { Directory.CreateDirectory(Root); }
-        internal async Task<WindowCaptureRequest> Ready(bool screen = false)
+        internal async Task<WindowCaptureRequest> Ready(bool screen = false, bool blockedPrint = false)
         {
             var report = Path.Combine(Root, "window.json");
-            var native = _window.Start(screen ? ["capture-window-fixture", report, "screen-frame"] : ["capture-window-fixture", report],
+            string[] arguments = blockedPrint ? ["capture-window-fixture", report, "blocked-print"] :
+                screen ? ["capture-window-fixture", report, "screen-frame"] : ["capture-window-fixture", report];
+            var native = _window.Start(arguments,
                 Root, Guid.NewGuid(), Guid.NewGuid(), Path.Combine(Root, "window-native.json"));
             var observed = await OwnedCrashProcess.ReadReportAsync(report, TimeSpan.FromSeconds(15));
             Assert.Equal("windowReady", observed.GetProperty("status").GetString());
@@ -168,7 +202,7 @@ public sealed class CaptureWorkerTests
             Width = observed.GetProperty("width").GetInt32(); Height = observed.GetProperty("height").GetInt32();
             Assert.InRange(Width, 64, 1024); Assert.InRange(Height, 64, 1024);
             return new("nexus.media.window-capture-request", 1, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-                new(native.ProcessId, native.CreatedAtUtc, native.ImagePath, native.ImageSha256, native.UserSid, native.IsElevated),
+                new(native.ProcessId, native.CreatedAtUtc, native.ImagePath),
                 observed.GetProperty("windowHandle").GetInt64());
         }
         internal async Task<CaptureResult> Capture(WindowCaptureRequest request, TimeSpan timeout, bool completeInput = true)

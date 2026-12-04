@@ -21,7 +21,7 @@ internal sealed class WorkScopeProtection : IDisposable
     { _activator = activator; _extensionId = extensionId; _runtime = runtime; _usage = usage; _inactive = inactive; }
 
     internal static async ValueTask<WorkScopeProtection> AcquireAsync(ExtensionActivator activator,
-        Sqlite.StateDatabase database, ResourceOperationLease root, BoundExtensionWork origin, CancellationToken cancellation)
+        Sqlite.NexusStateDatabase database, ResourceOperationLease root, BoundExtensionWork origin, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var id = origin.Producer.Source.ExtensionId;

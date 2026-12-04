@@ -12,7 +12,7 @@ internal sealed record ProviderLauncherBoundary(ImmutableArray<BlobReference> Cl
 internal static class LauncherBoundaryReader
 {
     [SupportedOSPlatform("windows")]
-    internal static ProviderLauncherBoundary Read(RuntimeInstance instance, StateDatabase database,
+    internal static ProviderLauncherBoundary Read(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, AttemptWriterState state, string stepId)
     {
         var step = state.Total.Steps.Single(step => step.StepId == stepId);

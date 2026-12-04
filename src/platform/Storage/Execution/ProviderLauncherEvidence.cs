@@ -13,7 +13,7 @@ using System.Text.Json.Nodes;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class ProviderLauncherEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ProviderLauncherEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal IReadOnlyList<BlobReference> RequireAll(AttemptWriterState state, bool verifyContents)
         => RequireAll(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, verifyContents);
@@ -93,8 +93,7 @@ internal sealed class ProviderLauncherEvidence(RuntimeInstance instance, StateDa
                 Header(recovered.Format, recovered.Version, recovered.Binding, "recovered", binding);
                 if (recovered.Creator != ProviderLauncherRows.Creator(database, binding) || recovered.Root != root ||
                     recovered.BeforeRevision < 0 || recovered.BeforeRevision >= journal.Root.GetProperty("revision").GetInt64()) throw Invalid();
-                var prior = new JournalStore(instance, contracts).ReadAllRevisions(binding.ParentJournalId)
-                    .SingleOrDefault(revision => revision.Revision == recovered.BeforeRevision) ?? throw Invalid();
+                var prior = new OperationStateStore(instance, contracts).ReadAt(binding.ParentJournalId, recovered.BeforeRevision) ?? throw Invalid();
                 var previous = ProviderLauncherCodec.Read(prior.Root, total, binding.TotalPlanSha256).SingleOrDefault(job => job.Binding == binding) ?? throw Invalid();
                 var wasStarted = ProviderLauncherCodec.ReadAll(prior.Root, total, binding.TotalPlanSha256)
                     .Any(job => job.Binding == binding && job.Stage == "started");
@@ -134,7 +133,7 @@ internal sealed class ProviderLauncherEvidence(RuntimeInstance instance, StateDa
     }
 
     private void RequireRetention(AttemptJournalView journal, ExecutionPlan total, ProviderLauncherRetention document,
-        ProcessIdentity? root, ExecutionPlanInterpreterImage image, List<BlobReference> references, bool verifyContents)
+        ProcessIdentity? root, ExecutionValuesInterpreterImage image, List<BlobReference> references, bool verifyContents)
     {
         TargetJobEvidence.RequireInventory(document.Inventory);
         if (root is null || document.Root != root || document.BeforeRevision < 0 || document.BeforeRevision >= journal.Root.GetProperty("revision").GetInt64() ||
@@ -145,21 +144,26 @@ internal sealed class ProviderLauncherEvidence(RuntimeInstance instance, StateDa
             document.NecessaryClosures.IsDefaultOrEmpty || document.NecessaryClosures.Length > 3 || document.References.IsDefaultOrEmpty ||
             !document.References.SequenceEqual(document.References.OrderBy(claim => claim.ResourceKey, StringComparer.Ordinal))) throw Invalid();
         ProviderLauncherReferences.RequireSubset(total, document.References, document.Binding.ExtensionId);
-        foreach (var reference in document.NecessaryClosures.Append(document.PrimaryResult).Append(document.Terminal))
+        foreach (var reference in new[] { document.PrimaryResult, document.Terminal })
         { StepEvidenceCodec.Plan(reference); references.Add(reference); }
         var jobs = WriterIntentCodec.ReadJobs(journal, total).Where(job => job.StepId == document.Binding.StepId && job.Role != "postHook").OrderBy(job => job.JobName, StringComparer.Ordinal).ToArray();
         var required = ExecutionBindingRoles.Required(total.Steps.Single(step => step.StepId == document.Binding.StepId))
             .Where(role => role != "postHook").ToHashSet(StringComparer.Ordinal);
-        if (!jobs.Select(job => job.Role).ToHashSet(StringComparer.Ordinal).SetEquals(required)) throw Invalid();
+        if (!jobs.Select(job => job.Role).ToHashSet(StringComparer.Ordinal).SetEquals(required) ||
+            jobs.Length != document.NecessaryClosures.Length) throw Invalid();
+        var closures = new JobClosureStore(instance, database, contracts);
+        foreach (var (job, reference) in jobs.Zip(document.NecessaryClosures))
+        {
+            StepEvidenceCodec.Plan(reference);
+            var closure = closures.ReadForExecutionEvidence(document.Binding.ParentJournalId, job.WriterId, job.JobName, job.SessionId, reference);
+            if (closure is null || closure.RunElapsedMilliseconds != job.ClosedElapsedMilliseconds) throw Invalid();
+        }
         var reader = new StepEvidenceReader(instance, database, contracts);
-        if (!jobs.Select(job => reader.ClosureReference(StepResultCodec.Binding(journal, job))).SequenceEqual(document.NecessaryClosures))
-            throw Invalid();
         var primary = StepResultCodec.Read(journal, total).SingleOrDefault(item => item.Binding.StepId == document.Binding.StepId);
         var terminal = ProviderTerminalCodec.Read(journal, total).SingleOrDefault(item => item.Binding.StepId == document.Binding.StepId);
         if (primary is not { IsCollected: true } || primary.Latest.Artifact != document.PrimaryResult || terminal?.Artifact != document.Terminal ||
             terminal.BeforeRevision > document.BeforeRevision) throw Invalid();
-        var previous = new JournalStore(instance, contracts).ReadAllRevisions(document.Binding.ParentJournalId)
-            .SingleOrDefault(revision => revision.Revision == document.BeforeRevision) ?? throw Invalid();
+        var previous = new OperationStateStore(instance, contracts).ReadAt(document.Binding.ParentJournalId, document.BeforeRevision) ?? throw Invalid();
         var priorJobs = WriterIntentCodec.ReadJobs(previous.Root, total).Where(job => job.StepId == document.Binding.StepId).ToArray();
         if (ProviderLauncherCodec.Read(previous.Root, total, document.Binding.TotalPlanSha256)
                 .SingleOrDefault(item => item.Binding == document.Binding)?.Stage is not ("started" or "retentionPrepared") ||

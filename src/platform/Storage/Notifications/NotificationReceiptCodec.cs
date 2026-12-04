@@ -12,7 +12,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class NotificationReceiptCodec(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal static Guid OperationId(Guid instanceId, NexusPipeline.Core.Execution.AttemptReceipt receipt) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -26,7 +26,7 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
             source.TotalPlan, source.DefinitionBundle, catalog.Reference, catalog.Catalog.Revision, source.Routes.Length, source.Facts, tasks, screenshot,
             locale);
         Require(document);
-        return new(document, new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document)));
+        return new(document, new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(document)));
     }
 
     internal NotificationReceiptSnapshot Read(BlobReference reference, SqliteConnection connection, SqliteTransaction transaction) =>
@@ -38,13 +38,13 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
     internal NotificationReceiptSnapshot ReadMetadata(BlobReference reference, SqliteConnection connection,
         SqliteTransaction transaction, out int nextOrdinal)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<NotificationReceiptDocument>(reference);
+        var document = new NotificationCatalogCodec(instance).ReadDocument<NotificationReceiptDocument>(reference);
         Require(document);
         if (document.InstanceId != instance.InstanceId || database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw Invalid();
         var snapshot = new NotificationReceiptSnapshot(document, reference);
         nextOrdinal = NotificationReceiptRows.RequireSaved(connection, transaction, snapshot);
         ExecutionNotificationSource.RequirePublishedRecord(connection, transaction, document.Receipt);
-        var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, document.Receipt.JournalId);
+        var registered = OperationRecoveryStore.ReadInside(connection, transaction, document.Receipt.JournalId);
         if (registered.Phase != JournalPhase.Committed || registered.PlanDigest != document.Receipt.PlanDigest) throw Invalid();
         return snapshot;
     }
@@ -53,8 +53,8 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
     {
         var snapshot = ReadMetadata(reference, connection, transaction);
         var document = snapshot.Document;
-        var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, document.Receipt.JournalId);
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, registered.JournalId);
+        var registered = OperationRecoveryStore.ReadInside(connection, transaction, document.Receipt.JournalId);
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, registered.JournalId);
         var attemptReference = AttemptPreparedBinding.Reference(instance, registered);
         var owner = database.AttemptReads?.Find(registered.JournalId);
         var metadata = owner?.ReadPlanMetadata(registered, attemptReference);
@@ -69,7 +69,7 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
         if (total.InstanceId != instance.InstanceId.ToString("D") || total.RunId != attempt.RunId ||
             new BlobReference(total.DefinitionBundle.RelativePath, total.DefinitionBundle.SizeBytes, total.DefinitionBundle.Sha256) != document.DefinitionBundle)
             throw Invalid();
-        var physical = new JournalStore(instance, contracts).Read(registered.JournalId);
+        var physical = new OperationStateStore(instance, contracts).Read(registered.JournalId);
         using var parsed = new AttemptReadScope([physical], total, metadata is null ? null : owner?.ParsedHistory);
         if (physical.Revision != registered.Revision || physical.Phase != JournalPhase.Committed ||
             AttemptPreparedBinding.ExpectedReceipt(attempt, physical) != document.Receipt ||
@@ -79,9 +79,8 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
             ExecutionNotificationSource.ReadBundle(instance, contracts, document.DefinitionBundle);
         var routes = ExecutionNotificationSource.ReadRoutes(total, bundle);
         if (routes.Length != document.RouteCount) throw Invalid();
-        var catalog = new NotificationCatalogCodec(instance, contracts).Read(document.Catalog);
+        var catalog = new NotificationCatalogCodec(instance).Read(document.Catalog);
         if (catalog.Catalog.Revision != document.CatalogRevision) throw Invalid();
-        new NotificationCatalogCodec(instance, contracts).RequirePublishedCursor(connection, transaction, catalog);
         var selected = routes.SelectMany(route => route.Selection.TaskIds).ToHashSet();
         var expected = catalog.Catalog.Tasks.Where(task => task.IsEnabled && selected.Contains(task.Id))
             .Select(task => task.Id).OrderBy(id => id.ToString("D"), StringComparer.Ordinal);
@@ -137,7 +136,7 @@ internal sealed class NotificationReceiptCodec(RuntimeInstance instance, StateDa
     private byte[] Bytes(BlobReference reference)
     {
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw Invalid();
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return bytes;
     }
 

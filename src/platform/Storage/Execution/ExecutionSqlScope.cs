@@ -3,14 +3,14 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class ExecutionSqlScope(StateDatabase database) : IDisposable
+internal sealed class ExecutionSqlScope(NexusStateDatabase database) : IDisposable
 {
     private StableDirectoryLease? _directory;
     private FileStream? _file;
     private SqliteConnection? _connection;
     private bool _disposed;
 
-    internal T Read<T>(StateDatabase requestedDatabase, Func<SqliteConnection, T> read)
+    internal T Read<T>(NexusStateDatabase requestedDatabase, Func<SqliteConnection, T> read)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!ReferenceEquals(database, requestedDatabase)) throw new IOException("execution_sql_scope_unbound");
@@ -22,7 +22,7 @@ internal sealed class ExecutionSqlScope(StateDatabase database) : IDisposable
                 // Pin the actual file without blocking other SQL writers or allowing a pathname replacement.
                 _file = new(database.DatabasePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 _ = PhysicalObjectIdentity.Read(_file.SafeFileHandle);
-                _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+                _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             }
             catch { Dispose(); throw; }
         }

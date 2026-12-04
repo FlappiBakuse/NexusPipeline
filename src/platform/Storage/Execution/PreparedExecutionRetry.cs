@@ -54,7 +54,7 @@ internal static class ExecutionRetrySelection
 internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly bool _hasConfigurations;
@@ -75,7 +75,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
         new AttemptReceiptStore(_database).Read(Frozen.PreviousAttemptId) ?? throw Invalid());
     internal DateTimeOffset FirstPreparedAtUtc => _lease.RunBudgets.PreparedAt(_database, Frozen.RunId) ?? throw Invalid();
 
-    private PreparedExecutionRetry(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ContractReader contracts,
+    private PreparedExecutionRetry(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ContractReader contracts,
         ExecutionRetryIntent intent, FrozenStartSource previous, ExecutionPlanExplanation explanation, FrozenExecutionPlan plan,
         byte[] definitions, HostSettingsSnapshot settings, ExecutionTimeBudget? budget,
         bool hasConfigurations, PreparedRetryOrigin? configurationOrigin)
@@ -85,13 +85,12 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
         _hasConfigurations = hasConfigurations; ConfigurationOrigin = configurationOrigin;
     }
 
-    internal static PreparedExecutionRetry Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedExecutionRetry Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, Guid retryOperationId)
     {
         lease.VerifyHeld(instance);
         ExecutionRetryIntent intent; FrozenStartSource previous; HostSettingsSnapshot settings; bool replay;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             intent = ExecutionRetryRows.Read(connection, transaction, retryOperationId);
@@ -105,7 +104,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
         }
         if (intent.InstanceId != instance.InstanceId || previous.JournalId != intent.PreviousJournalId ||
             previous.RunId != intent.Frozen.RunId || previous.Identity.SubjectId != intent.SubjectId) throw Invalid();
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var attempt = new AttemptPlanCodec(instance, contracts, blobs).Read(intent.PreviousPlan).ReadWire();
         StartSourceRows.RequireAttempt(previous, attempt);
         var plan = new ExecutionPlanCodec(instance, contracts, blobs).Read(intent.TotalPlan);
@@ -158,7 +157,7 @@ internal sealed class PreparedExecutionRetry : IPreparedExecutionRetry
             throw Invalid();
         if (TimeProvider.System.GetUtcNow() < Frozen.NotBefore || TimeBudget.Read().IsExhausted) throw new IOException("retry_backoff_or_budget");
         ExecutionRetryOutcomes.RequireWaiting(connection, transaction, Intent);
-        ConfigurationOrigin?.RequireCurrentInside(connection, transaction);
+        ConfigurationOrigin?.RequireCurrentInside(_database, connection, transaction);
         ExecutionRetryAuthority.RequireFrozenSettings(connection, transaction, total);
     }
 

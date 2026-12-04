@@ -50,6 +50,11 @@ public sealed class HostSettingsRuntime
         }
     }
 
+    public void ObserveSaved(HostSettingsSnapshot saved)
+    {
+        lock (_gate) _current = Project(saved);
+    }
+
     private SettingsRuntimeSnapshot Project(HostSettingsSnapshot saved)
     {
         if (saved.Revision is < 0 or > 9007199254740991) throw new HostSettingsException("settings_revision_invalid");

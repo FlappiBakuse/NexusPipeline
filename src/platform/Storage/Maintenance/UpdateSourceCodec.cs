@@ -28,7 +28,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectRequiredConstructorParameters = true
     };
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal BlobReference Persist(HostUpdateSource source)
     {
@@ -36,7 +36,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         return _blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(source, Options));
     }
 
-    internal HostUpdateSource ReadMetadata(BlobReference reference, List<FileStream>? held = null)
+    internal HostUpdateSource ReadMetadata(BlobReference reference, List<Stream>? held = null)
     {
         RequirePlan(reference);
         var bytes = Read(reference, held);
@@ -72,7 +72,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         UpdateFeedRows.RequireAccepted(connection, transaction, source.Feed);
     }
 
-    internal SavedUpdateFeed RequireTrustedContents(HostUpdateSource source, FrozenPayloadApply plan, StateDatabase database,
+    internal SavedUpdateFeed RequireTrustedContents(HostUpdateSource source, FrozenPayloadApply plan, NexusStateDatabase database,
         UpdateFeedVerifier verifier, CancellationToken cancellation)
     {
         var head = RequireTrustedFeed(source, plan, database, verifier, cancellation);
@@ -98,14 +98,14 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         return head;
     }
 
-    internal SavedUpdateFeed RequireTrustedFeed(HostUpdateSource source, FrozenPayloadApply plan, StateDatabase database,
+    internal SavedUpdateFeed RequireTrustedFeed(HostUpdateSource source, FrozenPayloadApply plan, NexusStateDatabase database,
         UpdateFeedVerifier verifier, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var release = RequireFrozenBinding(source, plan);
         if (database.InstanceId != instance.InstanceId || !StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, instance.RuntimeRoot)) throw Invalid();
         SavedUpdateFeed head;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             RequireAcceptedInside(connection, transaction, source);
@@ -122,9 +122,9 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         return head;
     }
 
-    private void RequireCurrentHead(HostUpdateSource source, StateDatabase database, SavedUpdateFeed head)
+    private void RequireCurrentHead(HostUpdateSource source, NexusStateDatabase database, SavedUpdateFeed head)
     {
-        using var fresh = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var fresh = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var tx = DatabaseConnections.BeginRead(fresh);
         RequireAcceptedInside(fresh, tx, source);
         if (UpdateFeedRows.ReadHead(fresh, tx, head.Identity.Channel) != head) throw Invalid();
@@ -155,7 +155,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
             source.Archive.RelativePath != $"blobs/content/{source.Archive.Sha256}.bin") throw Invalid();
     }
 
-    private byte[] Read(BlobReference reference, List<FileStream>? held = null)
+    private byte[] Read(BlobReference reference, List<Stream>? held = null)
     {
         var input = _blobs.OpenVerified(reference);
         using var local = held is null ? input : null;

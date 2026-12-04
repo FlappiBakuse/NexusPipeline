@@ -44,10 +44,10 @@ internal static class ExecutionCancellationRows
         return result;
     }
 
-    internal static ExecutionCancellationIntent? Verify(StateDatabase database, RegisteredJournal parent, RunAttemptPlan plan, ExecutionPlan total,
+    internal static ExecutionCancellationIntent? Verify(NexusStateDatabase database, RegisteredJournal parent, RunAttemptPlan plan, ExecutionPlan total,
         JsonElement latest, JsonElement projected)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var row = VerifyInside(connection, transaction, parent, plan, total, latest, projected);
         transaction.Commit(); return row;

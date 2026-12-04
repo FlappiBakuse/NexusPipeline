@@ -27,7 +27,7 @@ internal sealed class AcceptedManualWork : IDisposable
         [new("scheduling:state", ResourceClaimMode.Mutation), new("extension:" + extension, ResourceClaimMode.Reference),
             new("extension-data:" + extension, ResourceClaimMode.Mutation), new("secrets:fields", ResourceClaimMode.Mutation),
             new("notifications:catalog", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)];
+            new("runtime:payloads", ResourceClaimMode.Reference)];
 
     internal static ImmutableArray<ResourceClaim> MetadataClaims(string extension) =>
         [new("scheduling:state", ResourceClaimMode.Mutation), new("extension:" + extension, ResourceClaimMode.Reference)];

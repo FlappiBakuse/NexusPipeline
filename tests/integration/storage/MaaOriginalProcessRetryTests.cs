@@ -90,12 +90,12 @@ public sealed class MaaOriginalProcessRetryTests
             definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), subject, changes), changes, DateTimeOffset.UtcNow);
             var saved = definitions.Read(); script = saved.Scripts.Single(); binding = saved.Bindings.Single(item => item.Id == binding.Id);
             var original = paths.Select(path => File.ReadAllBytes(Path.Combine(directory, path))).ToArray();
-            var blobs = new ImmutableBlobStore(catalog.Instance, catalog.Contracts);
+            var blobs = new RuntimePayloadStore(catalog.Instance, catalog.Contracts);
             var revisions = new ConfigurationRevisionStore(catalog.Instance, catalog.Database, catalog.Contracts);
             for (var index = 0; index < paths.Length; index++)
             {
                 var resource = script.AdapterResources[index];
-                var tree = new FileTreeArchive(new(SnapshotBudget.Default), blobs).Capture(Path.Combine(directory, paths[index]), default).Snapshot;
+                var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(Path.Combine(directory, paths[index]), default).Snapshot;
                 var revision = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                     AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
                 revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), subject, revision), revision, DateTimeOffset.UtcNow);

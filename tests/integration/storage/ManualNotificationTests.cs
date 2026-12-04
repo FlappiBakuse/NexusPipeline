@@ -43,7 +43,7 @@ public sealed class ManualNotificationTests
         var directory = installed.ActivationDirectory;
         File.WriteAllBytes(Path.Combine(directory, "manual-task.json"), JsonSerializer.SerializeToUtf8Bytes(new
         { TaskId = taskId, Revision = 7, Hold = false, NotificationIds = new[] { target, missing }, RetryNotification = failFanout }));
-        if (failFanout) execution.Execute("CREATE TRIGGER notifications.fail_manual_notification BEFORE INSERT ON notification_manual_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        if (failFanout) execution.Execute("CREATE TRIGGER main.fail_manual_notification BEFORE INSERT ON notification_manual_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         var frontend = await FrontendInstalledTests.OpenAsync(installed); var operation = Guid.NewGuid();
         try
         {
@@ -56,7 +56,7 @@ public sealed class ManualNotificationTests
                 await WaitFile("manual-notification-failed");
                 Assert.Equal(0, execution.Count("notification_manual_sources")); Assert.Equal(0, execution.Count("notification_manual_deliveries"));
                 Assert.Equal(0, execution.Count("notification_deliveries")); Assert.Empty(sink.Requests);
-                execution.Execute("DROP TRIGGER notifications.fail_manual_notification;");
+                execution.Execute("DROP TRIGGER main.fail_manual_notification;");
                 File.WriteAllText(Path.Combine(directory, "manual-notification-retry"), "retry");
             }
             await WaitFile("manual-notification.json");
@@ -83,10 +83,8 @@ public sealed class ManualNotificationTests
             Assert.Single(sink.Requests); Assert.Null(notifications.FailureCode);
             Assert.NotNull(execution.Lifecycle.RequestClose(closeSession, Guid.NewGuid()).Permit);
             DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new());
-            new NotificationPublicationInventory(source.Instance, source.Database, new()).VerifyReadOnly();
             execution.Execute("UPDATE operations SET operation_kind='fixture.unrelated' WHERE operation_kind='notification.manual-source';");
-            Assert.Equal("notification_publication_inventory_unknown", Assert.Throws<IOException>(() =>
-                new NotificationPublicationInventory(source.Instance, source.Database, new()).VerifyReadOnly()).Message);
+            Assert.ThrowsAny<IOException>(() => DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new()));
         }
         finally
         {

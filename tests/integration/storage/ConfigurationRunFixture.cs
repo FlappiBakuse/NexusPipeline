@@ -35,7 +35,8 @@ internal sealed class ConfigurationRunFixture : IDisposable
     private readonly Dictionary<string, (FileTreeSnapshot Tree, IReadOnlyList<PhysicalTreeObject> Objects)> _originals = [];
     private readonly List<Guid> _installed = [];
 
-    internal ConfigurationRunFixture(bool save = true, bool overlap = false, bool additional = false, bool nativeWriter = false, bool childWriter = false, bool updateAtFinish = true)
+    internal ConfigurationRunFixture(bool save = true, bool overlap = false, bool additional = false, bool nativeWriter = false,
+        bool childWriter = false, bool updateAtFinish = true, bool transparentProfile = false)
     {
         var source = ExecutionPlanFixture.CreateManagedPaths();
         var bundle = source.Bundle.DeepClone().AsObject();
@@ -78,15 +79,15 @@ internal sealed class ConfigurationRunFixture : IDisposable
             plan = plan with { DefinitionBundle = updated.DefinitionBundle,
                 RootBindings = plan.RootBindings.Append(new() { RootId = nativeRoot, Path = directory, Identity = Wire(PhysicalObjectIdentity.Read(directory)) }).ToArray(),
                 SourceRevisions = plan.SourceRevisions.Append(new() { EntityKind = "root", EntityId = nativeRoot, Revision = 1 }).ToArray(),
-                Steps = [plan.Steps[0] with { ExecutablePath = executable, ImageSizeBytes = new FileInfo(executable).Length,
-                    ImageSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(executable))), ImageIdentity = Wire(PhysicalObjectIdentity.Read(executable)),
-                    ParentIdentity = Wire(PhysicalObjectIdentity.Read(directory)), Arguments = arguments, WorkingDirectory = directory,
+                Steps = [plan.Steps[0] with { ExecutablePath = executable, Arguments = arguments, WorkingDirectory = directory,
                     WorkingDirectoryIdentity = Wire(PhysicalObjectIdentity.Read(directory)) }] };
         }
         var stepId = "binding-" + plan.Steps[0].BindingId + "-0000";
         plan = plan with { Selection = [plan.Selection[0] with { StepId = stepId }], Steps = [plan.Steps[0] with { StepId = stepId }] };
+        var profilePath = transparentProfile ? new AutomationPath(Guid.Parse(plan.RootBindings[0].RootId), "configuration") : null;
+        string ResourceId(int index) => profilePath is not null ? GenericConfigurationPolicy.ResourceId(profilePath) : index == 0 ? "main" : "extra";
         plan = plan with { ConfigurationSlots = plan.Steps[0].ConfigurationTargets.Select((path, index) => new NexusPipeline.Platform.Serialization.Protocol.ExecutionPlanConfigurationSlotsItem
-            { StepId = stepId, BindingId = plan.Steps[0].BindingId!, ResourceId = index == 0 ? "main" : "extra", TargetPath = path, ExpectedRevision = 1 }).ToArray() };
+            { StepId = stepId, BindingId = plan.Steps[0].BindingId!, ResourceId = ResourceId(index), TargetPath = path, ExpectedRevision = 1 }).ToArray() };
         plan = plan with { PhysicalClaims = ExecutionPlanResources.Capture(plan) };
         plan = plan with { ResourceKeys = ExecutionPlanResources.Derive(plan) };
         Source = source with { Plan = plan, Bundle = bundle };
@@ -102,13 +103,13 @@ internal sealed class ConfigurationRunFixture : IDisposable
         var content = Source.Blobs.PersistContent(Encoding.UTF8.GetBytes("{\"tasks\":{\"one\":false},\"count\":17}"), default);
         var tree = new FileTreeSnapshot(FileObjectKind.Directory,
             [new("", FileObjectKind.Directory, 0, null), new("tasks.json", FileObjectKind.File, content.SizeBytes, content.Sha256)]);
-        var contract = new ConfigurationContractStamp(1, new('a', 64), null, false);
+        var contract = profilePath is not null ? GenericConfigurationPolicy.Contract(profilePath) : new(1, new('a', 64), null, false);
         var selector = new ConfigurationSelector([new ConfigurationProperty("tasks")]);
         var rule = new RunTaskRule("tasks.json", ConfigurationSyntax.Json,
             new([new(selector, true)], [new(selector, true)], []), new(new ConfigurationMapTasks(selector), ["one"]), ["one"]);
         var resources = plan.Steps[0].ConfigurationTargets.Select((path, index) =>
         {
-            var address = new ConfigurationAddress(Guid.Parse(plan.Steps[0].BindingId!), index == 0 ? "main" : "extra");
+            var address = new ConfigurationAddress(Guid.Parse(plan.Steps[0].BindingId!), ResourceId(index));
             if (save)
             {
                 var change = new ConfigurationRevisionChange(address, 0, 1, contract, tree, ConfigurationUpdateKind.Manual);
@@ -157,7 +158,7 @@ internal sealed class ConfigurationRunFixture : IDisposable
 
     internal NexusPipeline.Platform.Serialization.Protocol.RunAttemptPlan Parent(PreparedConfigurationRun prepared) => prepared.Use(resources =>
     {
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), Source.Blobs);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Source.Blobs);
         var parent = AttemptPlanSeed.Create(Source, Execution) with { OperationId = Owner.ToString("D") };
         return parent with
         {
@@ -213,12 +214,14 @@ internal sealed class ConfigurationRunFixture : IDisposable
         var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = Source.Database.DatabasePath, Pooling = false }.ToString());
         connection.Open(); return connection;
     }
-    private static NexusPipeline.Extensibility.Protocol.FileTreePhysicalIdentity Wire(PhysicalObjectIdentity identity) =>
+    private static NexusPipeline.Extensibility.Protocol.ExecutionValuesPhysicalIdentity Wire(PhysicalObjectIdentity identity) =>
         new() { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId };
     private static string Content(FileTreeSnapshot tree) => $"blobs/content/{tree.Entries.Single(entry => entry.Kind == FileObjectKind.File).Sha256}.bin";
-    public void Dispose()
+    public void Dispose() => Dispose(verifyRestored: true);
+
+    internal void Dispose(bool verifyRestored)
     {
-        try { Restore(); }
+        try { if (verifyRestored) Restore(); }
         finally { Execution.Dispose(); Lease.Dispose(); }
     }
 }

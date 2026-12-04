@@ -37,7 +37,7 @@ public sealed class WorkScopeTests
         var result = await fixture.Service().RunPageAsync(Guid.NewGuid(), "local", fixture.Producer.Plan.JournalId,
             fixture.Producer.PlanReference, first.JournalId, first.Plan, default, observer);
         Assert.True(observer.Fired);
-        Assert.Equal(JournalPhase.Committed, new RecoveryJournalRegistry(owner.Database).ReadJournal(result.JournalId).Phase);
+        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(owner.Database).ReadJournal(result.JournalId).Phase);
         Assert.False(Directory.Exists(fixture.Workspace));
         foreach (var path in sources)
         {
@@ -73,7 +73,7 @@ public sealed class WorkScopeTests
             File.WriteAllBytes(unknown, unknownBytes);
         else
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.operations SET status='accepted' WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$operation", fixture.Producer.Plan.OperationId.ToString("D"));
@@ -86,7 +86,7 @@ public sealed class WorkScopeTests
         if (change == "unknown-sibling") Assert.Equal(unknownBytes, File.ReadAllBytes(unknown));
         else
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$operation", fixture.Producer.Plan.OperationId.ToString("D"));

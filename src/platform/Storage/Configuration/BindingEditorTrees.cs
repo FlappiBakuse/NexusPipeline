@@ -48,7 +48,7 @@ internal static class BindingEditorTrees
         return FileTreePolicy.Freeze(new(FileObjectKind.Directory, entries));
     }
 
-    internal static FileTreeSnapshot SelectInstance(ImmutableBlobStore blobs, FileTreeSnapshot file, ScriptSourceInstance instance)
+    internal static FileTreeSnapshot SelectInstance(RuntimePayloadStore blobs, FileTreeSnapshot file, ScriptSourceInstance instance)
     {
         var entry = file.Entries.Single();
         if (entry.SizeBytes > StrictJson.MaximumBytes) throw new ConfigurationException("configuration_document_limit");

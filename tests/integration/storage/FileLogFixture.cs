@@ -88,9 +88,9 @@ internal sealed class FileLogFixture : IAsyncDisposable
         var judgement = new AttemptBusinessJudgement(Binding.AttemptId, new StepEvidenceReader(Source.Instance, Source.Database, new()).Judgement(Total, Binding.StepId));
         if (Assert.Single(Total.Steps).JudgementWorker is not null)
         {
-            Worker = new(Source.Instance, Source.Database, new(), Source.Lease, Total, Binding, judgement,
-                () => StepResultAdmission.SuppressesLocalStop(new StepEvidenceReader(Source.Instance, Source.Database, new()).AcceptedClose(Binding)));
-            Worker.Prepare();
+            Worker = new(Source.Instance, Source.Database, new(), Total, Binding, judgement,
+                () => StepResultAdmission.SuppressesLocalStop(Source.Database, state),
+                (request, token) => NexusPipeline.Platform.Execution.Judgement.JudgementNativeProbes.ObserveAsync(request, token));
         }
         var allowance = rawBudget is null ? null : new BindingRawAllowance(rawBudget.Value, 0);
         Collector = Writer is not null ? new(Source.Instance, Source.Database, new(), Source.Lease, Binding, Writer, judgement, Worker, allowance) :
@@ -155,7 +155,7 @@ internal sealed class FileLogFixture : IAsyncDisposable
     }
     internal async Task<(RawOutputManifest Raw, string[] Lines)> Snapshot()
     {
-        var blobs = new ImmutableBlobStore(Source.Instance, new());
+        var blobs = new RuntimePayloadStore(Source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, Binding, await Collector.SnapshotOutputAsync());
         var lines = new List<string>(); RawOutputReplay.Read(blobs, raw, lines.Add); return (raw, lines.ToArray());
     }

@@ -37,7 +37,7 @@ public sealed class LiveRetryTests
             else
                 Assert.Throws<IOException>(() => LiveHookEvidence.Require(
                     source.Database, fixture.Base.Resources, fixture.Base.Index, accepted, state));
-            Assert.Equal(bytes, new NexusPipeline.Platform.Storage.Journals.JournalStore(source.Instance, new())
+            Assert.Equal(bytes, new NexusPipeline.Platform.Storage.Journals.OperationStateStore(source.Instance, new())
                 .Read(accepted.Receipt.JournalId).Export());
         }
         finally { _ = await writer.StopAsync(TimeSpan.FromSeconds(15)); }

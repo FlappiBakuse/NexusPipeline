@@ -5,7 +5,7 @@ using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage.Extensions;
 
-internal sealed class ExtensionTreeEffects(FileTreeScanner scanner, FileTreeArchive archive)
+internal sealed class ExtensionTreeEffects(FileTreeScanner scanner, RuntimeTreeTransfer archive)
 {
     private readonly PayloadTreeEffects _trees = new(scanner, archive);
 

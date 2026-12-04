@@ -15,15 +15,15 @@ internal sealed class TaskTestService
     internal static ImmutableArray<ResourceClaim> AdmissionClaims { get; } =
         [new("notifications:queue", ResourceClaimMode.Mutation), .. NotificationSender.Claims];
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
 
-    internal TaskTestService(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+    internal TaskTestService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw TaskTestCodec.Invalid();
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
     }
@@ -40,7 +40,7 @@ internal sealed class TaskTestService
         borrow.VerifyHeld();
         var existing = _lease.PublishExecution(() => ReadExisting(identity));
         if (existing is not null) return existing;
-        using var prepared = PreparedTaskTest.Capture(_instance, _database, _contracts,
+        using var prepared = PreparedTaskTest.Capture(_instance, _database,
             operation, subject, expectedCatalogRevision, taskId, expectedTaskRevision);
         return borrow.Use(() => _lease.PublishExecution(() =>
         {
@@ -61,13 +61,13 @@ internal sealed class TaskTestService
 
     internal TaskTestAcceptance? ReadExisting(OperationIdentity identity)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var reference = TaskTestRows.Lookup(connection, transaction, identity);
         if (reference is null) return null;
-        var source = new TaskTestCodec(_instance, _database, _contracts).Read(reference, connection, transaction);
+        var source = new TaskTestCodec(_instance, _database).Read(reference, connection, transaction);
         using var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM notifications.notification_deliveries WHERE operation_id=$0;",
+            "SELECT relative_path,size_bytes,sha256 FROM main.notification_deliveries WHERE operation_id=$0;",
             TaskTestCodec.DeliveryId(source.Document).ToString("D"));
         BlobReference delivery;
         using (var row = command.ExecuteReader())

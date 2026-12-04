@@ -24,11 +24,11 @@ internal static class CleanupCrashFixture
             var contracts = new ContractReader();
             var instance = new InstanceRoot(contracts).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, contracts);
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
             var plan = new CleanupPlanCodec(instance, contracts, blobs).Read(reference);
             var diagnostics = Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-database-diagnostics");
-            var database = StateDatabase.OpenExisting(instance, diagnostics);
+            var database = NexusStateDatabase.OpenExisting(instance, diagnostics);
             var observer = new Observer(point, revision, report);
             object result;
             if (mode == "execute")
@@ -41,7 +41,7 @@ internal static class CleanupCrashFixture
             else if (mode == "recover")
             {
                 OwnedFixtureEvidence.VerifyStopped(input, instance.InstanceId, plan.JournalId);
-                var registered = new RecoveryJournalRegistry(database).ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId);
+                var registered = new OperationRecoveryStore(database).ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId);
                 result = new CleanupRecoveryHandler(instance, contracts, database, id =>
                 {
                     OwnedFixtureEvidence.VerifyStopped(input, instance.InstanceId, id);
@@ -49,7 +49,7 @@ internal static class CleanupCrashFixture
                 }, observer).Prepare(registered).Execute();
             }
             else return 2;
-            var snapshot = new RecoveryJournalRegistry(database).ReadSnapshot();
+            var snapshot = new OperationRecoveryStore(database).ReadSnapshot();
             OwnedFixtureEvidence.WriteReport(report, new { status = "completed", result = result.ToString(), snapshot,
                 processId = Environment.ProcessId, instanceId = instance.InstanceId, journalId = plan.JournalId });
             return 0;

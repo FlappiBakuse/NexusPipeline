@@ -20,7 +20,7 @@ internal sealed class InstalledFootprintCodec(RuntimeInstance instance, PayloadA
     ContractReader contracts)
 {
     internal const string Format = "nexus.extension.installation-footprint";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -110,7 +110,7 @@ internal sealed class InstalledFootprintCodec(RuntimeInstance instance, PayloadA
             value.ExtensionId.Any(c => c is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '-'))) throw Invalid();
         var expected = PhysicalPathPolicy.NormalizeSyntax(Path.Combine(roots.ExtensionPayloadRoot, value.ExtensionId));
         if (value.TargetPath != expected || value.TargetPath == Path.GetPathRoot(value.TargetPath)) throw Invalid();
-        FileTreeArchive.ValidateArchive(value.Payload);
+        RuntimeTreeTransfer.ValidateArchive(value.Payload);
         if (value.IsInstalled ? value.Payload.Snapshot.Shape != FileObjectKind.Directory :
             value.Payload.Snapshot.Shape != FileObjectKind.Missing) throw Invalid();
         var entries = value.Payload.Snapshot.Entries;

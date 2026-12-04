@@ -23,9 +23,9 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
     internal PcStageFixture Fixture => fixture;
     internal PlanBuilderFixture Source => fixture.Source;
     internal AttemptReceipt Receipt => receipt;
-    internal ImageCatalogReader Images => new(Source.Instance, Source.Database, new());
-    internal ContentRetirementService Service => new(Source.Instance, Source.Database, new(),
-        Source.Lease, fixture.Base.Resources, fixture.Base.Index, Source.PayloadRoots);
+    internal ImageCatalogReader Images => new(Source.Instance, Source.Database);
+    internal RunRetentionService Service => new(Source.Instance, Source.Database, new(),
+        Source.Lease, fixture.Base.Resources, fixture.Base.Index);
     internal ImageCatalogItem Image => Assert.Single(Images.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
     internal string PngPath => Path.Combine(Source.Instance.RuntimeRoot, "blobs", "content", Image.ImageSha256 + ".bin");
 
@@ -70,7 +70,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
 
     internal FrozenFileCleanup Plan(ContentRetirementPage page)
     {
-        var registered = new RecoveryJournalRegistry(Source.Database).ReadJournal(page.CleanupJournalId);
+        var registered = new OperationRecoveryStore(Source.Database).ReadJournal(page.CleanupJournalId);
         return new CleanupPlanCodec(Source.Instance, new(), new(Source.Instance, new())).Read(
             new(registered.PlanPath, new FileInfo(Path.Combine(Source.Instance.RuntimeRoot, registered.PlanPath)).Length, registered.PlanDigest));
     }
@@ -93,7 +93,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
     {
         new ExecutionNotificationRegistration(Source.Instance, Source.Database, new(), Source.Lease,
             new(Source.Instance, Source.Database, new())).OnCommitted(receipt);
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var reference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
         transaction.Commit(); return reference;
@@ -101,7 +101,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
 
     internal void RequireOriginal(byte[] journal, ImageCatalogItem image)
     {
-        Assert.Equal(journal, new JournalStore(Source.Instance, new()).Read(receipt.JournalId).Export());
+        Assert.Equal(journal, new OperationStateStore(Source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(receipt, new AttemptReceiptStore(Source.Database).Read(receipt.Facts.AttemptId));
         Assert.Equal(1, fixture.Base.Count("execution_image_asset_catalog"));
         Assert.Contains(new RecordAssetStore(Source.Database, new(Source.Instance, new())).ReadForRun(receipt.Facts.RunId).Items,

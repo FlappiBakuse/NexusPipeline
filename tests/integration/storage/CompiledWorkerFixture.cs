@@ -97,7 +97,7 @@ internal static class CompiledWorkerFixture
             Assert.Equal("native-fixture-output", File.ReadAllText(Path.Combine(path, "outputs/result.txt")));
             Assert.Equal(new[] { "inputs", "outputs" }, Directory.GetDirectories(path).Select(Path.GetFileName).Order().ToArray());
             var stepResult = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-            var blobs = new NexusPipeline.Platform.Storage.ImmutableBlobStore(catalog.Instance, new());
+            var blobs = new NexusPipeline.Platform.Storage.RuntimePayloadStore(catalog.Instance, new());
             var evidence = StepEvidenceCodec.Read(blobs, stepResult.Binding, stepResult.Latest.Artifact);
             Assert.NotNull(evidence.WorkspaceOutput);
             var references = new StepEvidenceReader(catalog.Instance, catalog.Database, new()).ReadReferences(stepResult.Binding, stepResult.Latest.Artifact);
@@ -160,39 +160,24 @@ internal static class CompiledWorkerFixture
             var state = catalog.Lease.PublishExecution(() => AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journalId));
             var job = Assert.Single(state.Jobs, item => item.StepId == stepId && item.Role == "process");
             var binding = StepResultCodec.Binding(state.Latest.Root, job); _binding = binding;
-            using var blocked = new FileStream(HistoryPath(), FileMode.Open, FileAccess.Read, FileShare.Read);
-            blocked.Lock(0, blocked.Length);
-            try
+            using (AttemptPlanReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journalId))
             {
-                Assert.Throws<IOException>(() => TaskRetryEvidence.ForJob(catalog.Instance, new(), _total, binding));
-                using (JournalReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journalId))
-                    Assert.Throws<IOException>(() => TaskRetryEvidence.ForJob(catalog.Instance, new(), _total,
-                        binding with { JobName = binding.JobName + ".foreign" }));
-                var reason = await inner.ExecuteStepAsync(stepId, stopping);
-                var collected = catalog.Lease.PublishExecution(() => AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journalId));
-                var result = Assert.Single(StepResultCodec.Read(collected.Latest.Root, collected.Total), item => item.Binding.StepId == stepId);
-                var document = StepEvidenceCodec.Read(new(catalog.Instance, new()), binding, result.Latest.Artifact);
-                Assert.NotNull(document.TaskAdapter);
-                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => adapters.ObserveOwnedAsync(accepted,
-                    binding with { ParentOperationId = Guid.NewGuid() }, document.RawOutput!,
-                    () => throw new InvalidOperationException("foreign_binding_reached_step")).AsTask());
-                var installation = _total.Steps.Single(item => item.StepId == stepId).Adapter!;
-                var installedPath = Path.Combine(catalog.Instance.RuntimeRoot, "journals", installation.InstalledJournalId, "0000000001.json");
-                using var installed = new FileStream(installedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                var locked = false;
-                try
-                {
-                    var observed = await adapters.ObserveOwnedAsync(accepted, binding, document.RawOutput!, () =>
-                    {
-                        if (!locked) { installed.Lock(0, installed.Length); locked = true; }
-                        _ = AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journalId);
-                    });
-                    Assert.NotNull(observed);
-                }
-                finally { if (locked) installed.Unlock(0, installed.Length); }
-                return reason;
+                Assert.NotNull(AttemptPlanReadScope.ReadDefinitions(catalog.Instance, _total));
+                RequireOriginalJob(binding);
             }
-            finally { blocked.Unlock(0, blocked.Length); }
+            var reason = await inner.ExecuteStepAsync(stepId, stopping);
+            var collected = catalog.Lease.PublishExecution(() => AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journalId));
+            var result = Assert.Single(StepResultCodec.Read(collected.Latest.Root, collected.Total), item => item.Binding.StepId == stepId);
+            var blobs = new RuntimePayloadStore(catalog.Instance, new());
+            var document = StepEvidenceCodec.Read(blobs, binding, result.Latest.Artifact);
+            Assert.NotNull(document.TaskAdapter);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => adapters.ObserveOwnedAsync(accepted,
+                binding with { ParentOperationId = Guid.NewGuid() }, document.RawOutput!,
+                () => throw new InvalidOperationException("foreign_binding_reached_step")).AsTask());
+            var observed = await adapters.ObserveOwnedAsync(accepted, binding, document.RawOutput!, () =>
+                _ = AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journalId));
+            Assert.NotNull(observed);
+            return reason;
         }
         public Task CollectStepAsync(string stepId) => inner.CollectStepAsync(stepId);
         public Task RestoreStepAsync(string stepId) => inner.RestoreStepAsync(stepId);
@@ -206,13 +191,17 @@ internal static class CompiledWorkerFixture
         internal void RequireReleased()
         {
             Assert.Null(catalog.Database.AttemptReads?.Find(journalId));
-            var binding = _binding ?? throw new InvalidOperationException("adapter_collection_not_observed");
-            using var blocked = new FileStream(HistoryPath(), FileMode.Open, FileAccess.Read, FileShare.Read);
-            blocked.Lock(0, blocked.Length);
-            try { Assert.Throws<IOException>(() => TaskRetryEvidence.ForJob(catalog.Instance, new(), _total, binding)); }
-            finally { blocked.Unlock(0, blocked.Length); }
+            using var scope = AttemptPlanReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journalId);
+            Assert.Null(AttemptPlanReadScope.ReadDefinitions(catalog.Instance, _total));
+            RequireOriginalJob(_binding ?? throw new InvalidOperationException("adapter_collection_not_observed"));
         }
-        private string HistoryPath() => Path.Combine(catalog.Instance.RuntimeRoot, "journals", journalId.ToString("D"), "0000000001.json");
+
+        private void RequireOriginalJob(StepEvidenceBinding binding)
+        {
+            Assert.Null(TaskRetryEvidence.ForJob(catalog.Instance, new(), _total, binding));
+            Assert.Throws<IOException>(() => TaskRetryEvidence.ForJob(catalog.Instance, new(), _total,
+                binding with { JobName = binding.JobName + ".foreign" }));
+        }
     }
 
     internal static void Populate(string directory)

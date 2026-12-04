@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Secrets;
 
@@ -9,19 +8,18 @@ internal sealed class PreparedDocumentCommit : IDisposable
 {
     internal BoundSecretDocument Source { get; }
     internal byte[] Content { get; }
-    internal Dictionary<Guid, PreparedSecretCommit> Children { get; } = [];
+    internal IReadOnlyDictionary<Guid, SecretPayloadLease> Payloads { get; }
     internal List<SecretFieldRetirement> Retirements { get; } = [];
 
-    internal PreparedDocumentCommit(RuntimeInstance instance, StateDatabase database, ContractReader contracts, BoundSecretDocument source)
+    internal PreparedDocumentCommit(RuntimeInstance instance, ContractReader contracts, PreparedSecretDocument prepared)
     {
-        Source = new SecretDocumentFormat(instance, contracts).Read(source.Reference);
+        Source = new SecretDocumentFormat(instance, contracts).Read(prepared.Source.Reference);
         Content = new SecretDocumentFormat(instance, contracts).ReadContent(Source.Document);
+        Payloads = prepared.Payloads;
         try
         {
             foreach (var change in Source.Document.Secrets)
             {
-                if (change.Preparation is { } preparation)
-                    Children.Add(change.OperationId, PreparedSecretCommit.Read(instance, database, contracts, preparation));
                 if (change.Retirement is { } retirement)
                     Retirements.Add(SecretFieldRetirement.FromDescription(instance, change.OperationId, change.Before.SecretId!.Value, retirement));
             }
@@ -31,7 +29,6 @@ internal sealed class PreparedDocumentCommit : IDisposable
 
     public void Dispose()
     {
-        foreach (var child in Children.Values) child.Dispose();
         foreach (var retirement in Retirements) retirement.Dispose();
     }
 }

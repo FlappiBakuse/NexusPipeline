@@ -27,10 +27,10 @@ internal static class CompiledTaskChecks
         var expected = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session);
         var state = Assert.Single(expected.Resources).State;
         var rules = state.Tasks.Select(item => item.Rule).ToImmutableArray();
-        var blobs = new ImmutableBlobStore(catalog.Instance, new());
+        var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var foreignInstance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!,
             "foreign-definitions-" + Guid.NewGuid().ToString("N")));
-        var foreign = new ImmutableBlobStore(foreignInstance, new());
+        var foreign = new RuntimePayloadStore(foreignInstance, new());
         var definition = total.DefinitionBundle;
         using var blocked = new FileStream(Path.Combine(catalog.Instance.RuntimeRoot, definition.RelativePath),
             FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -42,7 +42,7 @@ internal static class CompiledTaskChecks
             var actual = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session);
             Assert.Equal(expected.Evidence.AttemptId, actual.Evidence.AttemptId);
             Assert.Equal(state.SnapshotReference, Assert.Single(actual.Resources).State.SnapshotReference);
-            using (JournalReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journal))
+            using (AttemptPlanReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journal))
             {
                 ExecutionAdapterBinding.RequireFrozenConfiguration(total, step, state.Source, blobs, new());
                 ExecutionTaskProjection.RequireBoundRules(total, step, state.Source, rules, blobs, new());
@@ -56,7 +56,7 @@ internal static class CompiledTaskChecks
                     Assert.Throws(changed.Error, () => ExecutionAdapterBinding.RequireFrozenConfiguration(changed.Plan, step, state.Source, blobs, new()));
                     Assert.Throws(changed.Error, () => ExecutionTaskProjection.RequireBoundRules(changed.Plan, step, state.Source, rules, blobs, new()));
                 }
-                Assert.Null(JournalReadScope.ReadDefinitions(foreign.Instance, total));
+                Assert.Null(AttemptPlanReadScope.ReadDefinitions(foreign.Instance, total));
                 Assert.ThrowsAny<IOException>(() => ExecutionAdapterBinding.RequireFrozenConfiguration(total, step, state.Source, foreign, new()));
                 Assert.ThrowsAny<IOException>(() => ExecutionTaskProjection.RequireBoundRules(total, step, state.Source, rules, foreign, new()));
                 var captured = Assert.Single(state.Tasks);
@@ -107,7 +107,7 @@ internal static class CompiledTaskChecks
         prepared.Use(resources =>
         {
             var exchange = Assert.Single(resources).Plan;
-            var blobs = new ImmutableBlobStore(catalog.Instance, new());
+            var blobs = new RuntimePayloadStore(catalog.Instance, new());
             var state = new RunStateCodec(catalog.Instance, new(), blobs).Read(exchange.RunState!);
             var captured = Assert.Single(state.Tasks);
             var altered = (ConfigurationSelectorTasks)captured.Rule.Declaration.Source;

@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class CompletionCandidateStore(StateDatabase database, InstanceLease lease, CompletionIntentSource source,
+internal sealed class CompletionCandidateStore(NexusStateDatabase database, InstanceLease lease, CompletionIntentSource source,
     Guid generation, TimeProvider clock)
 {
     internal BoundCompletionIntent? Accept(AttemptReceipt receipt)
@@ -58,7 +58,7 @@ internal sealed class CompletionCandidateStore(StateDatabase database, InstanceL
     internal IReadOnlyList<BoundCompletionIntent> ReadPending()
     {
         lease.VerifyHeld(lease.Instance);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT c.intent_json,c.total_plan_path,c.total_plan_size,c.total_plan_sha256,c.subject_id FROM main.completion_candidates c WHERE c.owner_generation=$generation AND NOT EXISTS(SELECT 1 FROM main.completion_candidate_outcomes o WHERE o.run_id=c.run_id) AND NOT EXISTS(SELECT 1 FROM main.completion_action_members m WHERE m.run_id=c.run_id) ORDER BY c.run_id LIMIT 4097;";
         command.Parameters.AddWithValue("$generation", generation.ToString("D"));
@@ -79,7 +79,7 @@ internal sealed class CompletionCandidateStore(StateDatabase database, InstanceL
     internal bool HasPending()
     {
         lease.VerifyHeld(lease.Instance);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.completion_candidates c WHERE c.owner_generation=$generation AND NOT EXISTS(SELECT 1 FROM main.completion_candidate_outcomes o WHERE o.run_id=c.run_id) AND NOT EXISTS(SELECT 1 FROM main.completion_action_members m WHERE m.run_id=c.run_id));";
         command.Parameters.AddWithValue("$generation", generation.ToString("D")); return (long)command.ExecuteScalar()! == 1;

@@ -18,10 +18,10 @@ internal sealed record CaptureSavedEvidence(ExecutionCaptureState State, Capture
     internal ImmutableArray<CaptureCommandSaved> Commands { get; init; } = [];
 }
 
-internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class CaptureMetadataReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    private ImmutableBlobStore? _blobs;
-    private ImmutableBlobStore Blobs => _blobs ??= new(instance, contracts);
+    private RuntimePayloadStore? _blobs;
+    private RuntimePayloadStore Blobs => _blobs ??= new(instance, contracts);
 
     internal ImmutableArray<CaptureSavedEvidence> Read(RegisteredJournal journal, RunAttemptPlan attempt,
         ExecutionPlan total, IReadOnlyList<JournalDocument> history, AndroidControlEvidence? androidReader = null)
@@ -70,7 +70,7 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
             }
             var result = ReadDocument<CaptureResultDocument>(item.Artifact);
             var parent = RequireResult(item, prior, result, journal, attempt, total, append.Before);
-            var references = prior.References.Add(item.Artifact).Add(result.ParentClosure);
+            var references = prior.References.Add(item.Artifact);
             if (result.Png is { } png) references = references.Add(png);
             if (result.Frames is { } frames) references = references.AddRange(frames.Select(frame => frame.Png));
             saved[item.Binding.CaptureId] = prior with {
@@ -98,7 +98,8 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
             !Same(value.HelperImage, runtime.Broker) || window.Binding != new PcStageBinding(
                 primary.InstanceId, primary.ParentJournalId, primary.ParentOperationId, primary.AttemptId, primary.StepId, item.Binding.TotalPlanSha256) ||
             window.WindowHandle <= 0 || window.Width is < 1 or > 8192 || window.Height is < 1 or > 8192 ||
-            (long)window.Width * window.Height > 33554432 || !SameImage(window.Process, pc.ReadyImage)) throw Invalid();
+            (long)window.Width * window.Height > 33554432 ||
+            !StringComparer.OrdinalIgnoreCase.Equals(window.Process.ImagePath, pc.ReadyExecutable)) throw Invalid();
         TargetJobEvidence.RequireIdentity(window.Process);
         if (DispatchIntentCodec.Read(before.Root, total) is not null) throw Invalid();
         var stages = PcStageCodec.Read(before.Root, total, attempt.ExecutionPlan.Sha256);
@@ -171,7 +172,7 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
             !SameImage(value.NativeRoot, prior.Source.HelperImage) ||
             value.NativeRoot.UserSid != prior.Source.Creator.Process.UserSid ||
             value.NativeRoot.IsElevated != prior.Source.Creator.Process.IsElevated ||
-            value.NativeRoot == prior.Source.Window?.Process || value.NativeRoot == prior.Source.Creator.Process) throw Invalid();
+            KernelProcessIdentity.From(value.NativeRoot) == prior.Source.Window?.Process || value.NativeRoot == prior.Source.Creator.Process) throw Invalid();
     }
 
     private FrozenJobClosure RequireResult(ExecutionCaptureIntent item, CaptureSavedEvidence prior,
@@ -184,9 +185,8 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
         var reader = new StepEvidenceReader(instance, database, contracts);
         var context = reader.ContextFromValidatedRead(primary, journal, attempt, total, latest);
         var parent = new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(
-            primary.ParentJournalId, primary.WriterId, primary.JobName, primary.SessionId) ?? throw Invalid();
-        if (value.ParentClosure is null || reader.ClosureReference(primary) != value.ParentClosure ||
-            parent.InstanceId != primary.InstanceId || parent.OperationId != primary.ParentOperationId ||
+            primary.ParentJournalId, primary.WriterId, primary.JobName, primary.SessionId, value.ParentClosure ?? throw Invalid()) ?? throw Invalid();
+        if (parent.InstanceId != primary.InstanceId || parent.OperationId != primary.ParentOperationId ||
             parent.Creator != prior.Source.Creator.Process || parent.WriterId != primary.WriterId ||
             parent.Root != context.Root || !parent.WasExecuted || parent.Root is null ||
             parent.RunElapsedMilliseconds != context.Job.ClosedElapsedMilliseconds || context.Job.ClosedElapsedMilliseconds is null)
@@ -239,7 +239,7 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
     {
         TargetJobEvidence.RequireIdentity(creator.Process);
         if (creator.WriterId != primary.WriterId) throw Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT process_id,created_file_time,image_path,image_sha256,user_sid,elevated FROM main.journal_writers " +
             "WHERE journal_id=$journal AND writer_id=$writer;";
@@ -277,7 +277,7 @@ internal sealed class CaptureMetadataReader(RuntimeInstance instance, StateDatab
     { if (format != ExecutionCaptureCodec.Format + suffix || version != 1 || binding != expected) throw Invalid(); }
     private static bool Same<T>(T first, T second) => JsonElement.DeepEquals(
         JsonSerializer.SerializeToElement(first, StepResultCodec.Options), JsonSerializer.SerializeToElement(second, StepResultCodec.Options));
-    private static bool SameImage(ProcessIdentity? process, ExecutionPlanInterpreterImage image) => process is not null &&
+    private static bool SameImage(ProcessIdentity? process, ExecutionValuesInterpreterImage image) => process is not null &&
         StringComparer.OrdinalIgnoreCase.Equals(process.ImagePath, image.Path) && process.ImageSha256 == image.Sha256;
     internal static IOException Invalid() => new("execution_capture_evidence_unbound");
 }

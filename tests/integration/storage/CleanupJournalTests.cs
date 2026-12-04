@@ -28,7 +28,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(Open(fixture)).Execute());
         Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, fixture.Plan.Items[0].Blob.RelativePath)));
         fixture.Blobs.Verify(retained);
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Empty(snapshot.Isolations);
         Assert.Equal(JournalPhase.Committed, Assert.Single(snapshot.Journals).Phase);
         Assert.Contains(snapshot.FileEffects, effect => effect.State == FileEffectState.Completed);
@@ -36,60 +36,26 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Equal(FileCleanupResult.AlreadyCompleted, new FileCleanupRecovery(Open(fixture)).Recover());
     }
 
-    [Theory(DisplayName = "A Complete Cleanup Retains Its Verified First Journal File Beyond Two Hundred Fifty Six Revisions")]
+    [Theory(DisplayName = "A Complete Cleanup Records Its Transitions In SQLite")]
     [InlineData(128)]
     [InlineData(CleanupPlanCodec.MaximumItems)]
-    public void RetainsLargeCleanupHistory(int items)
+    public void KeepsCleanupTransitions(int items)
     {
         var fixture = Create(items);
         Accept(fixture);
-        var journal = Path.Combine(fixture.Instance.RuntimeRoot, "journals", fixture.Plan.JournalId.ToString("D"));
-        var original = Path.Combine(journal, "0000000001.json");
-        var session = Open(fixture);
         var started = Stopwatch.GetTimestamp();
-        using (session.ProtectReadHistory())
-        {
-            Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Execute());
-            var elapsed = Stopwatch.GetElapsedTime(started);
-            var registry = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
-            var committed = Assert.Single(registry.Journals);
-            Assert.Equal(JournalPhase.Committed, committed.Phase);
-            Assert.Equal(2 * items + 4, committed.Revision);
-            Assert.All(registry.FileEffects, effect => Assert.Equal(FileEffectState.Completed, effect.State));
-            Assert.All(fixture.Plan.Items, item => Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, item.Blob.RelativePath))));
-            var bytes = new DirectoryInfo(journal).EnumerateFiles().Sum(file => file.Length);
-            output.WriteLine($"cleanup: {items} blobs, {committed.Revision} revisions, {bytes} journal bytes, {elapsed.TotalMilliseconds:F0} ms");
-            Assert.Throws<IOException>(() => File.Open(original, FileMode.Open, FileAccess.Write, FileShare.Read).Dispose());
-        }
-        using var released = File.Open(original, FileMode.Open, FileAccess.Write, FileShare.Read);
-    }
-
-    [Fact(DisplayName = "A Live Cleanup Projects Appended Durable Revisions Without Rebuilding Every History View")]
-    public void ProjectsProtectedRevisionDirectly()
-    {
-        var fixture = Create(2);
-        Accept(fixture);
-        var session = Open(fixture);
-        using var guard = session.ProtectReadHistory();
-        using var text = new StringWriter();
-        var stderr = Console.Error;
-        try
-        {
-            Console.SetError(text);
-            using var profile = StartupProfile.Begin("cleanup-append-history");
-            Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Execute());
-        }
-        finally { Console.SetError(stderr); }
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
-        Assert.Equal(8, Assert.Single(snapshot.Journals).Revision);
-        Assert.Equal(2, snapshot.FileEffects.Count);
-        Assert.All(snapshot.FileEffects, effect => Assert.Equal(FileEffectState.Completed, effect.State));
-        using var report = JsonDocument.Parse(text.ToString());
-        var views = report.RootElement.GetProperty("steps").EnumerateArray()
-            .Where(step => step.GetProperty("name").GetString() == "history.protected-view")
-            .Sum(step => step.GetProperty("count").GetInt64());
-        output.WriteLine($"cleanup projection: eight durable revisions, {views} full protected history views");
-        Assert.InRange(views, 1, 2);
+        Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(Open(fixture)).Execute());
+        var registry = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
+        var committed = Assert.Single(registry.Journals);
+        Assert.Equal(JournalPhase.Committed, committed.Phase);
+        Assert.Equal(2 * items + 4, committed.Revision);
+        Assert.All(registry.FileEffects, effect => Assert.Equal(FileEffectState.Completed, effect.State));
+        Assert.All(fixture.Plan.Items, item => Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, item.Blob.RelativePath))));
+        var states = new OperationStateStore(fixture.Instance, new());
+        Assert.Equal(JournalPhase.Prepared, states.ReadAt(committed.JournalId, 1)!.Phase);
+        Assert.Equal(committed.Revision, states.Read(committed.JournalId).Revision);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "journals")));
+        output.WriteLine($"cleanup: {items} files in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms");
     }
 
     public static IEnumerable<object[]> PersistenceBoundaries()
@@ -118,7 +84,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
             Assert.Throws<ControlledInterruption>(() => new FileCleanupRecovery(Open(fixture, observer)).Execute());
         }
         Assert.True(observer.ReachedBoundary);
-        var registry = new RecoveryJournalRegistry(fixture.Database);
+        var registry = new OperationRecoveryStore(fixture.Database);
         var before = Assert.Single(registry.ReadSnapshot().Journals);
         var handler = new CleanupRecoveryHandler(fixture.Instance, new(), fixture.Database,
             id => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped));
@@ -127,10 +93,10 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Equal(expected == JournalRecoveryResult.Quarantined ? JournalPhase.Quarantined : JournalPhase.Committed, Assert.Single(after.Journals).Phase);
         if (expected == JournalRecoveryResult.NotExecuted) fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
         else Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, fixture.Plan.Items[0].Blob.RelativePath)));
-        var files = Fingerprints(fixture.Instance.RuntimeRoot);
+        var files = Fingerprints(fixture.Instance);
         Assert.Equal(expected == JournalRecoveryResult.Quarantined ? JournalRecoveryResult.Quarantined : JournalRecoveryResult.AlreadyCompleted,
             handler.Prepare(Assert.Single(after.Journals)).Execute());
-        Assert.Equal(files, Fingerprints(fixture.Instance.RuntimeRoot));
+        Assert.Equal(files, Fingerprints(fixture.Instance));
         Assert.Equal(after.Revision, registry.ReadSnapshot().Revision);
     }
 
@@ -171,7 +137,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(Open(fixture)).Execute());
         fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
         Assert.Equal("preserve unknown bytes", File.ReadAllText(changed));
-        Assert.Equal(2, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Isolations.Count);
+        Assert.Equal(2, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Isolations.Count);
     }
 
     [Fact(DisplayName = "A Started Outbox With An Unbound Completion Receipt Cannot Authorize Recovery Or Another Deletion")]
@@ -182,10 +148,10 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Throws<ControlledInterruption>(() => new FileCleanupRecovery(Open(fixture, new InterruptAt(CleanupPersistencePoint.SqlProjectionCommitted, 3))).Execute());
         new FileEffectOutbox(fixture.Database).Record(fixture.Plan.JournalId, fixture.Plan.Items[0].StepId,
             FileEffectState.Started, FileEffectState.Completed, new string('f', 64));
-        var before = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var before = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Throws<IOException>(() => Open(fixture));
         fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
-        Assert.Equal(before.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(before.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
     }
 
     private static Fixture Create(int count = 1)
@@ -193,8 +159,8 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var database = NexusStateDatabase.CreateFresh(instance);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var candidates = new List<BlobReference>();
         for (var index = 0; index < count; index++)
         {
@@ -215,11 +181,12 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         new(fixture.Instance, fixture.Plan.JournalId, new(), fixture.Database,
             () => new(fixture.Instance.InstanceId, fixture.Plan.JournalId, true, WriterState.Stopped), observer);
 
-    private static string[] Fingerprints(string root) => Directory.GetFiles(Path.Combine(root, "journals"), "*", SearchOption.AllDirectories)
-        .Concat(Directory.GetFiles(Path.Combine(root, "blobs"), "*", SearchOption.AllDirectories)).Order(StringComparer.Ordinal)
-        .Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] Fingerprints(RuntimeInstance instance) => OperationStateFixture.Fingerprints(instance)
+        .Concat(Directory.GetFiles(Path.Combine(instance.RuntimeRoot, "blobs"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(path => Path.GetRelativePath(instance.RuntimeRoot, path) + ":" +
+                Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))).ToArray();
 
-    private sealed record Fixture(RuntimeInstance Instance, StateDatabase Database, ImmutableBlobStore Blobs, FrozenFileCleanup Plan);
+    private sealed record Fixture(RuntimeInstance Instance, NexusStateDatabase Database, RuntimePayloadStore Blobs, FrozenFileCleanup Plan);
     private sealed class ControlledInterruption : Exception { }
 
     private sealed class InterruptAt(CleanupPersistencePoint target, long targetRevision) : ICleanupPersistenceObserver

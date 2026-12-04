@@ -85,7 +85,7 @@ internal sealed class MaintenanceStartupServer : IDisposable
     }
 
     internal async Task ReleasePreparedAsync(MaintenanceStartupJob actualJob, MaintenanceStartupReply expected,
-        StartupReceiptLease verifiedReceipt, Sqlite.StateDatabase database, CancellationToken cancellation)
+        StartupReceiptLease verifiedReceipt, Sqlite.NexusStateDatabase database, CancellationToken cancellation)
     {
         _ = VerifyCurrentPeer(actualJob, expected);
         verifiedReceipt.RequireCurrent(database, _binding);

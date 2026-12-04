@@ -38,7 +38,7 @@ public sealed class MuMuDiscoveryTests
         discovery.Use(endpoint, manager, mapping =>
         {
             Assert.Equal(3, mapping.Index); Assert.Equal(endpoint, mapping.Endpoint); Assert.Equal(manager.Sha256, mapping.ManagerImageSha256);
-            var blobs = new ImmutableBlobStore(fixture.Base.Source.Instance, new());
+            var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
             var document = MuMuDiscoveryEvidence.Read(blobs, mapping.InfoEvidence);
             Assert.Equal(0U, document.Accounting.ActiveProcesses);
             Assert.True(document.OutputComplete); Assert.True(document.StartReturned); Assert.Equal(0, document.ExitCode);

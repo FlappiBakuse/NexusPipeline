@@ -197,21 +197,20 @@ public sealed class ExecutionHooksTests
             var hooks = HookResultCodec.Read(state.Latest.Root, state.Total);
             Assert.Equal(new[] { "postHook", "preHook" }, hooks.Select(hook => hook.Role).Order(StringComparer.Ordinal));
             var reader = new HookEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new());
-            var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+            var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
             foreach (var hook in hooks)
             {
                 var document = reader.Read(hook.Binding, hook.Role, hook.Artifact);
                 Assert.Equal(EngineOutcome.Succeeded, document.Engine);
-                var reference = Assert.IsType<BlobReference>(document.RawOutput);
-                Assert.Contains(reference, reader.ReadReferences(hook.Binding, hook.Role, hook.Artifact));
+                var reference = Assert.IsType<RawOutputReference>(document.RawOutput);
+                Assert.True(File.Exists(RunLogFile.PathFor(blobs.Instance, reference.RelativePath)));
                 var raw = RawOutputCodec.Read(blobs, hook.Binding, reference);
                 Assert.True(raw.IsComplete);
                 using var output = new MemoryStream();
                 foreach (var part in raw.Parts)
                 {
                     Assert.Equal(ProcessOutputSource.StandardOutput, part.Source);
-                    using var bytes = blobs.OpenVerified(part.Content);
-                    bytes.CopyTo(output);
+                    output.Write(RunLogFile.Read(blobs.Instance, part.Content));
                 }
                 var expected = hook.Role == "preHook" ? "pppfailed\r\n"u8 : "pppppfailed\r\n"u8;
                 Assert.Equal(expected.ToArray(), output.ToArray());
@@ -235,7 +234,7 @@ public sealed class ExecutionHooksTests
         Assert.All(state.Coverage, item => Assert.Equal(StepCompletionKind.Collected, item.Kind));
         Assert.Equal(0, fixture.Base.Count("resource_isolations")); Assert.True(fixture.Base.Index.Current.IsReady);
         var budget = JournalCapacityPolicy.Measure(state.Total);
-        var history = new JournalStore(source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
+        var history = new OperationStateStore(source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
         Assert.True(history.Count <= budget.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= budget.HistoryBytes);
         Assert.All(history, item => Assert.True(item.Export().LongLength <= budget.MaximumDocumentBytes));
     }
@@ -247,7 +246,7 @@ public sealed class ExecutionHooksTests
             .Read(new(fixture.Source.BindingA, GenericConfigurationPolicy.ResourceId(path)))!;
         Assert.Equal(revision, saved.Revision);
         var file = saved.Tree.Entries.Single(entry => entry.Kind == FileObjectKind.File);
-        using var content = new ImmutableBlobStore(fixture.Source.Instance, new())
+        using var content = new RuntimePayloadStore(fixture.Source.Instance, new())
             .OpenVerified(new($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!));
         using var document = JsonDocument.Parse(content);
         if (stage is null) Assert.True(document.RootElement.GetProperty("fixture").GetBoolean());

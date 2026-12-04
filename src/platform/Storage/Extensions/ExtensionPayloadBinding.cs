@@ -21,7 +21,7 @@ internal sealed record BoundExtensionPayload(FrozenPayloadApply Plan, BlobRefere
     internal JournalDocument Latest => History[^1];
 }
 
-internal sealed class ExtensionPayloadBinding(RuntimeInstance instance, StateDatabase database,
+internal sealed class ExtensionPayloadBinding(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots)
 {
     internal BoundExtensionPayload Read(Guid journalId, BlobReference? originalPlan = null)
@@ -30,21 +30,19 @@ internal sealed class ExtensionPayloadBinding(RuntimeInstance instance, StateDat
         if (database.InstanceId != instance.InstanceId ||
             !StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, instance.RuntimeRoot)) throw Invalid();
         var registered = HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
-            RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId));
+            OperationRecoveryStore.ReadJournalInside(connection, transaction, journalId));
         if (registered.Kind != JournalKind.ExtensionApply) throw Invalid();
         if (originalPlan is not null &&
             (registered.PlanPath != originalPlan.RelativePath || registered.PlanDigest != originalPlan.Sha256))
             throw new IOException("extension_payload_plan_reference_changed");
-        var reference = originalPlan ?? new(registered.PlanPath,
-            new FileInfo(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath))).Length,
-            registered.PlanDigest);
+        var reference = originalPlan ?? RuntimePayloadStore.PlanReference(instance, registered.PlanPath, registered.PlanDigest);
         var plan = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadRegistered(reference, registered, out var source);
         if (plan.OperationId != registered.OperationId || plan.JournalId != registered.JournalId ||
             plan.Kind != registered.Kind || !plan.ResourceKeys.SequenceEqual(registered.ResourceKeys) ||
             plan.ExtensionSource is null || source is null) throw Invalid();
         // The fresh digest binds the decoded source, and this handle keeps its bytes fixed through the final SQL check.
-        using var sourceProtection = new ImmutableBlobStore(instance, contracts).OpenVerified(plan.ExtensionSource);
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journalId).ToImmutableArray();
+        using var sourceProtection = new RuntimePayloadStore(instance, contracts).OpenVerified(plan.ExtensionSource);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journalId).ToImmutableArray();
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw Invalid();
         if (projected.Phase != registered.Phase) throw Invalid();
         var firstAuxiliary = history.FirstOrDefault(document => document.Root.GetProperty("participants").EnumerateArray()
@@ -160,7 +158,7 @@ internal sealed class ExtensionPayloadBinding(RuntimeInstance instance, StateDat
     private static void RequireRegistration(SqliteConnection connection, SqliteTransaction transaction, BoundExtensionPayload bound)
     {
         var registered = bound.Registered;
-        var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, registered.JournalId);
+        var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, registered.JournalId);
         if (current.OperationId != registered.OperationId || current.Kind != registered.Kind ||
             current.Phase != registered.Phase || current.Revision != registered.Revision ||
             current.PlanPath != bound.PlanReference.RelativePath || current.PlanDigest != bound.PlanReference.Sha256 ||

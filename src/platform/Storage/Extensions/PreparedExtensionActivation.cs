@@ -16,7 +16,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -48,7 +48,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
     internal void RequireReservation(ExtensionActivator.ApplyReservation inventory)
     { if (!ReferenceEquals(_inventory, inventory)) throw Invalid(); }
 
-    private PreparedExtensionActivation(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    private PreparedExtensionActivation(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceOperationLease root, ResourceOperationBorrow borrow,
         IDisposable trees, BoundExtensionPayload bound, byte[] manifest, CancellationToken acceptedCancellation,
         ExtensionActivator.ApplyReservation inventory, InstalledActivationOrigin? installedOrigin = null)
@@ -70,7 +70,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
         _trees = new(trees, TargetPath, bound.Plan.ParentIdentity, _runtimeTree, _archive);
     }
 
-    internal static PreparedExtensionActivation Prepare(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedExtensionActivation Prepare(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots, PreparedExtensionPayload prepared,
         ExtensionActivator.ApplyReservation inventory, CancellationToken acceptedCancellation) =>
         prepared.WithPhysical<PreparedExtensionActivation>(inventory, acceptedCancellation, (plan, _, root, actualLease, policy, _, _, reference) =>
@@ -97,7 +97,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
         });
 
     internal static PreparedExtensionActivation PrepareInstalled(InstalledActivationOrigin origin,
-        RuntimeInstance instance, StateDatabase database, InstanceLease lease, ContractReader contracts,
+        RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ContractReader contracts,
         PayloadApplyRoots roots, ResourceOperationLease root, ExtensionActivator.ApplyReservation inventory,
         CancellationToken acceptedCancellation)
     {
@@ -148,7 +148,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
         return _trees.ReadPackage(_instance, ExtensionId, _manifest, _contracts, held);
     }
 
-    internal void RequirePortOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ExtensionScope scope)
+    internal void RequirePortOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ExtensionScope scope)
     {
         RequireBeforeCallback();
         if (_instance != instance || !ReferenceEquals(_database, database) || !ReferenceEquals(_lease, lease)) throw Invalid();
@@ -250,7 +250,6 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
     internal BoundExtensionPayload ReadAppliedInsidePublication()
     {
         using var paths = DirectoryAttributeScope.Hold(_instance);
-        using var blobs = BlobReadScope.Hold(_instance);
         RequireLifetime();
         var bound = new ExtensionPayloadBinding(_instance, _database, _contracts, _roots).Read(JournalId, _originalPlan);
         if (bound.Registered.Phase != JournalPhase.Applied || bound.Latest.Revision != bound.Registered.Revision ||
@@ -343,7 +342,7 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
             return value;
         }
 
-        internal void Require(RuntimeInstance instance, StateDatabase database, InstanceLease lease, Guid journal)
+        internal void Require(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, Guid journal)
         {
             if (!ReferenceEquals(instance, _owner._instance) || !ReferenceEquals(database, _owner._database) ||
                 !ReferenceEquals(lease, _owner._lease) || journal != _owner.JournalId) throw Invalid();

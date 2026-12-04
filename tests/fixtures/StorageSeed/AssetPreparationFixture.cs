@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
 
-internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Instance, StateDatabase Database,
+internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database,
     RecoveryIndex Index, PreparedAssetPreparation Prepared, AssetPreparationSources Sources, OperationIdentity Operation,
     InstanceLease InstanceLease, ResourceOperationLease Resources, ResourceLeaseManager ResourceManager, HostLifecycle Lifecycle) : IDisposable
 {
@@ -19,7 +19,7 @@ internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Inst
     {
         var root = selectedRoot ?? Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "asset-execution-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var changes = AutomationDefinitionSeed.Create(root);
         var definitions = AutomationEdits.Apply(AutomationCatalog.Empty, changes);
         var expectedRevision = 0L;

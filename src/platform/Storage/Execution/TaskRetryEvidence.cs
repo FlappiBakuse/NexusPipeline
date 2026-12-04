@@ -9,12 +9,12 @@ using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed record ExecutionTaskRetry(StepEvidenceBinding PreviousBinding, BlobReference PreviousRaw,
+internal sealed record ExecutionTaskRetry(StepEvidenceBinding PreviousBinding, RawOutputReference PreviousRaw,
     BlobReference PreviousObservation, AdapterRetryTasks Selection);
 
 internal static class TaskRetryEvidence
 {
-    internal static bool TryCapture(AttemptWriterState state, string stepId, ImmutableBlobStore blobs,
+    internal static bool TryCapture(AttemptWriterState state, string stepId, RuntimePayloadStore blobs,
         out ExecutionTaskRetry? retry)
     {
         retry = null;
@@ -41,7 +41,7 @@ internal static class TaskRetryEvidence
 
     internal static ExecutionTaskRetry? ForJob(RuntimeInstance instance, ContractReader contracts,
         ExecutionPlan total, StepEvidenceBinding binding)
-        => ForJob(new JournalStore(instance, contracts).Read(binding.ParentJournalId), total, binding);
+        => ForJob(new OperationStateStore(instance, contracts).Read(binding.ParentJournalId), total, binding);
 
     private static ExecutionTaskRetry? ForJob(JournalDocument latest, ExecutionPlan total, StepEvidenceBinding binding)
     {
@@ -69,7 +69,7 @@ internal static class TaskRetryEvidence
             task.WorkflowRole == "cleanup" && task.Projection is null && task.RetrySafety == "safe"))
             .Select(task => task.TaskId).ToArray();
 
-    internal static TaskDefinitionsRepetitionOffset[]? RepetitionOffsets(ImmutableBlobStore blobs, ExecutionPlanStep step, ExecutionTaskRetry? retry)
+    internal static TaskDefinitionsRepetitionOffset[]? RepetitionOffsets(RuntimePayloadStore blobs, ExecutionPlanStep step, ExecutionTaskRetry? retry)
     {
         if (retry is null) return null;
         var previous = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, step, retry.PreviousObservation);

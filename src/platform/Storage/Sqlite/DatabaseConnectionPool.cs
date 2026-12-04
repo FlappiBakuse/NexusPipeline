@@ -12,17 +12,13 @@ internal sealed class DatabaseConnectionPool : IDisposable
     private readonly StableDirectoryLease _directory;
     private readonly FileStream _file;
     private readonly PhysicalObjectIdentity _identity;
-    private readonly List<FileStream> _domains = [];
     internal sealed class Slot(int index)
     {
         internal int Index { get; } = index;
         internal bool Active;
-        internal long Used;
-        internal (DatabaseDomain Domains, bool ReadOnly)? Role;
         internal string? ConnectionString;
     }
     private readonly Slot[] _slots = [new(0), new(1), new(2), new(3), new(4), new(5), new(6), new(7), new(8)];
-    private long _clock;
     private int _readers;
     private bool _disposed;
 
@@ -38,25 +34,17 @@ internal sealed class DatabaseConnectionPool : IDisposable
                 _identity = PhysicalObjectIdentity.Read(_file.SafeFileHandle);
                 if (PhysicalPathPolicy.NormalizeWithoutLinks(_path) != _path || PhysicalObjectIdentity.Read(_path) != _identity)
                     throw new IOException("database_read_identity_changed");
-                foreach (var domain in DatabaseLayout.Domains.Where(domain => domain != DatabaseDomain.Runtime))
-                {
-                    var member = PhysicalPathPolicy.NormalizeWithoutLinks(DatabaseLayout.PathFor(_path, domain));
-                    var input = new FileStream(member, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    _domains.Add(input);
-                    if (PhysicalObjectIdentity.Read(input.SafeFileHandle) != PhysicalObjectIdentity.Read(member))
-                        throw new IOException("database_read_identity_changed");
-                }
                 RequireIdentity();
                 lock (PoolsGate)
                     if (!Pools.TryAdd(_path, this)) throw new IOException("database_read_owner_already_bound");
             }
-            catch { foreach (var input in _domains) input.Dispose(); _file.Dispose(); throw; }
+            catch { _file.Dispose(); throw; }
         }
         catch { _directory.Dispose(); throw; }
     }
 
     internal static BorrowLease? Borrow(string path, bool connection = true,
-        DatabaseDomain domains = DatabaseDomain.All, bool readOnly = false)
+        bool readOnly = false)
     {
         lock (PoolsGate)
         {
@@ -67,23 +55,8 @@ internal sealed class DatabaseConnectionPool : IDisposable
                 Slot? selected = null;
                 if (connection)
                 {
-                    var role = (DatabaseLayout.Normalize(domains), readOnly);
-                    var writer = role == (DatabaseDomain.All, false);
-                    foreach (var slot in pool._slots)
-                    {
-                        if (slot.Active || (slot.Index == 0) != writer || !writer && !readOnly) continue;
-                        if (slot.Role == role) { selected = slot; break; }
-                        if (selected is null || slot.Used < selected.Used) selected = slot;
-                    }
-                    if (selected is not null)
-                    {
-                        if (selected.Role != role && selected.ConnectionString is { } prior)
-                        {
-                            using var stale = new SqliteConnection(prior);
-                            SqliteConnection.ClearPool(stale); selected.ConnectionString = null;
-                        }
-                        selected.Role = role; selected.Active = true; selected.Used = ++pool._clock;
-                    }
+                    selected = pool._slots.FirstOrDefault(slot => !slot.Active && (slot.Index != 0) == readOnly);
+                    if (selected is not null) selected.Active = true;
                 }
                 pool._readers++;
                 return new(pool, selected);
@@ -95,7 +68,7 @@ internal sealed class DatabaseConnectionPool : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         // Retained handles deny deletion, so their file identities cannot change during this ownership.
-        if (!_file.CanRead || _domains.Any(input => !input.CanRead))
+        if (!_file.CanRead)
             throw new IOException("database_read_identity_changed");
     }
 
@@ -113,7 +86,7 @@ internal sealed class DatabaseConnectionPool : IDisposable
         lock (_gate)
         {
             _readers--;
-            if (slot is not null) { slot.Active = false; slot.Used = ++_clock; }
+            if (slot is not null) slot.Active = false;
             if (_disposed && _readers == 0) ReleaseFiles();
         }
     }
@@ -138,7 +111,7 @@ internal sealed class DatabaseConnectionPool : IDisposable
 
     private void ReleaseFiles()
     {
-        try { foreach (var input in _domains) input.Dispose(); _file.Dispose(); }
+        try { _file.Dispose(); }
         finally { _directory.Dispose(); }
     }
 
@@ -150,7 +123,7 @@ internal sealed class DatabaseConnectionPool : IDisposable
         private SqliteConnection? _connection;
         internal bool IsPooled => _slot is not null;
         internal int CacheBudgetKiB => _slot is { Index: > 0 } ? 3072 : 8192;
-        internal string PoolSuffix => _slot is null ? "" : "&nexus_pool=" + _slot.Index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        internal int PoolIndex => _slot?.Index ?? throw new InvalidOperationException("database_connection_unpooled");
         internal string Path => _owner?._path ?? throw new ObjectDisposedException(nameof(BorrowLease));
 
         internal void Attach(SqliteConnection connection)

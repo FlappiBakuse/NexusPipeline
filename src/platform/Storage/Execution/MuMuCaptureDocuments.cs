@@ -34,7 +34,7 @@ internal static class MuMuCaptureSequence
     internal static string Purpose(int sequence) => sequence is >= 1 and <= MaximumCommands ? Purposes[sequence - 1] : throw Invalid();
     internal static bool IsPaired(ExecutionPlanStep step) => step.Target?.Android is { Driver: "mumu", ScreenshotTool: not null };
 
-    internal static ExecutionPlanInterpreterImage Image(ExecutionPlan total, ExecutionCaptureBinding binding, int sequence)
+    internal static ExecutionValuesInterpreterImage Image(ExecutionPlan total, ExecutionCaptureBinding binding, int sequence)
     {
         var target = total.Steps.Single(step => step.StepId == binding.Primary.StepId).Target?.Android ?? throw Invalid();
         if (target.Driver != "mumu" || target.ScreenshotTool is null || target.Mapping is null) throw Invalid();
@@ -56,7 +56,7 @@ internal static class MuMuCaptureSequence
         else JudgementFrameParts.Require(value.SizeBytes, value.Sha256, value.Parts, maximum);
     }
 
-    internal static byte[] ReadOutput(ImmutableBlobStore blobs, ExecutionCaptureOutput value, int maximum)
+    internal static byte[] ReadOutput(RuntimePayloadStore blobs, ExecutionCaptureOutput value, int maximum)
     {
         RequireOutput(value, maximum, binary: false);
         return value.SizeBytes == 0 ? [] : JudgementFrameParts.Read(blobs, value.SizeBytes, value.Sha256, value.Parts, maximum);

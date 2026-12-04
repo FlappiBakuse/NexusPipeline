@@ -10,7 +10,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class RetryHookEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal InheritedHookSource? FindSuccessfulPre(AttemptWriterState state, string stepId)
     {
@@ -53,7 +53,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
         if (items.Length == 0) return [];
         var ancestorIds = items.Select(item => item.Source).Where(source => source is { InvocationOrdinal: null })
             .Select(source => source!.OperationId).ToHashSet();
-        var history = new HookHistory(new JournalStore(instance, contracts), Guid.ParseExact(attempt.JournalId, "D"), total,
+        var history = new HookHistory(new OperationStateStore(instance, contracts), Guid.ParseExact(attempt.JournalId, "D"), total,
             () => ExecutionInvocationHistory.Before(instance, database, contracts, attempt, total),
             () => ReadAncestors(attempt, total, ancestorIds));
         var references = new List<BlobReference>();
@@ -153,8 +153,8 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
     {
         if (source.InvocationOrdinal is { } invocation)
         {
-            var journal = new RecoveryJournalRegistry(database).ReadJournal(Guid.ParseExact(attempt.JournalId, "D"));
-            var localPhysical = new JournalStore(instance, contracts).Read(journal.JournalId);
+            var journal = new OperationRecoveryStore(database).ReadJournal(Guid.ParseExact(attempt.JournalId, "D"));
+            var localPhysical = new OperationStateStore(instance, contracts).Read(journal.JournalId);
             var view = ExecutionInvocationCodec.ForJob(localPhysical.Root, total, source.Result.Binding.JobName);
             if (source.OperationId.ToString("D") != attempt.OperationId || source.JournalId != journal.JournalId ||
                 source.Attempt != AttemptPreparedBinding.Reference(instance, journal) || source.Result.Binding.AttemptId.ToString("D") != attempt.AttemptId ||
@@ -208,7 +208,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
 
     private void Ancestors(RunAttemptPlan attempt, Action<Guid, BlobReference, RunAttemptPlan, JournalDocument> visit)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var source = StartSourceRows.Read(connection, transaction, Guid.Parse(attempt.OperationId));
         StartSourceRows.RequireAttempt(source, attempt);
@@ -218,7 +218,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
             var prior = StartSourceRows.Read(connection, transaction, previous);
             if (prior.AttemptOrdinal != expected || prior.RunId != source.RunId || prior.Identity.SubjectId != source.Identity.SubjectId)
                 throw Invalid();
-            var journal = RecoveryJournalRegistry.ReadInside(connection, transaction, prior.JournalId);
+            var journal = OperationRecoveryStore.ReadInside(connection, transaction, prior.JournalId);
             var reference = AttemptPreparedBinding.Reference(instance, journal);
             var plan = ReadAttempt(reference);
             StartSourceRows.RequireAttempt(prior, plan);
@@ -226,7 +226,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
             if (retry.Frozen.NextOperationId != source.Identity.OperationId ||
                 retry.TotalPlan != AttemptPlanCodec.Reference(attempt.ExecutionPlan) || retry.PreviousPlan != reference ||
                 journal.Phase != JournalPhase.Committed) throw Invalid();
-            var physical = new JournalStore(instance, contracts).Read(journal.JournalId);
+            var physical = new OperationStateStore(instance, contracts).Read(journal.JournalId);
             var receipt = AttemptReceiptStore.ReadInside(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw Invalid();
             if (physical.Phase != JournalPhase.Committed || physical.Revision != journal.Revision ||
                 receipt != AttemptPreparedBinding.ExpectedReceipt(plan, physical)) throw Invalid();
@@ -238,7 +238,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
     private RunAttemptPlan ReadAttempt(BlobReference reference)
     {
         StepEvidenceCodec.Plan(reference);
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         return contracts.Read<RunAttemptPlan>(bytes, "run-attempt-plan.schema.json");
     }
@@ -272,7 +272,7 @@ internal sealed class RetryHookEvidence(RuntimeInstance instance, StateDatabase 
         return true;
     }
 
-    private sealed class HookHistory(JournalStore store, Guid journalId, ExecutionPlan total,
+    private sealed class HookHistory(OperationStateStore store, Guid journalId, ExecutionPlan total,
         Func<IReadOnlyDictionary<string, int>> readInvocations, Func<IReadOnlyDictionary<Guid, Ancestor>> readAncestors)
     {
         private IReadOnlyDictionary<long, JournalDocument>? _documents;

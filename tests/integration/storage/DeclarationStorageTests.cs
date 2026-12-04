@@ -1,9 +1,9 @@
 using System.Runtime.Versioning;
-using Microsoft.Data.Sqlite;
+using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Storage;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -11,7 +11,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class DeclarationStorageTests
 {
-    [Fact(DisplayName = "Actual Definition Rows Persist All Adapter Access And Reject Incomplete Stored Declarations")]
+    [Fact(DisplayName = "Definition Files Persist All Adapter Access And Reject Incomplete Stored Declarations")]
     public void PersistsAdapterDeclarations()
     {
         using var fixture = new PlanBuilderFixture(saveConfigurations: false, otherExtensionId: "bettergi");
@@ -29,10 +29,11 @@ public sealed class DeclarationStorageTests
         Assert.Equal("one-dragon", actual.ResourceId); Assert.Equal(ConfigurationSyntax.Json, actual.Syntax);
         Assert.False(Assert.Single(actual.Access.Write).Descendants);
         Assert.Equal("TaskDefinitions", Assert.IsType<ConfigurationProperty>(Assert.Single(Assert.Single(actual.Access.Protected).Steps)).Name);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Notifications | DatabaseDomain.Content);
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE automation.automations SET adapter_resources_json=json_remove(adapter_resources_json,'$[0].access.protected') WHERE automation_id=$id;";
-        command.Parameters.AddWithValue("$id", fixture.OtherScriptId.ToString("D")); Assert.Equal(1, command.ExecuteNonQuery());
+        var path = Path.Combine(new RuntimeLayout(fixture.Instance).Config, "scripts.json");
+        var scripts = JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        var saved = scripts.Single(item => item!["id"]!.GetValue<Guid>() == script.Id)!;
+        Assert.True(saved["adapterResources"]![0]!["access"]!.AsObject().Remove("protected"));
+        File.WriteAllText(path, scripts.ToJsonString());
         Assert.Throws<IOException>(() => fixture.Definitions.Read());
     }
 }

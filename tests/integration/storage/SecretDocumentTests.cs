@@ -121,8 +121,8 @@ public sealed class SecretDocumentTests
 
     internal static ExtensionDocument? ReadDocument(ExtensionCatalogFixture fixture, string name)
     {
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
-        return ExtensionDocumentRows.Read(connection, null, Extension, name);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        return ExtensionDocumentRows.Read(connection, null, Extension, name, fixture.Database.ExtensionAssets);
     }
 
     internal static void AssertDocument(ExtensionCatalogFixture fixture, string name, long revision, byte[] json)
@@ -135,7 +135,7 @@ public sealed class SecretDocumentTests
 
     internal static BoundSecretDocument? ReadPublication(ExtensionCatalogFixture fixture, Guid operation)
     {
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
         var reference = SecretDocumentRows.Find(connection, null, operation);
         return reference is null ? null : new SecretDocumentFormat(fixture.Instance, fixture.Contracts).Read(reference);
     }
@@ -149,7 +149,10 @@ public sealed class SecretDocumentTests
             var state = fields.GetStateAsync(key, default).GetAwaiter().GetResult();
             Assert.Equal(revision, state.Revision);
             Assert.True(state.IsConfigured && state.IsReadable);
-            using var value = fields.ReadAsync(key, default).GetAwaiter().GetResult();
+            var versioned = fields.ReadVersionedAsync(key, default).GetAwaiter().GetResult();
+            using var value = Assert.IsType<SecretValue>(versioned.Content);
+            Assert.Equal(revision, versioned.Revision);
+            Assert.Equal(state.SecretId, versioned.SecretId);
             var expected = prefix + "-" + edit.Field;
             value.Use(text => Assert.True(text.SequenceEqual(expected)));
             states.Add(edit.Field, state);
@@ -168,7 +171,7 @@ public sealed class SecretDocumentTests
     {
         public void Reached(SecretPreparationPoint point, Guid journalId)
         {
-            if (point == SecretPreparationPoint.CommittedJournal) check();
+            if (point == SecretPreparationPoint.CiphertextFlushed) check();
         }
     }
     private sealed class Edits : IDisposable

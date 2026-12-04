@@ -7,7 +7,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Extensions;
 
-internal sealed class CompiledAdapterInput(ImmutableBlobStore blobs, CompiledProjectSnapshot snapshot, Action requireCurrent)
+internal sealed class CompiledAdapterInput(RuntimePayloadStore blobs, CompiledProjectSnapshot snapshot, Action requireCurrent)
     : ICompiledTaskInput, IDisposable
 {
     private readonly object _gate = new();

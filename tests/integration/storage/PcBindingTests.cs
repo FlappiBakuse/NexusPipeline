@@ -11,28 +11,23 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class PcBindingTests
 {
-    [Fact(DisplayName = "Target Readiness Protects Its Image Until Release And Releases Failed Image Admission")]
-    public void ProtectsImageLifetime()
+    [Fact(DisplayName = "Target Readiness Uses No Executable Or Ancestor File Handles")]
+    public void LeavesImageAndDirectoryUnheld()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "readiness-image-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var path = Path.Combine(root, "unstarted-" + Guid.NewGuid().ToString("N") + ".exe");
         byte[] bytes = [1, 2, 3]; File.WriteAllBytes(path, bytes);
-        var image = new PcTargetImage(path, bytes.Length,
-            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), PhysicalObjectIdentity.Read(path));
-        using (var proof = PcTargetReadiness.Capture(image, CancellationToken.None))
-        {
-            proof.RequireExpected(image, PcReadinessMode.Process);
-            Assert.Throws<IOException>(() => File.WriteAllBytes(path, [9]));
-            Assert.Throws<IOException>(() => File.Delete(path));
-            Assert.Throws<IOException>(() => Directory.Move(root, root + "-moved"));
-            Assert.Equal(bytes, File.ReadAllBytes(path));
-            proof.Dispose();
-            Assert.Throws<ObjectDisposedException>(() => proof.RequireExpected(image, PcReadinessMode.Process));
-        }
-        Assert.Throws<IOException>(() => PcTargetReadiness.Capture(image with { Sha256 = new string('0', 64) }, CancellationToken.None));
+        var image = path;
+        using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var proof = PcTargetReadiness.Capture(image, CancellationToken.None);
+        Assert.Equal(ExecutionTargetReadiness.NotReady, proof.State);
+        proof.RequireExpected(image, PcReadinessMode.Process);
+        locked.Dispose();
         File.WriteAllBytes(path, [9]);
         Directory.Move(root, root + "-moved");
+        proof.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => proof.RequireExpected(image, PcReadinessMode.Process));
     }
 
     [Theory(DisplayName = "A Real Held Process Proof Cannot Be Rebound To Another Readiness Mode Or Frozen Image")]
@@ -46,12 +41,11 @@ public sealed class PcBindingTests
             while (!File.Exists(fixture.Marker + ".output-ready") && timer.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(10);
             Assert.True(File.Exists(fixture.Marker + ".output-ready"));
             var frozen = fixture.Accepted.Prepared.Total.Plan.ReadWire().Steps.Single();
-            var image = new PcTargetImage(frozen.ExecutablePath, new FileInfo(frozen.ExecutablePath).Length, frozen.ImageSha256,
-                PhysicalObjectIdentity.Read(frozen.ExecutablePath));
+            var image = frozen.ExecutablePath;
             using var proof = PcTargetReadiness.Capture(image, CancellationToken.None, PcReadinessMode.Process);
             Assert.Equal(ExecutionTargetReadiness.Ready, proof.State);
             proof.RequireExpected(image, PcReadinessMode.Process);
-            var expected = change == "image" ? image with { Sha256 = new string('a', 64) } : image;
+            var expected = change == "image" ? image + ".foreign" : image;
             Assert.Throws<IOException>(() => proof.RequireExpected(expected,
                 change == "mode" ? PcReadinessMode.VisibleWindow : PcReadinessMode.Process));
             fixture.Writer.UseTargetReadiness(proof, members => { Assert.NotEmpty(members); return true; });
@@ -67,8 +61,7 @@ public sealed class PcBindingTests
             while (!File.Exists(fixture.Marker + ".output-ready") && timer.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(10);
             Assert.True(File.Exists(fixture.Marker + ".output-ready"));
             var frozen = fixture.Accepted.Prepared.Total.Plan.ReadWire().Steps.Single();
-            var image = new PcTargetImage(frozen.ExecutablePath, new FileInfo(frozen.ExecutablePath).Length, frozen.ImageSha256,
-                PhysicalObjectIdentity.Read(frozen.ExecutablePath));
+            var image = frozen.ExecutablePath;
             using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None);
             using var unrelated = new OwnedWorkerJob();
             Assert.Equal(ExecutionTargetReadiness.Ready, readiness.State);
@@ -84,8 +77,7 @@ public sealed class PcBindingTests
         await WithWriterAsync(async fixture =>
         {
             var frozen = Assert.Single(fixture.Accepted.Prepared.Total.Plan.ReadWire().Steps);
-            var image = new PcTargetImage(frozen.ExecutablePath, new FileInfo(frozen.ExecutablePath).Length,
-                frozen.ImageSha256, PhysicalObjectIdentity.Read(frozen.ExecutablePath));
+            var image = frozen.ExecutablePath;
             using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None);
             Assert.Equal(ExecutionTargetReadiness.Ready, readiness.State);
             fixture.Writer.UseTargetReadiness(readiness, members => { Assert.NotEmpty(members); return true; });

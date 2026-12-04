@@ -42,7 +42,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     private readonly Guid _parentJournalId;
     private readonly ConfigurationSessionFactory _configurationFactory;
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly RecoveryIndex _index;
@@ -61,7 +61,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
     internal bool RequiresUnregisteredConfigurationCompletion => !_restored && _configurationSession is not null &&
         (_controller is null || !_controller.HasConfigurationHistory);
 
-    internal ExecutionRuntimeStep(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal ExecutionRuntimeStep(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         RecoveryIndex index, AcceptedExecutionAdmission accepted, ExecutionPlanStep step, Guid? configurationSessionId,
         ResourceLeaseManager? resources = null, ITargetPersistenceObserver? targetObserver = null, ExecutionLiveMedia? liveMedia = null,
         TaskAdapterService? adapters = null, PreparedConfigurationRun? preparedConfiguration = null, BindingRawAllowance? rawAllowance = null,
@@ -131,12 +131,11 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         if (_input.JudgementWorker is not null)
         {
             var network = _accepted.Prepared.Network ?? throw new IOException("execution_judgement_network_required");
-            _judgementWorker = new(_instance, _database, _contracts, _lease, state.Total, binding, judgement,
-                () => StepResultAdmission.SuppressesLocalStop(new StepEvidenceReader(_instance, _database, _contracts).AcceptedClose(binding)) ||
-                    (_accepted.Prepared.TimeBudget.Read().Remaining == TimeSpan.Zero || IsBindingBudgetExpired), network.ObserveAsync, provider);
-            _judgementWorker.Prepare();
+            _judgementWorker = new(_instance, _database, _contracts, state.Total, binding, judgement,
+                () => StepResultAdmission.SuppressesLocalStop(_database, state) ||
+                      (_accepted.Prepared.TimeBudget.Read().Remaining == TimeSpan.Zero || IsBindingBudgetExpired), network.ObserveAsync);
         }
-        Func<BlobReference, ValueTask<BlobReference?>>? observeAdapter = null;
+        Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter = null;
         if (_input.Adapter is not null && _input.Purpose != "initialization")
         {
             var adapter = _adapters ?? throw new IOException("execution_adapter_service_unavailable");
@@ -246,16 +245,30 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         else if (_android is not null) _android.StartMain(() => { collector.Start(); });
         else collector.Start();
         _liveMedia?.PublishStarted();
-        while (true)
+        using var work = CancellationTokenSource.CreateLinkedTokenSource(hostStopping);
+        var root = _writer is not null ? _writer.WaitForWorkAsync(Timeout.InfiniteTimeSpan, work.Token) :
+            _controller!.WaitForWorkAsync(Timeout.InfiniteTimeSpan, work.Token);
+        try
         {
-            if (Stop() is { } stop) return stop;
-            if (collector.TryRequestStop()) break;
-            var root = _writer is not null ? _writer.WaitForWorkAsync(TimeSpan.FromMilliseconds(200), hostStopping) :
-                _controller!.WaitForWorkAsync(TimeSpan.FromMilliseconds(200), hostStopping);
-            if (!collector.BusinessAccepted.IsCompleted && await Task.WhenAny(root, collector.BusinessAccepted).ConfigureAwait(false) != root) continue;
-            if (await root.ConfigureAwait(false) is null) continue;
-            await collector.ObserveExitAsync().ConfigureAwait(false); break;
+            while (true)
+            {
+                var operationChanged = _database.OperationsChanged.Observe();
+                var evidenceChanged = collector.Changed.Observe();
+                if (Stop() is { } stop) return stop;
+                if (collector.TryRequestStop()) break;
+                if (root.IsCompleted)
+                {
+                    await root.ConfigureAwait(false);
+                    await collector.ObserveExitAsync().ConfigureAwait(false);
+                    break;
+                }
+                var business = collector.BusinessAccepted.IsCompleted ? evidenceChanged : collector.BusinessAccepted;
+                var pending = collector.JudgementPending;
+                await WaitForChangeAsync(Task.WhenAny(root, operationChanged, evidenceChanged, business, pending),
+                    collector.NextCheckDelay()).ConfigureAwait(false);
+            }
         }
+        finally { await work.CancelAsync().ConfigureAwait(false); }
         await CollectCurrentAsync().ConfigureAwait(false);
         if (_providerInterrupted) return ExecutionStopReason.Interrupted;
         if (_input.Hooks?.Any(hook => hook.Role == "postHook") == true)
@@ -285,13 +298,36 @@ internal sealed class ExecutionRuntimeStep : IDisposable
         }
         async Task<ExecutionStopReason?> WaitForHookAsync()
         {
-            while (true)
+            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(hostStopping);
+            var exited = Wait(Timeout.InfiniteTimeSpan, waiting.Token);
+            try
             {
-                if (Stop() is { } stop) return stop;
-                if (await Wait(TimeSpan.FromMilliseconds(200), hostStopping).ConfigureAwait(false) is null) continue;
-                _hook!.ObserveRootExit(); return null;
+                while (true)
+                {
+                    var operationChanged = _database.OperationsChanged.Observe();
+                    if (Stop() is { } stop) return stop;
+                    if (exited.IsCompleted)
+                    {
+                        await exited.ConfigureAwait(false);
+                        _hook!.ObserveRootExit();
+                        return null;
+                    }
+                    await WaitForChangeAsync(Task.WhenAny(exited, operationChanged), TimeSpan.MaxValue).ConfigureAwait(false);
+                }
             }
+            finally { await waiting.CancelAsync().ConfigureAwait(false); }
         }
+        async Task WaitForChangeAsync(Task change, TimeSpan evidenceRemaining)
+        {
+            var total = _accepted.Prepared.TimeBudget.Read().Remaining;
+            var binding = BindingRemaining();
+            var remaining = Min(total, Min(binding, evidenceRemaining));
+            if (remaining <= TimeSpan.Zero) return;
+            var now = TimeProvider.System.GetUtcNow();
+            var due = remaining == TimeSpan.MaxValue ? (DateTimeOffset?)null : now + remaining;
+            await ChangeSignal.WaitAsync(change, due, TimeProvider.System, hostStopping).ConfigureAwait(false);
+        }
+        static TimeSpan Min(TimeSpan left, TimeSpan right) => left < right ? left : right;
     }
 
     private TimeSpan BindingRemaining()
@@ -356,7 +392,7 @@ internal sealed class ExecutionRuntimeStep : IDisposable
                 var evidence = _terminal.RecordCollected(_parentJournalId, proof);
                 if (_input.Adapter is not null)
                 {
-                    var blobs = new ImmutableBlobStore(_instance, _contracts);
+                    var blobs = new RuntimePayloadStore(_instance, _contracts);
                     TaskObservations = DailyAdapterEvidence.Project(blobs, _input, StepEvidenceCodec.Read(blobs, proof.Binding, evidence.Artifact));
                 }
             }

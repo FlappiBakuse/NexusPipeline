@@ -42,7 +42,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader(); var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        _ = NexusPipeline.Platform.Storage.Sqlite.StateDatabase.CreateFresh(instance);
+        _ = NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase.CreateFresh(instance);
         var data = Enumerable.Range(0, 65536).Select(index => (byte)index).ToArray();
         var bytes = SafeZipFixture.Build(new ExtensionZipSpec("nested/deeper/value.bin", data));
         using var input = new MemoryStream(bytes, writable: false);

@@ -32,7 +32,7 @@ public sealed class RunStoreTests
             accepted.Resources.Select(item => item.Address).OrderBy(item => item.ResourceId));
         Assert.Equal(sessionId, accepted.SessionId); Assert.Equal(Guid.Parse(parent.JournalId), accepted.ParentJournalId);
         Assert.Equal(fixture.StepId, accepted.StepId); Assert.Equal(prepared.OwnerOperationId, accepted.OwnerOperationId);
-        var registered = new RecoveryJournalRegistry(fixture.Source.Database).ReadSnapshot();
+        var registered = new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot();
         foreach (var resource in accepted.Resources)
         {
             var journal = Assert.Single(registered.Journals, item => item.JournalId == resource.JournalId);
@@ -203,7 +203,7 @@ public sealed class RunStoreTests
         foreach (var resource in session.Resources.Take(fault == "not-installed" ? 0 : fault == "partial" ? 1 : 2)) fixture.Install(resource.JournalId);
         if (fault == "binding") fixture.ChangeDefinition("binding-revision");
         if (fault == "configuration") fixture.SaveAgain();
-        if (fault == "closed-gate") fixture.Execute($"UPDATE configuration.configuration_run_sessions SET writer_gate=1 WHERE session_id='{sessionId:D}';");
+        if (fault == "closed-gate") fixture.Execute($"UPDATE main.configuration_run_sessions SET writer_gate=1 WHERE session_id='{sessionId:D}';");
         var before = PersistentFingerprints(fixture.Source.Root);
         var revision = fault == "revision" ? 2 : 1;
         if (fault is "not-installed" or "partial")

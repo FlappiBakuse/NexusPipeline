@@ -45,7 +45,7 @@ internal sealed class InstallerRegistrationFixture : IDisposable
         if (ApplicationPayloadSeed.Digest(File.ReadAllBytes(WorkerPath)) != installer.GetProperty("file").GetProperty("sha256").GetString())
             throw new IOException("installer_worker_changed");
         Owner = new(Paths, "test", WorkerPath);
-        foreach (var name in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry })
+        foreach (var name in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry, ApplicationTree.LauncherEntry })
             File.Copy(Path.Combine(Path.GetDirectoryName(receipt)!, name), Path.Combine(Candidate, name), overwrite: true);
         var target = ApplicationPayloadSeed.Write(Candidate);
         Digest = ApplicationPayloadSeed.Digest(target);

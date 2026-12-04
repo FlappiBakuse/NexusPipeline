@@ -23,7 +23,7 @@ public sealed class CompletionPreflightTests
         fixture.DamageIntent(field); var before = fixture.PersistentBytes();
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var error = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance,
+        var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
             Path.Combine(fixture.Run.Source.Root, "intent-rejected-diagnostics"), new JournalStartupAdmission(instance, new())));
         Assert.Contains("configuration_snapshot_completion", error.Message, StringComparison.Ordinal);
         Assert.Equal(before, fixture.PersistentBytes());
@@ -48,13 +48,13 @@ public sealed class CompletionPreflightTests
             var before = fixture.PersistentBytes();
             var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Run.Source.Root, "intent-valid-diagnostics"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Run.Source.Root, "intent-valid-diagnostics"),
                 new JournalStartupAdmission(instance, new()));
             Assert.Equal(before, fixture.PersistentBytes());
             var index = new StartupJournalRecovery(instance, new(), database,
                 new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
             var session = new ConfigurationRunStore(instance, database, new()).Read(fixture.SessionId, ConfigurationRunFixture.Subject)!;
-            var parent = Assert.Single(new RecoveryJournalRegistry(database).ReadSnapshot().Journals, item => item.JournalId == fixture.ParentId);
+            var parent = Assert.Single(new OperationRecoveryStore(database).ReadSnapshot().Journals, item => item.JournalId == fixture.ParentId);
             Assert.Equal(JournalPhase.Prepared, parent.Phase); Assert.Equal(2, parent.Revision);
             Assert.Equal(0L, session.ClosedElapsedMilliseconds); Assert.False(session.EnteredRunning);
             Assert.Equal(point == "intent-fulfilled" ? 0 : 1, index.Current.SnapshotCompletions.Length);

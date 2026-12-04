@@ -15,8 +15,12 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class HooksRecoveryTests
 {
-    [Fact(DisplayName = "Recovery Cannot Seal Or Restore A Stopped Hook Scene When Its Actual Original Backup Was Changed")]
-    public async Task RejectsChangedBackups()
+    [Theory(DisplayName = "Cold Recovery Preserves Both Copies When A Stopped Hook Scene Or Its Backup Changed")]
+    [InlineData("backup")]
+    [InlineData("scene")]
+    [InlineData("trusted")]
+    [InlineData("incomplete")]
+    public async Task RejectsChangedBackups(string changed)
     {
         using var fixture = new ExecutionHooksFixture(configuration: true, accept: false); var source = fixture.Source;
         var request = source.Request(new BindingTarget(source.BindingA)); var operation = Guid.NewGuid();
@@ -34,24 +38,35 @@ public sealed class HooksRecoveryTests
         Assert.All(stopped.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var workspace = Assert.Single(Directory.GetDirectories(Path.GetDirectoryName(source.Configuration)!, ".nexus-*"));
         var backup = Path.Combine(workspace, "before");
-        File.AppendAllText(backup, "\nfixture changed backup");
-        var backupBytes = File.ReadAllBytes(backup); var backupIdentity = PhysicalObjectIdentity.Read(backup);
-        var installed = File.ReadAllBytes(source.Configuration); var installedIdentity = PhysicalObjectIdentity.Read(source.Configuration);
+        var trusted = Assert.Single(Directory.GetDirectories(new RuntimeLayout(source.Instance).Backups, "active_*"));
+        var original = Assert.Single(Directory.GetFiles(Path.Combine(trusted, "files")));
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
+        if (changed == "incomplete")
+            lease.OpenState().Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction,
+                "UPDATE active_backups SET backup_complete=0;"), durable: true);
+        else
+        {
+            var edited = changed switch { "backup" => backup, "trusted" => original, _ => source.Configuration };
+            File.AppendAllText(edited, "\nexternal fixture edit");
+        }
+        var originalBytes = File.ReadAllBytes(original);
+        var backupBytes = File.ReadAllBytes(backup); var backupIdentity = PhysicalObjectIdentity.Read(backup);
+        var installed = File.ReadAllBytes(source.Configuration); var installedIdentity = PhysicalObjectIdentity.Read(source.Configuration);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
             new JournalStartupAdmission(instance, new()), lease);
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         Assert.Equal(installed, File.ReadAllBytes(source.Configuration));
         Assert.Equal(installedIdentity, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(backupBytes, File.ReadAllBytes(backup)); Assert.Equal(backupIdentity, PhysicalObjectIdentity.Read(backup));
-        var registry = new RecoveryJournalRegistry(database);
+        Assert.Equal(originalBytes, File.ReadAllBytes(original));
+        var registry = new OperationRecoveryStore(database);
         var child = Assert.Single(registry.ReadSnapshot().Journals, item => item.Kind == JournalKind.ConfigExchange);
         Assert.Equal(JournalPhase.Quarantined, child.Phase);
         Assert.Contains(index.Current.Isolations, item => item.JournalId == child.JournalId &&
             item.ResourceKey.StartsWith("configuration:", StringComparison.Ordinal) && item.ReasonCode == "recovery_quarantined");
-        var physical = new JournalStore(instance, new()).Read(child.JournalId);
+        var physical = new OperationStateStore(instance, new()).Read(child.JournalId);
         Assert.Equal(child.Phase, physical.Phase);
         Assert.Equal(child.Revision, physical.Revision);
         Assert.Equal(1, physical.Root.GetProperty("participants").GetArrayLength());
@@ -89,7 +104,7 @@ public sealed class HooksRecoveryTests
 
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -113,10 +128,10 @@ public sealed class HooksRecoveryTests
         var reader = new HookEvidenceReader(instance, database, new());
         foreach (var hook in HookResultCodec.Read(state.Latest.Root, state.Total))
             Assert.All(reader.ReadReferences(hook.Binding, hook.Role, hook.Artifact),
-                reference => { using var held = new ImmutableBlobStore(instance, new()).OpenVerified(reference); Assert.Equal(reference.SizeBytes, held.Length); });
+                reference => { using var held = new RuntimePayloadStore(instance, new()).OpenVerified(reference); Assert.Equal(reference.SizeBytes, held.Length); });
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.True(index.Current.IsReady);
-        Assert.DoesNotContain(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, isolation => isolation.JournalId == parent);
+        Assert.DoesNotContain(new OperationRecoveryStore(database).ReadSnapshot().Isolations, isolation => isolation.JournalId == parent);
         if (point == "hook-result-ahead")
         {
             var suppressed = Assert.Single(BindingSuppressionCodec.Read(state.Latest.Root, state.Total));

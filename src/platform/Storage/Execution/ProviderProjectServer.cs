@@ -24,14 +24,14 @@ internal sealed class ProviderProjectServer : IDisposable
     private readonly Task _receive;
     private bool _disposed;
     private readonly CompiledProjectSnapshot _snapshot;
-    private readonly StateDatabase? _database;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly NexusStateDatabase? _database;
+    private readonly RuntimePayloadStore _blobs;
     private readonly HashSet<string> _selected;
     private readonly Action<uint>? _requireProtectedPeer;
 
-    internal ProviderProjectServer(ImmutableBlobStore blobs, CompiledProjectSnapshot snapshot, string pipeName,
+    internal ProviderProjectServer(RuntimePayloadStore blobs, CompiledProjectSnapshot snapshot, string pipeName,
         ContractReader contracts, Action<uint> requirePeer, CancellationToken lifetime, IReadOnlyList<string> selectedTaskIds,
-        IReadOnlyList<string>? executionTaskIds = null, StateDatabase? database = null, Action<uint>? requireProtectedPeer = null,
+        IReadOnlyList<string>? executionTaskIds = null, NexusStateDatabase? database = null, Action<uint>? requireProtectedPeer = null,
         IReadOnlyList<TaskDefinitionsRepetitionOffset>? repetitionOffsets = null)
     {
         _snapshot = snapshot; _database = database; _blobs = blobs;
@@ -66,7 +66,7 @@ internal sealed class ProviderProjectServer : IDisposable
                     await WriteSecretAsync(request).ConfigureAwait(false);
                     continue;
                 }
-                var response = _input.Read(request);
+                var response = _input.Read(request, _lifetime.Token);
                 if (response.ContentBase64 is { } content)
                 {
                     transferred = checked(transferred + Convert.FromBase64String(content).LongLength);
@@ -137,15 +137,15 @@ internal sealed class ProviderProjectServer : IDisposable
 
 internal sealed class ProviderProjectInput : IDisposable
 {
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly CompiledProjectSnapshot _snapshot;
     private readonly Dictionary<string, ArchivedFileTree> _trees = new(StringComparer.Ordinal);
-    private readonly Dictionary<BlobReference, FileStream> _open = [];
-    private readonly FileStream _document;
+    private readonly Dictionary<(BlobReference Content, string? Source), Stream> _open = [];
+    private readonly Stream _document;
     private readonly ExecutionProjectResponseSelection? _selection;
     private bool _disposed;
 
-    internal ProviderProjectInput(ImmutableBlobStore blobs, CompiledProjectSnapshot snapshot, IReadOnlyList<string>? selectedTaskIds = null,
+    internal ProviderProjectInput(RuntimePayloadStore blobs, CompiledProjectSnapshot snapshot, IReadOnlyList<string>? selectedTaskIds = null,
         IReadOnlyList<string>? executionTaskIds = null, IReadOnlyList<TaskDefinitionsRepetitionOffset>? repetitionOffsets = null)
     {
         _blobs = blobs; _snapshot = snapshot; _document = blobs.OpenVerified(snapshot.Document);
@@ -169,13 +169,13 @@ internal sealed class ProviderProjectInput : IDisposable
             else if (executionTaskIds is not null || repetitionOffsets is not null) throw Invalid();
             foreach (var tree in snapshot.Value.ResourceTrees)
             {
-                _trees.Add(tree.Name, CompiledProjectCodec.ReadArchive(blobs, tree.Archive));
+                if (tree.Archive is { } archive) _trees.Add(tree.Name, CompiledProjectCodec.ReadArchive(blobs, archive));
             }
         }
         catch { _document.Dispose(); throw; }
     }
 
-    internal ExecutionProjectResponse Read(ExecutionProjectRequest request)
+    internal ExecutionProjectResponse Read(ExecutionProjectRequest request, CancellationToken cancellation = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (request.Fingerprint != _snapshot.Document.Sha256 || request.Sequence is < 1 or > 100000) throw Invalid();
@@ -187,15 +187,28 @@ internal sealed class ProviderProjectInput : IDisposable
                     ExecutionTaskIds = _selection.ExecutionTaskIds?.ToArray(), RepetitionOffsets = _selection.RepetitionOffsets?.Select(item => item with { }).ToArray() },
                     RootIndex = _snapshot.Value.RootIndex, View = _snapshot.Value.ExecutionView.EnumerateObject()
                     .ToDictionary(item => item.Name, item => item.Value.Clone(), StringComparer.Ordinal), AssetCount = _snapshot.Value.Assets.Length,
-                    Trees = _snapshot.Value.ResourceTrees.Select(tree => new ExecutionProjectResponseTreesItem
-                        { Name = tree.Name, Path = tree.Path, EntryCount = _trees[tree.Name].Snapshot.Entries.Count }).ToArray() },
+                    Trees = _snapshot.Value.ResourceTrees.Where(tree => _trees.ContainsKey(tree.Name)).Select(tree => new ExecutionProjectResponseTreesItem
+                        { Name = tree.Name, Path = tree.Path, EntryCount = _trees[tree.Name].Snapshot.Entries.Count }).ToArray(),
+                    ReadOnlyResources = ReadOnlyResources(cancellation) },
             "assets" when request.Name is null && request.Path is null && request.Offset is null && request.MaximumBytes is null => Assets(request, response),
             "tree" when request.Name is not null && request.Path is null && request.Offset is null && request.MaximumBytes is null => Tree(request, response),
             "asset" when request.Name is not null && request.Path is null && request.Index is null =>
                 Chunk(request, response, _snapshot.Value.Assets.SingleOrDefault(item => item.Name == request.Name)?.Content ?? throw Invalid()),
-            "file" when request.Name is not null && request.Path is not null && request.Index is null => Chunk(request, response, File(request)),
+            "file" when request.Name is not null && request.Path is not null && request.Index is null => File(request, response),
             _ => throw Invalid()
         };
+    }
+
+    private ExecutionProjectResponseReadOnlyResources? ReadOnlyResources(CancellationToken cancellation)
+    {
+        var value = _snapshot.Value;
+        var resources = value.ResourceTrees.Where(tree => tree.SourceIdentity is not null).ToArray();
+        if (resources.Length == 0) return null;
+        var source = resources[0].SourceRoot ?? throw Invalid();
+        if (!OperatingSystem.IsWindows() || resources.Any(tree => tree.SourceRoot != source)) throw Invalid();
+        foreach (var resource in resources)
+            ProjectResourceSubset.Verify(source, value.RootIdentity, resource.Path, resource.SourceIdentity!, cancellation);
+        return new() { SourceRoot = source, Paths = resources.Select(tree => tree.Path).ToArray() };
     }
 
     private ExecutionProjectResponse Assets(ExecutionProjectRequest request, ExecutionProjectResponse response)
@@ -213,25 +226,48 @@ internal sealed class ProviderProjectInput : IDisposable
             { Path = item.RelativePath, Kind = item.Kind.ToString().ToLowerInvariant(), SizeBytes = item.SizeBytes, Sha256 = item.Sha256 }).ToArray() };
     }
 
-    private BlobReference File(ExecutionProjectRequest request)
+    private ExecutionProjectResponse File(ExecutionProjectRequest request, ExecutionProjectResponse response)
     {
         if (!_trees.TryGetValue(request.Name!, out var tree)) throw Invalid();
         var file = tree.Snapshot.Entries.SingleOrDefault(item => item.RelativePath == request.Path && item.Kind == Core.Configuration.FileObjectKind.File) ?? throw Invalid();
-        return tree.Contents.Single(item => item.SizeBytes == file.SizeBytes && item.Sha256 == file.Sha256);
+        var reference = tree.Contents.Single(item => item.SizeBytes == file.SizeBytes && item.Sha256 == file.Sha256);
+        var declaration = _snapshot.Value.ResourceTrees.Single(item => item.Name == request.Name);
+        if (declaration.SourceRoot is not { } source) return Chunk(request, response, reference);
+        using var held = StableDirectoryLease.Acquire(source);
+        if (PhysicalObjectIdentity.Read(source) != _snapshot.Value.RootIdentity) throw Invalid();
+        var root = PhysicalPathPolicy.NormalizeWithoutLinks(declaration.Path.Length == 0 ? source : Path.Combine(source, declaration.Path));
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(file.RelativePath.Length == 0 ? root : Path.Combine(root, file.RelativePath));
+        var identity = tree.OriginalObjects.Single(item => item.RelativePath == file.RelativePath).Identity;
+        return Chunk(request, response, reference, path, identity);
     }
 
-    private ExecutionProjectResponse Chunk(ExecutionProjectRequest request, ExecutionProjectResponse response, BlobReference content)
+    private ExecutionProjectResponse Chunk(ExecutionProjectRequest request, ExecutionProjectResponse response, BlobReference content,
+        string? source = null, PhysicalObjectIdentity? identity = null)
     {
         if (request.Offset is null or < 0 || request.Offset > content.SizeBytes || request.MaximumBytes is null or < 1 or > 131072) throw Invalid();
-        if (!_open.TryGetValue(content, out var input))
+        var key = (content, source);
+        if (!_open.TryGetValue(key, out var input))
         {
             if (_open.Count == 32)
             { var previous = _open.First(); previous.Value.Dispose(); _open.Remove(previous.Key); }
-            input = _blobs.OpenVerified(content); _open.Add(content, input);
+            input = source is null ? _blobs.OpenVerified(content) : OpenSource(source, identity!, content);
+            _open.Add(key, input);
         }
         input.Position = request.Offset.Value;
         var bytes = new byte[checked((int)Math.Min(request.MaximumBytes.Value, content.SizeBytes - request.Offset.Value))]; input.ReadExactly(bytes);
         return response with { Offset = request.Offset, SizeBytes = content.SizeBytes, Sha256 = content.Sha256, ContentBase64 = Convert.ToBase64String(bytes) };
+    }
+
+    private static FileStream OpenSource(string path, PhysicalObjectIdentity identity, BlobReference reference)
+    {
+        var input = RuntimeFilePayloads.OpenSource(path);
+        try
+        {
+            if (input.Length != reference.SizeBytes || PhysicalObjectIdentity.Read(input.SafeFileHandle) != identity ||
+                Convert.ToHexStringLower(SHA256.HashData(input)) != reference.Sha256) throw Invalid();
+            return input;
+        }
+        catch { input.Dispose(); throw; }
     }
 
     private static int Index(ExecutionProjectRequest request, int count)

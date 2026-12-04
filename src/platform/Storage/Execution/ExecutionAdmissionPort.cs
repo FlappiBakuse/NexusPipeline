@@ -17,7 +17,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
 {
     private readonly object _owner = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -31,13 +31,13 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     private readonly PreparedExecutionOrigin? _scheduledOrigin;
     private readonly PreparedExecutionRetry? _retryOrigin;
 
-    internal ExecutionAdmissionPort(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal ExecutionAdmissionPort(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, ExecutionAdmissionInbox inbox, ExecutionPlanBuilder builder,
         IAttemptPersistenceObserver? observer, PayloadApplyRoots roots)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources;
         _index = index; _inbox = inbox; _builder = builder; _acceptance = new(instance, contracts, database, observer);
-        _publication = new(new RecoveryJournalRegistry(database), new AdmissionPublicationEvidence(instance, database, contracts, roots), index);
+        _publication = new(new OperationRecoveryStore(database), new AdmissionPublicationEvidence(instance, database, contracts, roots), index);
         _roots = roots;
     }
 
@@ -69,7 +69,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     {
         _lease.VerifyHeld(_instance);
         _retryOrigin?.RequireRequest(operationId, subject, request, false);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ExecutionRetryRows.RequireExplicit(connection, transaction, operationId, _retryOrigin?.Intent);
         transaction.Commit();
@@ -108,7 +108,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
     {
         if (_scheduledOrigin is not null) return true;
         if (_retryOrigin is null) return false;
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.scheduled_occurrences WHERE run_id=$run UNION ALL SELECT 1 FROM main.startup_queue_occurrences WHERE run_id=$run);";
         command.Parameters.AddWithValue("$run", _retryOrigin.Intent.Frozen.RunId.ToString("D"));
@@ -168,7 +168,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
         var accepted = _acceptance.LookupStart(identity);
         if (accepted is not null)
         {
-            var journal = new RecoveryJournalRegistry(_database).ReadJournal(accepted.JournalId);
+            var journal = new OperationRecoveryStore(_database).ReadJournal(accepted.JournalId);
             using var work = new PreparedRecoveryHandler(_instance, _contracts, _database, id =>
             {
                 var stopped = new JournalWriterStore(_database).ObserveForCurrentExecutor(id);

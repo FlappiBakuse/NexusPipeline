@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 [SupportedOSPlatform("windows")]
 internal static class ProviderLauncherRecovery
 {
-    internal static void Reconcile(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Reconcile(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, Guid journalId) => lease.PublishExecution(() =>
     {
         var state = AttemptWriterState.Read(instance, database, contracts, journalId);

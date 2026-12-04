@@ -25,7 +25,7 @@ internal sealed record AdapterPlanSource(IReadOnlyList<ConfigurationRevision> Co
 
 [SupportedOSPlatform("windows")]
 internal sealed class AdapterPlanCapture(ExtensionActivator activator, SecretAccessPolicy secrets,
-    ProjectCompilationService compilation, ImmutableBlobStore blobs, ContractReader contracts)
+    ProjectCompilationService compilation, RuntimePayloadStore blobs, ContractReader contracts)
 {
     internal ValueTask<AdapterPlanSource> CaptureAsync(ResolvedAdapterSelection source, CancellationToken cancellation, bool initialize = false)
         => activator.RequirePublishedRuntime(source.Selection.ExtensionId).InvokeAdapterAsync(source.Root, source.RequireCurrent,

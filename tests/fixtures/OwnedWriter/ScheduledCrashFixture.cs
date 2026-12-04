@@ -20,7 +20,7 @@ internal static class ScheduledCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             using var lease = InstanceLease.Acquire(instance, new());
             var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
             var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
@@ -49,7 +49,7 @@ internal static class ScheduledCrashFixture
         }
     }
 
-    private sealed class Handler(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    private sealed class Handler(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         TimeProvider clock, string report, string effect) : IScheduledWorkPlanningHandler
     {
         private readonly Guid _task = Guid.NewGuid();

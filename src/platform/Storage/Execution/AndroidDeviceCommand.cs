@@ -9,7 +9,7 @@ internal sealed record AndroidDeviceOutput(int? ExitCode, byte[] StandardOutput,
 [SupportedOSPlatform("windows")]
 internal static class AndroidDeviceCommand
 {
-    internal static async Task<AndroidDeviceOutput> RunAsync(PreparedAndroidDevice device, ExecutionPlanInterpreterImage image,
+    internal static async Task<AndroidDeviceOutput> RunAsync(PreparedAndroidDevice device, ExecutionValuesInterpreterImage image,
         string[] arguments, Action<Action<OwnedWorkerJob, OwnedWorkerIdentity>> useParent, TimeSpan timeout,
         TimeSpan stopTimeout, Func<bool> expired, CancellationToken cancellation)
     {

@@ -13,13 +13,13 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal static class ExecutionTaskProjection
 {
     internal static ImmutableArray<RunTaskRule> Rules(ExecutionPlan total, ExecutionPlanStep step,
-        ConfigurationRevision source, ImmutableBlobStore blobs, ContractReader contracts)
+        ConfigurationRevision source, RuntimePayloadStore blobs, ContractReader contracts)
     {
         if (step.Adapter is null) return [];
         var tasks = AdapterTaskPolicy.Freeze(step.Tasks.Select(TaskAdapterProtocol.ReadTask).ToImmutableArray());
         if (tasks.All(task => task.Projection is null)) return [];
         var reference = total.DefinitionBundle;
-        var bundle = JournalReadScope.ReadDefinitions(blobs.Instance, total);
+        var bundle = AttemptPlanReadScope.ReadDefinitions(blobs.Instance, total);
         using var input = bundle is null ? blobs.OpenVerified(new(reference.RelativePath, reference.SizeBytes, reference.Sha256)) : null;
         if (bundle is null)
         {
@@ -74,7 +74,7 @@ internal static class ExecutionTaskProjection
     }
 
     internal static void RequireBoundRules(ExecutionPlan total, ExecutionPlanStep step, ConfigurationRevision source,
-        ImmutableArray<RunTaskRule> actual, ImmutableBlobStore blobs, ContractReader contracts)
+        ImmutableArray<RunTaskRule> actual, RuntimePayloadStore blobs, ContractReader contracts)
     {
         var expected = Rules(total, step, source, blobs, contracts);
         if (expected.IsEmpty) return;

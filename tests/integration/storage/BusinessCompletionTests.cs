@@ -102,7 +102,7 @@ public sealed class BusinessCompletionTests
         using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
         fixture.Scope.EnterApplying(); collector.Start(); Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
         var proof = await collector.CollectAsync(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
-        var artifact = proof.Use(binding, value => value.Artifact); var blobs = new ImmutableBlobStore(source.Instance, new());
+        var artifact = proof.Use(binding, value => value.Artifact); var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, binding, artifact);
         var forged = StepEvidenceCodec.Write(blobs, document with { Business = BusinessOutcome.NotApplicable, ReasonCode = "execution_judgement_not_applicable" });
         var before = source.Snapshot();

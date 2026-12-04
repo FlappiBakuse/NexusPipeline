@@ -30,7 +30,7 @@ public sealed class LauncherPendingTests
         else Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(fixture.LauncherRoot!));
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
             new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
@@ -78,7 +78,7 @@ public sealed class LauncherPendingTests
         var marker = File.ReadAllBytes(fixture.Fixture.Marker);
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
             new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));

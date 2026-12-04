@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Configuration;
 
-internal sealed class ConfigurationEditCandidate(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ConfigurationEditCandidate(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal ConfigurationEditCompletion Read(ConfigurationEditStatus session, long expectedSessionRevision, AdapterEditHook? adapter = null)
     {
@@ -25,7 +25,7 @@ internal sealed class ConfigurationEditCandidate(RuntimeInstance instance, State
 
     internal void Validate(ConfigurationEditStatus session, ConfigurationEditCompletion completion)
     {
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         foreach (var resource in session.Resources)
         {
             var policy = Binding(resource).Plan.EditPolicy ?? throw new IOException("configuration_editor_write_policy_required");
@@ -35,5 +35,5 @@ internal sealed class ConfigurationEditCandidate(RuntimeInstance instance, State
     }
 
     private BoundConfigurationJournal Binding(ConfigurationEditResource resource) => ConfigurationJournalBinding.Read(instance,
-        new JournalStore(instance, contracts).Read(resource.JournalId), contracts, database);
+        new OperationStateStore(instance, contracts).Read(resource.JournalId), contracts, database);
 }

@@ -7,7 +7,10 @@ namespace NexusPipeline.Core.Maintenance;
 public enum ResourceClaimMode { Reference, Mutation }
 public enum ResourceLeaseDenial { None, HostUnavailable, Conflict }
 public sealed record ResourceClaim(string ResourceKey, ResourceClaimMode Mode);
-public sealed record ResourceLeaseAdmission(ResourceOperationLease? Lease, ResourceLeaseDenial Denial);
+public sealed record ResourceLeaseAdmission(ResourceOperationLease? Lease, ResourceLeaseDenial Denial)
+{
+    public Task? ConflictReleased { get; init; }
+}
 
 public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
 {
@@ -17,6 +20,13 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     private int _waiters;
     public bool UsesRecoveryIndex(IRecoveryIndex candidate) => lifecycle.UsesRecoveryIndex(candidate);
     public string? ReadConfigurationRecovery(Guid bindingId) => lifecycle.ReadConfigurationRecovery(bindingId);
+
+    public Task ObserveRelease()
+    {
+        lock (_gate) return (_changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
+
+    public Task ObserveHostActivityChange() => lifecycle.ObserveWorkRelease();
 
     public ResourceLeaseAdmission TryAcquire(Guid operationId, IReadOnlyList<ResourceClaim> claims)
         => Acquire(operationId, claims, null);
@@ -47,8 +57,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
         {
             while (true)
             {
-                Task changed;
-                lock (_gate) changed = (_changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                var changed = ObserveRelease();
                 admission = Attempt();
                 if (admission.Denial != ResourceLeaseDenial.Conflict) return admission;
                 await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -157,7 +166,13 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
         {
             lock (_gate)
             {
-                if (frozen.Any(Conflicts)) return new(null, ResourceLeaseDenial.Conflict);
+                foreach (var claim in frozen)
+                    if (Conflicts(claim))
+                    {
+                        var entry = _entries[claim.ResourceKey];
+                        var released = entry.Released ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        return new(null, ResourceLeaseDenial.Conflict) { ConflictReleased = released.Task };
+                    }
                 var leaseId = Guid.NewGuid();
                 foreach (var claim in frozen)
                 {
@@ -220,6 +235,8 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
                     if (entry.References <= 0) throw new InvalidOperationException("resource_reference_lease_unbound");
                     entry.References--;
                 }
+                entry.Released?.TrySetResult();
+                entry.Released = null;
                 if (!entry.Mutator.HasValue && entry.References == 0) _entries.Remove(claim.ResourceKey);
             }
             changed = _changed;
@@ -232,6 +249,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     {
         internal Guid? Mutator;
         internal int References;
+        internal TaskCompletionSource? Released;
     }
 }
 

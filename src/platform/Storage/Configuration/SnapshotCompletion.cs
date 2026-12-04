@@ -13,7 +13,7 @@ using System.Text.Json;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease? lease = null)
+internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease? lease = null)
 {
     internal void Prepare(Guid operationId, string subject, ConfigurationRunStatus session, Action beforeAppend)
         => (lease ?? throw new IOException("runtime_exclusive_lease_required")).PublishExecution(() => PrepareCore(operationId, subject, session, beforeAppend));
@@ -26,7 +26,7 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, StateDat
         if (current is null || !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(current), JsonSerializer.SerializeToElement(session)))
             throw new ConfigurationException("configuration_run_revision_conflict");
         _ = new RunStopEvidence(instance, database, contracts).ReadRestored(session);
-        var parent = new RecoveryJournalRegistry(database).ReadJournal(session.ParentJournalId);
+        var parent = new OperationRecoveryStore(database).ReadJournal(session.ParentJournalId);
         ConfigurationCompletionBinding.PrepareIntent(instance, database, contracts, parent, () =>
         {
             var slots = Slots(session);
@@ -86,7 +86,7 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, StateDat
 
     private void RequireOperationBindings(RegisteredJournal parent, ConfigurationRunStatus session, string subject)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$parent AND subject_id=$subject AND status=$parentStatus) " +
@@ -98,7 +98,7 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, StateDat
         if ((long)command.ExecuteScalar()! != 1) throw Invalid();
         foreach (var resource in session.Resources)
         {
-            var physical = new JournalStore(instance, contracts).Read(resource.JournalId);
+            var physical = new OperationStateStore(instance, contracts).Read(resource.JournalId);
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id " +
                 "WHERE j.journal_id=$journal AND j.operation_id=$child AND j.operation_kind='configExchange' AND j.phase='committed' " +
                 "AND j.revision=$revision AND j.plan_path=$path AND j.plan_digest=$digest AND o.subject_id=$subject " +
@@ -124,19 +124,19 @@ internal sealed class SnapshotCompletionOwner(RuntimeInstance instance, StateDat
 
 internal static class SnapshotCompletionFacts
 {
-    internal static string Digest(RuntimeInstance instance, StateDatabase database, ContractReader contracts, ConfigurationRunStatus session)
+    internal static string Digest(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, ConfigurationRunStatus session)
     {
-        var journals = new JournalStore(instance, contracts);
+        var journals = new OperationStateStore(instance, contracts);
         var children = session.Resources.Select(resource => new
         {
             resource.Address, resource.OperationId, resource.JournalId, resource.ExpectedRevision, resource.Contract,
             resource.PlanPath, resource.PlanDigest,
             JournalDigest = journals.Read(resource.JournalId).Sha256
         }).ToArray();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = ConfigurationRunRows.Command(connection, null, session.SessionId);
         command.CommandText = "SELECT r.journal_id,c.writer_id,c.job_name,c.plan_path,c.plan_digest,c.plan_size " +
-            "FROM configuration.configuration_run_resources r JOIN main.journal_writer_job_closures c ON c.journal_id=r.journal_id " +
+            "FROM main.configuration_run_resources r JOIN main.journal_writer_job_closures c ON c.journal_id=r.journal_id " +
             "WHERE r.session_id=$session ORDER BY r.resource_id LIMIT 33;";
         var closures = new List<object>();
         using (var rows = command.ExecuteReader())
@@ -151,7 +151,7 @@ internal static class SnapshotCompletionFacts
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class SnapshotCompletionPreflight(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class SnapshotCompletionPreflight(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal void Verify(IReadOnlyList<RegisteredJournal> registered)
     {
@@ -161,10 +161,9 @@ internal sealed class SnapshotCompletionPreflight(RuntimeInstance instance, Stat
             var operations = new HashSet<Guid>(); var sessions = new HashSet<Guid>();
             foreach (var parent in registered.Where(item => item.Kind == JournalKind.RunAttempt))
             {
-                var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", parent.JournalId.ToString("D")));
-                if (!Directory.Exists(directory))
+                if (!new OperationStateStore(instance, contracts).Exists(parent.JournalId))
                 {
-                    if (File.Exists(directory) || parent.Phase != JournalPhase.Prepared || parent.Revision != 1)
+                    if (parent.Phase != JournalPhase.Prepared || parent.Revision != 1)
                         throw new IOException("configuration_snapshot_completion_parent_missing");
                     continue;
                 }

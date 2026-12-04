@@ -7,13 +7,13 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Secrets;
 
 [SupportedOSPlatform("windows")]
-internal sealed class SecretDocumentInventory(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class SecretDocumentInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal void VisitReferences(Action<BlobReference> include)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         var sources = new List<BlobReference>();
-        using (var command = SecretDocumentRows.Command(connection, null, "SELECT relative_path,size_bytes,sha256 FROM system.secret_document_publications;"))
+        using (var command = SecretDocumentRows.Command(connection, null, "SELECT relative_path,size_bytes,sha256 FROM main.secret_document_publications;"))
         using (var rows = command.ExecuteReader())
             while (rows.Read()) sources.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetString(2)));
         foreach (var reference in sources)
@@ -28,31 +28,27 @@ internal sealed class SecretDocumentInventory(RuntimeInstance instance, StateDat
     internal void Verify()
     {
         var references = new List<(Guid OperationId, BlobReference Reference)>();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = SecretDocumentRows.Command(connection, null,
-            "SELECT operation_id,relative_path,size_bytes,sha256 FROM system.secret_document_publications;"))
+            "SELECT operation_id,relative_path,size_bytes,sha256 FROM main.secret_document_publications;"))
         using (var rows = command.ExecuteReader())
             while (rows.Read()) references.Add((Guid.ParseExact(rows.GetString(0), "D"), new(rows.GetString(1), rows.GetInt64(2), rows.GetString(3))));
-        var pending = new HashSet<(string, string)>();
         foreach (var item in references)
         {
             var source = new SecretDocumentFormat(instance, contracts).Read(item.Reference);
             if (source.Document.OperationId != item.OperationId) throw SecretDocumentFormat.Invalid();
-            var status = new SecretDocumentPublisher(instance, database, contracts).Status(source);
-            if (status == "accepted" && (!source.Document.Secrets.Any(change => change.Preparation is not null) ||
-                !pending.Add((source.Document.ExtensionId, source.Document.Name)))) throw SecretDocumentFormat.Invalid();
-            VerifyFields(source, status);
+            if (new SecretDocumentPublisher(instance, database, contracts).Status(source) != "completed")
+                throw SecretDocumentFormat.Invalid();
+            VerifyFields(source);
         }
     }
 
-    private void VerifyFields(BoundSecretDocument source, string status)
+    private void VerifyFields(BoundSecretDocument source)
     {
-        var plans = source.Document.Secrets.Where(change => change.Preparation is not null).ToDictionary(change => change.OperationId,
-            change => new PreparationPlanCodec(instance, contracts, database).Read(change.Preparation!).ReadWire());
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using (var command = SecretDocumentRows.Command(connection, transaction,
-            "SELECT child_operation_id,subject_id,field FROM system.secret_document_fields WHERE parent_operation_id=$0;", source.Document.OperationId.ToString("D")))
+            "SELECT child_operation_id,subject_id,field FROM main.secret_document_fields WHERE parent_operation_id=$0;", source.Document.OperationId.ToString("D")))
         using (var rows = command.ExecuteReader())
         {
             var fields = new HashSet<(Guid, Guid, string)>();
@@ -63,24 +59,7 @@ internal sealed class SecretDocumentInventory(RuntimeInstance instance, StateDat
         foreach (var change in source.Document.Secrets)
         {
             var identity = SecretFieldStore.Identity(change.OperationId, new(source.Document.ExtensionId, change.SubjectId, change.Field), change.Before.Revision, change.Disposition);
-            if (OperationRows.ReadExisting(connection, transaction, identity)?.Status != status) throw SecretDocumentFormat.Invalid();
-            if (plans.TryGetValue(change.OperationId, out var plan))
-            {
-                SecretPreparationRows.VerifyPlan(connection, transaction, plan);
-                var state = SecretPreparationRows.Read(connection, transaction, change.OperationId, change.ReplayProof);
-                if (status == "completed" ? state != SecretPreparationState.Published : state is not (SecretPreparationState.Pending or SecretPreparationState.Quarantined))
-                    throw SecretDocumentFormat.Invalid();
-                var journal = RecoveryJournalRegistry.ReadInside(connection, transaction, change.JournalId!.Value);
-                if (journal.OperationId != change.OperationId || journal.Kind != JournalKind.SecretPrepare ||
-                    journal.PlanPath != change.Preparation!.RelativePath || journal.PlanDigest != change.Preparation.Sha256 ||
-                    !journal.ResourceKeys.SequenceEqual(plan.ResourceKeys) || status == "completed" && journal.Phase != JournalPhase.Committed)
-                    throw SecretDocumentFormat.Invalid();
-            }
-            else if (status == "accepted")
-            {
-                using var result = SecretDocumentRows.Command(connection, transaction, "SELECT 1 FROM system.secret_mutations WHERE operation_id=$0;", change.OperationId.ToString("D"));
-                if (result.ExecuteScalar() is not null) throw SecretDocumentFormat.Invalid();
-            }
+            if (OperationRows.ReadExisting(connection, transaction, identity)?.Status != "completed") throw SecretDocumentFormat.Invalid();
         }
         transaction.Commit();
     }

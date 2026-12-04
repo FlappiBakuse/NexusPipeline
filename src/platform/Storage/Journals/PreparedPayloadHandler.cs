@@ -10,7 +10,7 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
 {
     private readonly RuntimeInstance _instance;
     private readonly ContractReader _contracts;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly PayloadApplyRoots _roots;
     private readonly Func<Guid, PayloadWriterObservation> _writers;
     private readonly IPayloadPersistenceObserver? _observer;
@@ -19,7 +19,7 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
     private readonly UpdateFeedVerifier? _maintenanceVerifier;
     public JournalKind Kind { get; }
 
-    public PreparedPayloadHandler(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+    public PreparedPayloadHandler(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
         PayloadApplyRoots roots, JournalKind kind, Func<Guid, PayloadWriterObservation> writers, IPayloadPersistenceObserver? observer = null,
         JournalRecoveryOwnership? recoveryOwnership = null, InstanceLease? executionLease = null,
         UpdateReleaseTrust? maintenanceTrust = null)
@@ -66,7 +66,7 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
         return new Work(() =>
         {
             Verify(frozen);
-            if (!Directory.Exists(JournalPath(frozen.JournalId)))
+            if (!new OperationStateStore(_instance, _contracts).Exists(frozen.JournalId))
                 new PayloadApplyAcceptance(_instance, _contracts, _database, _roots, _observer).MaterializeInitial(frozen);
             return new(_instance, frozen.JournalId, _contracts, _database, _roots, () => _writers(frozen.JournalId), _observer);
         });
@@ -74,13 +74,13 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
 
     private void Verify(RegisteredJournal expected)
     {
-        var snapshot = new RecoveryJournalRegistry(_database).ReadSnapshot(expected.JournalId);
+        var snapshot = new OperationRecoveryStore(_database).ReadSnapshot(expected.JournalId);
         RecoveryRegistryPolicy.Verify(snapshot);
         var actual = snapshot.Journals.Single(item => item.JournalId == expected.JournalId);
         if (actual.OperationId != expected.OperationId || actual.Kind != expected.Kind || actual.Phase != expected.Phase ||
             actual.Revision != expected.Revision || actual.PlanPath != expected.PlanPath || actual.PlanDigest != expected.PlanDigest ||
             !actual.ResourceKeys.SequenceEqual(expected.ResourceKeys)) throw new IOException("payload_registration_changed_after_preflight");
-        if (Directory.Exists(JournalPath(expected.JournalId)))
+        if (new OperationStateStore(_instance, _contracts).Exists(expected.JournalId))
         {
             if (IsEnteredMaintenance(expected))
                 _ = ReadMaintenance(expected);
@@ -90,7 +90,7 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
                 _ = PayloadPreparedBinding.Read(_instance, _contracts, _database, _roots, expected.JournalId);
             return;
         }
-        if (File.Exists(JournalPath(expected.JournalId)) || expected.Phase != JournalPhase.Prepared || expected.Revision != 1)
+        if (expected.Phase != JournalPhase.Prepared || expected.Revision != 1)
             throw new IOException("missing_payload_journal_not_initial");
         var plan = PayloadPreparedBinding.ReadPlan(_instance, _contracts, _roots, expected);
         PayloadPreparedBinding.VerifyPending(snapshot, plan, expected);
@@ -159,7 +159,6 @@ public sealed class PreparedPayloadHandler : IJournalRecoveryHandler
         }
     }
 
-    private string JournalPath(Guid id) => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, "journals", id.ToString("D")));
     private sealed class Work(Func<PreparedPayloadSession> open) : IJournalRecoveryWork
     {
         public JournalRecoveryResult Execute() => new PreparedPayloadRecovery(open()).Recover();

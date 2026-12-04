@@ -20,11 +20,11 @@ public sealed class CleanupReferenceTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "cleanup-reference-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        _ = StateDatabase.CreateFresh(instance);
+        _ = NexusStateDatabase.CreateFresh(instance);
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = StateDatabase.OpenCurrent(instance, lease);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var registry = new RecoveryJournalRegistry(database);
+        var database = NexusStateDatabase.OpenCurrent(instance, lease);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var registry = new OperationRecoveryStore(database);
         var sourceRoot = Path.Combine(root, "source"); Directory.CreateDirectory(sourceRoot);
         var sourcePath = "";
         for (var item = 0; item < 13; item++)
@@ -34,7 +34,7 @@ public sealed class CleanupReferenceTests(ITestOutputHelper output)
             if (item == 0) sourcePath = path;
         }
         var target = Path.Combine(root, "target.json"); File.WriteAllText(target, "{\"value\":1}");
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var sourceTree = archive.Capture(sourceRoot, default);
         var snapshot = new ConfigurationSnapshotCodec(blobs).Write(sourceTree.Snapshot);
         Assert.InRange(snapshot.SizeBytes, 3000, 4096);
@@ -56,7 +56,7 @@ public sealed class CleanupReferenceTests(ITestOutputHelper output)
             registry.Advance(registered with { Phase = JournalPhase.Committed, Revision = 2 }, 1, new(true, false, false, false));
         }
         var index = new RecoveryIndex();
-        var ready = new RecoveryCoordinator(registry, new JournalRecoveryEvidence(instance, new(instance, contracts), database), index).VerifyAndPublish();
+        var ready = new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, contracts), database), index).VerifyAndPublish();
         Assert.True(ready.IsReady); Assert.Empty(ready.Isolations);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var content = blobs.PersistContent(new byte[] { 9, 8, 7, 6 }, default);

@@ -31,11 +31,18 @@ public static class ExecutionPlanResources
                     Add(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(image.Path)!, file.RelativePath)), ResourceClaimMode.Reference);
             }
             Add(step.WorkingDirectory, step.JudgementWorker is null && step.Hooks is null ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation);
-            foreach (var file in ExecutionJudgementImages.Files(step).Concat(ExecutionHookImages.Files(step)).Concat(ExecutionTargetInputs.Files(step)).Concat(ExecutionAdapterBinding.SourceFiles(step)))
+            if (step.JudgementWorker?.PythonExecutable is { } python) Add(python, ResourceClaimMode.Reference);
+            foreach (var file in ExecutionHookImages.Files(step).Concat(ExecutionTargetInputs.Files(step)).Concat(ExecutionAdapterBinding.SourceFiles(step)))
             {
                 Add(file.Path, ResourceClaimMode.Reference); Add(Path.GetDirectoryName(file.Path)!, ResourceClaimMode.Reference);
             }
-            if (step.Target?.Pc is { } pc) Add(pc.Launch.WorkingDirectory, ResourceClaimMode.Reference);
+            if (step.Target?.Pc is { } pc)
+            {
+                Add(pc.Launch.WorkingDirectory, ResourceClaimMode.Reference);
+                Add(pc.Launch.SourcePath, ResourceClaimMode.Reference);
+                Add(pc.Launch.CommandPath, ResourceClaimMode.Reference);
+                Add(pc.ReadyExecutable, ResourceClaimMode.Reference);
+            }
             if (step.Target?.Android?.Emulator is { } emulator) Add(emulator.InstanceDirectory, ResourceClaimMode.Reference);
             foreach (var target in step.ConfigurationTargets.Concat(step.LogTargets.Select(log => log.ScopePath))) Add(target, ResourceClaimMode.Mutation);
         }
@@ -64,7 +71,7 @@ public static class ExecutionPlanResources
         var claims = new List<ResourceClaim>
         {
             new("automation:definitions", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)
+            new("runtime:payloads", ResourceClaimMode.Reference)
         };
         foreach (var step in plan.Steps)
         {
@@ -75,7 +82,7 @@ public static class ExecutionPlanResources
             if (step.Target?.Android is { } android) claims.AddRange(TargetResourceKeys.Android(android.Endpoint, ResourceClaimMode.Mutation));
             if (step.Target?.Pc is { } pc)
             {
-                claims.Add(TargetResourceKeys.Pc(pc.ReadyImage));
+                claims.Add(TargetResourceKeys.Pc(pc.ReadyExecutable));
                 if (step.Provider is not null) claims.Add(new("target:pc:desktop", ResourceClaimMode.Mutation));
             }
             if (step.UserId is not null) claims.Add(new("user:" + step.UserId, ResourceClaimMode.Reference));

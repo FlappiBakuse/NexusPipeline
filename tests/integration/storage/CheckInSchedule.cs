@@ -97,7 +97,7 @@ public sealed class CheckInSchedule
 
         List<Guid> ReadOperations(string status)
         {
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
             using var query = DatabaseConnections.Command(connection, null,
                 "SELECT operation_id FROM main.operations WHERE operation_kind='schedule.provider-invoke' AND status=$0 ORDER BY rowid DESC;", status);
             var result = new List<Guid>();

@@ -195,7 +195,7 @@ public sealed class DefinitionStoreTests
         var result = fixture.Store.Commit(Identity(request), request, DateTimeOffset.UtcNow);
         Assert.True(result.IsNew);
         Assert.Equal(1, result.CatalogRevision);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var current = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(request.Roots[0].Path, Assert.Single(current.Roots).Path);
         Assert.Equal("--fixture", Assert.Single(current.Scripts).Arguments.Single());
@@ -233,7 +233,7 @@ public sealed class DefinitionStoreTests
         var initial = Definitions(fixture.Root);
         fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow);
         var current = fixture.Store.Read();
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "concurrent-inspection"));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "concurrent-inspection"));
         var stores = new[] { fixture.Store, new AutomationDefinitionStore(database) };
         var edits = Enumerable.Range(0, 2).Select(index => Empty(current.Revision) with
             { Users = [current.Users[0] with { Name = "Writer " + index }] }).ToArray();
@@ -264,13 +264,13 @@ public sealed class DefinitionStoreTests
             Queues = [current.Queues[0] with { Name = "Failing queue update" }] };
         var operation = Identity(request);
         var before = BoundedJson.Serialize(current);
-        Sql(fixture.Database, "CREATE TRIGGER automation.fixture_fail_queue BEFORE UPDATE ON queues BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;");
+        Sql(fixture.Database, "CREATE TRIGGER main.fixture_fail_queue BEFORE UPDATE ON queues BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;");
         try
         {
             Assert.Throws<SqliteException>(() => fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow));
             Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read()));
         }
-        finally { Sql(fixture.Database, "DROP TRIGGER automation.fixture_fail_queue;"); }
+        finally { Sql(fixture.Database, "DROP TRIGGER main.fixture_fail_queue;"); }
         Assert.True(fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow).IsNew);
         Assert.Equal(2, fixture.Store.Read().Revision);
     }
@@ -350,19 +350,6 @@ public sealed class DefinitionStoreTests
         Assert.Equal(updatedQueue.Id, Assert.Single(after.Schedules).QueueId);
     }
 
-    [Fact(DisplayName = "Unknown Persisted Queue Order Is Rejected During Copied Startup Inspection Without Repairing Original Bytes")]
-    public void PreservesUnknownOrder()
-    {
-        var fixture = Create();
-        var initial = Definitions(fixture.Root);
-        fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow);
-        Sql(fixture.Database, "UPDATE automation.queue_items SET ordinal=99 WHERE ordinal=0;");
-        var before = Group(fixture.Database);
-        Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "unknown-inspection"),
-            new JournalStartupAdmission(fixture.Instance, new())));
-        Assert.Equal(before, Group(fixture.Database));
-    }
-
     [Theory(DisplayName = "Definition Roots Cannot Claim The Runtime Or Use An Unresolved Traversal")]
     [InlineData("inside")]
     [InlineData("ancestor")]
@@ -406,11 +393,11 @@ public sealed class DefinitionStoreTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         return new(root, instance, database, new(database));
     }
 
-    private static void Sql(StateDatabase database, string sql)
+    private static void Sql(NexusStateDatabase database, string sql)
     {
         using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={database.DatabasePath};Pooling=False");
         connection.Open();
@@ -419,9 +406,9 @@ public sealed class DefinitionStoreTests
         command.ExecuteNonQuery();
     }
 
-    private static string[] Group(StateDatabase database) => new[] { "", "-wal", "-shm", "-journal" }
+    private static string[] Group(NexusStateDatabase database) => new[] { "", "-wal", "-shm", "-journal" }
         .Where(suffix => File.Exists(database.DatabasePath + suffix))
         .Select(suffix => suffix + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(database.DatabasePath + suffix)))).ToArray();
 
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, AutomationDefinitionStore Store);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, AutomationDefinitionStore Store);
 }

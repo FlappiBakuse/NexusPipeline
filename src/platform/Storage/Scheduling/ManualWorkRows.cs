@@ -8,11 +8,6 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 internal static class ManualWorkRows
 {
     internal const string Kind = "manual.work-run";
-    private static readonly PendingCapacityProjection Pending = new("manual_work_pending", "operation_id", """
-        FROM main.manual_work_runs candidate
-        WHERE NOT EXISTS (SELECT 1 FROM main.manual_work_result r WHERE r.operation_id=candidate.operation_id)
-        """, new("manual_work_runs", "operation_id"), new("manual_work_result", "operation_id"));
-
     internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
@@ -80,12 +75,14 @@ internal static class ManualWorkRows
 
     internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, ManualWorkSnapshot source, DateTimeOffset observedAt)
     {
-        if (Pending.CountInside(connection, transaction) >= 4096) throw new IOException("manual_work_capacity");
+        using var pending = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM main.manual_work_pending;");
+        if ((long)pending.ExecuteScalar()! >= 4096) throw new IOException("manual_work_capacity");
         if (!OperationRows.Accept(connection, transaction, ManualWorkCodec.Identity(source), observedAt).IsNew) throw new OperationConflictException();
         using var insert = DatabaseConnections.Command(connection, transaction, "INSERT INTO main.manual_work_runs VALUES($0,$1,$2,$3,$4,$5,$6);",
             source.Document.OperationId.ToString("D"), source.Document.ExtensionId, source.Document.ProviderId, source.Document.Task.TaskId.ToString("D"),
             source.Reference.RelativePath, source.Reference.SizeBytes, source.Reference.Sha256);
         insert.ExecuteNonQuery();
+        DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.manual_work_pending VALUES($0);", source.Document.OperationId);
     }
 
     private static OperationAcceptance RequireSaved(SqliteConnection connection, SqliteTransaction transaction, ManualWorkSnapshot source)
@@ -123,6 +120,8 @@ internal static class ManualWorkRows
             "INSERT INTO main.manual_work_" + kind + " VALUES($0,$1,$2,$3);", id.ToString("D"), reference.RelativePath, reference.SizeBytes, reference.Sha256);
         command.ExecuteNonQuery();
         if (kind != "result") return;
+        if (DatabaseConnections.Execute(connection, transaction, "DELETE FROM main.manual_work_pending WHERE operation_id=$0;", id) != 1)
+            throw ManualWorkCodec.Invalid();
         using var completed = DatabaseConnections.Command(connection, transaction,
             "UPDATE main.operations SET status='completed' WHERE operation_id=$0 AND status='accepted';", id.ToString("D"));
         if (completed.ExecuteNonQuery() != 1) throw ManualWorkCodec.Invalid();

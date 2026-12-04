@@ -16,7 +16,7 @@ internal static class ProviderProjectChecks
         catch (NotSupportedException) { }
     }
 
-    internal static void Verify(ImmutableBlobStore blobs, CompiledProjectSnapshot snapshot)
+    internal static void Verify(RuntimePayloadStore blobs, CompiledProjectSnapshot snapshot)
     {
         using var input = new ProviderProjectInput(blobs, snapshot);
         ExecutionProjectRequest Request(string kind) => new() { Fingerprint = snapshot.Document.Sha256, Sequence = 1, Kind = kind };

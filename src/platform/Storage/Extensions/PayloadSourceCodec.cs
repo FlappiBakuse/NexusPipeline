@@ -41,7 +41,7 @@ internal sealed class PayloadSourceCodec(RuntimeInstance instance, ContractReade
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectRequiredConstructorParameters = true
     };
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal BlobReference Persist(ExtensionPayloadSource source)
     {
@@ -49,7 +49,7 @@ internal sealed class PayloadSourceCodec(RuntimeInstance instance, ContractReade
         return _blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(source, Options));
     }
 
-    internal ExtensionPayloadSource ReadMetadata(BlobReference reference, List<FileStream>? held = null)
+    internal ExtensionPayloadSource ReadMetadata(BlobReference reference, List<Stream>? held = null)
     {
         RequirePlan(reference);
         var input = _blobs.OpenVerified(reference);
@@ -98,7 +98,7 @@ internal sealed class PayloadSourceCodec(RuntimeInstance instance, ContractReade
 
     [SupportedOSPlatform("windows")]
     internal void RequirePackageContents(ExtensionPayloadSource source, FrozenPayloadApply plan,
-        ExtensionCatalogVerifier verifier, StateDatabase database, CancellationToken cancellation)
+        ExtensionCatalogVerifier verifier, NexusStateDatabase database, CancellationToken cancellation)
     {
         RequireFrozenBinding(source, plan);
         if (source.Package is not { } package) return;
@@ -106,8 +106,7 @@ internal sealed class PayloadSourceCodec(RuntimeInstance instance, ContractReade
             !StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, instance.RuntimeRoot)) throw Invalid();
         if (package.Catalog is { } saved)
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-                domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, saved);
             transaction.Commit();
@@ -182,16 +181,16 @@ internal sealed class PayloadSourceCodec(RuntimeInstance instance, ContractReade
             if (claim is null || !Enum.IsDefined(claim.Mode) || claim.ResourceKey is not { Length: >= 1 and <= 512 } ||
                 claim.ResourceKey.Any(char.IsControl) || StringComparer.Ordinal.Compare(prior, claim.ResourceKey) >= 0) throw Invalid();
             prior = claim.ResourceKey;
-            if (claim.ResourceKey is not ("blobs:content" or "settings:host" or "extensions:catalog") &&
+            if (claim.ResourceKey is not ("runtime:payloads" or "settings:host" or "extensions:catalog") &&
                 claim.ResourceKey != "extension:" + source.ExtensionId &&
                 !claim.ResourceKey.StartsWith("filesystem:entry:", StringComparison.Ordinal) &&
                 !claim.ResourceKey.StartsWith("filesystem:object:", StringComparison.Ordinal)) throw Invalid();
-            if (claim.ResourceKey is "blobs:content" or "extensions:catalog" &&
+            if (claim.ResourceKey is "runtime:payloads" or "extensions:catalog" &&
                 claim.Mode != ResourceClaimMode.Reference) throw Invalid();
             if (claim.ResourceKey.StartsWith("filesystem:", StringComparison.Ordinal)) RequirePhysicalKey(claim.ResourceKey);
         }
         RequireClaim("extension:" + source.ExtensionId, ResourceClaimMode.Mutation);
-        RequireClaim("blobs:content", ResourceClaimMode.Reference);
+        RequireClaim("runtime:payloads", ResourceClaimMode.Reference);
         RequireClaim("settings:host", source.InitializeEnabledPreference ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference);
         if (source.InitializeEnabledPreference && (source.Action != PayloadAction.Install ||
             source.ExpectedInstalledRevision != 0 || !source.DesiredEnabled)) throw Invalid();

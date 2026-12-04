@@ -61,7 +61,7 @@ public sealed class PayloadPlanTests
         prepared.Dispose();
 
         var contracts = new ContractReader();
-        var blobs = new ImmutableBlobStore(fixture.Instance, contracts);
+        var blobs = new RuntimePayloadStore(fixture.Instance, contracts);
         var restored = new PayloadPlanCodec(fixture.Instance, contracts, blobs, fixture.Roots).Read(reference);
         Assert.Equal(kind, restored.Kind);
         Assert.Equal(action, restored.Action);

@@ -26,6 +26,8 @@ internal static class SliceActivationContext
         public ValueTask<NotificationAcceptance> SubmitAsync(NotificationSubmission submission, CancellationToken cancellationToken) => throw Denied();
         public ValueTask<SecretFieldState> GetStateAsync(Guid subjectId, string field, CancellationToken cancellationToken) => throw Denied();
         public ValueTask<SecretDraft> ReadAsync(Guid subjectId, string field, CancellationToken cancellationToken) => throw Denied();
+        public ValueTask<(SecretDraft? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+            Guid subjectId, string field, CancellationToken cancellationToken) => throw Denied();
         public ValueTask<SecretFieldState> ApplyAsync(Guid operationId, Guid subjectId, string field, long expectedRevision,
             SecretChange change, CancellationToken cancellationToken) { change.Dispose(); throw Denied(); }
         public ValueTask<IExtensionPackageReadLease> AcquireAsync(CancellationToken cancellationToken) => throw Denied();

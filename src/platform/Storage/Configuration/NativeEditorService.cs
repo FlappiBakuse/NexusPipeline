@@ -16,7 +16,7 @@ public sealed record GenericEditorSelection(Guid SessionId, Guid BindingId, long
     ImmutableArray<string> Arguments, ImmutableArray<GenericEditorResource> Resources);
 
 [SupportedOSPlatform("windows")]
-public sealed class NativeEditorService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class NativeEditorService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease instanceLease, ResourceLeaseManager resources, ConfigurationEditController controller)
 {
     public async Task<ConfigurationEditStatus> BeginAsync(string subject, GenericEditorSelection selection, DateTimeOffset acceptedAt)
@@ -48,7 +48,7 @@ public sealed class NativeEditorService(RuntimeInstance instance, StateDatabase 
         var replay = controller.ReadAcceptedSource(selection.SessionId, subject, digest, draft);
         if (replay is not null) return replay;
         using var root = resources.TryAcquire(Guid.NewGuid(), [new("automation:definitions", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)]).Lease ?? throw new ConfigurationException("configuration_resource_conflict");
+            new("runtime:payloads", ResourceClaimMode.Reference)]).Lease ?? throw new ConfigurationException("configuration_resource_conflict");
         var catalog = new AutomationDefinitionStore(database).Read();
         var binding = draft is not null ? DraftBindingOwner.Resolve(catalog, selection.BindingId, draft) :
             catalog.Bindings.SingleOrDefault(item => item.Id == selection.BindingId)

@@ -317,7 +317,7 @@ internal sealed class ControlHttpFixture : IAsyncDisposable
     }
 
     internal static async Task<ControlHttpFixture> StartAsync(
-        Func<RuntimeInstance, StateDatabase, ContractReader, InstanceLease, RecoveryIndex, ResourceLeaseManager, Task> prepare)
+        Func<RuntimeInstance, NexusStateDatabase, ContractReader, InstanceLease, RecoveryIndex, ResourceLeaseManager, Task> prepare)
     {
         var owner = Path.GetFullPath(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")
             ?? throw new InvalidOperationException("NEXUS_TEST_ROOT is required"));
@@ -329,7 +329,7 @@ internal sealed class ControlHttpFixture : IAsyncDisposable
             ?? throw new InvalidOperationException("NEXUS_TEST_HOST_EXE is required"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(runtime);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         using (var lease = InstanceLease.Acquire(instance, contracts))
         {
             var roots = new PayloadApplyRoots(Path.GetDirectoryName(hostExecutable)!, Path.Combine(runtime, "extensions"));

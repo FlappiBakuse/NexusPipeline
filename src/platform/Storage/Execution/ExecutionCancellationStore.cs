@@ -16,7 +16,7 @@ internal interface IExecutionCancellationObserver { void Reached(ExecutionCancel
 // Completion here acknowledges durable dispatch closure; it does not attest that any writer has stopped.
 internal sealed record ExecutionCancellationResult(OperationAcceptance Acceptance, Guid ParentJournalId, Guid RunId, Guid AttemptId, bool IsProjected);
 
-internal sealed class ExecutionCancellationStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+internal sealed class ExecutionCancellationStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
     IExecutionCancellationObserver? observer = null)
 {
     internal static OperationIdentity Identity(Guid operationId, string subject, Guid parentJournalId, Guid parentOperationId, Guid runId, Guid attemptId) =>
@@ -36,7 +36,7 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
         var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
         if (state.Cancellation is { } existing)
             return AcceptClose(existing.Identity, parentJournalId, DateTimeOffset.UtcNow, existing.ReasonCode);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$operation;";
         command.Parameters.AddWithValue("$operation", state.Journal.OperationId.ToString("D"));
         var subject = command.ExecuteScalar() as string ?? throw new IOException("execution_writer_operation_unbound");
@@ -48,7 +48,7 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
     private ExecutionCancellationResult AcceptClose(OperationIdentity identity, Guid parentJournalId, DateTimeOffset acceptedAt, string reason)
     {
         lease.VerifyHeld(instance);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection)) _ = OperationRows.ReadExisting(connection, transaction, identity);
         if (identity.Kind != DispatchIntentCodec.Kind(reason)) throw new OperationConflictException();
         var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
@@ -91,7 +91,7 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
     internal void ResumePending(Guid parentJournalId)
         => lease.PublishExecution(() => ResumeAcceptedCore(instance, database, contracts, parentJournalId, observer));
 
-    internal static void ResumeAccepted(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid parentJournalId,
+    internal static void ResumeAccepted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid parentJournalId,
         InstanceLease? lease, IExecutionCancellationObserver? observer = null)
     {
         var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
@@ -100,7 +100,7 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
             ResumeAcceptedCore(instance, database, contracts, parentJournalId, observer));
     }
 
-    private static void ResumeAcceptedCore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid parentJournalId,
+    private static void ResumeAcceptedCore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid parentJournalId,
         IExecutionCancellationObserver? observer)
     {
         var state = AttemptWriterState.Read(instance, database, contracts, parentJournalId);
@@ -115,17 +115,17 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
             var document = JsonNode.Parse(state.Latest.Export())!.AsObject(); document["revision"] = state.Latest.Revision + 1;
             document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
             document["participants"]!.AsArray().Add(DispatchIntentCodec.Participant(item, state.Total.Steps[0].ScriptId));
-            new JournalStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
+            new OperationStateStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
             observer?.Reached(ExecutionCancellationPoint.JournalFlushed);
         }
         ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId));
     }
 
-    internal static void VerifyInventory(RuntimeInstance instance, StateDatabase database, ContractReader contracts, int pageSize = 128)
+    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize = 128)
     {
         if (pageSize is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(pageSize));
         VerifyTargets(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         const string targets = "(c.operation_kind IN ('execution.cancel','execution.close') OR j.operation_kind='runAttempt' AND c.operation_id<>j.operation_id AND c.operation_kind<>'execution.retry.cancel')";
         var after = "";
@@ -144,9 +144,9 @@ internal sealed class ExecutionCancellationStore(RuntimeInstance instance, State
         transaction.Commit();
     }
 
-    internal static void VerifyTargets(StateDatabase database)
+    internal static void VerifyTargets(NexusStateDatabase database)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction);
         using var command = connection.CreateCommand(); command.Transaction = transaction;

@@ -22,7 +22,7 @@ public sealed class AndroidScopeTests
             source.Instance.InstanceId, fixture.Accepted.JournalId, Guid.NewGuid(), Guid.NewGuid(), "fixture-step", new string('a', 64),
             AndroidControlCapacity.Derive(Assert.Single(total.Steps)));
         var original = JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options);
-        var reference = new ImmutableBlobStore(source.Instance, new()).PersistPlan(original);
+        var reference = new RuntimePayloadStore(source.Instance, new()).PersistPlan(original);
         Assert.Equal(document, reader.Read<AndroidControlPlan>(reference));
         var path = Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath);
         if (fault == "locked")
@@ -57,12 +57,12 @@ public sealed class AndroidScopeTests
             var before = reader.Request(state.Total, registration);
             Assert.Equal(AndroidRuntimeFixture.Subject, before.SubjectId);
             Assert.NotEmpty(before.Tool.RuntimeFiles);
-            Assert.Throws<NotSupportedException>(() => ((IList<NexusPipeline.Extensibility.Protocol.ExecutionPlanRuntimeFile>)before.Tool.RuntimeFiles).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<NexusPipeline.Extensibility.Protocol.ExecutionValuesRuntimeFile>)before.Tool.RuntimeFiles).Clear());
             var derived = scope.Derive(state.Total, registration, before.SubjectId);
-            Assert.Throws<NotSupportedException>(() => ((IList<NexusPipeline.Extensibility.Protocol.ExecutionPlanRuntimeFile>)derived.Tool.RuntimeFiles).Clear());
+            Assert.Throws<NotSupportedException>(() => ((IList<NexusPipeline.Extensibility.Protocol.ExecutionValuesRuntimeFile>)derived.Tool.RuntimeFiles).Clear());
             var foreign = before with { Tool = before.Tool with { RuntimeFiles = before.Tool.RuntimeFiles.ToList() } };
             var originalDigest = reader.Digest(foreign);
-            ((IList<NexusPipeline.Extensibility.Protocol.ExecutionPlanRuntimeFile>)foreign.Tool.RuntimeFiles).Clear();
+            ((IList<NexusPipeline.Extensibility.Protocol.ExecutionValuesRuntimeFile>)foreign.Tool.RuntimeFiles).Clear();
             Assert.NotEqual(originalDigest, reader.Digest(foreign));
             var next = reader.Request(state, registrations[1]);
             var predecessor = registrations[1].PreviousObservation;

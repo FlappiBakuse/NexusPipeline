@@ -109,10 +109,10 @@
           "maxLength": 32767
         },
         "instancePhysicalId": {
-          "$ref": "file-tree.schema.json#/$defs/physicalIdentity"
+          "$ref": "execution-values.schema.json#/$defs/physicalIdentity"
         },
         "control": {
-          "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+          "$ref": "execution-values.schema.json#/$defs/interpreterImage"
         },
         "launch": {
           "$ref": "#/$defs/command"
@@ -126,7 +126,7 @@
           "maximum": 65535
         },
         "sourceEvidence": {
-          "$ref": "execution-plan.schema.json#/$defs/planReference"
+          "$ref": "execution-values.schema.json#/$defs/planReference"
         }
       }
     }

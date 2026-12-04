@@ -25,7 +25,7 @@ public sealed class SecretStoreTests
         var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
         await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         File.Delete(path);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
         var store = new SecretFieldStore(fixture.Instance, reopened);
         Assert.Equal(first, await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
         using var other = new SecretValue("another-fixture-value");
@@ -42,16 +42,19 @@ public sealed class SecretStoreTests
         var fixture = Create();
         using var value = new SecretValue(Canary);
         var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        var keyPath = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/keys")));
-        if (fault == "missing") File.Delete(keyPath);
-        else File.WriteAllBytes(keyPath, [18, 0, 4]);
+        using var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(fixture.Instance));
+        using var command = connection.CreateCommand();
+        command.CommandText = fault == "missing" ? "DELETE FROM main.secret_credential_key;" :
+            "UPDATE main.secret_credential_key SET ciphertext=X'120004';";
+        Assert.Equal(1, command.ExecuteNonQuery());
         var before = CipherFiles(fixture.Instance.RuntimeRoot);
         await Assert.ThrowsAnyAsync<IOException>(async () =>
             await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Set, value, default));
         Assert.Equal(first, await fixture.Store.GetStateAsync(fixture.Key, default));
         Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
-        if (fault == "missing") Assert.False(File.Exists(keyPath));
-        else Assert.Equal(new byte[] { 18, 0, 4 }, File.ReadAllBytes(keyPath));
+        command.CommandText = "SELECT ciphertext FROM main.secret_credential_key;";
+        if (fault == "missing") Assert.Null(command.ExecuteScalar());
+        else Assert.Equal(new byte[] { 18, 0, 4 }, Assert.IsType<byte[]>(command.ExecuteScalar()));
     }
 
     [Fact(DisplayName = "Persisted Secret Survives Store And Process Restart Without Plaintext Files")]
@@ -61,7 +64,7 @@ public sealed class SecretStoreTests
         using var value = new SecretValue(Canary);
         var accepted = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
         Assert.True(accepted.IsConfigured && accepted.IsReadable);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
         using var material = await new SecretFieldStore(fixture.Instance, reopened).ReadAsync(fixture.Key, default);
         material.Use(chars => Assert.True(chars.SequenceEqual(Canary)));
         var input = Path.Combine(fixture.Root, "read-input.json");
@@ -180,7 +183,7 @@ public sealed class SecretStoreTests
         var parent = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new IOException("Missing external fixture root");
         var root = Path.Combine(parent, "secret-store-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        return new(root, instance, new(instance, StateDatabase.CreateFresh(instance)), new("fixture-extension", Guid.NewGuid(), "credential"));
+        return new(root, instance, new(instance, NexusStateDatabase.CreateFresh(instance)), new("fixture-extension", Guid.NewGuid(), "credential"));
     }
     private static string[] CipherFiles(string root) => Directory.EnumerateFiles(Path.Combine(root, "secrets/payloads"))
         .Order(StringComparer.Ordinal).Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();

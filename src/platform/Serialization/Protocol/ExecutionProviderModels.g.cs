@@ -35,16 +35,16 @@ public sealed record ExecutionProvider
     public required string Protocol { get; init; }
     /// <summary>Schema field <c>manifest</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("manifest")]
-    public required ExecutionPlanPlanReference Manifest { get; init; }
+    public required ExecutionValuesPlanReference Manifest { get; init; }
     /// <summary>Schema field <c>packageArchive</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("packageArchive")]
-    public required ExecutionPlanInterpreterImage PackageArchive { get; init; }
+    public required ExecutionValuesInterpreterImage PackageArchive { get; init; }
     /// <summary>Schema field <c>worker</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("worker")]
-    public required ExecutionPlanInterpreterImage Worker { get; init; }
+    public required ExecutionValuesInterpreterImage Worker { get; init; }
     /// <summary>Schema field <c>upstream</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("upstream")]
-    public required ExecutionPlanInterpreterImage Upstream { get; init; }
+    public required ExecutionValuesInterpreterImage Upstream { get; init; }
     /// <summary>Schema field <c>upstreamArguments</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("upstreamArguments")]
     public required IReadOnlyList<string> UpstreamArguments { get; init; }
@@ -57,7 +57,7 @@ public sealed record ExecutionProvider
     public required string PackageRoot { get; init; }
     /// <summary>Schema field <c>packageRootIdentity</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("packageRootIdentity")]
-    public required FileTreePhysicalIdentity PackageRootIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity PackageRootIdentity { get; init; }
     /// <summary>Schema field <c>retry</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("retry")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -70,7 +70,7 @@ public sealed record ExecutionProviderLauncher
 {
     /// <summary>Schema field <c>image</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("image")]
-    public required ExecutionPlanInterpreterImage Image { get; init; }
+    public required ExecutionValuesInterpreterImage Image { get; init; }
     /// <summary>Schema field <c>arguments</c>; constraints are owned by execution-provider.schema.json.</summary>
     [JsonPropertyName("arguments")]
     public required IReadOnlyList<string> Arguments { get; init; }

@@ -102,7 +102,7 @@ public sealed record ExecutionPlanCaptureRuntime
 {
     /// <summary>Schema field <c>broker</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("broker")]
-    public required ExecutionPlanInterpreterImage Broker { get; init; }
+    public required ExecutionValuesInterpreterImage Broker { get; init; }
     /// <summary>Schema field <c>brokerDeployment</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("brokerDeployment")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -190,10 +190,10 @@ public sealed record ExecutionPlanHook
     public required string LaunchKind { get; init; }
     /// <summary>Schema field <c>source</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("source")]
-    public required ExecutionPlanInterpreterImage Source { get; init; }
+    public required ExecutionValuesInterpreterImage Source { get; init; }
     /// <summary>Schema field <c>command</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("command")]
-    public required ExecutionPlanInterpreterImage Command { get; init; }
+    public required ExecutionValuesInterpreterImage Command { get; init; }
     /// <summary>Schema field <c>sourceArguments</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("sourceArguments")]
     public required IReadOnlyList<string> SourceArguments { get; init; }
@@ -205,7 +205,7 @@ public sealed record ExecutionPlanHook
     public required string WorkingDirectory { get; init; }
     /// <summary>Schema field <c>workingDirectoryIdentity</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("workingDirectoryIdentity")]
-    public required FileTreePhysicalIdentity WorkingDirectoryIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity WorkingDirectoryIdentity { get; init; }
     /// <summary>Schema field <c>onceAfterSuccess</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("onceAfterSuccess")]
     public required bool OnceAfterSuccess { get; init; }
@@ -241,22 +241,16 @@ public sealed record ExecutionPlanJudgementNetwork
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ExecutionPlanJudgementWorker
 {
-    /// <summary>Schema field <c>broker</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("broker")]
-    public required ExecutionPlanInterpreterImage Broker { get; init; }
-    /// <summary>Schema field <c>python</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("python")]
+    /// <summary>Schema field <c>pythonExecutable</c>; constraints are owned by execution-plan.schema.json.</summary>
+    [JsonPropertyName("pythonExecutable")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanInterpreterImage? Python { get; init; }
+    public string? PythonExecutable { get; init; }
     /// <summary>Schema field <c>scriptSha256</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("scriptSha256")]
     public required string ScriptSha256 { get; init; }
     /// <summary>Schema field <c>maximumInvocations</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("maximumInvocations")]
     public required long MaximumInvocations { get; init; }
-    /// <summary>Schema field <c>maximumEvidenceBytes</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("maximumEvidenceBytes")]
-    public required long MaximumEvidenceBytes { get; init; }
 }
 
 /// <summary>Wire shape from execution-plan.schema.json; validate the schema before use.</summary>
@@ -288,21 +282,6 @@ public sealed record ExecutionPlanPhysicalClaimsItem
     /// <summary>Schema field <c>mode</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("mode")]
     public required string Mode { get; init; }
-}
-
-/// <summary>Wire shape from execution-plan.schema.json; validate the schema before use.</summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record ExecutionPlanPlanReference
-{
-    /// <summary>Schema field <c>relativePath</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("relativePath")]
-    public required string RelativePath { get; init; }
-    /// <summary>Schema field <c>sizeBytes</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("sizeBytes")]
-    public required long SizeBytes { get; init; }
-    /// <summary>Schema field <c>sha256</c>; constraints are owned by execution-plan.schema.json.</summary>
-    [JsonPropertyName("sha256")]
-    public required string Sha256 { get; init; }
 }
 
 /// <summary>Wire shape from execution-plan.schema.json; validate the schema before use.</summary>
@@ -341,7 +320,7 @@ public sealed record ExecutionPlanRootBindingsItem
     public required string Path { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }
 
 /// <summary>Wire shape from execution-plan.schema.json; validate the schema before use.</summary>
@@ -464,16 +443,20 @@ public sealed record ExecutionPlanStep
     public required string ExecutablePath { get; init; }
     /// <summary>Schema field <c>imageSizeBytes</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("imageSizeBytes")]
-    public required long ImageSizeBytes { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ImageSizeBytes { get; init; }
     /// <summary>Schema field <c>imageSha256</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("imageSha256")]
-    public required string ImageSha256 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ImageSha256 { get; init; }
     /// <summary>Schema field <c>imageIdentity</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("imageIdentity")]
-    public required FileTreePhysicalIdentity ImageIdentity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExecutionValuesPhysicalIdentity? ImageIdentity { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExecutionValuesPhysicalIdentity? ParentIdentity { get; init; }
     /// <summary>Schema field <c>arguments</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("arguments")]
     public required IReadOnlyList<string> Arguments { get; init; }
@@ -482,7 +465,7 @@ public sealed record ExecutionPlanStep
     public required string WorkingDirectory { get; init; }
     /// <summary>Schema field <c>workingDirectoryIdentity</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("workingDirectoryIdentity")]
-    public required FileTreePhysicalIdentity WorkingDirectoryIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity WorkingDirectoryIdentity { get; init; }
     /// <summary>Schema field <c>tasks</c>; constraints are owned by execution-plan.schema.json.</summary>
     [JsonPropertyName("tasks")]
     public required IReadOnlyList<TaskDefinitionsTask> Tasks { get; init; }

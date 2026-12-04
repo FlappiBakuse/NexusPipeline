@@ -24,7 +24,7 @@ internal static class HistoryDatasetFixture
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var records = new RunRecordStore(database);
         var stages = new List<object>();
         var previous = 0;
@@ -40,7 +40,7 @@ internal static class HistoryDatasetFixture
             previous = size;
             Console.WriteLine($"history rows verified: {size}");
         }
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var assets = CreateImages(root, instance, database, blobs);
         var backup = VerifyBackup(root, instance, database, assets, contracts);
         File.WriteAllText(report, JsonSerializer.Serialize(new
@@ -118,13 +118,13 @@ internal static class HistoryDatasetFixture
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenExisting(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, "query-diagnostics"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, "query-diagnostics"));
         var queries = MeasureQueries(new(database), 100000);
         File.WriteAllText(report, JsonSerializer.Serialize(new { status = "PASS", scope = "Independent per-filter query timings on retained P0 dataset", queries }, JsonSerializerOptions.Web));
         return 0;
     }
 
-    private static List<RecordAsset> CreateImages(string root, RuntimeInstance instance, StateDatabase database, ImmutableBlobStore blobs)
+    private static List<RecordAsset> CreateImages(string root, RuntimeInstance instance, NexusStateDatabase database, RuntimePayloadStore blobs)
     {
         var assets = new List<RecordAsset>();
         var store = new RecordAssetStore(database, blobs);
@@ -146,23 +146,22 @@ internal static class HistoryDatasetFixture
         return assets;
     }
 
-    private static object VerifyBackup(string root, RuntimeInstance source, StateDatabase database, IReadOnlyList<RecordAsset> assets, ContractReader contracts)
+    private static object VerifyBackup(string root, RuntimeInstance source, NexusStateDatabase database, IReadOnlyList<RecordAsset> assets, ContractReader contracts)
     {
         var destination = Path.Combine(root, "restored-fixture");
         Directory.CreateDirectory(destination);
         Directory.CreateDirectory(Path.Combine(destination, "state"));
-        var backup = database.BackupTo(Path.Combine(destination, "state/runtime.db"));
+        var backup = database.BackupTo(Path.Combine(destination, "state/nexus.db"));
         var identity = JsonNode.Parse(File.ReadAllBytes(Path.Combine(source.RuntimeRoot, "instance.json")))!.AsObject();
         identity["runtimeRoot"] = destination;
         var identityBytes = JsonSerializer.SerializeToUtf8Bytes(identity);
         using (contracts.Read(identityBytes, "instance.schema.json")) { }
         File.WriteAllBytes(Path.Combine(destination, "instance.json"), identityBytes);
-        File.WriteAllBytes(Path.Combine(destination, "state-initialization.guard"), []);
         var restored = new InstanceRoot(contracts).OpenExisting(destination);
-        var verifiedDatabase = StateDatabase.OpenExisting(restored, Path.Combine(root, "restore-diagnostics"));
+        var verifiedDatabase = NexusStateDatabase.OpenExisting(restored, Path.Combine(root, "restore-diagnostics"));
         var restoredRecords = VerifyRecords(new(verifiedDatabase), ExpectedRecords(100000));
-        var targetBlobs = new ImmutableBlobStore(restored, contracts);
-        var sourceBlobs = new ImmutableBlobStore(source, contracts);
+        var targetBlobs = new RuntimePayloadStore(restored, contracts);
+        var sourceBlobs = new RuntimePayloadStore(source, contracts);
         var restoredAssets = new RecordAssetStore(verifiedDatabase, targetBlobs);
         foreach (var asset in assets)
         {

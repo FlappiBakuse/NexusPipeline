@@ -27,7 +27,7 @@ internal static class MaintenanceOperationOutcome
             phase is not (JournalPhase.Committed or JournalPhase.Quarantined) || detail is not ("payload_not_executed" or
                 "payload_writer_stop_unconfirmed" or "payload_effect_entry_observed" or "payload_prepared_no_effect_unverified") ||
             (phase == JournalPhase.Committed) != (detail == "payload_not_executed")) throw Invalid();
-        command.CommandText = "UPDATE system.maintenance_operations SET state=$state,terminal_code=$detail " +
+        command.CommandText = "UPDATE main.maintenance_operations SET state=$state,terminal_code=$detail " +
             "WHERE operation_id=$operation AND state=1 AND handoff_id IS NOT NULL;";
         command.Parameters.AddWithValue("$state", phase == JournalPhase.Committed ? 2 : 4);
         command.Parameters.AddWithValue("$detail", detail);
@@ -47,7 +47,7 @@ internal static class MaintenanceOperationOutcome
         stop.RequireInside(connection, transaction, bound.Plan.JournalId);
         restored.Require(bound.Plan, MaintenancePhysicalJournal.Scene(bound.Physical[^1].Record));
         MaintenanceRestorationCodec.RequireRevision(document, bound.Plan, bound.Restoration, bound.Physical.Length);
-        var current = NexusPipeline.Platform.Storage.Sqlite.RecoveryJournalRegistry.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
+        var current = NexusPipeline.Platform.Storage.Sqlite.OperationRecoveryStore.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
         var row = MaintenanceOperationRows.ReadOwned(connection, transaction, bound.Plan.OperationId,
             bound.Operation.Identity.SubjectId) ?? throw Invalid();
         if (current.Kind != JournalKind.UpdateApply || current.Phase != JournalPhase.Committed ||
@@ -58,7 +58,7 @@ internal static class MaintenanceOperationOutcome
             row.InitialJournalId != bound.Plan.JournalId || row.Plan != bound.PlanReference || row.Source != bound.Plan.MaintenanceSource)
             throw Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE system.maintenance_operations SET state=2,terminal_code='maintenance_original_restored' " +
+        command.CommandText = "UPDATE main.maintenance_operations SET state=2,terminal_code='maintenance_original_restored' " +
             "WHERE operation_id=$operation AND state=1 AND handoff_id=$handoff AND terminal_code IS NULL;";
         command.Parameters.AddWithValue("$operation", bound.Plan.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$handoff", row.HandoffId.Value.ToString("D"));

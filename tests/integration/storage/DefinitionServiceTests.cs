@@ -47,7 +47,7 @@ public sealed class DefinitionServiceTests
         var error = Assert.Throws<AutomationDefinitionException>(() => importer.Apply(operation, "fixture", input, roots, 2, preview.PreviewDigest, new Dictionary<Guid, string>()));
         Assert.Equal("automation_host_unavailable", error.Message);
         Assert.Empty(service.Read().Scripts);
-        Assert.Equal(2, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals.Count);
+        Assert.Equal(2, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals.Count);
     }
 
     [Fact(DisplayName = "An Expired Instance Lease Cannot Authorize A Separate Definition Service")]
@@ -58,7 +58,7 @@ public sealed class DefinitionServiceTests
         fixture.InstanceLease.Dispose();
         Assert.Throws<IOException>(() => Service(fixture).Change(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow));
         Assert.Empty(new AutomationDefinitionStore(fixture.Database).Read().Scripts);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
     }
 
     [Fact(DisplayName = "A Stale Definition Command Releases Its Lease And Does Not Invalidate An Unchanged Recovery Projection")]

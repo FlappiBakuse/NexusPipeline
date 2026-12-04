@@ -40,8 +40,7 @@ public sealed class RetentionSettingsTests
         Assert.Single(snapshots.Select(item => item.Document.Registration).Distinct());
 
         NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
             network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
         var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
@@ -70,15 +69,14 @@ public sealed class RetentionSettingsTests
         var reference = Assert.Single(new NotificationRuntimeQueue(source.Instance, source.Database, new()).Read("queued")).Reference;
         var delivery = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(reference);
         NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
         var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
         var claimed = sending.Claim(delivery, network);
         sending.Publish(delivery, claimed, new(NotificationTransportOutcome.Unknown, null));
         Assert.Equal(1, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Unknown);
-        var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var catalog = source.Definitions.Read();
         var binding = catalog.Bindings.Single(item => item.Id == source.OtherBinding);
         var change = new AutomationChanges(catalog.Revision, [], [], [],
@@ -95,14 +93,14 @@ public sealed class RetentionSettingsTests
         var saved = source.Settings.Read();
         var retentionChange = new HostSettingsChange(saved.Revision, saved.Values with { HistoryRetentionDays = 1 });
         source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retention-fixture", retentionChange), retentionChange, DateTimeOffset.UtcNow);
-        var service = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
+        var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
         var retention = new RecordHistoryRetention(source.Database, service, new Clock { Now = DateTimeOffset.UtcNow.AddDays(2) });
         var history = new AttemptHistoryReader(source.Database);
         for (var index = 0; index < 12 && history.ReadPage(new(unrelated.Facts.RunId)).Items.Count != 0; index++) retention.Tick();
         Assert.Empty(history.ReadPage(new(unrelated.Facts.RunId)).Items);
         Assert.Equal(fixture.Receipt.Facts.RunId, Assert.Single(new RunRecordStore(source.Database).ReadPage(new()).Items).FinalAttempt.RunId);
         Assert.Equal(1, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Unknown);
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
     }
 
@@ -157,7 +155,7 @@ public sealed class RetentionSettingsTests
     {
         using var fixture = new NotificationReceiptFixture(); await fixture.Execute(); var source = fixture.Source;
         var clock = new Clock { Now = DateTimeOffset.UtcNow.AddDays(8) };
-        var service = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
+        var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
         var retention = new RecordHistoryRetention(source.Database, service, clock);
         var before = source.Snapshot(); retention.Tick();
         Assert.Null(retention.FailureCode);
@@ -165,6 +163,45 @@ public sealed class RetentionSettingsTests
         Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
         Assert.Single(new RunRecordStore(source.Database).ReadPage(new()).Items);
         Assert.Equal(0, fixture.Base.Count("record_content_retirements"));
+    }
+
+    [Fact(DisplayName = "Cross Midnight Runs Keep Their Starting Folder Until The End Date Expires And Reading Releases It")]
+    public async Task RetiresCrossMidnightAfterReaderCloses()
+    {
+        using var fixture = await RecordRetirementFixture.CreateAsync();
+        var source = fixture.Source;
+        var run = fixture.Receipt.Facts.RunId;
+        var summary = Assert.IsType<RunSummary>(RunSummaryArchive.ReadIndexed(source.Instance, run));
+        var endDay = summary.StartedAt.Date.AddDays(1);
+        var finished = new DateTimeOffset(endDay.AddMinutes(1), TimeZoneInfo.Local.GetUtcOffset(endDay)).ToUniversalTime();
+        RunSummaryArchive.Publish(source.Instance, summary with
+        {
+            EndDate = DateOnly.FromDateTime(endDay),
+            Record = summary.Record with { EndedAt = finished }
+        });
+        var saved = source.Settings.Read();
+        var change = new HostSettingsChange(saved.Revision, saved.Values with { HistoryRetentionDays = 1 });
+        source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retention-fixture", change), change, DateTimeOffset.UtcNow);
+        var clock = new Clock { Now = finished };
+        var retention = new RecordHistoryRetention(source.Database, fixture.Retirement, clock);
+        var item = fixture.Items[0];
+        var original = Assert.Single(summary.Attempts[0].Logs, log => log.Key == item.Key);
+        var path = RunLogFile.PathFor(source.Instance, original.Output.RelativePath);
+        Assert.StartsWith("data/logs/runs/" + summary.StartedAt.ToString("yyyy-MM-dd") + "/", original.Output.RelativePath);
+        retention.Tick();
+        Assert.True(File.Exists(path));
+
+        clock.Now = finished.AddDays(1);
+        using (var reader = fixture.Logs.OpenOriginal(item.Key, item.SnapshotSha256))
+        {
+            for (var index = 0; index < 3; index++) retention.Tick();
+            Assert.Equal("record_retirement_media_in_use", retention.FailureCode);
+            Assert.True(File.Exists(path));
+        }
+        for (var index = 0; index < 3 && File.Exists(path); index++) retention.Tick();
+        Assert.False(File.Exists(path));
+        Assert.Equal(RecordContentAvailability.Retired, fixture.Items[0].ContentAvailability);
+        Assert.Equal(DateOnly.FromDateTime(endDay), RunSummaryArchive.ReadIndexed(source.Instance, run)!.EndDate);
     }
 
     private sealed class Clock : TimeProvider

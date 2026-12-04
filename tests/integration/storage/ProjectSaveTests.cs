@@ -6,6 +6,7 @@ using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using System.Text.Json.Nodes;
@@ -40,29 +41,29 @@ public sealed class ProjectSaveTests
         var project = fixture.Project;
         var operation = Guid.NewGuid();
         var binding = project.Binding;
-        var selectionBytes = """{"protected":true,"publicationProbe":"after-compilation"}"""u8.ToArray();
-        var choice = JsonSerializer.Deserialize<JsonElement>(selectionBytes);
+        var choice = JsonSerializer.SerializeToElement(new { @protected = true, publicationProbe = "after-compilation" });
         using var secret = new SecretValue("PROTECTED_REVOCATION_FIXTURE");
         ProjectProtectedEdit[] edits = [new(new("input-fixture", 0, SecretDisposition.Set), secret)];
-        var digest = Convert.ToHexStringLower(SHA256.HashData(selectionBytes));
-        var prepared = Path.Combine(project.Catalog.Instance.RuntimeRoot, "blobs", "content", digest + ".bin");
+        var selectionBytes = ProjectChoiceStore.Encode(choice, []);
+        var prepared = BlobReference.Content(Convert.ToHexStringLower(SHA256.HashData(selectionBytes)), selectionBytes.Length);
+        var payloads = new RuntimePayloadRows(project.Catalog.Instance);
         var address = ProjectChoiceStore.Address(binding);
         var fields = new SecretFieldStore(project.Catalog.Instance, project.Catalog.Database);
         var field = new SecretFieldKey("fixture-plugin", binding, "input-fixture");
 
-        Assert.False(File.Exists(prepared));
+        Assert.Null(payloads.Find(prepared));
         var checkedBeforePublication = false;
         var refused = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Service.SaveAsync(operation, "editor",
             binding, 1, 0, "maas", choice, () =>
             {
                 // SaveProtectedAsync persists the selection after compilation and before admitting the document write.
-                if (!File.Exists(prepared)) return;
+                if (payloads.Find(prepared) is null) return;
                 checkedBeforePublication = true;
                 throw new UnauthorizedAccessException("fixture_caller_revoked");
             }, DateTimeOffset.UtcNow, default, edits, "fixture-plugin").AsTask());
         Assert.Equal("fixture_caller_revoked", refused.Message);
         Assert.True(checkedBeforePublication);
-        Assert.Equal(selectionBytes, File.ReadAllBytes(prepared));
+        Assert.Equal(selectionBytes, payloads.Find(prepared));
         Assert.Null(project.Revisions.Read(address));
         Assert.Equal(0, (await fields.GetStateAsync(field, default)).Revision);
         Assert.Null(fixture.Secrets.ReadCommit(operation, "fixture-plugin", "editor"));
@@ -85,15 +86,15 @@ public sealed class ProjectSaveTests
     [Theory(DisplayName = "Protected Save Settlement Drains Only Its Callback And Proves Absence Without Overwriting Accepted Or Committed Owners")]
     [InlineData("before-admission")]
     [InlineData("preparing")]
-    [InlineData("accepted")]
+    [InlineData("ciphertext-written")]
     [InlineData("committed")]
     public async Task SettlesOriginalSave(string stage)
     {
         using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
         await using var fixture = new ProjectSaveFixture();
-        await fixture.StartAsync(stage == "accepted" ? new Observe(point =>
+        await fixture.StartAsync(stage == "ciphertext-written" ? new Observe(point =>
         {
-            if (point != SecretPreparationPoint.Accepted) return;
+            if (point != SecretPreparationPoint.CiphertextFlushed) return;
             entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("fixture_release_timeout");
         }) : null);
@@ -108,15 +109,15 @@ public sealed class ProjectSaveTests
             saving = Task.Run(async () => await service.SaveAsync(operation, "editor", project.Binding, 1, 0, "maas", choice,
                 () => { }, DateTimeOffset.UtcNow, default, edits, "fixture-plugin"));
             if (stage == "preparing") await fixture.WaitAsync("compiler-entered");
-            if (stage == "accepted") Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+            if (stage == "ciphertext-written") Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
             if (stage == "committed") _ = await saving;
         }
         var settlingService = fixture.Reopen();
         var settled = settlingService.FinishAsync(operation, "editor", project.Binding, 1, 0, "maas", "fixture-plugin", choice, intents,
             () => { }, default).AsTask();
-        if (stage == "accepted") { Assert.False(settled.IsCompleted); release.Set(); }
+        if (stage == "ciphertext-written") { Assert.False(settled.IsCompleted); release.Set(); }
         var outcome = await settled;
-        Assert.Equal(stage == "accepted" ? "pending" : stage == "committed" ? "committed" : "notAccepted", outcome.Outcome);
+        Assert.Equal(stage == "committed" ? "committed" : "notAccepted", outcome.Outcome);
         if (saving is not null && stage != "committed") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => saving);
         var reopened = fixture.Reopen();
         var observed = reopened.ReadOutcome(operation, "editor", project.Binding, 1, 0, "maas", "fixture-plugin", choice, intents, () => { });
@@ -134,11 +135,11 @@ public sealed class ProjectSaveTests
         }
         else
         {
-            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand(); command.CommandText = "SELECT operation_kind,status FROM main.operations WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$id", operation.ToString("D")); using var row = command.ExecuteReader();
             Assert.True(row.Read()); Assert.Equal("extension.document.write", row.GetString(0));
-            Assert.Equal(stage == "accepted" ? "accepted" : "completed", row.GetString(1));
+            Assert.Equal("completed", row.GetString(1));
             Assert.Equal(stage == "committed" ? 1 : 0, (await new SecretFieldStore(catalog.Instance, catalog.Database)
                 .GetStateAsync(new("fixture-plugin", project.Binding, "input-fixture"), default)).Revision);
         }

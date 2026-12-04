@@ -24,9 +24,11 @@ public sealed class SecretProtectorTests
         var protector = new UserSecretProtector();
         var instance = Guid.NewGuid();
         var secret = Guid.NewGuid();
+        var subject = Guid.NewGuid();
+        var key = new SecretFieldKey("fixture-extension", subject, "credential");
         using var input = new SecretValue(text);
-        var payload = protector.Protect(instance, secret, input);
-        var second = protector.Protect(instance, secret, input);
+        var payload = protector.Protect(instance, secret, key, input);
+        var second = protector.Protect(instance, secret, key, input);
         using var owner = WindowsIdentity.GetCurrent();
         Assert.Equal("windows-user-dpapi-utf8-v1", payload.ProtectionScheme);
         Assert.Equal(owner.User!.Value, payload.OwnerSid);
@@ -34,7 +36,7 @@ public sealed class SecretProtectorTests
         Assert.False(payload.Ciphertext.Span.SequenceEqual(second.Ciphertext.Span));
         Assert.True(payload.Ciphertext.Span.IndexOf(Encoding.UTF8.GetBytes(text)) < 0);
         var before = payload.Ciphertext.ToArray();
-        using var recovered = protector.Unprotect(instance, secret, payload);
+        using var recovered = protector.Unprotect(instance, secret, key, payload);
         recovered.Use(value => Assert.True(value.SequenceEqual(text)));
         Assert.Equal(before, payload.Ciphertext.ToArray());
     }
@@ -42,6 +44,9 @@ public sealed class SecretProtectorTests
     [Theory(DisplayName = "Unverified Or Unavailable Secrets Are Rejected Without Changing Their Ciphertext")]
     [InlineData("instance")]
     [InlineData("secret")]
+    [InlineData("field")]
+    [InlineData("extension")]
+    [InlineData("subject")]
     [InlineData("scheme")]
     [InlineData("owner")]
     [InlineData("digest")]
@@ -52,10 +57,15 @@ public sealed class SecretProtectorTests
         var protector = new UserSecretProtector();
         var instance = Guid.NewGuid();
         var secret = Guid.NewGuid();
+        var subject = Guid.NewGuid();
+        var key = new SecretFieldKey("fixture-extension", subject, "credential");
         using var input = new SecretValue("fixture-only-token-018");
-        var payload = protector.Protect(instance, secret, input);
+        var payload = protector.Protect(instance, secret, key, input);
         if (fault == "instance") instance = Guid.NewGuid();
         if (fault == "secret") secret = Guid.NewGuid();
+        if (fault == "field") key = new("fixture-extension", subject, "other-credential");
+        if (fault == "extension") key = new("other-extension", subject, "credential");
+        if (fault == "subject") key = new("fixture-extension", Guid.NewGuid(), "credential");
         if (fault == "scheme") payload = payload with { ProtectionScheme = "unknown-protection-v2" };
         if (fault == "owner") payload = payload with { OwnerSid = "S-1-0-0" };
         if (fault == "digest") payload = payload with { Sha256 = new string('0', 64) };
@@ -67,7 +77,7 @@ public sealed class SecretProtectorTests
             if (fault == "cipher-with-matching-digest") payload = payload with { Sha256 = Convert.ToHexStringLower(SHA256.HashData(altered)) };
         }
         var before = payload.Ciphertext.ToArray();
-        var failure = Assert.Throws<IOException>(() => protector.Unprotect(instance, secret, payload));
+        var failure = Assert.Throws<IOException>(() => protector.Unprotect(instance, secret, key, payload));
         Assert.DoesNotContain("fixture-only-token", failure.ToString());
         Assert.Equal(before, payload.Ciphertext.ToArray());
     }
@@ -79,6 +89,7 @@ public sealed class SecretProtectorTests
     {
         using var input = new SecretValue("fixture-only-token");
         Assert.Throws<ArgumentException>(() => new UserSecretProtector().Protect(
-            emptyInstance ? Guid.Empty : Guid.NewGuid(), emptyInstance ? Guid.NewGuid() : Guid.Empty, input));
+            emptyInstance ? Guid.Empty : Guid.NewGuid(), emptyInstance ? Guid.NewGuid() : Guid.Empty,
+            new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential"), input));
     }
 }

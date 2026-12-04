@@ -76,8 +76,14 @@ public sealed class SecretProjectTests
         Assert.Equal(new SecretFieldStatus(2, null, false, false), await fields.GetStateAsync(key, default));
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() => fields.ReadProjectInput(key, frozen)).Message);
         new SecretDocumentInventory(fixture.Instance, fixture.Database, fixture.Contracts).Verify();
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(fixture.Instance.RuntimeRoot, "blobs"), "*", SearchOption.AllDirectories))
-            Assert.False(File.ReadAllBytes(path).AsSpan().IndexOf(Encoding.UTF8.GetBytes(PrivateValue)) >= 0);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "blobs")));
+        using var payloadConnection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var payloadQuery = payloadConnection.CreateCommand();
+        payloadQuery.CommandText = "SELECT bytes FROM main.runtime_payloads;";
+        using var payloads = payloadQuery.ExecuteReader();
+        var privateBytes = Encoding.UTF8.GetBytes(PrivateValue);
+        while (payloads.Read())
+            Assert.True(((byte[])payloads.GetValue(0)).AsSpan().IndexOf(privateBytes) < 0);
     }
 
     [Fact(DisplayName = "A Stale Project CAS Is Rejected Before Accepting A Protected Candidate Or Its Operation")]
@@ -99,21 +105,16 @@ public sealed class SecretProjectTests
         AssertChoice(project, existing);
     }
 
-    [Fact(DisplayName = "Revocation After Accepted Preparation Leaves Both Publications Unchanged And Never Replays A New Protected Write")]
-    public async Task PreservesUnknownChoice()
+    [Fact(DisplayName = "Revocation Before Commit Leaves Both Publications Unchanged And A Fresh Authorization Can Commit The Same Operation")]
+    public async Task PreservesUnpublishedChoice()
     {
         using var project = new ProjectSourceFixture(); var fixture = project.Catalog;
         var revoked = false;
-        var retrying = false;
-        var service = Service(fixture, new ObservePreparedSecret(() =>
-        {
-            Assert.False(retrying);
-            revoked = true;
-        }));
+        var service = Service(fixture, new ObservePreparedSecret(() => revoked = true));
         using var choice = Choice(project, 0); using var material = new SecretValue(PrivateValue); var operation = Guid.NewGuid();
         var name = ProjectChoicePublication.Name(project.Binding);
         var changes = new[] { new SecretDocumentEdit(project.Binding, Field, 0, SecretDisposition.Set, material) };
-        void Current() { if (revoked && !retrying) throw new UnauthorizedAccessException("fixture_revoked"); }
+        void Current() { if (revoked) throw new UnauthorizedAccessException("fixture_revoked"); }
         Assert.Equal("fixture_revoked", (await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.WriteAsync(operation, "editor", "fixture-plugin",
             name, 0, choice.Bytes, changes, Current, default, projectChoice: choice.Publication).AsTask())).Message);
         Assert.Null(project.Revisions.Read(ProjectChoiceStore.Address(project.Binding)));
@@ -123,17 +124,13 @@ public sealed class SecretProjectTests
         var key = new SecretFieldKey("fixture-plugin", project.Binding, Field);
         var unpublished = new SecretFieldStatus(0, null, false, false);
         Assert.Equal(unpublished, await fields.GetStateAsync(key, default));
-        var pending = ReadPublication(fixture, operation);
-        Assert.NotNull(pending);
-        retrying = true;
-        var error = await Assert.ThrowsAsync<IOException>(() => service.WriteAsync(operation, "editor", "fixture-plugin",
-            name, 0, choice.Bytes, changes, Current, default, projectChoice: choice.Publication).AsTask());
-        Assert.Equal("secret_document_publication_pending", error.Message);
-        Assert.Equal(pending.Reference, ReadPublication(fixture, operation)!.Reference);
-        Assert.Equal(unpublished, await fields.GetStateAsync(key, default));
-        Assert.Null(project.Revisions.Read(ProjectChoiceStore.Address(project.Binding)));
-        Assert.Null(ReadDocument(fixture, name));
-        Assert.Null(service.ReadCommit(operation, "fixture-plugin", "editor"));
+        Assert.Null(ReadPublication(fixture, operation));
+        service = Service(fixture);
+        var committed = await service.WriteAsync(operation, "editor", "fixture-plugin",
+            name, 0, choice.Bytes, changes, () => { }, default, projectChoice: choice.Publication);
+        Assert.Equal(committed with { IsNew = false }, service.ReadCommit(operation, "fixture-plugin", "editor"));
+        Assert.Equal(1, (await fields.GetStateAsync(key, default)).Revision);
+        AssertChoice(project, choice);
     }
 
     private static void AssertChoice(ProjectSourceFixture project, PreparedChoice choice)
@@ -146,7 +143,7 @@ public sealed class SecretProjectTests
         Assert.Equal(expected.Tree.Entries, actual.Tree.Entries);
         var file = Assert.Single(actual.Tree.Entries);
         var fixture = project.Catalog;
-        using var stream = new ImmutableBlobStore(fixture.Instance, fixture.Contracts).OpenVerified(new($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!));
+        using var stream = new RuntimePayloadStore(fixture.Instance, fixture.Contracts).OpenVerified(new($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!));
         using var bytes = new MemoryStream();
         stream.CopyTo(bytes);
         Assert.Equal(choice.Bytes, bytes.ToArray());
@@ -158,7 +155,7 @@ public sealed class SecretProjectTests
     private static PreparedChoice Choice(ProjectSourceFixture project, long revision)
     {
         var fixture = project.Catalog; var bytes = JsonSerializer.SerializeToUtf8Bytes(new { selection = revision + 1, protectedField = Field });
-        var content = new ImmutableBlobStore(fixture.Instance, fixture.Contracts).PersistContent(bytes, default);
+        var content = new RuntimePayloadStore(fixture.Instance, fixture.Contracts).PersistContent(bytes, default);
         var change = new ConfigurationRevisionChange(ProjectChoiceStore.Address(project.Binding), revision, 1,
             new(1, new string('a', 64), null, false), new(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]),
             ConfigurationUpdateKind.Manual) { SourceRequestDigest = new string('b', 64) };

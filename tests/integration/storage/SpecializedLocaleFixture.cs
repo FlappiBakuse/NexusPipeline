@@ -58,7 +58,7 @@ internal static class SpecializedLocaleFixture
         var changes = new AutomationChanges(0, [.. roots], [.. scripts], [.. users], [.. bindings], [], [], []);
         var store = new AutomationDefinitionStore(catalog.Database);
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "specialized-locale-fixture", changes), changes, DateTimeOffset.UtcNow);
-        var saved = store.Read(); var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(catalog.Instance, new()));
+        var saved = store.Read(); var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(catalog.Instance, new()));
         var revisions = new ConfigurationRevisionStore(catalog.Instance, catalog.Database, new());
         foreach (var binding in saved.Bindings)
         {

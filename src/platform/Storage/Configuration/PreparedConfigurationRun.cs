@@ -13,13 +13,14 @@ public sealed class PreparedConfigurationRun : IDisposable
     private readonly ResourceOperationBorrow _borrow;
     private readonly IReadOnlyList<PreparedRunConfiguration> _resources;
     internal RuntimeInstance Instance { get; }
+    internal Guid RunId { get; }
     public Guid OwnerOperationId { get; }
     public ConfigurationRunRequest Request { get; }
 
-    internal PreparedConfigurationRun(RuntimeInstance instance, Guid ownerOperationId, ConfigurationRunRequest request,
+    internal PreparedConfigurationRun(RuntimeInstance instance, Guid runId, Guid ownerOperationId, ConfigurationRunRequest request,
         ResourceOperationBorrow borrow, List<PreparedConfigurationPlan> plans, List<IDisposable> held)
     {
-        Instance = instance; OwnerOperationId = ownerOperationId; Request = request; _borrow = borrow; _held = held;
+        Instance = instance; RunId = runId; OwnerOperationId = ownerOperationId; Request = request; _borrow = borrow; _held = held;
         _resources = Array.AsReadOnly(plans.Select((plan, index) => new PreparedRunConfiguration(request.Resources[index].Target.Address, plan.Plan, plan.Reference)).ToArray());
     }
 

@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots, BlobReference plan, BlobReference source, BlobReference physical,
     Guid journal, Guid activation, string extension, bool existingInstallation) : IAsyncDisposable
 {
@@ -56,7 +56,7 @@ internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, StateD
             commit.PhysicalResult != physical || !existingInstallation &&
             (commit.ActivationId != activation || commit.ActivationState != "published" || !commit.DesiredEnabled)) throw Unavailable();
         var expected = ExtensionPayloadBinding.DerivedInstallation(bound.Plan, commit, footprint);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, extension) != expected ||
             HostSettingsRows.ReadCurrent(connection, transaction).Values.Extensions

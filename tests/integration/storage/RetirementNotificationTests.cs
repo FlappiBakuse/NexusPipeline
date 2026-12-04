@@ -39,7 +39,7 @@ public sealed class RetirementNotificationTests
         await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
             new SecretFieldService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
         var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
-        var delivery = new NotificationDeliveryCodec(source.Instance, new()).Read(reference);
+        var delivery = new NotificationDeliveryCodec(source.Instance).Read(reference);
         using var root = fixture.Base.Resources.TryAcquire(delivery.Document.OperationId, NotificationSender.Claims).Lease;
         Assert.NotNull(root);
         using var cancel = new CancellationTokenSource();
@@ -59,15 +59,15 @@ public sealed class RetirementNotificationTests
                 Assert.Equal(NotificationDeliveryState.Unknown, ReadState().State);
                 root!.Dispose();
             }
-            var journal = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+            var journal = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var metadata = fixture.Base.Counts();
             var operation = Guid.NewGuid();
-            var service = new ContentRetirementService(source.Instance, source.Database, new(),
-                source.Lease, fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
+            var service = new RunRetentionService(source.Instance, source.Database, new(),
+                source.Lease, fixture.Base.Resources, fixture.Base.Index);
             Assert.ThrowsAny<IOException>(() => service.RetireLogsPage(operation, "retirement-socket", fixture.Receipt.Facts.RunId));
             Assert.Equal(metadata, fixture.Base.Counts());
             Assert.Equal(0, fixture.Base.Count("record_content_retirements"));
-            Assert.Equal(journal, new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
+            Assert.Equal(journal, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
             Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
             Assert.False(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
             var credential = Assert.Single(delivery.Document.Secrets.Where(item => item.Payload is not null)).Payload!;
@@ -89,7 +89,7 @@ public sealed class RetirementNotificationTests
 
         NotificationDeliveryTransition ReadState()
         {
-            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
             return NotificationDeliveryRows.ReadState(connection, null, delivery.Document.OperationId);
         }
     }

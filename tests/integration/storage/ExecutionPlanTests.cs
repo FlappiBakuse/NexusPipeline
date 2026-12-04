@@ -15,22 +15,19 @@ public sealed class ExecutionPlanTests
         var step = fixture.Plan.Steps[0];
         var runtimePath = Path.Combine(step.WorkingDirectory, "shared.runtime");
         File.WriteAllBytes(runtimePath, [3, 2, 1]);
-        var runtime = new ExecutionPlanRuntimeFile
+        var runtime = new ExecutionValuesRuntimeFile
         {
             RelativePath = Path.GetFileName(runtimePath), SizeBytes = 3,
             Sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(runtimePath))),
-            Identity = FileTreeProtocol.ToWire(PhysicalObjectIdentity.Read(runtimePath)), ParentIdentity = step.ParentIdentity
+            Identity = FileTreeProtocol.ToWire(PhysicalObjectIdentity.Read(runtimePath)), ParentIdentity = step.WorkingDirectoryIdentity
         };
-        var image = new ExecutionPlanInterpreterImage
-        {
-            Path = step.ExecutablePath, SizeBytes = step.ImageSizeBytes, Sha256 = step.ImageSha256,
-            Identity = step.ImageIdentity, ParentIdentity = step.ParentIdentity, RuntimeFiles = [runtime]
-        };
+        ExecutionValuesInterpreterImage image;
+        using (var inputs = new PlanInputLease())
+            image = inputs.ReadImage(step.ExecutablePath, "fixture_image_invalid") with { RuntimeFiles = [runtime] };
         var plan = fixture.Plan with
         {
             CaptureRuntime = new() { Broker = image, TimeoutMilliseconds = 5000, MaximumPngBytes = 8388608, MaximumFramesPerStep = 1 },
-            Steps = [step with { JudgementWorker = new() { Broker = image, ScriptSha256 = step.ImageSha256,
-                MaximumInvocations = 1, MaximumEvidenceBytes = 1024 } }, step with { StepId = "second" }]
+            Steps = [step, step with { StepId = "second" }]
         };
         var held = new List<IDisposable>();
         try
@@ -53,35 +50,28 @@ public sealed class ExecutionPlanTests
         Assert.Equal(new byte[] { 8 }, File.ReadAllBytes(Path.Combine(moved, Path.GetFileName(runtimePath))));
     }
 
-    [Theory(DisplayName = "Shared Plan Inputs Reject Conflicting Size Digest File Or Parent Identity And Release All Protection")]
-    [InlineData("size", false)]
-    [InlineData("digest", false)]
-    [InlineData("file", false)]
-    [InlineData("parent", false)]
-    [InlineData("size", true)]
-    [InlineData("digest", true)]
-    [InlineData("file", true)]
-    [InlineData("parent", true)]
-    public void RejectsConflictingSharedInputs(string fault, bool captureFirst)
+    [Theory(DisplayName = "Strong Capture Inputs Reject Invalid Size Digest File Or Parent Identity")]
+    [InlineData("size")]
+    [InlineData("digest")]
+    [InlineData("file")]
+    [InlineData("parent")]
+    public void RejectsConflictingCaptureInput(string fault)
     {
         var fixture = ExecutionPlanFixture.Create();
         var step = fixture.Plan.Steps[0];
+        ExecutionValuesInterpreterImage image;
+        using (var inputs = new PlanInputLease())
+            image = inputs.ReadImage(step.ExecutablePath, "fixture_image_invalid");
         var conflict = fault switch
         {
-            "size" => step with { ImageSizeBytes = step.ImageSizeBytes + 1 },
-            "digest" => step with { ImageSha256 = new('0', 64) },
-            "file" => step with { ImageIdentity = step.ParentIdentity },
-            _ => step with { ParentIdentity = step.ImageIdentity }
+            "size" => image with { SizeBytes = image.SizeBytes + 1 },
+            "digest" => image with { Sha256 = new('0', 64) },
+            "file" => image with { Identity = image.ParentIdentity },
+            _ => image with { ParentIdentity = image.Identity }
         };
-        var plan = fixture.Plan with { Steps = captureFirst ? [conflict] : [step, conflict with { StepId = "second" }] };
-        if (captureFirst) plan = plan with
+        var plan = fixture.Plan with
         {
-            CaptureRuntime = new()
-            {
-                Broker = new() { Path = step.ExecutablePath, SizeBytes = step.ImageSizeBytes, Sha256 = step.ImageSha256,
-                    Identity = step.ImageIdentity, ParentIdentity = step.ParentIdentity, RuntimeFiles = [] },
-                TimeoutMilliseconds = 5000, MaximumPngBytes = 8388608, MaximumFramesPerStep = 1
-            }
+            CaptureRuntime = new() { Broker = conflict, TimeoutMilliseconds = 5000, MaximumPngBytes = 8388608, MaximumFramesPerStep = 1 }
         };
         var held = new List<IDisposable>();
         try { Assert.Throws<IOException>(() => PlanInputLease.Acquire(plan, held)); }
@@ -91,8 +81,8 @@ public sealed class ExecutionPlanTests
         Directory.Move(step.WorkingDirectory, step.WorkingDirectory + "-moved");
     }
 
-    [Fact(DisplayName = "Frozen Execution Plan Keeps Independent Bytes And Leases Its Real Images And Definition")]
-    public void OwnsFrozenImages()
+    [Fact(DisplayName = "Frozen Execution Plan Protects Definition Bytes And Leaves The Main Image Accessible")]
+    public void ProtectsPlanBytes()
     {
         var fixture = ExecutionPlanFixture.Create();
         var mutableSteps = fixture.Plan.Steps.ToArray();
@@ -104,7 +94,8 @@ public sealed class ExecutionPlanTests
         bytes[0] = 0;
         Assert.Equal("--fixture", prepared.Plan.ReadWire().Steps[0].Arguments[0]);
         Assert.Equal(prepared.Plan.Export(), fixture.Codec.Read(prepared.Reference).Export());
-        foreach (var path in new[] { fixture.Image, Path.Combine(fixture.Instance.RuntimeRoot, prepared.Reference.RelativePath),
+        using (var image = File.Open(fixture.Image, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) Assert.Equal(3, image.Length);
+        foreach (var path in new[] { Path.Combine(fixture.Instance.RuntimeRoot, prepared.Reference.RelativePath),
             Path.Combine(fixture.Instance.RuntimeRoot, fixture.Plan.DefinitionBundle.RelativePath) })
         {
             Assert.Throws<IOException>(() => File.Delete(path));
@@ -129,8 +120,8 @@ public sealed class ExecutionPlanTests
     [InlineData("revision")]
     [InlineData("binding")]
     [InlineData("completion")]
-    [InlineData("image-size")]
-    [InlineData("image-identity")]
+    [InlineData("native-image-size")]
+    [InlineData("native-image-identity")]
     [InlineData("root-identity")]
     public void RejectsUnboundPlans(string fault)
     {
@@ -153,9 +144,9 @@ public sealed class ExecutionPlanTests
             "revision" => plan with { SourceRevisions = [] },
             "binding" => plan with { Steps = [step with { BindingId = Guid.NewGuid().ToString("D") }] },
             "completion" => plan with { CompletionAction = "shutdown" },
-            "image-size" => plan with { Steps = [step with { ImageSizeBytes = 4 }] },
-            "image-identity" => plan with { Steps = [step with { ImageIdentity = step.ParentIdentity }] },
-            _ => plan with { RootBindings = [plan.RootBindings[0] with { Identity = step.ImageIdentity }] }
+            "native-image-size" => plan with { Steps = [step with { ImageSizeBytes = 4 }] },
+            "native-image-identity" => plan with { Steps = [step with { ImageIdentity = step.WorkingDirectoryIdentity }] },
+            _ => plan with { RootBindings = [plan.RootBindings[0] with { Identity = FileTreeProtocol.ToWire(PhysicalObjectIdentity.Read(fixture.Image)) }] }
         };
         var before = File.ReadAllBytes(fixture.Image);
         Assert.ThrowsAny<Exception>(() => fixture.Codec.Freeze(plan));
@@ -210,7 +201,7 @@ public sealed class ExecutionPlanTests
         Assert.Equal(bytes, restored.Plan.Export());
     }
 
-    [Fact(DisplayName = "Reading Historical Intent Never Executes It And Refreezing Detects An Equal Byte Image Replacement")]
+    [Fact(DisplayName = "Reading Historical Intent Never Executes It And Refreezing Keeps The Canonical Image Path After Replacement")]
     public void PreservesHistoricalIntent()
     {
         var fixture = ExecutionPlanFixture.Create();

@@ -238,7 +238,7 @@ public sealed class CaptureFaultTests
             : fixture.State;
         return Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
     }
 
     private static string ContentPath(PcStageFixture fixture, BlobReference reference) =>

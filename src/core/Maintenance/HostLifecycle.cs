@@ -28,6 +28,25 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
     private Dictionary<(RecoveryHoldOwner Owner, Guid OperationId), Dictionary<string, ResourceClaimMode>>? _drainingContinuations;
 
     public HostLifecyclePhase Phase { get { lock (_gate) return _phase; } }
+    public event Action? PhaseChanged;
+    private TaskCompletionSource? _workReleased;
+
+    public Task ObserveWorkRelease()
+    {
+        lock (_gate) return (_workReleased ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
+
+    private void SignalWorkRelease()
+    {
+        _workReleased?.TrySetResult();
+        _workReleased = null;
+    }
+
+    private void SignalPhaseChange()
+    {
+        SignalWorkRelease();
+        PhaseChanged?.Invoke();
+    }
     public bool UsesRecoveryIndex(IRecoveryIndex candidate) => ReferenceEquals(recovery, candidate);
 
     internal string? ReadConfigurationRecovery(Guid bindingId)
@@ -91,6 +110,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
             _closingSession = sessionId;
             _closingCorrelation = correlationId;
             _phase = HostLifecyclePhase.Draining;
+            SignalPhaseChange();
             return DecideOrdinaryClose(verified, sessionId, correlationId);
         }
     }
@@ -134,6 +154,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         if (HasActiveWork()) return new(null, "accepted_writes_pending");
         _permit = new(Guid.NewGuid(), sessionId, correlationId, verified.Revision, clock.GetUtcNow().AddSeconds(30));
         _phase = HostLifecyclePhase.ClosePermitted;
+        SignalPhaseChange();
         return new(_permit, "close_permitted");
     }
 
@@ -145,6 +166,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         _drainingContinuations = null;
         _drainingOperations = null;
         _phase = HostLifecyclePhase.Running;
+        SignalPhaseChange();
     }
 
     internal IDisposable? TryEnterContinuation(RecoveryContinuation continuation, IReadOnlyList<ResourceClaim> claims)
@@ -185,6 +207,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
             var verified = recovery.Current;
             FreezeDrain(verified);
             _phase = HostLifecyclePhase.Draining;
+            SignalPhaseChange();
             return _completionDrain = new(this, operationId);
         }
     }
@@ -195,7 +218,11 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         {
             if (!ReferenceEquals(_completionDrain, drain) || _completionEffectEntered ||
                 _phase is not (HostLifecyclePhase.Draining or HostLifecyclePhase.ClosePermitted) || !CompletionReady()) return false;
-            _phase = HostLifecyclePhase.ClosePermitted;
+            if (_phase != HostLifecyclePhase.ClosePermitted)
+            {
+                _phase = HostLifecyclePhase.ClosePermitted;
+                SignalPhaseChange();
+            }
             return true;
         }
     }
@@ -250,6 +277,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
             _drainingContinuations = null;
             _drainingOperations = null;
             _phase = HostLifecyclePhase.Running;
+            SignalPhaseChange();
             return true;
         }
     }
@@ -383,7 +411,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
 
     internal void ReleaseAcceptedRun(AcceptedExecutionRun run)
     {
-        lock (_gate) if (IsRunActive(run)) _acceptedRuns.Remove(run.RunId);
+        lock (_gate) if (IsRunActive(run) && _acceptedRuns.Remove(run.RunId)) SignalWorkRelease();
     }
 
     internal AcceptedNotificationQueue RegisterNotificationQueue(ResourceLeaseManager owner, Guid operationId,
@@ -432,7 +460,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
 
     internal void ReleaseNotificationQueue(AcceptedNotificationQueue queue)
     {
-        lock (_gate) if (IsQueueActive(queue)) _notificationQueues.Remove(queue.OperationId);
+        lock (_gate) if (IsQueueActive(queue) && _notificationQueues.Remove(queue.OperationId)) SignalWorkRelease();
     }
 
     private void FreezeDrain(RecoveryProjection verified)
@@ -485,6 +513,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         {
             if (!_activeWork.Remove(id)) throw new InvalidOperationException("Write lease accounting is inconsistent");
             if (_completionHostPayloadWrite == id) _completionHostPayloadWrite = null;
+            SignalWorkRelease();
         }
     }
 
@@ -541,7 +570,7 @@ internal static class NotificationQueueResources
     internal static IReadOnlyList<ResourceClaim> SenderClaims { get; } = Array.AsReadOnly(new ResourceClaim[]
     {
         new("notifications:catalog", ResourceClaimMode.Reference), new("secrets:fields", ResourceClaimMode.Reference),
-        new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)
+        new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)
     });
 }
 
@@ -593,7 +622,7 @@ public sealed class PreparedDesktopExit : IDisposable
 internal static class PayloadCompletionClaims
 {
     internal static IReadOnlyList<ResourceClaim> All { get; } = Array.AsReadOnly<ResourceClaim>([
-        new("blobs:content", ResourceClaimMode.Reference),
+        new("runtime:payloads", ResourceClaimMode.Reference),
         new("maintenance:feed", ResourceClaimMode.Reference),
         new("maintenance:host-payload", ResourceClaimMode.Mutation)
     ]);

@@ -12,13 +12,13 @@ namespace NexusPipeline.Platform.Storage.Maintenance;
 internal sealed class PreparedHostUpdate : IDisposable
 {
     internal static IReadOnlyList<ResourceClaim> PreparationClaims { get; } = Array.AsReadOnly<ResourceClaim>([
-        new("blobs:content", ResourceClaimMode.Reference), new("maintenance:feed", ResourceClaimMode.Reference),
+        new("runtime:payloads", ResourceClaimMode.Reference), new("maintenance:feed", ResourceClaimMode.Reference),
         new("maintenance:host-payload", ResourceClaimMode.Reference), new("maintenance:metadata", ResourceClaimMode.Mutation)
     ]);
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _lease;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ResourceOperationLease _root;
     private readonly ResourceOperationBorrow _borrow;
     private readonly TreeReadLease _before;
@@ -29,13 +29,13 @@ internal sealed class PreparedHostUpdate : IDisposable
     private readonly string _profile;
     private bool _disposed;
 
-    private PreparedHostUpdate(RuntimeInstance instance, InstanceLease lease, StateDatabase database, ResourceOperationLease root,
+    private PreparedHostUpdate(RuntimeInstance instance, InstanceLease lease, NexusStateDatabase database, ResourceOperationLease root,
         ResourceOperationBorrow borrow, TreeReadLease before, PreparedPayloadPlan frozen, HostUpdateSource source,
         OperationIdentity identity, ContractReader contracts, string profile)
     { _instance = instance; _lease = lease; _database = database; _root = root; _borrow = borrow; _before = before;
       _frozen = frozen; _source = source; _identity = identity; _contracts = contracts; _profile = profile; }
 
-    internal static PreparedHostUpdate Prepare(RuntimeInstance instance, InstanceLease lease, StateDatabase database,
+    internal static PreparedHostUpdate Prepare(RuntimeInstance instance, InstanceLease lease, NexusStateDatabase database,
         ResourceLeaseManager resources, ResourceOperationLease root, HostUpdateRequest request,
         VerifiedUpdateCandidate candidate, PayloadApplyRoots roots, ContractReader contracts, CancellationToken cancellation)
     {
@@ -53,8 +53,8 @@ internal sealed class PreparedHostUpdate : IDisposable
                 cancellation.ThrowIfCancellationRequested();
                 var target = PhysicalPathPolicy.NormalizeWithoutLinks(roots.HostPayloadRoot);
                 var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!);
-                var blobs = new ImmutableBlobStore(instance, contracts);
-                var before = new FileTreeArchive(new(SnapshotBudget.Default), blobs).CaptureApplication(target, cancellation);
+                var blobs = new RuntimePayloadStore(instance, contracts);
+                var before = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).CaptureApplication(target, cancellation);
                 if (before.Snapshot.Shape != FileObjectKind.Directory) throw Invalid();
                 _ = new UpdateManifestCodec(contracts).RequireOriginal(before, blobs, candidate.Manifest.Profile);
                 held = TreeReadLease.AcquireApplication(target, parent, before);
@@ -77,7 +77,7 @@ internal sealed class PreparedHostUpdate : IDisposable
         catch { frozen?.Dispose(); held?.Dispose(); borrow.Dispose(); throw; }
     }
 
-    internal T UseAcceptance<T>(RuntimeInstance instance, StateDatabase database,
+    internal T UseAcceptance<T>(RuntimeInstance instance, NexusStateDatabase database,
         Func<OperationIdentity, FrozenPayloadApply, BlobReference, HostUpdateSource, T> use)
     {
         lock (_gate)

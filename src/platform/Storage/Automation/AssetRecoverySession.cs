@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 internal sealed class AssetRecoverySession : IAssetRecoverySession, IDisposable
 {
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly RuntimeInstance _instance;
     private readonly FrozenAssetPreparation _frozen;
     private readonly AssetPreparationPlan _plan;
@@ -21,7 +21,7 @@ internal sealed class AssetRecoverySession : IAssetRecoverySession, IDisposable
     private readonly Func<Guid, WriterStopObservation> _writers;
     private readonly List<IDisposable> _held = [];
 
-    internal AssetRecoverySession(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+    internal AssetRecoverySession(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
         RegisteredJournal expected, Func<Guid, WriterStopObservation> writers)
     {
         _database = database;
@@ -29,9 +29,8 @@ internal sealed class AssetRecoverySession : IAssetRecoverySession, IDisposable
         _writers = writers;
         try
         {
-            var blobs = new ImmutableBlobStore(instance, contracts);
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, expected.PlanPath));
-            _reference = new(expected.PlanPath, new FileInfo(path).Length, expected.PlanDigest);
+            var blobs = new RuntimePayloadStore(instance, contracts);
+            _reference = RuntimePayloadStore.PlanReference(instance, expected.PlanPath, expected.PlanDigest);
             _held.Add(blobs.OpenVerified(_reference));
             _frozen = new AssetPlanCodec(instance, contracts, blobs).Read(_reference);
             _plan = _frozen.ReadWire();
@@ -191,7 +190,7 @@ internal sealed class AssetRecoverySession : IAssetRecoverySession, IDisposable
 
     private AutomationImportResult ReadResult()
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return AssetPreparationAcceptance.ReadAccepted(connection, transaction, Guid.Parse(_plan.OperationId), false).Result;
     }
@@ -210,7 +209,7 @@ internal sealed class AssetRecoverySession : IAssetRecoverySession, IDisposable
 
     private void MarkQuarantined(string reason) => _database.Write((connection, transaction) =>
     {
-        AutomationRowWriter.Row(connection, transaction, "UPDATE automation.automation_imports SET state=3,reason_code=$0 WHERE journal_id=$1 AND state IN (0,3);", reason, _journal.Id);
+        DatabaseConnections.Execute(connection, transaction, "UPDATE main.automation_imports SET state=3,reason_code=$0 WHERE journal_id=$1 AND state IN (0,3);", reason, _journal.Id);
         return true;
     });
 

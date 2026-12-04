@@ -29,7 +29,7 @@ internal sealed class DatabaseWriteScope : IDisposable
                 scope._file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 scope._identity = PhysicalObjectIdentity.Read(scope._file.SafeFileHandle);
                 if (PhysicalObjectIdentity.Read(path) != scope._identity) throw new IOException("database_write_identity_changed");
-                scope._connection = DatabaseConnections.Open(path, domains: DatabaseDomain.All);
+                scope._connection = DatabaseConnections.Open(path);
             }
             catch
             {

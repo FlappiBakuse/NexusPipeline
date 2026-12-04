@@ -29,7 +29,7 @@ internal static class SecretStoreFixture
         if (!root.StartsWith(allowed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Secret reader escaped owned root");
         var instance = new InstanceRoot(new ContractReader()).OpenExisting(root);
         if (instance.InstanceId != settings.RootElement.GetProperty("instanceId").GetGuid()) throw new IOException("Secret fixture instance changed");
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(input)!, "reader-diagnostics"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(input)!, "reader-diagnostics"));
         var store = new SecretFieldStore(instance, database);
         using var material = await store.ReadAsync(new("fixture-extension", settings.RootElement.GetProperty("subjectId").GetGuid(), "credential"), default);
         var matches = false;

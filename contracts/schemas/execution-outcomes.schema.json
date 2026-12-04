@@ -21,14 +21,7 @@
       ]
     },
     "businessOutcome": {
-      "enum": [
-        "unverified",
-        "succeeded",
-        "partial",
-        "failed",
-        "notApplicable",
-        "cancelled"
-      ]
+      "$ref": "execution-values.schema.json#/$defs/businessOutcome"
     },
     "lifecycleOutcome": {
       "enum": [

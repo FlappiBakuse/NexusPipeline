@@ -1,5 +1,8 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Records;
@@ -10,9 +13,11 @@ public sealed record RunDiagnostic(DateTimeOffset RecordedAt, string StepId, Gui
     public Guid? ResourceJournalId { get; init; }
 }
 
-internal sealed class RunDiagnosticStore(RuntimeInstance instance, StateDatabase database)
+internal sealed class RunDiagnosticStore(RuntimeInstance instance, NexusStateDatabase database)
 {
-    private sealed record Document(string Format, int Version, Guid JournalId, RunDiagnostic Diagnostic);
+    private const int MaximumFileBytes = 128 * 4096;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private sealed record Document(string Format, int Version, Guid? RunId, Guid JournalId, RunDiagnostic Diagnostic);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
     internal void Record(Guid journal, string step, Guid? user, string phase, string reason, Exception error, Guid? resourceJournalId = null)
@@ -21,37 +26,46 @@ internal sealed class RunDiagnosticStore(RuntimeInstance instance, StateDatabase
             throw new ArgumentException("run_diagnostic_invalid");
         lock (database)
         {
-            var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "diagnostics", "runs", journal.ToString("D")));
-            Directory.CreateDirectory(directory);
-            PhysicalPathPolicy.NormalizeWithoutLinks(directory);
-            if (Directory.EnumerateFiles(directory, "*.json").Take(128).Count() == 128) return;
-            using var output = new FileStream(Path.Combine(directory, Guid.NewGuid().ToString("D") + ".json"),
-                FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-            JsonSerializer.Serialize(output, new Document("nexus.run.diagnostic", 1, journal,
-                new(DateTimeOffset.UtcNow, step, user, phase, reason, error.GetType().Name) { ResourceJournalId = resourceJournalId }), Json);
-            output.Flush(flushToDisk: true);
+            var run = RunFileLocation.FromJournal(instance, database, new ContractReader(), journal);
+            var document = new Document("nexus.run.diagnostic", 1, run?.RunId, journal,
+                new(DateTimeOffset.UtcNow, step, user, phase, reason, error.GetType().Name) { ResourceJournalId = resourceJournalId });
+            var line = JsonSerializer.Serialize(document, Json);
+            if (run is null)
+            {
+                new RuntimeDiagnosticLog(instance, maintenance: false).Append(line, newLine: true);
+                return;
+            }
+            Directory.CreateDirectory(run.Directory);
+            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(run.Directory, "diagnostics.jsonl"));
+            using var output = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 65536);
+            if (output.Length + Utf8.GetByteCount(line) + 1 > MaximumFileBytes) return;
+            using var writer = new StreamWriter(output, Utf8) { NewLine = "\n" };
+            writer.WriteLine(line);
         }
     }
 
     internal IReadOnlyList<RunDiagnostic> Read(IEnumerable<Guid> journals)
     {
         var result = new List<RunDiagnostic>();
+        var expected = journals.ToHashSet();
         lock (database)
-            foreach (var journal in journals)
+            foreach (var run in expected.Select(journal => RunFileLocation.FromJournal(instance, database, new ContractReader(), journal))
+                .OfType<RunFileLocation>().DistinctBy(item => item.RunId))
             {
-                var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "diagnostics", "runs", journal.ToString("D")));
-                if (!Directory.Exists(directory)) continue;
-                foreach (var path in Directory.EnumerateFiles(directory, "*.json").Take(128))
+                var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(run.Directory, "diagnostics.jsonl"));
+                if (!File.Exists(path)) continue;
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (input.Length > MaximumFileBytes) throw new IOException("run_diagnostic_size_invalid");
+                using var reader = new StreamReader(input, Utf8);
+                while (reader.ReadLine() is { } line)
                 {
-                    using var input = new FileStream(PhysicalPathPolicy.NormalizeWithoutLinks(path), FileMode.Open, FileAccess.Read, FileShare.Read);
-                    if (input.Length > 4096) throw new IOException("run_diagnostic_size_invalid");
-                    var document = JsonSerializer.Deserialize<Document>(input, Json) ?? throw new IOException("run_diagnostic_invalid");
-                    if (document.Format != "nexus.run.diagnostic" || document.Version != 1 || document.JournalId != journal ||
+                    var document = JsonSerializer.Deserialize<Document>(line, Json) ?? throw new IOException("run_diagnostic_invalid");
+                    if (document.Format != "nexus.run.diagnostic" || document.Version != 1 || document.RunId != run.RunId || document.JournalId == Guid.Empty ||
                         document.Diagnostic is not { StepId.Length: >= 1 and <= 120, Phase.Length: >= 1 and <= 40,
                             ReasonCode.Length: >= 1 and <= 120, ExceptionType.Length: >= 1 and <= 160 } diagnostic ||
                         diagnostic.UserId == Guid.Empty || diagnostic.ResourceJournalId == Guid.Empty || diagnostic.RecordedAt.Offset != TimeSpan.Zero)
                         throw new IOException("run_diagnostic_invalid");
-                    result.Add(diagnostic);
+                    if (expected.Contains(document.JournalId)) result.Add(diagnostic);
                 }
             }
         return result.OrderBy(item => item.RecordedAt).TakeLast(128).ToArray();

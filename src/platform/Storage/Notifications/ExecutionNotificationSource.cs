@@ -29,7 +29,7 @@ internal sealed class ExecutionNotificationSource
     }
 
     [SupportedOSPlatform("windows")]
-    internal static ExecutionNotificationSource? ReadActual(RuntimeInstance instance, StateDatabase database,
+    internal static ExecutionNotificationSource? ReadActual(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, ExecutionRunFinality finality, AttemptReceipt receipt)
     {
         if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot)
@@ -52,7 +52,7 @@ internal sealed class ExecutionNotificationSource
         var routes = ReadRoutes(total, bundle);
         var facts = OrderedFacts(bound.Plan, total, document.Root, receipt);
         string subject;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             RequirePublishedRecord(connection, transaction, receipt);
@@ -83,7 +83,7 @@ internal sealed class ExecutionNotificationSource
         if (AttemptReceiptStore.ReadInside(connection, transaction, receipt.Facts.AttemptId) != receipt) throw Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT attempt_id,attempt_ordinal,engine_outcome,business_outcome,lifecycle_outcome,recovery_outcome,reason_code " +
-            "FROM records.run_records WHERE run_id=$run;";
+            "FROM main.run_records WHERE run_id=$run;";
         command.Parameters.AddWithValue("$run", receipt.Facts.RunId.ToString("D"));
         using var row = command.ExecuteReader(); var facts = receipt.Facts;
         if (!row.Read() || row.GetString(0) != facts.AttemptId.ToString("D") || row.GetInt32(1) != facts.Ordinal ||
@@ -96,7 +96,7 @@ internal sealed class ExecutionNotificationSource
     {
         NotificationDeliveryCodec.Content(reference);
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw Invalid();
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         return contracts.Read<AutomationBundle>(bytes, "automation-bundle.schema.json");
     }

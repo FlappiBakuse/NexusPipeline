@@ -18,7 +18,7 @@ internal sealed class AndroidCaptureProcess : IExecutionCaptureProcess
     private readonly PreparedCaptureContext _source;
     private readonly ExecutionTimeBudget _budget;
     private readonly Guid _instance, _attempt;
-    private readonly ExecutionPlanInterpreterImage _tool;
+    private readonly ExecutionValuesInterpreterImage _tool;
     private readonly ImmutableArray<string> _arguments;
     private PreparedStoppedTarget? _stopped;
     private OwnedWorkerIdentity? _root;
@@ -115,26 +115,26 @@ internal sealed class AndroidCaptureProcess : IExecutionCaptureProcess
         _finished = true;
     }
 
-    public T UseStopped<T>(ImmutableBlobStore blobs,
-        Func<OwnedWorkerIdentity?, OwnedTargetInventory, BlobReference?, string, CapturePngInfo?, T> publish)
+    public T UseStopped<T>(Func<OwnedWorkerIdentity?, OwnedTargetInventory, IReadOnlyList<CapturePngSpool>, string, T> publish)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_finished || _stopped is null) throw new IOException("execution_capture_collection_pending");
         return _stopped.Use(_helper, inventory =>
         {
-            BlobReference? png = null; CapturePngInfo? info = null;
+            IReadOnlyList<CapturePngSpool> frames = [];
             if (_naturalComplete && _exitCode == 0 && _reason == "execution_capture_frame_pending")
             {
                 try
                 {
                     RequireFramePublication();
-                    info = _png.ReadVerifiedInfo(); png = _png.VerifyAndPersist(blobs);
+                    _png.VerifyFrame();
                     RequireFramePublication();
+                    frames = [_png];
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                { png = null; info = null; _reason = "execution_capture_frame_rejected"; }
+                { _reason = "execution_capture_frame_rejected"; }
             }
-            return publish(_root, inventory, png, png is null ? _reason : "execution_capture_frame_verified", info);
+            return publish(_root, inventory, frames, frames.Count == 0 ? _reason : "execution_capture_frame_verified");
         });
     }
 

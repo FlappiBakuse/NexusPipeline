@@ -14,7 +14,7 @@ public sealed record ExtensionDetails(string ExtensionId, long InstalledRevision
         new Dictionary<string, IReadOnlyDictionary<string, string>>();
 }
 
-public sealed class ExtensionDetailsReader(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots)
 {
     public (byte[] Bytes, string ContentType)? ReadIcon(string extensionId)
@@ -58,7 +58,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, StateDataba
         BoundExtensionInstallation installed, ContractReader contracts)
     {
         var package = installed.Operation.Source.Package ?? throw new IOException("extension_original_package_missing");
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(package.Archive);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(package.Archive);
         using var zip = NexusPipeline.Platform.Extensions.ExtensionPackageArchive.Open(input, CancellationToken.None);
         var bytes = zip.ReadManifest(CancellationToken.None);
         if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)

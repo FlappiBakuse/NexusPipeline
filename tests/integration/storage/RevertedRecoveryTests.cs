@@ -68,7 +68,7 @@ public sealed class RevertedRecoveryTests
         await using var fixture = new InstallationCrashFixture("physical", PayloadAction.Upgrade, "candidate-moved");
         await fixture.StartAsync(); RequireStopped(fixture, await fixture.StopAsync());
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = Open(fixture); var registry = new RecoveryJournalRegistry(database);
+        var database = Open(fixture); var registry = new OperationRecoveryStore(database);
         var snapshot = registry.ReadSnapshot();
         new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).InspectBindings(snapshot);
         var ownership = new JournalRecoveryOwnership(database);
@@ -107,7 +107,7 @@ public sealed class RevertedRecoveryTests
         Assert.False(Directory.Exists(bound.Plan.TargetPath)); AssertInstalledRevision(database, 1);
         var after = fixture.History(); Assert.Equal(history.Length, after.Length);
         for (var i = 0; i < history.Length; i++) Assert.Equal(history[i], after[i]);
-        Assert.NotEmpty(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations);
+        Assert.NotEmpty(new OperationRecoveryStore(database).ReadSnapshot().Isolations);
     }
 
     [Fact(DisplayName = "Changed Restoration Artifact Cannot Authorize Another Physical Move Or Close The Forward Outbox")]
@@ -116,7 +116,7 @@ public sealed class RevertedRecoveryTests
         await using var fixture = new InstallationCrashFixture("physical", PayloadAction.Upgrade, "candidate-moved");
         await fixture.StartAsync(); RequireStopped(fixture, await fixture.StopAsync());
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = Open(fixture); var registry = new RecoveryJournalRegistry(database); var before = registry.ReadSnapshot();
+        var database = Open(fixture); var registry = new OperationRecoveryStore(database); var before = registry.ReadSnapshot();
         var ownership = new JournalRecoveryOwnership(database);
         using (ownership.Begin(before.Journals))
         {
@@ -137,9 +137,9 @@ public sealed class RevertedRecoveryTests
         }
     }
 
-    private static StateDatabase Open(InstallationCrashFixture fixture) => StateDatabase.OpenExisting(
+    private static NexusStateDatabase Open(InstallationCrashFixture fixture) => NexusStateDatabase.OpenExisting(
         fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-    private static BoundExtensionPayload Binding(InstallationCrashFixture fixture, StateDatabase database) =>
+    private static BoundExtensionPayload Binding(InstallationCrashFixture fixture, NexusStateDatabase database) =>
         new ExtensionPayloadBinding(fixture.Instance, database, new(), fixture.Roots).Read(fixture.JournalId, fixture.Plan);
     private static void RequireStopped(InstallationCrashFixture fixture, OwnedCrashStop stopped)
     {
@@ -147,9 +147,9 @@ public sealed class RevertedRecoveryTests
         Assert.Contains(stopped.Family, item => item.ProcessId == fixture.Native.ProcessId && item.CreatedAtUtc == fixture.Native.CreatedAtUtc);
         Assert.All(stopped.Family, item => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(item)));
     }
-    private static void AssertInstalledRevision(StateDatabase database, long? expected)
+    private static void AssertInstalledRevision(NexusStateDatabase database, long? expected)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var current = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin");
         Assert.Equal(expected, current?.Revision);
@@ -157,9 +157,9 @@ public sealed class RevertedRecoveryTests
     private static string Fingerprint(string path) => string.Join("\n", Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
         .OrderBy(item => item, StringComparer.Ordinal).Select(item => Path.GetRelativePath(path, item) + ":" +
             PhysicalObjectIdentity.Read(item) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(item)))));
-    private static void Sql(StateDatabase database, string statement)
+    private static void Sql(NexusStateDatabase database, string statement)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = statement; command.ExecuteNonQuery();
     }
 }

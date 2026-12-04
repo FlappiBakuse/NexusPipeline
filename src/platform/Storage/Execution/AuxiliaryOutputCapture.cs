@@ -13,12 +13,12 @@ internal sealed class AuxiliaryOutputCapture : IDisposable
     private bool _attempted, _disposed;
     private readonly string _startClosed, _collectionPending;
 
-    internal AuxiliaryOutputCapture(ImmutableBlobStore blobs, StepEvidenceBinding binding, long remainingBytes,
+    internal AuxiliaryOutputCapture(RuntimeInstance instance, string path, StepEvidenceBinding binding, long remainingBytes,
         string startClosed = "execution_auxiliary_start_closed", string collectionPending = "execution_auxiliary_output_collection_pending",
         BindingRawAllowance? bindingAllowance = null, LiveLogWriter? live = null)
     {
         _startClosed = startClosed; _collectionPending = collectionPending;
-        _raw = new(blobs, binding, maximumRecordedBytes: remainingBytes, bindingAllowance: bindingAllowance, live: live);
+        _raw = new(instance, path, binding, maximumRecordedBytes: remainingBytes, bindingAllowance: bindingAllowance, live: live);
         _capture = new(_output, _raw); _lines = DrainLinesAsync();
     }
 
@@ -31,7 +31,7 @@ internal sealed class AuxiliaryOutputCapture : IDisposable
         catch { _output.CloseUnstartedEnds(); throw; }
     }
 
-    internal async Task<BlobReference> CollectAsync(TimeSpan timeout)
+    internal async Task<RawOutputReference> CollectAsync(TimeSpan timeout)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_attempted) _output.CloseUnstartedEnds();

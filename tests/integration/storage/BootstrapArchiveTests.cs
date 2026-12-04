@@ -26,7 +26,7 @@ public sealed class BootstrapArchiveTests
         File.WriteAllText(Path.Combine(source, "desktop/renderer.exe"), "desktop");
         File.WriteAllText(Path.Combine(source, "host.exe"), "host");
         File.WriteAllText(Path.Combine(source, "maintenance-extra.dll"), "outside");
-        var archiver = new FileTreeArchive(new(SnapshotBudget.Default), new(instance, new()));
+        var archiver = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, new()));
         var candidate = archiver.Capture(source, default);
         var selected = BootstrapArchive.Select(candidate, prefix + "helper.exe");
         var output = Path.Combine(root, "bootstrap");
@@ -94,7 +94,7 @@ public sealed class BootstrapArchiveTests
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
         var source = Path.Combine(root, "source"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "input.bin"), "original");
-        return (root, source, new FileTreeArchive(new(SnapshotBudget.Default), new(instance, new())).Capture(source, default));
+        return (root, source, new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, new())).Capture(source, default));
     }
 
 }

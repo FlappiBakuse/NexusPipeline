@@ -31,19 +31,19 @@ public sealed class ManualRecoveryTests(ITestOutputHelper output)
         Assert.Equal("faultReady", report.GetProperty("status").GetString());
         var instance = report.GetProperty("instance").Deserialize<RuntimeInstance>()!;
         var operation = report.GetProperty("operationId").GetGuid(); var task = report.GetProperty("taskId").GetGuid();
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"));
         ManualWorkState? pending = null;
         ManualWorkInventory.Visit(instance, database, new(), state => pending = state);
         Assert.NotNull(pending); Assert.Null(pending.Result);
         Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(pending.Source.Document.Creator.Process));
         var before = File.ReadAllBytes(database.DatabasePath);
-        Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance,
+        Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
             Path.Combine(root, "live-startup"), new JournalStartupAdmission(instance, new()))).Message);
         Assert.Equal(before, File.ReadAllBytes(database.DatabasePath));
         Assert.True((await owner.StopAsync()).CompleteJobStopped);
         Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(pending.Source.Document.Creator.Process));
         using var lease = InstanceLease.Acquire(instance, new());
-        database = StateDatabase.OpenExisting(instance, Path.Combine(root, "stopped-startup"), new JournalStartupAdmission(instance, new()));
+        database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "stopped-startup"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
@@ -79,7 +79,7 @@ public sealed class ManualRecoveryTests(ITestOutputHelper output)
 
             SQLitePCL.sqlite3 Observe(bool readOnly, DatabaseDomain domains)
             {
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: readOnly, domains: domains);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: readOnly);
                 SQLitePCL.raw.sqlite3_trace(connection.Handle!, trace, null);
                 return connection.Handle!;
             }
@@ -94,6 +94,6 @@ public sealed class ManualRecoveryTests(ITestOutputHelper output)
         Assert.Equal(original, store.Lookup(operation, "fixture:caller", "fixture", "tasks", task, 7)!.ResultReference);
         lease.Dispose();
         await lease.WhenExecutionPublicationsReleased;
-        _ = StateDatabase.OpenExisting(instance, Path.Combine(root, "reconciled-startup"), new JournalStartupAdmission(instance, new()));
+        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reconciled-startup"), new JournalStartupAdmission(instance, new()));
     }
 }

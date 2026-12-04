@@ -21,48 +21,45 @@ public sealed class PcHistoryTests
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             var source = fixture.Source; var state = fixture.State;
-            var blobs = new ImmutableBlobStore(source.Instance, new());
+            var blobs = new RuntimePayloadStore(source.Instance, new());
             var parent = state.Journal;
-            var plan = new BlobReference(parent.PlanPath, new FileInfo(Path.Combine(source.Instance.RuntimeRoot, parent.PlanPath)).Length, parent.PlanDigest);
+            var plan = AttemptPreparedBinding.Reference(source.Instance, parent);
             var closure = new PlanReferenceClosure(source.Instance, new(), blobs, source.Database);
             var references = closure.Read(parent, plan);
             var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
             var main = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
             var part = RawOutputCodec.Read(blobs, result.Binding, main.RawOutput!).Parts.First().Content;
-            var index = new BlobReferenceIndex(source.Instance, new(), source.Database, blobs);
-            using (var exclusive = new FileStream(Path.Combine(source.Instance.RuntimeRoot, part.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
-            {
-                Assert.Equal(references, closure.Read(parent, plan));
-                Assert.True(index.IsReferenced(part));
-                Assert.Throws<IOException>(() => new StepEvidenceReader(source.Instance, source.Database, new())
-                    .Read(result.Binding, result.Latest.Artifact, true));
-            }
-            var candidate = Assert.Single(new CleanupPlanCodec(source.Instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [part]).Items);
-            Assert.Equal(CleanupStepResult.SkippedReferenced, new BlobCleanup(source.Instance, blobs, index).RemoveVerified(candidate));
-            blobs.Verify(part);
+            Assert.Equal(references, closure.Read(parent, plan));
+            Assert.Equal(part.SizeBytes, RunLogFile.Read(source.Instance, part).LongLength);
             var stage = Assert.Single(PcStageCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             var target = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.Equal("retained", target.Stage);
-            var unrelated = blobs.PersistContent(Guid.NewGuid().ToByteArray(), default);
-            Assert.False(index.IsReferenced(unrelated));
             var targetArtifacts = TargetJobCodec.ReadHistory(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
                 .Select(item => item.Evidence).OfType<BlobReference>().Append(stage.Artifact).Distinct();
             foreach (var artifact in targetArtifacts)
             {
-                var path = Path.Combine(source.Instance.RuntimeRoot, artifact.RelativePath);
-                var original = File.ReadAllBytes(path); var damaged = original.ToArray(); damaged[0] ^= 1;
+                using var stream = blobs.OpenVerified(artifact);
+                var original = new byte[checked((int)stream.Length)];
+                stream.ReadExactly(original);
+                var damaged = original.ToArray(); damaged[0] ^= 1;
                 try
                 {
-                    File.WriteAllBytes(path, damaged);
+                    Replace(artifact, damaged);
                     Assert.Throws<IOException>(() => closure.Read(parent, plan));
-                    Assert.Throws<IOException>(() => index.IsReferenced(unrelated));
-                    Assert.Equal(damaged, File.ReadAllBytes(path));
-                    var current = new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == parent.JournalId);
+                    var current = new OperationRecoveryStore(source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == parent.JournalId);
                     Assert.True(System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(parent),
                         System.Text.Json.JsonSerializer.SerializeToElement(current)));
                 }
-                finally { File.WriteAllBytes(path, original); }
+                finally { Replace(artifact, original); }
                 Assert.Equal(references, closure.Read(parent, plan));
+            }
+
+            void Replace(BlobReference artifact, byte[] bytes)
+            {
+                using var connection = DatabaseConnections.Open(source.Database.DatabasePath);
+                using var command = DatabaseConnections.Command(connection, null,
+                    "UPDATE runtime_payloads SET bytes=$0 WHERE reference=$1;", bytes, artifact.RelativePath);
+                Assert.Equal(1, command.ExecuteNonQuery());
             }
         });
     }

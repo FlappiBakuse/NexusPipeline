@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 public sealed record AssetAcceptanceResult(AutomationImportResult Result, string PlanPath, string PlanDigest);
 
-public sealed class AssetPreparationAcceptance(RuntimeInstance instance, ContractReader contracts, StateDatabase database)
+public sealed class AssetPreparationAcceptance(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     public static OperationIdentity Identity(AssetPreparationPlan plan, string subjectId) => Identity(Guid.Parse(plan.OperationId), subjectId,
         plan.Input.Sha256, plan.PreviewDigest, plan.ExpectedCatalogRevision, plan.Roots.ToDictionary(value => Guid.Parse(value.SourceRootId), value => value.Path));
@@ -51,10 +51,10 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
         {
             var acceptance = OperationRows.Accept(connection, transaction, operation, acceptedAt);
             if (!acceptance.IsNew) return ReadAccepted(connection, transaction, operation.OperationId, false);
-            _ = AutomationEdits.Apply(AutomationRows.Read(connection, transaction), bundle.Definitions);
+            _ = AutomationEdits.Apply(database.AutomationConfig.Read(connection, transaction).Catalog, bundle.Definitions);
             VerifyAssetIds(connection, transaction, plan);
-            RecoveryJournalRegistry.RegisterInside(connection, transaction, journal, effects, writer);
-            AutomationRowWriter.Row(connection, transaction, "INSERT INTO automation.automation_imports VALUES($0,$1,0,NULL,'asset_preparation_pending');",
+            OperationRecoveryStore.RegisterInside(connection, transaction, journal, effects, writer);
+            DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.automation_imports VALUES($0,$1,0,NULL,'asset_preparation_pending');",
                 operation.OperationId, journal.JournalId);
             return new(new(operation.OperationId, journal.JournalId, AutomationImportState.Accepted, null, "asset_preparation_pending", true), journal.PlanPath, journal.PlanDigest);
         });
@@ -64,7 +64,7 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM automation.automation_assets WHERE asset_id=$id);";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.automation_assets WHERE asset_id=$id);";
         var parameter = command.Parameters.Add("$id", SqliteType.Text);
         foreach (var asset in plan.Assets)
         {
@@ -75,7 +75,7 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
 
     internal ParsedAutomationBundle ReadDefinitions(AssetPreparationPlan plan)
     {
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         using var input = blobs.OpenVerified(AssetPlanCodec.Reference(plan.Input));
         if (input.Length > StrictJson.MaximumBytes) throw new IOException("asset_preparation_input_size_invalid");
         var bytes = new byte[checked((int)input.Length)];
@@ -89,7 +89,7 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT i.journal_id,i.state,i.catalog_revision,i.reason_code,j.plan_path,j.plan_digest FROM automation.automation_imports i " +
+        command.CommandText = "SELECT i.journal_id,i.state,i.catalog_revision,i.reason_code,j.plan_path,j.plan_digest FROM main.automation_imports i " +
             "JOIN main.operation_journals j ON i.journal_id=j.journal_id WHERE i.operation_id=$id AND j.operation_id=$id;";
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         using var reader = command.ExecuteReader();

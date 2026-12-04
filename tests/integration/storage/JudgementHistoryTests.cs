@@ -16,8 +16,8 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementHistoryTests
 {
-    [Fact(DisplayName = "A Collected Step Replays Stored Http Evidence And Retains Its Referenced Content")]
-    public async Task ReplaysArchivedHttp()
+    [Fact(DisplayName = "A Collected Step Reads Its Final Result Without Repeating Its Http Request")]
+    public async Task ReadsFinalHttpDecision()
     {
         using var http = new JudgementHttpFixture();
         using var fixture = new JudgementIntegrationFixture(AutomationJudgementLanguage.JavaScript,
@@ -31,32 +31,11 @@ public sealed class JudgementHistoryTests
         var source = fixture.Source;
         var state = fixture.State;
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(source.Instance, new());
-        var document = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var evidence = JudgementEvidenceCodec.Read(blobs, result.Binding, document.Judgement!);
-        var entry = Assert.Single(evidence.Exchanges, item => !item.ProbeObservations.IsEmpty);
-        var reference = Assert.Single(entry.ProbeObservations);
-        var archive = JudgementProbeArchive.Read(blobs, reference);
+        var judgement = Assert.IsType<RunJudgement>(RunJudgementStore.Read(source.Instance, result.Binding));
+        Assert.Equal(BusinessOutcome.Succeeded, judgement.Decision?.Outcome);
+        Assert.Null(judgement.Diagnostic);
         var reader = new StepEvidenceReader(source.Instance, source.Database, new());
         Assert.Equal(BusinessOutcome.Succeeded, reader.Read(result.Binding, result.Latest.Artifact, true).Business);
-        var references = reader.ReadReferences(result.Binding, result.Latest.Artifact);
-        Assert.Contains(reference, references);
-        Assert.All(archive.Parts, part => Assert.Contains(part, references));
-        var part = archive.Parts[0];
-        using (var exclusive = new FileStream(Path.Combine(source.Instance.RuntimeRoot, part.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
-        {
-            Assert.Equal(references, reader.ReadReferences(result.Binding, result.Latest.Artifact));
-            Assert.True(new BlobReferenceIndex(source.Instance, new(), source.Database, blobs).IsReferenced(part));
-            Assert.Throws<IOException>(() => reader.Read(result.Binding, result.Latest.Artifact, true));
-        }
-        var candidate = Assert.Single(new CleanupPlanCodec(source.Instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [part]).Items);
-        var cleanup = new BlobCleanup(source.Instance, blobs, new(source.Instance, new(), source.Database, blobs));
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(candidate));
-        blobs.Verify(part);
-        var bytes = File.ReadAllBytes(Path.Combine(source.Instance.RuntimeRoot, part.RelativePath)); bytes[0] ^= 1;
-        File.WriteAllBytes(Path.Combine(source.Instance.RuntimeRoot, part.RelativePath), bytes);
-        Assert.Equal(references, reader.ReadReferences(result.Binding, result.Latest.Artifact));
-        Assert.Throws<IOException>(() => reader.Read(result.Binding, result.Latest.Artifact, true));
         Assert.Equal(1, http.Requests);
     }
 

@@ -16,7 +16,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class StepWriterScope : IConfigurationWriterScope
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly Guid _journalId;
@@ -38,7 +38,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
     internal string Role => _role;
     internal string StepId => _stepId;
 
-    internal StepWriterScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal StepWriterScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         Guid parentJournalId, string stepId, string role = "process", Guid? judgementOwnerId = null, ExecutionProviderRegistry.PreparedExecutionProvider? provider = null)
     {
         using var identity = InstanceReadScope.Hold(instance, lease);
@@ -56,9 +56,9 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             throw new IOException("execution_writer_engine_unavailable");
         RequireProvider(step);
         OperationId = state.Journal.OperationId; ProcessScopeId = Guid.Parse(state.Attempt.AttemptId); JournalIds = [parentJournalId];
-        Command = role == "process" ? EditorCommandPolicy.Freeze(new(step.ExecutablePath, step.ImageSha256, step.Arguments.ToImmutableArray(), step.WorkingDirectory)
-            { ExclusiveProgram = step.ExclusiveProgram == true, ExclusiveProgramInUserSession = step.ExclusiveProgramInUserSession == true }) :
-            role == "judgement" ? ExecutionJudgementInputs.Command(state.Total, stepId) :
+        Command = role == "process" ? EditorCommandPolicy.Freeze(new(step.ExecutablePath, step.ImageSha256 ?? string.Empty, step.Arguments.ToImmutableArray(), step.WorkingDirectory)
+            { ExclusiveProgram = step.ExclusiveProgram == true, ExclusiveProgramInUserSession = step.ExclusiveProgramInUserSession == true },
+            requireImageDigest: step.Provider is not null) :
             HookCommand(step, role);
         CommandLineSyntax = ExecutionBindingRoles.IsHook(role) && ExecutionBindingRoles.Hook(step, role).LaunchKind == "command"
             ? CommandLineSyntax.CommandInterpreter : CommandLineSyntax.ArgumentVector;
@@ -116,8 +116,12 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             try
             {
                 if (_role == "process" && state.Total.Steps.Single(step => step.StepId == _stepId).LogTargets.Count != 0)
-                    item = item with { FileLogBaseline = LogBaselineCodec.Capture(new(_instance, _contracts), _journalId,
+                {
+                    var binding = StepResultCodec.Binding(state.Latest.Root, new(_stepId, job.Name, writer.WriterId, current.SessionId, null));
+                    var log = RunFileLocation.ArtifactStem(_instance, _database, _contracts, binding, state.Total) + "_main.log";
+                    item = item with { FileLogBaseline = LogBaselineCodec.Capture(_instance, log, _journalId,
                         _stepId, job.Name, ExecutionLogSelectors.Read(_instance, _contracts, state.Total, _stepId), held) };
+                }
                 _jobName = job.Name; Append(state, item, state.Latest.Phase);
             }
             finally { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); }
@@ -274,7 +278,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
     {
         var state = Read();
         if (state.Jobs.Any(job => job.JobName == jobName)) throw new IOException("execution_unregistered_job_release_unverified");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         AttemptWriterState.RequireCursor(connection, transaction, state.Journal, state.Gate.State);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -295,7 +299,7 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
             binding.PlanDigest != _capturePlanDigest || native.InstanceId != _instance.InstanceId || native.AttemptId != ProcessScopeId ||
             !StringComparer.OrdinalIgnoreCase.Equals(native.ImagePath, Command.ExecutablePath) || native.ImageSha256 != Command.ExecutableSha256)
             throw new IOException("execution_capture_writer_unbound");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, _journalId);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -361,6 +365,6 @@ internal sealed class StepWriterScope : IConfigurationWriterScope
         document["revision"] = state.Latest.Revision + 1; document["phase"] = phase.ToString().ToLowerInvariant();
         document["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
         if (item is not null) document["participants"]!.AsArray().Add(WriterIntentCodec.Participant(item, state.Total.Steps.Single(step => step.StepId == _stepId).ScriptId));
-        new JournalStore(_instance, _contracts).Append(_journalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(_instance, _contracts).Append(_journalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
     }
 }

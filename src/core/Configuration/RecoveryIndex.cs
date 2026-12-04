@@ -44,6 +44,7 @@ public sealed class RecoveryIndex : IRecoveryIndex
     private object _snapshotCompletionGeneration = new();
 
     public RecoveryProjection Current => Volatile.Read(ref _current);
+    public event Action? Changed;
 
     public RecoveryProjection BlockUnknown(string reasonCode)
     {
@@ -54,6 +55,7 @@ public sealed class RecoveryIndex : IRecoveryIndex
             var next = new RecoveryProjection(false, checked(_current.Revision + 1), reasonCode, _current.Isolations)
                 { ResourceHolds = _current.ResourceHolds, RegistryRevision = _current.RegistryRevision };
             Volatile.Write(ref _current, next);
+            Changed?.Invoke();
             return next;
         }
     }
@@ -90,6 +92,7 @@ public sealed class RecoveryIndex : IRecoveryIndex
             _snapshotCompletionGeneration = new();
             Volatile.Write(ref _current, new(true, revision, null, frozen)
                 { ResourceHolds = _current.ResourceHolds, RegistryRevision = committedRevision, SnapshotCompletions = completions });
+            Changed?.Invoke();
         }
     }
 
@@ -128,6 +131,7 @@ public sealed class RecoveryIndex : IRecoveryIndex
             _holds[owner] = owned;
             var combined = Array.AsReadOnly(_holds.OrderBy(item => item.Key).SelectMany(item => item.Value).ToArray());
             Volatile.Write(ref _current, _current with { Revision = checked(_current.Revision + 1), ResourceHolds = combined });
+            Changed?.Invoke();
             return true;
         }
     }

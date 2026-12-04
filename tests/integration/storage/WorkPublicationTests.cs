@@ -36,7 +36,7 @@ public sealed class WorkPublicationTests
         var result = await fixture.Service().RunPageAsync(Guid.NewGuid(), "local", fixture.Producer.Plan.JournalId,
             fixture.Producer.PlanReference, null, null, default, observer);
         Assert.True(observer.Fired); Assert.Equal(JournalPhase.Quarantined,
-            new RecoveryJournalRegistry(owner.Database).ReadJournal(result.JournalId).Phase);
+            new OperationRecoveryStore(owner.Database).ReadJournal(result.JournalId).Phase);
         Assert.Equal(firstDeletion, Assert.Single(outbox.Read(result.JournalId), item => item.State == FileEffectState.Completed).StepId);
         Assert.NotNull(removedPath);
         Assert.False(File.Exists(removedPath));

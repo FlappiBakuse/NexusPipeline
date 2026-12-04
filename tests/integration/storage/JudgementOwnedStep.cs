@@ -50,9 +50,9 @@ internal sealed class JudgementOwnedStep : IAsyncDisposable
         if (Controller is not null) Controller.RegisterPreparedJob(); else Writer!.RegisterPreparedJob();
         var state = Scope.VerifyReadOnly(); Binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
         Owner = new(Binding.AttemptId, new StepEvidenceReader(source.Instance, source.Database, new()).Judgement(state.Total, Binding.StepId));
-        Worker = new(source.Instance, source.Database, new(), source.Lease, state.Total, Binding, Owner,
-            () => StepResultAdmission.SuppressesLocalStop(new StepEvidenceReader(source.Instance, source.Database, new()).AcceptedClose(Binding)), _observeProbe);
-        Worker.Prepare();
+        Worker = new(source.Instance, source.Database, new(), state.Total, Binding, Owner,
+            () => StepResultAdmission.SuppressesLocalStop(source.Database, state),
+            _observeProbe ?? ((request, token) => JudgementNativeProbes.ObserveAsync(request, token)));
         Collector = Controller is not null ? new(source.Instance, source.Database, new(), source.Lease, Binding, Controller, Owner, Worker) :
             new(source.Instance, source.Database, new(), source.Lease, Binding, Writer!, Owner, Worker);
     }

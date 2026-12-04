@@ -49,7 +49,7 @@ public sealed class MuMuNotificationTests
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
             new ExecutionNotificationRegistration(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
             BlobReference sourceReference;
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
             using (var transaction = connection.BeginTransaction(deferred: true))
             {
                 sourceReference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
@@ -60,7 +60,7 @@ public sealed class MuMuNotificationTests
                 new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
                 NotificationWebhookEndpoints.LocalSink(sink.Address));
             var delivery = Assert.Single(sender.ReadQueuedForSource(sourceReference));
-            var saved = new NotificationDeliveryCodec(source.Instance, new()).Read(delivery);
+            var saved = new NotificationDeliveryCodec(source.Instance).Read(delivery);
             using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
             Assert.NotNull(root);
             Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root!, fixture.Base.Resources, delivery));

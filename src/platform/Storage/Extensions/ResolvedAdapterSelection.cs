@@ -21,7 +21,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class ResolvedAdapterSelection : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -113,7 +113,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         catch (Exception error) when (error is IOException or ArgumentException) { return false; }
     }
 
-    internal ResolvedAdapterSelection(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ResolvedAdapterSelection(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots, AdapterSelection selection,
         ResourceOperationLease? actualRoot = null, Action? requireCaller = null, ProjectBindingDraft? draft = null)
     {
@@ -127,7 +127,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             throw new IOException(recoveryIssue);
         var claims = new List<ResourceClaim>
         {
-            new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+            new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference), new("extension:" + selection.ExtensionId, ResourceClaimMode.Reference)
         };
         claims.AddRange(selection.Resources.Select(resource => new ResourceClaim(
@@ -158,7 +158,8 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             var configurations = new List<ConfigurationRevision>();
             var inputs = ImmutableArray.CreateBuilder<TaskDefinitionsResource>();
             var stamps = ImmutableArray.CreateBuilder<AdapterResourceStamp>();
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
+            var revisions = new ConfigurationRevisionStore(instance, database, contracts);
             long total = 0;
             foreach (var resource in selection.Resources)
             {
@@ -168,8 +169,9 @@ internal sealed class ResolvedAdapterSelection : IDisposable
                     ?? throw Invalid();
                 total = checked(total + entry.SizeBytes);
                 if (entry.SizeBytes > 1048576 || total > 1048576) throw new IOException("adapter_resource_input_limit");
-                var input = blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
-                _held.Add(input);
+                using var input = _draft?.Batch is not null
+                    ? blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!))
+                    : revisions.OpenSavedFile(source, entry);
                 var bytes = new byte[checked((int)entry.SizeBytes)]; input.ReadExactly(bytes);
                 var declaration = script.AdapterResources.Single(item => item.ResourceId == resource.ResourceId);
                 var target = script.ConfigurationPaths[declaration.DeclarationIndex];
@@ -252,7 +254,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         if (_draft?.Batch is { } batch)
         {
             var source = batch.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId);
-            binding = BindingConfigurationSource.Apply(new(_instance, _contracts), _contracts, binding, script, source.Tree);
+            binding = BindingConfigurationSource.Apply(new(_instance, _contracts), binding, script, source.Tree);
         }
         return (binding, BindingScriptSource.Resolve(script, binding));
     }

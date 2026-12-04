@@ -12,7 +12,7 @@ internal static class CompiledProjectCodec
 {
     private static readonly JsonSerializerOptions Options = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
-    internal static CompiledProjectSnapshot Read(RuntimeInstance instance, ImmutableBlobStore blobs, BlobReference reference, bool verifyContents = true)
+    internal static CompiledProjectSnapshot Read(RuntimeInstance instance, RuntimePayloadStore blobs, BlobReference reference, bool verifyContents = true)
     {
         var value = ReadDocument<CompiledProjectDocument>(blobs, reference);
         if (value.Format != "nexus.compiled-project" || value.Version != 1 || value.InstanceId != instance.InstanceId ||
@@ -49,11 +49,11 @@ internal static class CompiledProjectCodec
         return new(reference, value, required.Add(reference));
     }
 
-    private static ImmutableArray<BlobReference> RequiredContents(CompiledProjectDocument value, ImmutableBlobStore blobs)
+    private static ImmutableArray<BlobReference> RequiredContents(CompiledProjectDocument value, RuntimePayloadStore blobs)
     {
         var references = value.Assets.Select(item => item.Content).Concat(value.SourceFiles.Select(item => item.Content))
             .Concat(value.ConfigurationFiles.Select(item => item.Content)).Concat(value.Configurations.Select(item => item.Snapshot))
-            .Concat(value.ResourceTrees.Select(item => item.Archive)).ToList();
+            .Concat(value.ResourceTrees.Select(item => item.Archive).OfType<BlobReference>()).ToList();
         references.AddRange([value.Consumer.Installed.Footprint, value.Consumer.Manifest, value.Provider.Installed.Footprint, value.Provider.Manifest]);
         if (value.Choice is { } choice) references.AddRange([choice.Snapshot, choice.Content]);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -62,10 +62,25 @@ internal static class CompiledProjectCodec
         {
             if (!names.Add(resource.Name) || !paths.Add(resource.Path)) throw Invalid();
             ProjectSubsetPolicy.Require(resource.Path, resource.IncludedPaths is { } declared ? declared : (IReadOnlyList<string>?)null);
-            var archive = ReadArchive(blobs, resource.Archive);
-            if (resource.IncludedPaths is { } subset) ProjectSubsetPolicy.RequireClosure(archive, subset);
+            if (resource.SourceIdentity is not null)
+            {
+                if (resource.Archive is not null || resource.IncludedPaths is not null || resource.SourceRoot is null ||
+                    PhysicalPathPolicy.NormalizeSyntax(resource.SourceRoot) != resource.SourceRoot) throw Invalid();
+                continue;
+            }
+            var archive = ReadArchive(blobs, resource.Archive ?? throw Invalid());
+            if (resource.IncludedPaths is { } subset)
+            {
+                ProjectSubsetPolicy.RequireClosure(archive, subset);
+                if (resource.SourceRoot is null || PhysicalPathPolicy.NormalizeSyntax(resource.SourceRoot) != resource.SourceRoot) throw Invalid();
+            }
+            else
+            {
+                if (resource.SourceRoot is not null) throw Invalid();
+                references.AddRange(archive.Contents);
+            }
             resourceBytes = checked(resourceBytes + archive.Snapshot.Entries.Sum(item => item.SizeBytes));
-            if (resourceBytes > 1_073_741_824) throw Invalid(); references.AddRange(archive.Contents);
+            if (resourceBytes > 1_073_741_824) throw Invalid();
         }
         var configurations = new ConfigurationSnapshotCodec(blobs);
         foreach (var mount in value.Configurations)
@@ -81,13 +96,13 @@ internal static class CompiledProjectCodec
         return references.Distinct().OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToImmutableArray();
     }
 
-    internal static ArchivedFileTree ReadArchive(ImmutableBlobStore blobs, BlobReference reference)
+    internal static ArchivedFileTree ReadArchive(RuntimePayloadStore blobs, BlobReference reference)
     {
         var archive = ReadDocument<ArchivedFileTree>(blobs, reference);
-        FileTreeArchive.ValidateArchive(archive); return archive;
+        RuntimeTreeTransfer.ValidateArchive(archive); return archive;
     }
 
-    private static T ReadDocument<T>(ImmutableBlobStore blobs, BlobReference reference)
+    private static T ReadDocument<T>(RuntimePayloadStore blobs, BlobReference reference)
     {
         if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw Invalid();
         using var input = blobs.OpenVerified(reference); var bytes = ReadBytes(input);
@@ -97,7 +112,7 @@ internal static class CompiledProjectCodec
         return result;
     }
 
-    private static byte[] ReadBytes(FileStream input)
+    private static byte[] ReadBytes(Stream input)
     { var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return bytes; }
     private static void Content(BlobReference reference)
     {

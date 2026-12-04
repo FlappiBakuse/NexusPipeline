@@ -19,7 +19,7 @@ public interface IConfigurationEditObserver { void Reached(ConfigurationEditBoun
 public sealed class ConfigurationEditController : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _instanceLease;
     private readonly ResourceLeaseManager _resources;
@@ -37,7 +37,7 @@ public sealed class ConfigurationEditController : IDisposable
     private bool _stopping;
     private int _activeCalls;
 
-    public ConfigurationEditController(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationEditController(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index, IConfigurationEditObserver? observer = null, NexusPipeline.Platform.Extensions.ExtensionActivator? activator = null)
     {
         instanceLease.VerifyHeld(instance);
@@ -108,7 +108,7 @@ public sealed class ConfigurationEditController : IDisposable
                 .Concat(request.Editor.ExclusiveProgramInUserSession ? [ExclusiveProgramAdmission.UserSessionClaim(request.Editor.ExecutablePath)] : [])
                 .Concat(request.Targets.Select(target =>
                     new ResourceClaim(ConfigurationRevisionService.ResourceKey(target.Address), ResourceClaimMode.Mutation)))
-                .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+                .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                     new($"configuration:script:{binding.ScriptId:D}", ResourceClaimMode.Mutation)]));
             var admission = _resources.TryAcquire(sessionId, claims);
             state.Lease = admission.Lease ?? throw new ConfigurationException(admission.Denial == ResourceLeaseDenial.Conflict
@@ -123,6 +123,7 @@ public sealed class ConfigurationEditController : IDisposable
             state.Binding = owner; state.Request = request;
             PublishHolds(); Reached(ConfigurationEditBoundary.Accepted, sessionId);
             state.Editor = new(_instance, _database, _contracts, _instanceLease, sessionId, subject);
+            new ActiveRunBackups(_instance, _database, _instanceLease).PreserveEdit(sessionId, catalog, binding, prepared.BackupPlans());
             foreach (var resource in accepted.Resources) _exchange.Install(resource.JournalId);
             Reached(ConfigurationEditBoundary.Installed, sessionId);
             var editing = _store.MarkEditing(sessionId, subject, 1); Reached(ConfigurationEditBoundary.Editing, sessionId);
@@ -418,6 +419,7 @@ public sealed class ConfigurationEditController : IDisposable
         if (state.Lease is not { IsActive: true } || state.Lease.OperationId != session.SessionId)
             throw new IOException("configuration_edit_admission_required");
         var stopped = await StopWriterAsync(state, session.SessionId).ConfigureAwait(false);
+        var backups = new ActiveRunBackups(_instance, _database, _instanceLease);
         Exception? failure = null;
         try { Seal(state, session, stopped); }
         catch (Exception error) when (error is IOException or ConfigurationException) { failure = error; }
@@ -425,7 +427,7 @@ public sealed class ConfigurationEditController : IDisposable
         {
             try
             {
-                if (_exchange.Restore(resource.JournalId) == ConfigurationRecoveryResult.Quarantined)
+                if (_exchange.Restore(resource.JournalId, null, backups: backups) == ConfigurationRecoveryResult.Quarantined)
                     failure ??= new IOException("configuration_edit_restoration_unverified");
             }
             catch (IOException error) { failure ??= error; }
@@ -497,8 +499,8 @@ public sealed class ConfigurationEditController : IDisposable
     {
         try
         {
-            var evidence = new JournalRecoveryEvidence(_instance, new(_instance, _contracts), _database);
-            new RecoveryCoordinator(new RecoveryJournalRegistry(_database), evidence, _index).VerifyAndPublish();
+            var evidence = new OperationStateRecoveryEvidence(_instance, new(_instance, _contracts), _database);
+            new RecoveryCoordinator(new OperationRecoveryStore(_database), evidence, _index).VerifyAndPublish();
             PublishHolds();
         }
         catch { _index.BlockUnknown("configuration_edit_reconciliation_required"); }

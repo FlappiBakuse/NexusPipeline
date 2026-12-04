@@ -23,7 +23,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
     internal readonly ContractReader Contracts = new();
     internal readonly ECDsa Signer;
     internal readonly RuntimeInstance Instance;
-    internal readonly StateDatabase Database;
+    internal readonly NexusStateDatabase Database;
     internal readonly InstanceLease Lease;
     internal readonly RecoveryIndex Index = new();
     internal readonly ResourceLeaseManager Resources;
@@ -39,13 +39,13 @@ internal sealed class ExtensionCatalogFixture : IDisposable
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ??
             throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(Contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        Database = StateDatabase.CreateFresh(Instance); Lease = InstanceLease.Acquire(Instance, Contracts);
+        Database = NexusStateDatabase.CreateFresh(Instance); Lease = InstanceLease.Acquire(Instance, Contracts);
         Index.PublishVerified(0, 1, []); Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
         Verifier = NewVerifier(Signer.ExportSubjectPublicKeyInfo(), stableFloor, developFloor);
         Store = NewStore(Verifier);
     }
 
-    internal ExtensionCatalogFixture(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ExtensionCatalogFixture(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         RecoveryIndex index, ResourceLeaseManager resources, HostLifecycle lifecycle)
     {
         Signer = new CatalogSigningKey();
@@ -108,14 +108,14 @@ internal sealed class ExtensionCatalogFixture : IDisposable
     internal long Count(string table)
     {
         if (table is not ("extension_catalog_heads" or "extension_catalog_acceptances" or "operations")) throw new ArgumentException();
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM " + DatabaseTables.Name(table) + ";";
         return (long)command.ExecuteScalar()!;
     }
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
     public void Dispose() { if (_ownsLease) Lease.Dispose(); Signer.Dispose(); }

@@ -28,13 +28,13 @@ internal sealed class MaintenanceStartupInputs : IDisposable
         _installedObjects = installedObjects; _acceptedHead = acceptedHead;
     }
 
-    internal static MaintenanceStartupInputs Hold(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static MaintenanceStartupInputs Hold(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, UpdateFeedVerifier verifier, MaintenanceStartupBinding binding, CancellationToken cancellation)
     {
         MaintenanceStartupFrames.Require(binding);
         if (binding.InstanceId != instance.InstanceId) throw Invalid();
         var row = ReadOperation(database, binding);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var plan = new PayloadPlanCodec(instance, contracts, blobs, roots).Read(row.Plan);
         var codec = new UpdateSourceCodec(instance, contracts);
         var source = codec.ReadMetadata(row.Source);
@@ -67,7 +67,7 @@ internal sealed class MaintenanceStartupInputs : IDisposable
         catch { held.Dispose(); throw; }
     }
 
-    internal void RequireCurrent(StateDatabase database, MaintenanceStartupBinding binding)
+    internal void RequireCurrent(NexusStateDatabase database, MaintenanceStartupBinding binding)
     {
         if (_held.Count == 0 || ReadOperation(database, binding) != Operation || PhysicalObjectIdentity.Read(Plan.TargetPath) != InstalledRoot) throw Invalid();
         Restored?.RequireCurrent();
@@ -76,14 +76,14 @@ internal sealed class MaintenanceStartupInputs : IDisposable
         if (fresh.Shape != installed.Snapshot.Shape || !fresh.Entries.SequenceEqual(installed.Snapshot.Entries) ||
             !PhysicalTreeIdentity.Capture(Plan.TargetPath, fresh).SequenceEqual(_installedObjects)) throw Invalid();
         PhysicalTreeIdentity.RequireSingleLinks(Plan.TargetPath, fresh);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             UpdateFeedRows.RequireAccepted(connection, transaction, Source.Feed);
             if (UpdateFeedRows.ReadHead(connection, transaction, Source.Feed.Identity.Channel) != _acceptedHead) throw Invalid();
             transaction.Commit();
         }
-        var snapshot = new RecoveryJournalRegistry(database).ReadActiveSnapshot(); RecoveryRegistryPolicy.Verify(snapshot);
+        var snapshot = new OperationRecoveryStore(database).ReadActiveSnapshot(); RecoveryRegistryPolicy.Verify(snapshot);
         var own = snapshot.Journals.SingleOrDefault(item => item.JournalId == binding.JournalId) ?? throw Invalid();
         if (own.Kind != JournalKind.UpdateApply || own.OperationId != binding.OperationId || own.PlanPath != binding.Plan.RelativePath ||
             own.PlanDigest != binding.Plan.Sha256 || own.Phase != (Restored is null ? JournalPhase.Applied : JournalPhase.Committed) ||
@@ -92,9 +92,9 @@ internal sealed class MaintenanceStartupInputs : IDisposable
             new JournalEffectGate(database).Read(binding.JournalId).State != EffectGateState.Entered) throw Invalid();
     }
 
-    private static MaintenanceOperationRow ReadOperation(StateDatabase database, MaintenanceStartupBinding binding)
+    private static MaintenanceOperationRow ReadOperation(NexusStateDatabase database, MaintenanceStartupBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var row = MaintenanceOperationRows.ReadAll(connection, transaction).SingleOrDefault(item => item.Identity.OperationId == binding.OperationId) ?? throw Invalid();
         if (row.State != HostUpdateState.Starting &&
@@ -104,7 +104,7 @@ internal sealed class MaintenanceStartupInputs : IDisposable
         transaction.Commit(); return row;
     }
 
-    private static byte[] Read(ImmutableBlobStore blobs, BlobReference reference)
+    private static byte[] Read(RuntimePayloadStore blobs, BlobReference reference)
     {
         using var input = blobs.OpenVerified(reference); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return bytes;
     }

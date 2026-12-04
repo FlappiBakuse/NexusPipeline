@@ -18,7 +18,7 @@ public sealed class PreparedRecoveryTests
         fixture.Accept();
         var log = File.ReadAllBytes(fixture.Plan.InitialLogs[0].Path);
         Assert.Equal(JournalRecoveryResult.NotExecuted, fixture.Recover());
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         var registered = snapshot.Journals.Single();
         Assert.Equal(JournalPhase.Committed, registered.Phase);
         Assert.Empty(snapshot.Isolations);
@@ -34,7 +34,7 @@ public sealed class PreparedRecoveryTests
         Assert.Equal(log, File.ReadAllBytes(fixture.Plan.InitialLogs[0].Path));
         var before = JournalBytes(fixture);
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted, fixture.Recover());
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         Assert.Equal(before, JournalBytes(fixture));
     }
 
@@ -55,7 +55,7 @@ public sealed class PreparedRecoveryTests
     {
         var fixture = AttemptTestFixture.Create();
         fixture.Accept();
-        var registry = new RecoveryJournalRegistry(fixture.Database);
+        var registry = new OperationRecoveryStore(fixture.Database);
         var logPath = fixture.Plan.InitialLogs[0].Path;
         var output = Path.Combine(fixture.Instance.RuntimeRoot, fixture.Plan.OutputDirectory);
         var logDirectory = Path.Combine(fixture.Instance.RuntimeRoot, fixture.Plan.LogDirectory);
@@ -113,15 +113,13 @@ public sealed class PreparedRecoveryTests
         bytes[^1] = 0;
         File.WriteAllBytes(path, bytes);
         var before = JournalBytes(fixture);
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Throws<IOException>(() => fixture.Recover());
         Assert.Equal(before, JournalBytes(fixture));
         Assert.Equal(bytes, File.ReadAllBytes(path));
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         Assert.Null(new AttemptReceiptStore(fixture.Database).Read(Guid.Parse(fixture.Plan.AttemptId)));
     }
 
-    private static string[] JournalBytes(AttemptTestFixture fixture) => Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "journals"), "*", SearchOption.AllDirectories)
-        .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" +
-            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] JournalBytes(AttemptTestFixture fixture) => OperationStateFixture.Fingerprints(fixture.Instance);
 }

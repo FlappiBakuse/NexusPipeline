@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Storage.Secrets;
 public sealed class ControlBearerVerifier : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly SecretFieldStore _secrets;
     private readonly IRecoveryIndex _recovery;
@@ -26,7 +26,7 @@ public sealed class ControlBearerVerifier : IDisposable
     private readonly AsyncLocal<ControlBearerRequest?> _requests = new();
     private readonly AsyncLocal<ControlPublicationScope?> _publications = new();
 
-    public ControlBearerVerifier(RuntimeInstance instance, StateDatabase database, InstanceLease lease, IRecoveryIndex recovery,
+    public ControlBearerVerifier(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, IRecoveryIndex recovery,
         SecretFieldService service)
     {
         lease.VerifyHeld(instance);
@@ -52,7 +52,7 @@ public sealed class ControlBearerVerifier : IDisposable
                     ObjectDisposedException.ThrowIf(_disposed, this);
                     var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);
                     SecretFieldReference reference;
-                    using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+                    using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
                         reference = SecretFieldRows.ReadField(connection, null, key);
                     if (reference.SecretId is null) { Invalidate(); return null; }
                     LoadedCredential loaded;
@@ -136,7 +136,7 @@ public sealed class ControlBearerVerifier : IDisposable
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);
                 SecretFieldReference reference;
-                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
                     reference = SecretFieldRows.ReadField(connection, null, key);
                 try { _ = Load(reference); return _secrets.ReadControlBearer(reference); }
                 catch { Invalidate(); throw; }
@@ -151,21 +151,23 @@ public sealed class ControlBearerVerifier : IDisposable
         var continuing = !generation.IsReady && credential is not null &&
             _publications.Value?.Allows(credential, _requests.Value, generation) == true;
         if (!generation.IsReady && !continuing) throw new IOException("control_credential_recovery_unverified");
-        var producer = RequireProducer(reference, verifyBytes: false, trustedPlan: _loaded?.Reference == reference ? _loaded.Plan : null);
+        var producer = RequireProducer(reference);
         if (_loaded is { } current && current.Reference == reference &&
-            (ReferenceEquals(generation, current.Recovery) || continuing) && current.Producer == Stamp(producer))
+            (ReferenceEquals(generation, current.Recovery) || continuing) && current.Producer == producer)
         { current.Payload.RequireCurrent(); return current; }
         if (continuing) throw new IOException("control_credential_producer_changed");
-        RequireRecovery(generation, producer.Journal.JournalId);
+        RequireRecovery(generation);
         Invalidate();
-        var held = new List<IDisposable>();
+        SecretPayloadLease? payload = null;
         byte[]? digest = null;
         try
         {
-            var payload = _secrets.HoldControlBearer(reference);
-            held.Add(payload);
-            producer = RequireProducer(reference, held: held);
+            payload = _secrets.HoldControlBearer(reference);
+            if (payload.Identity != producer.Payload) throw new IOException("control_credential_producer_changed");
             using var value = _secrets.ReadControlBearer(reference);
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
+                if (!CredentialIdentity.Matches(producer.ReplayProof, CredentialIdentity.Compute(_instance, connection, producer.Operation, value)))
+                    throw new IOException("control_credential_producer_unbound");
             value.Use(secret =>
             {
                 if (!ValidToken(secret)) throw new IOException("control_credential_value_invalid");
@@ -177,119 +179,65 @@ public sealed class ControlBearerVerifier : IDisposable
                 }
                 finally { CryptographicOperations.ZeroMemory(stored); }
             });
-            if (!ReferenceEquals(generation, _recovery.Current) ||
-                Stamp(RequireProducer(reference, verifyBytes: false, trustedPlan: producer.Plan)) != Stamp(producer))
+            if (!ReferenceEquals(generation, _recovery.Current) || RequireProducer(reference) != producer)
                 throw new IOException("control_credential_producer_changed");
             payload.RequireCurrent();
-            return _loaded = new(reference, Stamp(producer), generation, digest!, held, producer.Plan!, payload);
+            return _loaded = new(reference, producer, generation, digest!, payload);
         }
         catch
         {
-            foreach (var item in held) item.Dispose();
+            payload?.Dispose();
             if (digest is not null) CryptographicOperations.ZeroMemory(digest);
             throw;
         }
     }
 
-    private void RequireRecovery(RecoveryProjection generation, Guid producer)
+    private void RequireRecovery(RecoveryProjection generation)
     {
         foreach (var group in generation.Isolations.GroupBy(item => item.JournalId))
         {
-            if (group.Key == producer || group.Any(item => item.ReasonCode != "recovery_pending"))
+            if (group.Any(item => item.ReasonCode != "recovery_pending"))
                 throw new IOException("control_credential_recovery_unverified");
             // An active journal owned by this Host is a resource hold, not an abandoned or quarantined writer.
             new JournalWriterStore(_database).RequireRegisteredExecutor(group.Key);
         }
     }
 
-    private (RegisteredJournal Journal, NexusPipeline.Platform.Serialization.Protocol.SecretPreparationPlan? Plan) RequireProducer(
-        SecretFieldReference reference, bool verifyBytes = true, List<IDisposable>? held = null,
-        NexusPipeline.Platform.Serialization.Protocol.SecretPreparationPlan? trustedPlan = null)
+    private CredentialProducer RequireProducer(SecretFieldReference reference)
     {
         var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);
         if (reference.SecretId is not { } secret || reference.Revision < 1)
             throw new IOException("control_credential_producer_unbound");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         SecretFieldRows.RequireReference(connection, transaction, key, reference);
-        Guid operation, journalId;
+        NexusPipeline.Core.Operations.OperationIdentity operation;
+        string replayProof;
         using (var query = connection.CreateCommand())
         {
             query.Transaction = transaction;
-            query.CommandText = "SELECT p.preparation_operation_id,s.journal_id,o.subject_id,o.request_digest,o.operation_kind,o.status," +
-                "m.result_revision,m.result_secret_id,s.state,p.state,m.result_readable FROM system.secret_payloads p " +
-                "JOIN system.secret_preparations s ON s.operation_id=p.preparation_operation_id AND s.candidate_id=p.secret_id " +
-                "JOIN main.operations o ON o.operation_id=p.preparation_operation_id JOIN system.secret_mutations m ON m.operation_id=o.operation_id " +
+            query.CommandText = "SELECT p.preparation_operation_id,o.subject_id,o.request_digest,o.operation_kind,o.status," +
+                "json_extract(m.receipt_json,'$.revision'),json_extract(m.receipt_json,'$.secretId'),p.state,json_extract(m.receipt_json,'$.readable'),json_extract(m.receipt_json,'$.proof') FROM main.secret_payloads p " +
+                "JOIN main.operations o ON o.operation_id=p.preparation_operation_id JOIN main.operation_deduplication m ON m.operation_id=o.operation_id AND m.subject=o.subject_id AND m.request_digest=o.request_digest " +
                 "WHERE p.secret_id=$id;";
             query.Parameters.AddWithValue("$id", secret.ToString("D"));
             using var row = query.ExecuteReader();
             if (!row.Read()) throw new IOException("control_credential_producer_unbound");
-            operation = Guid.ParseExact(row.GetString(0), "D");
-            journalId = Guid.ParseExact(row.GetString(1), "D");
-            var expected = SecretFieldOperation.Identity(operation, key, reference.Revision - 1, SecretDisposition.Set);
-            if (row.GetString(0) != operation.ToString("D") || row.GetString(1) != journalId.ToString("D") ||
-                row.GetString(2) != expected.SubjectId || row.GetString(3) != expected.RequestDigest ||
-                row.GetString(4) != expected.Kind || row.GetString(5) != "completed" ||
-                row.GetInt64(6) != reference.Revision || row.GetString(7) != secret.ToString("D") ||
-                (SecretPreparationState)row.GetInt32(8) != SecretPreparationState.Published || row.GetString(9) != "committed" || !row.GetBoolean(10))
+            var operationId = Guid.ParseExact(row.GetString(0), "D");
+            operation = SecretFieldOperation.Identity(operationId, key, reference.Revision - 1, SecretDisposition.Set);
+            if (row.GetString(0) != operationId.ToString("D") || row.GetString(1) != operation.SubjectId || row.GetString(2) != operation.RequestDigest ||
+                row.GetString(3) != operation.Kind || row.GetString(4) != "completed" || row.GetInt64(5) != reference.Revision ||
+                row.IsDBNull(6) || row.GetString(6) != secret.ToString("D") || row.GetString(7) != "committed" || !row.GetBoolean(8) ||
+                row.IsDBNull(9) || !FileEffectRows.IsDigest(row.GetString(9)))
                 throw new IOException("control_credential_producer_unbound");
+            replayProof = row.GetString(9);
         }
-        var registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId);
-        if (registered.Kind != JournalKind.SecretPrepare || registered.Phase != JournalPhase.Committed ||
-            registered.OperationId != operation || registered.PlanPath != $"blobs/plans/{registered.PlanDigest}.json")
-            throw new IOException("control_credential_producer_unbound");
-        if (!verifyBytes)
-        {
-            if (trustedPlan is not null) SecretPreparationRows.VerifyPlan(connection, transaction, trustedPlan);
-            return (registered, trustedPlan);
-        }
-        if (held is not null)
-        {
-            var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, "journals", journalId.ToString("D")));
-            held.Add(StableDirectoryLease.Acquire(directory));
-            foreach (var file in Directory.EnumerateFileSystemEntries(directory).Take(JournalCapacityLimits.MaximumRevisions + 1))
-                held.Add(new FileStream(PhysicalPathPolicy.NormalizeWithoutLinks(file), FileMode.Open, FileAccess.Read, FileShare.Read));
-        }
-        var contracts = new ContractReader();
-        var history = new JournalStore(_instance, contracts).ReadAllRevisions(journalId);
-        var latest = history[^1];
-        if (latest.Root.GetProperty("operationId").GetGuid() != operation || latest.Kind != registered.Kind ||
-            latest.Revision != registered.Revision || latest.Phase != registered.Phase || SecretPreparationJournal.NoEffects(latest) ||
-            latest.PlanDigest != registered.PlanDigest || latest.PlanPath != registered.PlanPath)
-            throw new IOException("control_credential_producer_unbound");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, registered.PlanPath));
-        var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        held?.Add(input);
-        try
-        {
-            if (input.Length is < 1 or > StrictJson.MaximumBytes ||
-                Convert.ToHexStringLower(SHA256.HashData(input)) != registered.PlanDigest)
-                throw new IOException("control_credential_producer_unbound");
-            input.Position = 0;
-            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-            var original = new PreparationPlanCodec(_instance, contracts, _database).Decode(bytes);
-            var frozen = original.ReadWire();
-            var binding = new SecretPreparationJournal(_instance, contracts, _database, original,
-                new(registered.PlanPath, input.Length, registered.PlanDigest));
-            foreach (var document in history) binding.Verify(document);
-            if (frozen.OperationId != operation.ToString("D") || frozen.JournalId != journalId.ToString("D") ||
-                SecretPreparationRows.Key(frozen) != key || !registered.ResourceKeys.SequenceEqual(frozen.ResourceKeys) ||
-                frozen.ExpectedRevision + 1 != reference.Revision ||
-                frozen.Candidate.SecretId != secret.ToString("D"))
-                throw new IOException("control_credential_producer_unbound");
-            SecretPreparationRows.VerifyPlan(connection, transaction, frozen);
-            transaction.Commit();
-            return (registered, frozen);
-        }
-        finally { if (held is null) input.Dispose(); }
+        var payload = SecretFieldStore.ReadPayload(connection, transaction, secret);
+        transaction.Commit();
+        return new(operation, payload, replayProof);
     }
 
-    private static string Stamp((RegisteredJournal Journal, NexusPipeline.Platform.Serialization.Protocol.SecretPreparationPlan? Plan) proof)
-    {
-        var value = proof.Journal;
-        return string.Join("/", value.OperationId, value.JournalId, value.Revision, value.PlanPath, value.PlanDigest,
-            string.Join(";", value.ResourceKeys));
-    }
+    private sealed record CredentialProducer(NexusPipeline.Core.Operations.OperationIdentity Operation, SecretPayloadIdentity Payload, string ReplayProof);
 
     private void Invalidate() { _loaded?.Dispose(); _loaded = null; }
 
@@ -318,14 +266,13 @@ public sealed class ControlBearerVerifier : IDisposable
     public void Dispose()
     { lock (_gate) { if (_disposed) return; _disposed = true; Invalidate(); _service.ReleaseControlBearer(this); } }
 
-    private sealed record LoadedCredential(SecretFieldReference Reference, string Producer, RecoveryProjection? Recovery,
-        byte[] Digest, List<IDisposable> Held, NexusPipeline.Platform.Serialization.Protocol.SecretPreparationPlan Plan,
-        SecretPayloadLease Payload) : IDisposable
+    private sealed record LoadedCredential(SecretFieldReference Reference, CredentialProducer Producer, RecoveryProjection Recovery,
+        byte[] Digest, SecretPayloadLease Payload) : IDisposable
     {
         public void Dispose()
         {
             CryptographicOperations.ZeroMemory(Digest);
-            for (var index = Held.Count - 1; index >= 0; index--) Held[index].Dispose();
+            Payload.Dispose();
         }
     }
 

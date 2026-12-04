@@ -38,7 +38,7 @@ public sealed class EditorControlTests
         string resourceId; long resourceRevision;
         if (specialized)
         {
-            var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
+            var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Instance, new())).Capture(source.Configuration, default).Snapshot;
             var change = new ConfigurationRevisionChange(new(source.BindingA, declaration.ResourceId), 0, 1,
                 AdapterConfigurationPolicy.Contract(script, declaration), tree, ConfigurationUpdateKind.Manual);
             new ConfigurationRevisionStore(source.Instance, source.Database, new()).Commit(
@@ -64,6 +64,8 @@ public sealed class EditorControlTests
             return;
         }
         var opened = await service.BeginAsync("editor-control", selection, DateTimeOffset.UtcNow);
+        var backup = Path.Combine(new RuntimeLayout(source.Instance).Backups, "active_edit_" + selection.SessionId.ToString("N")[..8]);
+        Assert.Equal(original, File.ReadAllBytes(Assert.Single(Directory.GetFiles(Path.Combine(backup, "files")))));
         var editor = await OwnedCrashProcess.ReadReportAsync(report);
         var pid = editor.GetProperty("processId").GetInt32();
         using var process = Process.GetProcessById(pid); Assert.False(process.HasExited);
@@ -76,6 +78,7 @@ public sealed class EditorControlTests
             var saved = await controller.SaveAsync(Guid.NewGuid(), "editor-control", selection.SessionId, opened.Revision, DateTimeOffset.UtcNow);
             Assert.Equal(2, Assert.Single(saved.Items).Saved.Revision);
             Assert.True(process.HasExited); Assert.Equal(original, File.ReadAllBytes(source.Configuration));
+            Assert.False(Directory.Exists(backup));
             var current = source.Definitions.Read(); var binding = current.Bindings.Single(item => item.Id == source.BindingA);
             var changed = new AutomationChanges(current.Revision, [], [], [], [binding with { Priority = binding.Priority + 1 }], [], [], []);
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "editor-control", changed), changed, DateTimeOffset.UtcNow);
@@ -178,7 +181,7 @@ public sealed class EditorControlTests
         using var sql = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder
             { DataSource = PhysicalPathPolicy.NativePath(fixture.Base.Database.DatabasePath), Pooling = false }.ToString());
         sql.Open(); using var command = sql.CreateCommand();
-        command.CommandText = "UPDATE configuration.configuration_edit_sessions SET source_request_digest=$digest WHERE session_id=$session;";
+        command.CommandText = "UPDATE main.configuration_edit_sessions SET source_request_digest=$digest WHERE session_id=$session;";
         command.Parameters.AddWithValue("$session", fixture.SessionId.ToString("D"));
         command.Parameters.AddWithValue("$digest", new string('b', 64)); command.ExecuteNonQuery();
         try

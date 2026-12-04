@@ -22,7 +22,7 @@ public sealed class RuntimeConcurrencyTests
         VerifyHistoricalClosures(source.Instance, source.Database);
         var roots = new NexusPipeline.Platform.Storage.Journals.PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
         Assert.True(new NexusPipeline.Platform.Storage.Journals.StartupJournalRecovery(source.Instance, new(), source.Database, roots).Recover(source.Lease).Current.IsReady);
-        Assert.Empty(new RecoveryJournalRegistry(source.Database).ReadActiveSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(source.Database).ReadActiveSnapshot().Journals);
         var state = fixture.State;
         var planPath = Path.Combine(source.Instance.RuntimeRoot, state.Journal.PlanPath);
         var originalPlan = File.ReadAllBytes(planPath);
@@ -36,13 +36,13 @@ public sealed class RuntimeConcurrencyTests
         var path = Path.Combine(source.Instance.RuntimeRoot, "journals", state.Journal.JournalId.ToString("D"), state.Journal.Revision.ToString("D10") + ".json");
         var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!; document["version"] = 999;
         var unknown = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document); File.WriteAllBytes(path, unknown);
-        var current = StateDatabase.OpenCurrent(source.Instance, source.Lease);
+        var current = NexusStateDatabase.OpenCurrent(source.Instance, source.Lease);
         Assert.True(new NexusPipeline.Platform.Storage.Journals.StartupJournalRecovery(source.Instance, new(), current, roots).Recover(source.Lease).Current.IsReady);
         Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
             AttemptWriterState.Read(source.Instance, current, new(), state.Journal.JournalId)).Message);
         source.Lease.Dispose();
         Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
-            StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "explicit-inspection"),
+            NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "explicit-inspection"),
                 new NexusPipeline.Platform.Storage.Journals.JournalStartupAdmission(source.Instance, new(), roots))).Message);
         Assert.Equal(unknown, File.ReadAllBytes(path));
     }
@@ -136,7 +136,7 @@ public sealed class RuntimeConcurrencyTests
         return root;
     }
 
-    private static void VerifyHistoricalClosures(NexusPipeline.Platform.Storage.RuntimeInstance instance, StateDatabase database)
+    private static void VerifyHistoricalClosures(NexusPipeline.Platform.Storage.RuntimeInstance instance, NexusStateDatabase database)
     {
         JobClosureStore.VerifyInventory(instance, database, new(), pageSize: 1);
         var original = database.Write((connection, transaction) =>

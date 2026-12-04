@@ -7,7 +7,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Extensions;
 
-internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDatabase database,
+internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots)
 {
     internal PayloadAcceptanceResult? ReadAccepted(Guid operationId, string subject, ExtensionApplyRequest request)
@@ -17,7 +17,7 @@ internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDat
             throw Invalid();
         var identity = request.Identity(operationId, subject);
         OperationAcceptance acceptance; RegisteredJournal registered;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var existing = OperationRows.ReadExisting(connection, transaction, identity);
@@ -35,7 +35,7 @@ internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDat
         var source = codec.ReadMetadata(plan.ExtensionSource);
         codec.RequireFrozenBinding(source, plan);
         if (ExtensionApplyRequest.FromSource(source).Identity(operationId, subject) != identity) throw new OperationConflictException();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             if (OperationRows.ReadExisting(connection, transaction, identity) != acceptance) throw Invalid();
@@ -60,18 +60,15 @@ internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDat
             }
             transaction.Commit();
         }
-        var full = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath));
-        var reference = new BlobReference(registered.PlanPath, new FileInfo(full).Length, registered.PlanDigest);
-        new ImmutableBlobStore(instance, contracts).Verify(reference);
+        var reference = RuntimePayloadStore.PlanReference(instance, registered.PlanPath, registered.PlanDigest);
+        new RuntimePayloadStore(instance, contracts).Verify(reference);
         return new(acceptance, registered.JournalId, reference);
     }
 
-    internal static FrozenPayloadApply ReadUnenteredPlan(RuntimeInstance instance, StateDatabase database,
+    internal static FrozenPayloadApply ReadUnenteredPlan(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, PayloadApplyRoots roots, RegisteredJournal registered, EffectGateSnapshot gate)
     {
-        var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot,
-            "journals", registered.JournalId.ToString("D")));
-        if (Path.Exists(directory))
+        if (new OperationStateStore(instance, contracts).Exists(registered.JournalId))
             return PayloadPreparedBinding.Read(instance, contracts, database, roots, registered.JournalId).Plan;
         if (registered.Kind != JournalKind.ExtensionApply || registered.Phase != JournalPhase.Prepared ||
             registered.Revision != 1 || gate.State != EffectGateState.Unentered || gate.Revision != 1 ||
@@ -79,7 +76,7 @@ internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDat
             gate.OperationId != registered.OperationId || gate.Kind != registered.Kind || gate.PlanDigest != registered.PlanDigest)
             throw Invalid();
         var plan = PayloadPreparedBinding.ReadPlan(instance, contracts, roots, registered);
-        var snapshot = new RecoveryJournalRegistry(database).ReadSnapshot(registered.JournalId);
+        var snapshot = new OperationRecoveryStore(database).ReadSnapshot(registered.JournalId);
         RecoveryRegistryPolicy.Verify(snapshot);
         PayloadPreparedBinding.VerifyPending(snapshot, plan, registered);
         return plan;
@@ -92,7 +89,7 @@ internal sealed class PayloadAcceptanceLookup(RuntimeInstance instance, StateDat
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         var value = command.ExecuteScalar();
         if (value is not string text || !Guid.TryParseExact(text, "D", out var journalId) || journalId == Guid.Empty) throw Invalid();
-        var registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId);
+        var registered = OperationRecoveryStore.ReadJournalInside(connection, transaction, journalId);
         if (registered.Kind != JournalKind.ExtensionApply || registered.OperationId != operationId) throw Invalid();
         return registered;
     }

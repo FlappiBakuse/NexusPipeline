@@ -52,7 +52,6 @@ def nexus_judge(value):
         var firstChild = Assert.Single(first.InterpreterChildren);
         var secondChild = Assert.Single(second.InterpreterChildren);
         Assert.NotEqual((firstChild.ProcessId, firstChild.CreatedAtUtc), (secondChild.ProcessId, secondChild.CreatedAtUtc));
-        Assert.Equal(new[] { firstChild, secondChild }, fixture.AdmittedChildren);
         await fixture.AssertExitedAsync();
     }
 
@@ -134,7 +133,8 @@ def nexus_judge(value):
         await fixture.StartAsync();
         using var outerDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(11));
         var invocation = fixture.Invocation(1, true);
-        var response = await fixture.InvokeFinalFromBrokerAsync(invocation, outerDeadline.Token);
+        var exchange = await fixture.InvokeAsync(invocation, outerDeadline.Token);
+        var response = exchange.Response;
         Assert.Null(response.Result);
         Assert.Equal(invocation.Identity, response.Identity);
         Assert.Equal(invocation.InputSha256, response.InputSha256);
@@ -142,22 +142,22 @@ def nexus_judge(value):
         Assert.True(response.IsFinal);
         if (language == "python") Assert.Equal("judgement_worker_timeout", response.FaultCode);
         else Assert.Contains(response.FaultCode, new[] { "judgement_worker_timeout", "judgement_worker_execution_failed" });
-        await fixture.AssertNaturallyStoppedAsync(language == "python", outerDeadline.Token);
+        Assert.Equal(language == "python" ? 1 : 0, exchange.InterpreterChildren.Count);
+        await fixture.AssertExitedAsync();
         Assert.False(outerDeadline.IsCancellationRequested);
     }
 
     [Fact(DisplayName = "The Parent Rejects An Unbound Owner Before Admitting The Invocation")]
     public async Task RejectsForeignOwnerBeforeAdmission()
     {
-        await using var fixture = new JudgementWorkerFixture("javascript", "globalThis.nexusJudge = () => ({outcome:'unverified',reason:''});",
-            admitInvocation: (_, _) => throw new InvalidOperationException("unbound_invocation_admitted"));
+        await using var fixture = new JudgementWorkerFixture("javascript", "globalThis.nexusJudge = () => ({outcome:'unverified',reason:''});");
         await fixture.StartAsync();
         var invocation = fixture.Invocation(1);
         invocation = invocation with { Identity = invocation.Identity with { OwnerId = Guid.NewGuid() } };
         await Assert.ThrowsAsync<JsonException>(() => fixture.InvokeAsync(invocation, CancellationToken.None));
     }
 
-    [Theory(DisplayName = "The Actual Broker Also Rejects Wrong Wire Identity Without Returning A Business Response")]
+    [Theory(DisplayName = "The Runner Rejects Wrong Identity Without Returning A Business Response")]
     [InlineData("generation")]
     [InlineData("owner")]
     [InlineData("hash")]
@@ -172,7 +172,7 @@ def nexus_judge(value):
             "owner" => invocation with { Identity = invocation.Identity with { OwnerId = Guid.NewGuid() } },
             _ => invocation with { InputSha256 = new string('f', 64) }
         };
-        await fixture.AssertFrameAsync(invocation);
+        await Assert.ThrowsAsync<JsonException>(() => fixture.InvokeAsync(invocation, CancellationToken.None));
     }
 
     [Theory(DisplayName = "Worker Frames Reject Negative Empty Oversized And Incomplete Bodies Before Deserialization")]
@@ -188,12 +188,4 @@ def nexus_judge(value):
         Assert.Equal("judgement_worker_frame_" + fault, error.Message);
     }
 
-    [Fact(DisplayName = "The Actual Broker Rejects An Invocation Over Thirty Two MiB Before Reading A Body")]
-    public async Task RejectsOversizedInvocation()
-    {
-        await using var fixture = new JudgementWorkerFixture("javascript",
-            "globalThis.nexusJudge = () => ({outcome:'succeeded',reason:'must not run'});");
-        await fixture.StartAsync();
-        await fixture.AssertOversizedInvocationAsync(33_554_433);
-    }
 }

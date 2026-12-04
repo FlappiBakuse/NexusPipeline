@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
+using NexusPipeline.Platform.Storage.Scheduling;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -40,10 +41,11 @@ internal static class OperationRows
         command.Parameters.AddWithValue("$kind", identity.Kind);
         command.Parameters.AddWithValue("$created", acceptedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
         command.ExecuteNonQuery();
+        if (identity.Kind == "execution.start") ScheduleWaitingCapacity.RetireStart(connection, transaction, identity.OperationId);
         return new(identity.OperationId, true, "accepted");
     }
 
-    internal static OperationAcceptance? ReadExisting(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity identity)
+    internal static OperationAcceptance? ReadExisting(SqliteConnection connection, SqliteTransaction? transaction, OperationIdentity identity)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;

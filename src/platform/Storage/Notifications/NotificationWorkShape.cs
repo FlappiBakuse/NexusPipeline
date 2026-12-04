@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
@@ -23,12 +23,11 @@ internal static class NotificationWorkShape
         foreach (var target in document.Targets) if (target.Task is { } task) NotificationCatalogCodec.RequirePlan(task.Definition);
     }
 
-    internal static void RequireCatalog(RuntimeInstance instance, ContractReader contracts, NotificationWorkDocument document,
+    internal static void RequireCatalog(RuntimeInstance instance, NotificationWorkDocument document,
         SqliteConnection connection, SqliteTransaction transaction)
     {
-        var catalog = new NotificationCatalogCodec(instance, contracts).Read(document.Catalog);
+        var catalog = new NotificationCatalogCodec(instance).Read(document.Catalog);
         if (catalog.Catalog.Revision != document.CatalogRevision) throw Invalid();
-        new NotificationCatalogCodec(instance, contracts).RequirePublishedCursor(connection, transaction, catalog);
         foreach (var target in document.Targets)
         {
             var task = catalog.Catalog.Tasks.SingleOrDefault(item => item.Id == target.TaskId);
@@ -43,6 +42,15 @@ internal static class NotificationWorkShape
                     NotificationSecretFields.Name(field.Field), field.Reference, document.CatalogRevision);
             }
         }
+    }
+
+    internal static bool HasCompletedOperation(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity operation)
+    {
+        using var query = DatabaseConnections.Command(connection, transaction, """
+            SELECT 1 FROM main.operations WHERE operation_id=$0 AND subject_id=$1 AND request_digest=$2
+                AND operation_kind=$3 AND status='completed';
+            """, operation.OperationId.ToString("D"), operation.SubjectId, operation.RequestDigest, operation.Kind);
+        return query.ExecuteScalar() is not null;
     }
 
     internal static NotificationDeliveryDocument Delivery(Guid instanceId, NotificationWorkSnapshot source, NotificationWorkTarget target,

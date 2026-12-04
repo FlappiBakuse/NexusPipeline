@@ -1,60 +1,60 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationCatalogCodec(RuntimeInstance instance, ContractReader contracts, NotificationHistoryPlans? history = null)
+internal sealed class NotificationCatalogCodec(RuntimeInstance instance)
 {
-    private ImmutableBlobStore? _blobs;
-    private ImmutableBlobStore Blobs => _blobs ??= new(instance, contracts);
+    internal static BlobReference InputReference(byte[] bytes)
+    {
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        return new($"blobs/plans/{digest}.json", bytes.Length, digest);
+    }
 
     internal BlobReference PersistPlan(byte[] bytes)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var access = NotificationPlanAccess.Current(instance);
-        if (access?.Draft is { } draft) return draft.Persist(bytes);
-        var reference = NotificationPlanSegment.ReferenceFor(bytes);
-        if (reference != EmptyPlan(instance.InstanceId).Reference) throw new IOException("notification_plan_draft_missing");
-        _ = ReadDocument<NotificationCatalogDocument>(reference);
-        return reference;
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: false);
+        return StoreInput(connection, null, bytes);
     }
 
-    internal static NotificationPlanRecord EmptyPlan(Guid instanceId)
+    internal NotificationCatalogSnapshot Persist(NotificationTaskCatalog catalog)
     {
-        var bytes = Encode(new NotificationCatalogDocument("nexus.notification.catalog", 1, instanceId, 0, 10, []));
-        return new(NotificationPlanSegment.ReferenceFor(bytes), bytes);
+        var snapshot = Describe(instance.InstanceId, catalog);
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: false);
+        using var transaction = connection.BeginTransaction();
+        foreach (var task in catalog.Tasks)
+            StoreInput(connection, transaction, TaskBytes(instance.InstanceId, task));
+        StoreInput(connection, transaction, Encode(snapshot.Document));
+        transaction.Commit();
+        return snapshot;
     }
 
-    internal NotificationCatalogSnapshot Persist(NotificationTaskCatalog catalog, NotificationCatalogSnapshot? previous = null)
+    internal static NotificationCatalogSnapshot Describe(Guid instanceId, NotificationTaskCatalog catalog)
     {
         NotificationTaskPolicy.Validate(catalog);
-        var retained = previous?.Catalog.Tasks.Zip(previous.Document.Tasks)
-            .ToDictionary(item => item.First.Id);
         var entries = catalog.Tasks.Select(task =>
-            retained is not null && retained.TryGetValue(task.Id, out var entry) && ReferenceEquals(task, entry.First)
-                ? entry.Second : new NotificationCatalogEntry(task.Id, task.Revision,
-                    PersistPlan(Encode(new NotificationTaskDocument("nexus.notification.task", 1, instance.InstanceId, task)))))
-            .ToImmutableArray();
-        var document = new NotificationCatalogDocument("nexus.notification.catalog", 1, instance.InstanceId,
+            new NotificationCatalogEntry(task.Id, task.Revision, InputReference(TaskBytes(instanceId, task)))).ToImmutableArray();
+        var document = new NotificationCatalogDocument("nexus.notification.catalog", 1, instanceId,
             catalog.Revision, catalog.MaximumTasks, entries);
-        var reference = PersistPlan(Encode(document));
-        return Read(reference);
+        return new(catalog, document, InputReference(Encode(document)));
     }
 
-    internal NotificationCatalogSnapshot Read(BlobReference reference, List<IDisposable>? held = null)
+    internal NotificationCatalogSnapshot Read(BlobReference reference)
     {
-        using var access = OperatingSystem.IsWindows() && NotificationPlanAccess.Current(instance) is null
-            ? NotificationPlanAccess.Open(instance, contracts, DatabaseLayout.RuntimePath(instance)) : null;
-        var document = ReadDocument<NotificationCatalogDocument>(reference, held);
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var document = ReadInput<NotificationCatalogDocument>(connection, transaction, reference);
         if (document.Format != "nexus.notification.catalog" || document.Version != 1 || document.InstanceId != instance.InstanceId ||
             document.Tasks.IsDefault || document.Tasks.Length > 99 || document.Tasks.Select(item => item.TaskId).Distinct().Count() != document.Tasks.Length)
             throw new IOException("notification_catalog_document_invalid");
         var tasks = document.Tasks.Select(entry =>
         {
-            var saved = ReadDocument<NotificationTaskDocument>(entry.Definition, held);
+            var saved = ReadInput<NotificationTaskDocument>(connection, transaction, entry.Definition);
             if (saved.Format != "nexus.notification.task" || saved.Version != 1 || saved.InstanceId != instance.InstanceId ||
                 saved.Task is null || saved.Task.Id != entry.TaskId || saved.Task.Revision != entry.Revision)
                 throw new IOException("notification_task_reference_unbound");
@@ -62,57 +62,48 @@ internal sealed class NotificationCatalogCodec(RuntimeInstance instance, Contrac
         }).ToImmutableArray();
         var catalog = new NotificationTaskCatalog(document.Revision, document.MaximumTasks, tasks);
         NotificationTaskPolicy.Validate(catalog);
+        transaction.Commit();
         return new(catalog, document, reference);
     }
 
-    internal void RequirePublishedCursor(Microsoft.Data.Sqlite.SqliteConnection connection,
-        Microsoft.Data.Sqlite.SqliteTransaction transaction, NotificationCatalogSnapshot catalog)
+    private static byte[] TaskBytes(Guid instanceId, NotificationTaskDefinition task) =>
+        Encode(new NotificationTaskDocument("nexus.notification.task", 1, instanceId, task));
+
+    private static BlobReference StoreInput(SqliteConnection connection, SqliteTransaction? transaction, byte[] bytes)
     {
-        if (catalog.Catalog.Revision == 0)
-        {
-            if (catalog.Catalog.MaximumTasks != 10 || catalog.Catalog.Tasks.Length != 0)
-                throw new IOException("notification_catalog_initial_invalid");
-            return;
-        }
-        var publication = new NotificationPublicationCodec(instance, contracts).Read(
-            NotificationCatalogRows.ReadPublishedReference(connection, transaction, catalog.Catalog.Revision), snapshot: transaction);
-        if (publication.After.Reference != catalog.Reference || publication.After.Catalog.Revision != catalog.Catalog.Revision)
-            throw new IOException("notification_delivery_catalog_unbound");
+        var reference = InputReference(bytes);
+        using var insert = DatabaseConnections.Command(connection, transaction, """
+            INSERT INTO notification_inputs(sha256,content) VALUES($0,$1) ON CONFLICT(sha256) DO NOTHING;
+            """, reference.Sha256, bytes);
+        insert.ExecuteNonQuery();
+        return reference;
     }
 
-    internal T ReadDocument<T>(BlobReference reference, List<IDisposable>? held = null) where T : class
+    private static T ReadInput<T>(SqliteConnection connection, SqliteTransaction? transaction, BlobReference reference) where T : class
+        => Decode<T>(ReadBytes(connection, transaction, reference));
+
+    private static byte[] ReadBytes(SqliteConnection connection, SqliteTransaction? transaction, BlobReference reference)
     {
         RequirePlan(reference);
-        if (IsCatalogPlan<T>())
-        {
-            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-            using var reader = NotificationPlanAccess.Current(instance) is null ? NotificationPlanAccess.Open(instance, contracts,
-                DatabaseLayout.RuntimePath(instance)) : null;
-            var access = NotificationPlanAccess.Current(instance)!;
-            var bytes = access.Read(reference, held);
-            return history is null ? Decode<T>(bytes) : history.Read<T>(reference, bytes);
-        }
-        var input = Blobs.OpenVerified(reference);
-        var retained = false;
-        try
-        {
-            var document = BlobReadStream.ReadEvidence(input, () =>
-            {
-                var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-                return Decode<T>(bytes);
-            });
-            held?.Add(input);
-            retained = held is not null;
-            return document;
-        }
-        finally
-        {
-            if (!retained) input.Dispose();
-        }
+        using var read = DatabaseConnections.Command(connection, transaction,
+            "SELECT content FROM notification_inputs WHERE sha256=$0;", reference.Sha256);
+        if (read.ExecuteScalar() is not byte[] bytes || InputReference(bytes) != reference)
+            throw new IOException("notification_input_unverified");
+        return bytes;
     }
 
-    private static bool IsCatalogPlan<T>() => typeof(T) == typeof(NotificationPublicationDocument) ||
-        typeof(T) == typeof(NotificationCatalogDocument) || typeof(T) == typeof(NotificationTaskDocument);
+    internal T ReadDocument<T>(BlobReference reference) where T : class
+    {
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        return ReadInput<T>(connection, null, reference);
+    }
+
+    internal string? ReadFormat(BlobReference reference)
+    {
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        using var document = StrictJson.Parse(ReadBytes(connection, null, reference));
+        return document.RootElement.GetProperty("format").GetString();
+    }
 
     internal static T Decode<T>(ReadOnlyMemory<byte> bytes)
     {

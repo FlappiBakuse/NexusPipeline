@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class ProviderLauncherLifetime
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -30,7 +30,7 @@ internal sealed class ProviderLauncherLifetime
     internal ProviderLauncherBinding Binding { get; }
     internal BlobReference Retained { get; }
 
-    internal ProviderLauncherLifetime(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal ProviderLauncherLifetime(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, ProviderLauncherBinding binding, string subject,
         BlobReference retained, OwnedWorkerJob job, OwnedTargetHandoff handoff, ImmutableArray<ResourceClaim> claims,
         RetainedResourceReferences references, IDisposable package)
@@ -40,16 +40,39 @@ internal sealed class ProviderLauncherLifetime
         _claims = claims; _references = references; _package = package;
     }
 
-    internal bool TryPublishEnded()
+    internal async Task WaitForEndAsync(CancellationToken stopping)
     {
+        await _job.AwaitEmptyFamilyAsync(stopping).ConfigureAwait(false);
+        while (true)
+        {
+            var released = _resources.ObserveRelease();
+            var hostChanged = _resources.ObserveHostActivityChange();
+            if (TryPublishEnded(out var denial)) return;
+            var changed = denial switch
+            {
+                ResourceLeaseDenial.Conflict => released,
+                ResourceLeaseDenial.HostUnavailable => hostChanged,
+                _ => _database.Changes.Observe()
+            };
+            await changed.WaitAsync(stopping).ConfigureAwait(false);
+        }
+    }
+
+    private bool TryPublishEnded(out ResourceLeaseDenial denial)
+    {
+        denial = ResourceLeaseDenial.None;
         if (_ended) return true;
         var stage = "provider-launcher-observation";
         try
         {
             _references.VerifyHeld(_resources, Binding.ParentOperationId);
-            var requested = PhysicalResourceAdmission.Merge(_claims.Append(new ResourceClaim("blobs:content", ResourceClaimMode.Reference)));
+            var requested = PhysicalResourceAdmission.Merge(_claims.Append(new ResourceClaim("runtime:payloads", ResourceClaimMode.Reference)));
             var admission = _resources.TryAcquire(_endOperation, requested);
-            if (admission.Lease is null) return false;
+            if (admission.Lease is null)
+            {
+                denial = admission.Denial;
+                return false;
+            }
             using var write = admission.Lease;
             var ended = _job.UseTargetHandoff(_handoff, () => _references.Use(() =>
             {
@@ -65,7 +88,7 @@ internal sealed class ProviderLauncherLifetime
                     if (retained?.Stage != "retained" || retained.Artifact != Retained) throw Invalid();
                     var document = new ProviderLauncherEnded("nexus.execution.provider-launcher-ended", 1, Binding, Retained, inventory);
                     var bytes = BoundedJson.Serialize(document, StepResultCodec.Options);
-                    var blobs = new ImmutableBlobStore(_instance, _contracts);
+                    var blobs = new RuntimePayloadStore(_instance, _contracts);
                     var artifact = blobs.PersistPlan(bytes);
                     using var held = blobs.OpenVerified(artifact);
                     var previous = ProviderLauncherRows.Ended(_database, Binding, Retained);
@@ -98,7 +121,7 @@ internal sealed class ProviderLauncherLifetime
                 _lastFailure = failure;
                 ExecutionFailureTrace.Record(_instance.InstanceId, Binding.ParentOperationId, stage, error);
             }
-            return false;
+            return _ended;
         }
     }
 

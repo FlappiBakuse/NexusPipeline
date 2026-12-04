@@ -27,7 +27,7 @@ public sealed class UpdateSourceTests
             _ => throw new InvalidOperationException()
         };
         Assert.Throws<IOException>(() => fixture.Codec.Freeze(plan));
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         Assert.Equal(fixture.Plan.Before.Snapshot.Entries, fixture.Scanner.Capture(fixture.Plan.TargetPath, default).Entries);
     }
 
@@ -41,11 +41,11 @@ public sealed class UpdateSourceTests
         var changed = fixture.Plan with { MaintenanceSource = sourceCodec.Persist(source) };
         Assert.Throws<IOException>(() => new PayloadApplyAcceptance(fixture.Instance, new(), fixture.Database, fixture.Roots)
             .Accept(new OperationIdentity(changed.OperationId, "fixture", new('a', 64), "fixture.payload"), changed, DateTimeOffset.UtcNow));
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadOwned(connection, transaction, changed.OperationId, "fixture"));
         transaction.Commit();
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         Assert.Equal(fixture.Plan.Before.Snapshot.Entries, fixture.Scanner.Capture(fixture.Plan.TargetPath, default).Entries);
     }
 
@@ -71,7 +71,7 @@ public sealed class UpdateSourceTests
         var error = Assert.Throws<IOException>(() => codec.RequireTrustedContents(source, fixture.Plan, fixture.Database,
             UpdateSourceSeed.Verifier(new()), default));
         Assert.Equal("update_payload_profile_invalid", error.Message);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
     }
 
     [Fact(DisplayName = "The Actual Test Host Assembly Cannot Be Accepted As A Production Host Update")]

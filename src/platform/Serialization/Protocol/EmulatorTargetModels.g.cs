@@ -48,10 +48,10 @@ public sealed record EmulatorTargetFrozen
     public required string InstanceDirectory { get; init; }
     /// <summary>Schema field <c>instancePhysicalId</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("instancePhysicalId")]
-    public required FileTreePhysicalIdentity InstancePhysicalId { get; init; }
+    public required ExecutionValuesPhysicalIdentity InstancePhysicalId { get; init; }
     /// <summary>Schema field <c>control</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("control")]
-    public required ExecutionPlanInterpreterImage Control { get; init; }
+    public required ExecutionValuesInterpreterImage Control { get; init; }
     /// <summary>Schema field <c>launch</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("launch")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -66,7 +66,7 @@ public sealed record EmulatorTargetFrozen
     public long? AdbServerPort { get; init; }
     /// <summary>Schema field <c>sourceEvidence</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("sourceEvidence")]
-    public required ExecutionPlanPlanReference SourceEvidence { get; init; }
+    public required ExecutionValuesPlanReference SourceEvidence { get; init; }
 }
 
 /// <summary>Wire shape from emulator-target.schema.json; validate the schema before use.</summary>

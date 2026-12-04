@@ -31,10 +31,7 @@ public sealed class MixedSnapshotTests
         Assert.True(sourceSecret.IsReadable);
         using var sourceLease = InstanceLease.Acquire(fixture.Attempt.Instance, new());
         var sourceSnapshot = fixture.Registry.ReadSnapshot();
-        var sourceJournal = fixture.Registry.ReadOperationJournal(secretOperation);
-        Assert.Equal(JournalKind.SecretPrepare, sourceJournal.Kind);
-        Assert.Equal(JournalPhase.Committed, sourceJournal.Phase);
-        var sourceHistory = ReadHistory(fixture.Attempt.Instance, sourceJournal.JournalId);
+        Assert.DoesNotContain(sourceSnapshot.Journals, journal => journal.OperationId == secretOperation);
         var target = fixture.Attempt.Configuration.TargetPath;
         var original = new FileTreeScanner(SnapshotBudget.Default).Capture(target, default);
         var objects = PhysicalTreeIdentity.Capture(target, original);
@@ -44,16 +41,15 @@ public sealed class MixedSnapshotTests
         var restored = FixtureInstanceSnapshot.Restore(artifact, Path.Combine(fixture.Attempt.Root, "restored-runtime"), files);
         Assert.Equal(fixture.Attempt.Instance.InstanceId, restored.InstanceId);
         using var restoredLease = InstanceLease.Acquire(restored, new());
-        var database = StateDatabase.OpenExisting(restored, Path.Combine(fixture.Attempt.Root, "restored-diagnostics"));
-        var registry = new RecoveryJournalRegistry(database);
+        var database = NexusStateDatabase.OpenExisting(restored, Path.Combine(fixture.Attempt.Root, "restored-diagnostics"));
+        var registry = new OperationRecoveryStore(database);
         var before = AssertInventory(registry, sourceSnapshot);
-        Assert.Equal(sourceHistory, ReadHistory(restored, sourceJournal.JournalId));
         var receipts = new AttemptReceiptStore(database);
         Assert.Null(receipts.Read(attemptId));
-        var blobs = new ImmutableBlobStore(restored, new());
+        var blobs = new RuntimePayloadStore(restored, new());
         var restoredSource = fixture.Attempt.Source with { Instance = restored, Database = database, Blobs = blobs, Codec = new(restored, new(), blobs) };
         var recoveredFixture = fixture with { Attempt = fixture.Attempt with { Source = restoredSource, Database = database }, Registry = registry };
-        var evidence = new JournalRecoveryEvidence(restored, new(restored, new()), database);
+        var evidence = new OperationStateRecoveryEvidence(restored, new(restored, new()), database);
         var index = new RecoveryIndex();
         var results = new RecoveryCoordinator(registry, evidence, index).RecoverAndPublish(evidence, recoveredFixture.Handlers());
         var prepared = before.Journals.Where(journal => journal.Phase == JournalPhase.Prepared).ToArray();
@@ -82,12 +78,10 @@ public sealed class MixedSnapshotTests
         using (var material = await restoredFields.ReadAsync(key, default)) material.Use(chars => Assert.True(chars.SequenceEqual(canary)));
         using (var replay = new SecretValue(canary))
             Assert.Equal(sourceSecret, await restoredFields.ApplyAsync(secretOperation, key, 0, SecretDisposition.Set, replay, default));
-        Assert.Equal(sourceHistory, ReadHistory(restored, sourceJournal.JournalId));
         foreach (var entry in files)
             Assert.True(File.ReadAllBytes(Path.Combine(artifact, entry.RelativePath)).AsSpan().IndexOf(Encoding.UTF8.GetBytes(canary)) < 0);
         FixtureInstanceSnapshot.VerifyFiles(artifact, files);
         var sourceAfter = AssertInventory(fixture.Registry, sourceSnapshot);
-        Assert.Equal(sourceHistory, ReadHistory(fixture.Attempt.Instance, sourceJournal.JournalId));
         Assert.Equal(sourceSecret, await sourceFields.GetStateAsync(key, default));
         Assert.Null(new AttemptReceiptStore(fixture.Attempt.Database).Read(attemptId));
         var unchanged = new FileTreeScanner(SnapshotBudget.Default).Capture(target, default);
@@ -103,7 +97,7 @@ public sealed class MixedSnapshotTests
         }));
     }
 
-    private static RecoveryRegistrySnapshot AssertInventory(RecoveryJournalRegistry registry, RecoveryRegistrySnapshot expected)
+    private static RecoveryRegistrySnapshot AssertInventory(OperationRecoveryStore registry, RecoveryRegistrySnapshot expected)
     {
         var actual = registry.ReadSnapshot();
         Assert.Equal(expected.Revision, actual.Revision);
@@ -120,15 +114,12 @@ public sealed class MixedSnapshotTests
         return actual;
     }
 
-    private static byte[][] ReadHistory(RuntimeInstance instance, Guid journalId) =>
-        new JournalStore(instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
-
-    private static void AssertCleanupIsolation(RuntimeInstance instance, ImmutableBlobStore blobs, RegisteredJournal cleanup,
+    private static void AssertCleanupIsolation(RuntimeInstance instance, RuntimePayloadStore blobs, RegisteredJournal cleanup,
         IReadOnlyList<ResourceIsolation> isolations)
     {
         Assert.All(isolations, isolation => Assert.Equal(cleanup.JournalId, isolation.JournalId));
         Assert.Equal(cleanup.ResourceKeys.Order(StringComparer.Ordinal), isolations.Select(item => item.ResourceKey).Order(StringComparer.Ordinal));
-        var journal = new JournalStore(instance, new()).Read(cleanup.JournalId);
+        var journal = new OperationStateStore(instance, new()).Read(cleanup.JournalId);
         Assert.Equal(JournalPhase.Quarantined, journal.Phase);
         Assert.Equal("cleanup_prepared_no_effect_unverified", journal.Root.GetProperty("receipts").EnumerateArray().Last().GetProperty("detailCode").GetString());
         var reference = new BlobReference(journal.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, journal.PlanPath)).Length, journal.PlanDigest);

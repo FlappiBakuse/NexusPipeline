@@ -13,7 +13,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AttemptTerminalStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+internal sealed class AttemptTerminalStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
     Action<Guid>? hookResultFlushed = null)
 {
     internal AttemptWriterState Read(Guid parentJournalId)
@@ -100,7 +100,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, StateDataba
             StepResultCodec.UndispatchedParticipant(item, state.Total.Steps[dispatchedCount].ScriptId)),
             preflight: next =>
             {
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
                 using var transaction = DatabaseConnections.BeginRead(connection);
                 ExecutionStepAdmission.RequireUndispatchedInside(connection, transaction, state, next); transaction.Commit();
             });
@@ -330,7 +330,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, StateDataba
 
     private IDisposable HoldRestored(AttemptWriterState state, bool requireCompletedGroups, bool allowUnregistered = false)
     {
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state, requireCompletedGroups, allowUnregistered); transaction.Commit();
@@ -361,7 +361,7 @@ internal sealed class AttemptTerminalStore(RuntimeInstance instance, StateDataba
         _ = StepResultCodec.Coverage(parsed.Root, state.Total);
         _ = HookResultCodec.Read(parsed.Root, state.Total);
         _ = BindingSuppressionCodec.Read(parsed.Root, state.Total); preflight?.Invoke(parsed);
-        new JournalStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, bytes,
+        new OperationStateStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, bytes,
             noEffects ? new(true, false, false, false) : null, verifiedRecovery);
     }
     private void Synchronize(Guid parentJournalId, bool verifiedNoEffects = false, PreparedBudgetTerminal? budget = null) =>

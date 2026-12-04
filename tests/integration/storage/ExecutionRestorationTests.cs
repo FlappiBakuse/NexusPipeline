@@ -34,7 +34,7 @@ public sealed class ExecutionRestorationTests
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         Assert.NotEqual(Guid.Empty, fault.JournalId);
-        var child = new JournalStore(source.Instance, new()).Read(fault.JournalId);
+        var child = new OperationStateStore(source.Instance, new()).Read(fault.JournalId);
         Assert.Equal(JournalPhase.Committed, child.Phase);
         Assert.Single(child.Root.GetProperty("receipts").EnumerateArray(), item =>
             item.GetProperty("stepId").GetString() == "retire-candidate" && item.GetProperty("effect").GetString() == "started");

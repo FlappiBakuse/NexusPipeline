@@ -34,7 +34,10 @@ internal sealed class ControlledCompiler(string directory) : IProjectCompiler
             configuration = await source.ReadAsync(selected.Path + "/local.json", cancellationToken);
         }
         var trees = selection.TryGetProperty("resourcePath", out var resource) ? new[] { new SourceResourceTree("resources", resource.GetString()!)
-            { IncludedPaths = selection.TryGetProperty("includedPaths", out var included) ? included.EnumerateArray().Select(value => value.GetString()!).ToArray() : null } } : [];
+            {
+                IncludedPaths = selection.TryGetProperty("includedPaths", out var included) ? included.EnumerateArray().Select(value => value.GetString()!).ToArray() : null,
+                ReadOnlySource = selection.TryGetProperty("readOnlySource", out var readOnly) && readOnly.GetBoolean()
+            } } : [];
         var preview = selection.TryGetProperty("previewText", out var text)
             ? JsonSerializer.SerializeToUtf8Bytes(new { value = text.GetString() }) : "{}"u8.ToArray();
         var pages = selection.TryGetProperty("previewPages", out var count) ? count.GetInt32() : 0;

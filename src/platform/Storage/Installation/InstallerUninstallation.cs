@@ -147,6 +147,11 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
         using var payload = InstallationPayload.Open(root, identity.ManifestSha256, profile);
         var instance = Runtime(identity);
         using var lease = InstanceLease.AcquireInstaller(instance, new ContractReader(), native);
+        if (pending is null && identity.State == "retained-data")
+        {
+            InstallerRuntimeRemoval.RemoveRetainedState(instance, lease, identity);
+            return identity;
+        }
         var ready = new InstallerRuntimeAdmission(instance, new ContractReader(), new(root, Path.Combine(instance.RuntimeRoot, "extensions"))).Open(lease, workRoot);
         if (pending is not null && (pending.SetupOwner != native || pending.TransactionId != transactionId))
         {
@@ -157,7 +162,7 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
             pending = null;
         }
         DisableStartup(identity, instance, lease, ready, transactionId);
-        if (pending is null && identity.State == "retained-data") return identity;
+        InstallerRuntimeRemoval.RemoveVolatile(instance, lease, identity);
         var frame = pending ?? _store.Create(root, transactionId, identity.ManifestSha256, native);
         var publication = new InstallerIdentityPublication(paths);
         if (frame.Stage == "prepared")
@@ -172,6 +177,7 @@ internal sealed class InstallerUninstallation(InstallerPaths paths, string profi
         _store.Observe(root, transactionId);
         if (new InstallationAnchor(paths.ManagerRoot, paths.RegistryKey).Read(root) != retained) throw InstallationIdentityCodec.Invalid();
         new InstallerCheckpointCompletion(paths, _store).CompleteCurrent(root, transactionId, committed: true);
+        InstallerRuntimeRemoval.RemoveRetainedState(instance, lease, retained);
         return retained;
     }
 

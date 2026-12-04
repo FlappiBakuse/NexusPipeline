@@ -3,6 +3,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Sqlite;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -55,15 +56,22 @@ public sealed partial class ConfigurationSwapTests
         }
     }
 
-    [Fact(DisplayName = "A Held Configuration Plan Serves Journal Reads Until Release And Still Checks The Revision Directory")]
+    [Fact(DisplayName = "A Held Configuration Plan Binds To The SQLite State")]
     public void ReusesHeldPlan()
     {
         var fixture = Create("file", "file");
         var plan = fixture.Plan;
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenExisting(fixture.RuntimeRoot);
-        var store = new JournalStore(instance, contracts);
+        if (!OperatingSystem.IsWindows()) return;
+        using var lease = InstanceLease.Acquire(instance, contracts);
+        var database = NexusStateDatabase.OpenOrCreate(instance, lease);
+        var store = new OperationStateStore(instance, contracts);
         var reference = fixture.PersistPlan();
+        var operation = new NexusPipeline.Core.Operations.OperationIdentity(plan.OperationId, "fixture:configuration", reference.Sha256, "configuration.exchange");
+        new OperationRecoveryStore(database).AcceptPrepared(operation,
+            new(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1,
+                reference.RelativePath, reference.Sha256, ["fixture:configuration"]), [], DateTimeOffset.UtcNow);
         store.Create(JsonSerializer.SerializeToUtf8Bytes(new
         {
             format = "nexus.execution.journal", version = 1, instanceId = plan.InstanceId, journalId = plan.JournalId,
@@ -76,24 +84,10 @@ public sealed partial class ConfigurationSwapTests
         using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             locked.Lock(0, locked.Length);
-            Assert.Throws<IOException>(() => store.Read(plan.JournalId));
             var physical = store.Read(plan.JournalId, opened);
             Assert.Equal(plan.JournalId, opened.ReadContents(instance, physical).JournalId);
-            var unknown = Path.Combine(instance.RuntimeRoot, "journals", plan.JournalId.ToString("D"), "unknown");
-            File.WriteAllText(unknown, "unexpected journal entry");
-            Assert.Throws<IOException>(() => store.Read(plan.JournalId, opened));
-            File.Delete(unknown);
         }
-        if (OperatingSystem.IsWindows())
-        {
-            using var paths = DirectoryAttributeScope.Hold(instance);
-            using var history = store.ProtectReadHistory(plan.JournalId, requireFreshInventory: true);
-            Assert.Equal(plan.JournalId, store.Read(plan.JournalId).JournalId);
-            var unknown = Path.Combine(instance.RuntimeRoot, "journals", plan.JournalId.ToString("D"), "unknown");
-            File.WriteAllText(unknown, "unexpected journal entry");
-            Assert.Throws<IOException>(() => store.Read(plan.JournalId));
-            File.Delete(unknown);
-        }
+        Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "journals")));
         File.WriteAllText(path, "changed after release");
         Assert.Throws<IOException>(() => fixture.Plans.OpenStructure(reference));
     }
@@ -160,6 +154,28 @@ public sealed partial class ConfigurationSwapTests
             Assert.Equal(before.Entries.ToArray(), after.Entries.ToArray());
             Assert.Equal(identities, PhysicalTreeIdentity.Capture(parent, after));
         }
+    }
+
+    [Fact(DisplayName = "A Configuration Open Without Delete Sharing Keeps Its Bytes And Can Be Retried After The Editor Exits")]
+    public void KeepsConfigurationOnSharingConflict()
+    {
+        var fixture = Create("file", "file");
+        var path = fixture.Plan.TargetPath;
+        var original = File.ReadAllBytes(path);
+        var prepared = fixture.Swap.Prepare(fixture.Plan, fixture.Stopped, CancellationToken.None);
+        using (var editor = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var conflict = Assert.Throws<IOException>(() => fixture.Swap.PreserveOriginal(prepared, fixture.Stopped));
+            Assert.Equal("configuration_file_in_use", conflict.Message);
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.False(Path.Exists(Path.Combine(prepared.WorkPath, "before")));
+        }
+
+        fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
+        fixture.Swap.InstallCandidate(prepared, fixture.Stopped);
+        fixture.Swap.RetireCandidate(prepared, fixture.Stopped);
+        fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
+        AssertOriginal(fixture);
     }
 
     [Theory(DisplayName = "Unexpected Bytes Or Physical Identity Changes Are Preserved Instead Of Moved Or Overwritten")]
@@ -262,8 +278,8 @@ public sealed partial class ConfigurationSwapTests
         Prepare(target, before, [0, 1, 255]);
         Prepare(input, candidate, [255, 1, 0]);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(parent), archive.Capture(target, CancellationToken.None), archive.Capture(input, CancellationToken.None));
         return new(root, instance.RuntimeRoot, plan, new(instance.InstanceId, plan.JournalId, true, WriterState.Stopped),
@@ -279,7 +295,7 @@ public sealed partial class ConfigurationSwapTests
     }
 
     private sealed record Fixture(string Root, string RuntimeRoot, FrozenConfigurationExchange Plan, ConfigurationWriterObservation Stopped,
-        FileTreeScanner Scanner, FileTreeArchive Archive, ConfigurationSwap Swap, ConfigurationPlanCodec Plans)
+        FileTreeScanner Scanner, RuntimeTreeTransfer Archive, ConfigurationSwap Swap, ConfigurationPlanCodec Plans)
     {
         internal BlobReference PersistPlan()
         {

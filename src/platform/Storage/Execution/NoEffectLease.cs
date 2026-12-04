@@ -10,13 +10,13 @@ internal sealed class NoEffectLease : IDisposable
 {
     private readonly List<IDisposable> _held = [];
 
-    internal static NoEffectLease Acquire(RuntimeInstance instance, ContractReader contracts, StateDatabase database, RunAttemptPlan plan,
+    internal static NoEffectLease Acquire(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, RunAttemptPlan plan,
         BlobReference reference, bool allowPreparedChildren = false)
     {
         var lease = new NoEffectLease();
         try
         {
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             lease._held.Add(blobs.OpenVerified(reference));
             var totalReference = AttemptPlanCodec.Reference(plan.ExecutionPlan);
             lease._held.Add(blobs.OpenVerified(totalReference));
@@ -24,7 +24,7 @@ internal sealed class NoEffectLease : IDisposable
             lease._held.Add(blobs.OpenVerified(new(total.DefinitionBundle.RelativePath, total.DefinitionBundle.SizeBytes, total.DefinitionBundle.Sha256)));
             PlanInputLease.Acquire(total, lease._held);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var children = new RecoveryJournalRegistry(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D")).Journals
+            var children = new OperationRecoveryStore(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D")).Journals
                 .ToDictionary(item => item.JournalId);
             foreach (var item in plan.ConfigurationPlans)
             {
@@ -36,25 +36,25 @@ internal sealed class NoEffectLease : IDisposable
                 {
                     if (registered.Kind != child.Kind || registered.OperationId != child.OperationId || registered.PlanPath != childReference.RelativePath ||
                         registered.PlanDigest != childReference.Sha256) throw new IOException("attempt_child_already_accepted");
-                    var directory = Path.Combine(instance.RuntimeRoot, "journals", child.JournalId.ToString("D"));
                     if (allowPreparedChildren && registered.Phase == JournalPhase.Prepared && registered.Revision == 1)
                     {
                         new InitialConfigurationJournal(instance, contracts, database).VerifyPreparedPlan(registered);
-                        if (Directory.Exists(directory))
+                        if (new OperationStateStore(instance, contracts).Exists(child.JournalId))
                         {
-                            var initial = new JournalStore(instance, contracts).Read(child.JournalId);
+                            var initial = new OperationStateStore(instance, contracts).Read(child.JournalId);
                             if (initial.Revision != 1 || initial.Phase != JournalPhase.Prepared || initial.Root.GetProperty("participants").GetArrayLength() != 0 ||
                                 initial.Root.GetProperty("receipts").GetArrayLength() != 0) throw new IOException("attempt_child_already_accepted");
                         }
                     }
                     else
                     {
-                        var physical = new JournalStore(instance, contracts).Read(child.JournalId);
+                        var physical = new OperationStateStore(instance, contracts).Read(child.JournalId);
                         Configuration.RunStopEvidence.RequireNoEffect(physical);
                         if (registered.Phase != physical.Phase || registered.Revision != physical.Revision) throw new IOException("attempt_child_already_accepted");
                     }
                 }
-                else RequireMissing(scanner, Path.Combine(instance.RuntimeRoot, "journals", child.JournalId.ToString("D")));
+                else if (new OperationStateStore(instance, contracts).Exists(child.JournalId))
+                    throw new IOException("attempt_child_already_accepted");
                 RequireMissing(scanner, Path.Combine(Path.GetDirectoryName(child.TargetPath)!, ".nexus-" + child.JournalId.ToString("D")));
                 lease._held.Add(TreeReadLease.Acquire(child.TargetPath, child.ParentIdentity, child.Before));
                 foreach (var content in codec.References(child)) lease._held.Add(blobs.OpenVerified(content));

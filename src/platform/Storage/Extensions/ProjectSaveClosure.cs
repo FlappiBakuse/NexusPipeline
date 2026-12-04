@@ -15,9 +15,9 @@ internal static class ProjectSaveClosure
         protectedInputs = (intents ?? []).OrderBy(intent => intent.Key, StringComparer.Ordinal)
     })));
 
-    internal static bool IsClosed(StateDatabase database, Guid operation, string subject, string digest)
+    internal static bool IsClosed(NexusStateDatabase database, Guid operation, string subject, string digest)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -27,7 +27,7 @@ internal static class ProjectSaveClosure
         return OperationRows.ReadExisting(connection, transaction, Identity(operation, subject, digest))?.Status == "completed";
     }
 
-    internal static void CloseAbsent(StateDatabase database, Guid operation, string subject, string digest, Action requireCurrent)
+    internal static void CloseAbsent(NexusStateDatabase database, Guid operation, string subject, string digest, Action requireCurrent)
     {
         database.Write((connection, transaction) =>
         {

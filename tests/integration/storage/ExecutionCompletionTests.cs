@@ -22,7 +22,7 @@ public sealed class ExecutionCompletionTests
             judgement: new(AutomationJudgementLanguage.Keywords, [], [], null));
         var running = fixture.Consumer.RunNextAsync();
         await fixture.Ready(".child");
-        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT process_id FROM main.journal_writer_job_roots WHERE journal_id=$journal LIMIT 1;";

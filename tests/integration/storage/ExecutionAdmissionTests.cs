@@ -28,7 +28,7 @@ public sealed class ExecutionAdmissionTests
         var result = fixture.Service.Start(operation, Subject, source.Request(new BindingTarget(source.BindingB)), PlanBuilderFixture.CreatedAt);
         Assert.True(result.Acceptance.IsNew); Assert.Equal(1, fixture.Inbox.PendingCount); Assert.True(fixture.Index.Current.IsReady);
         Assert.NotEmpty(fixture.Index.Current.Isolations);
-        var parent = Assert.Single(new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals, item => item.JournalId == result.JournalId);
+        var parent = Assert.Single(new OperationRecoveryStore(source.Database).ReadSnapshot().Journals, item => item.JournalId == result.JournalId);
         Assert.Equal(JournalPhase.Prepared, parent.Phase);
         using var owned = fixture.Take(operation);
         var total = owned.Prepared.Total.Plan.ReadWire(); var attempt = owned.Prepared.Attempt.Plan.ReadWire();
@@ -143,7 +143,7 @@ public sealed class ExecutionAdmissionTests
         var source = fixture.Source; var operation = Guid.NewGuid(); var request = source.Request(new BindingTarget(source.BindingB));
         Assert.Throws<IOException>(() => fixture.Service.Start(operation, Subject, request, PlanBuilderFixture.CreatedAt));
         Assert.True(fixture.Index.Current.IsReady); Assert.Empty(fixture.Index.Current.Isolations); Assert.Equal(0, fixture.Inbox.PendingCount);
-        var parent = Assert.Single(new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
+        var parent = Assert.Single(new OperationRecoveryStore(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
         Assert.Equal(JournalPhase.Committed, parent.Phase);
         var attempt = new AttemptPlanCodec(source.Instance, new(), new(source.Instance, new())).Read(
             NexusPipeline.Platform.Storage.Execution.AttemptPreparedBinding.Reference(source.Instance, parent)).ReadWire();
@@ -162,7 +162,7 @@ public sealed class ExecutionAdmissionTests
         var other = fixture.NewService(); var firstId = Guid.NewGuid(); var secondId = Guid.NewGuid();
         var first = Task.Run(() => fixture.Service.Start(firstId, Subject, source.Request(new BindingTarget(source.BindingB)), PlanBuilderFixture.CreatedAt));
         Task<AttemptAcceptanceResult>? second = null;
-        var registry = new RecoveryJournalRegistry(source.Database);
+        var registry = new OperationRecoveryStore(source.Database);
         try
         {
             Assert.True(observer.Entered.Wait(TimeSpan.FromSeconds(10)));
@@ -221,7 +221,7 @@ public sealed class ExecutionAdmissionTests
         var competingId = Guid.NewGuid();
         var createdAt = DateTimeOffset.UtcNow;
         var first = Task.Run(() => service.Start(firstId, Subject, request, createdAt));
-        var registry = new RecoveryJournalRegistry(source.Database);
+        var registry = new OperationRecoveryStore(source.Database);
         try
         {
             Assert.True(observer.Entered.Wait(TimeSpan.FromSeconds(10)));
@@ -273,7 +273,7 @@ public sealed class ExecutionAdmissionTests
         var service = fixture.NewService(new OutputFaultObserver(source)); var operation = Guid.NewGuid();
         var request = source.Request(new BindingTarget(source.BindingB));
         Assert.Throws<IOException>(() => service.Start(operation, Subject, request, PlanBuilderFixture.CreatedAt));
-        var parent = Assert.Single(new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
+        var parent = Assert.Single(new OperationRecoveryStore(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
         Assert.Equal(JournalPhase.Quarantined, parent.Phase); Assert.NotEmpty(fixture.Index.Current.Isolations); Assert.Equal(0, fixture.Inbox.PendingCount);
         var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), parent);
         Assert.Null(new AttemptReceiptStore(source.Database).Read(Guid.Parse(plan.AttemptId)));
@@ -300,7 +300,7 @@ public sealed class ExecutionAdmissionTests
         public void Reached(AttemptPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
         {
             if (point != AttemptPersistencePoint.AcceptanceCommitted) return;
-            var parent = new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == journalId);
+            var parent = new OperationRecoveryStore(source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == journalId);
             using var inputs = AttemptPreparedBinding.ReadPlanInputs(source.Instance, new(), parent);
             var plan = inputs.Plan;
             Directory.CreateDirectory(Path.Combine(source.Instance.RuntimeRoot, plan.OutputDirectory));

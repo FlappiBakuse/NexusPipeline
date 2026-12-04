@@ -14,7 +14,7 @@ internal enum AndroidCommandPurpose { InitialReadiness, Startup, AwaitReadiness,
 internal sealed record AndroidCommandRequest(ExecutionTargetBinding Binding, int Sequence,
     AndroidCommandPurpose Purpose, ExecutionAndroidAction Action, string SubjectId,
     string Endpoint, string Package, string Driver, ExecutionTargetAndroidMapping? Mapping,
-    ExecutionPlanInterpreterImage Tool, ConfigurationEditorCommand Command, AndroidControlLimits Limits,
+    ExecutionValuesInterpreterImage Tool, ConfigurationEditorCommand Command, AndroidControlLimits Limits,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool OwnedHandoff = false);
 
 internal static class AndroidCommandIdentity

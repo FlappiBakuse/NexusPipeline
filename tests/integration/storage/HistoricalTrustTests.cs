@@ -75,14 +75,13 @@ public sealed class HistoricalTrustTests
         {
             File.WriteAllBytes(path, changed);
         }
-        else fixture.Catalog.Sql("UPDATE extensions.extension_catalog_heads SET sequence=1,catalog_sha='" + original.Identity.Sha256 + "' WHERE channel='stable';");
+        else fixture.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=1,catalog_sha='" + original.Identity.Sha256 + "' WHERE channel='stable';");
         try
         {
             Assert.Throws<IOException>(() => { using var history = fixture.Catalog.Store.ProtectInstalledHistory(root, original, entry); });
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true,
-                domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT sequence,catalog_sha FROM extensions.extension_catalog_heads WHERE channel='stable';";
+            command.CommandText = "SELECT sequence,catalog_sha FROM main.extension_catalog_heads WHERE channel='stable';";
             using var head = command.ExecuteReader();
             Assert.True(head.Read());
             var expected = bytes ? current : original;
@@ -94,7 +93,7 @@ public sealed class HistoricalTrustTests
         finally
         {
             if (bytes) File.WriteAllBytes(path, originalBytes);
-            else fixture.Catalog.Sql("UPDATE extensions.extension_catalog_heads SET sequence=2,catalog_sha='" + current.Identity.Sha256 + "' WHERE channel='stable';");
+            else fixture.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=2,catalog_sha='" + current.Identity.Sha256 + "' WHERE channel='stable';");
         }
         using var history = fixture.Catalog.Store.ProtectInstalledHistory(root, original, entry);
         Assert.Equal(originalBytes, File.ReadAllBytes(path));
@@ -113,7 +112,7 @@ public sealed class HistoricalTrustTests
 
     private static ExtensionCatalogSaved Saved(BoundPackageFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         return ExtensionCatalogRows.ReadHead(connection, transaction, ExtensionStoreChannel.Stable)!;
     }

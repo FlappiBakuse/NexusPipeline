@@ -57,9 +57,9 @@ public sealed class ConfigurationWorkspaceCodec(ContractReader contracts)
         return new(plan, wire.WorkPath, workIdentity, Array.AsReadOnly(objects));
     }
 
-    private static FileTreePhysicalIdentity ToWire(PhysicalObjectIdentity identity) => new()
+    private static ExecutionValuesPhysicalIdentity ToWire(PhysicalObjectIdentity identity) => new()
         { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId };
-    private static PhysicalObjectIdentity FromWire(FileTreePhysicalIdentity identity) => new(identity.VolumeSerial, identity.FileId);
+    private static PhysicalObjectIdentity FromWire(ExecutionValuesPhysicalIdentity identity) => new(identity.VolumeSerial, identity.FileId);
 }
 
 internal sealed record ConfigurationRestorationProof(string ObjectDigest)

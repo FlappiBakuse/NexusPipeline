@@ -35,11 +35,12 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
         AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId));
     private bool _finished;
 
-    private ProviderRuntimeFixture(string mode, bool configuration, bool invalidContract, bool launcher, bool invalidLauncher, bool launcherChild, bool retrySafe, bool retryApproved, int maximumAttempts, bool saveConfigurations)
+    private ProviderRuntimeFixture(string mode, bool configuration, bool invalidContract, bool launcher, bool invalidLauncher, bool launcherChild, bool retrySafe, bool retryApproved, int maximumAttempts, bool saveConfigurations, string[]? resourceIds, int retryDelaySeconds)
     {
         Marker = Path.Combine(Source.Root, "provider-actual-ready");
-        Package = new(["provider-fixture-worker", mode, Marker], configuration ?
-            [new ExecutionProviderResource { ResourceId = "provider-main", DeclarationIndex = 0, DefinitionRevision = 1 }] : [],
+        var declarations = configuration ? resourceIds ?? ["provider-main"] : [];
+        Package = new(["provider-fixture-worker", mode, Marker], declarations.Select((id, index) =>
+            new ExecutionProviderResource { ResourceId = id, DeclarationIndex = index, DefinitionRevision = 1 }).ToArray(),
             launcher ? [LauncherMarker, Guid.NewGuid().ToString("D"), configuration ? Source.Configuration : "-", LauncherRelease] : null, invalidLauncher, launcherChild, retrySafe,
             gracefulStop: mode == "graceful-stop" || mode.StartsWith("device-", StringComparison.Ordinal),
             targetControl: mode.StartsWith("device-", StringComparison.Ordinal));
@@ -52,10 +53,19 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
         }
         var catalog = Source.Definitions.Read();
         var script = catalog.Scripts.Single(script => script.Id == Source.OtherScriptId);
+        var configurationPaths = configuration ? catalog.Scripts.Single(item => item.Id == Source.ScriptId).ConfigurationPaths : [];
+        for (var index = 1; index < declarations.Length; index++)
+        {
+            var template = configurationPaths[0];
+            var relative = $"provider-{index}.json";
+            var root = catalog.Roots.Single(item => item.Id == template.RootId);
+            File.WriteAllText(Path.Combine(root.Path, relative), "{\"fixture\":true}");
+            configurationPaths = configurationPaths.Add(new(template.RootId, relative));
+        }
         var changes = new AutomationChanges(catalog.Revision, [], [script with
         {
             Kind = AutomationKind.Specialized, ExtensionId = "provider-fixture",
-            ConfigurationPaths = configuration ? catalog.Scripts.Single(item => item.Id == Source.ScriptId).ConfigurationPaths : [], LogPaths = [],
+            ConfigurationPaths = configurationPaths, LogPaths = [],
             Judgement = new(AutomationJudgementLanguage.Keywords, [], [], null), UpdateConfigurationAtFinish = true,
             Limits = new(maximumAttempts, 120, 120),
             Target = mode.StartsWith("device-", StringComparison.Ordinal) ? new(AutomationTargetKind.Pc, true, 10, true,
@@ -72,7 +82,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
             try
             {
                 File.WriteAllText(Source.Configuration, "{\"fixture\":true}");
-                var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(Source.Instance, new()));
+                var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new()));
                 var tree = archive.Capture(Source.Configuration, default).Snapshot;
                 var contract = invalidContract ? GenericConfigurationPolicy.Contract(path) :
                     ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1));
@@ -85,7 +95,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
         if (retryApproved)
         {
             var beforeSettings = Source.Settings.Read();
-            var change = new HostSettingsChange(beforeSettings.Revision, beforeSettings.Values with { AutomaticRetry = new(true, 0) });
+            var change = new HostSettingsChange(beforeSettings.Revision, beforeSettings.Values with { AutomaticRetry = new(true, retryDelaySeconds) });
             Source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "provider-retry-fixture", change), change, DateTimeOffset.UtcNow);
         }
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, new(15, 15, 15),
@@ -96,10 +106,11 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
 
     internal static async Task<ProviderRuntimeFixture> PrepareAsync(string mode, bool configuration = false, bool invalidContract = false,
         bool launcher = false, bool invalidLauncher = false, bool launcherChild = false,
-        bool retrySafe = false, bool retryApproved = false, int maximumAttempts = 1, bool saveConfigurations = true)
+        bool retrySafe = false, bool retryApproved = false, int maximumAttempts = 1, bool saveConfigurations = true, string[]? resourceIds = null,
+        int retryDelaySeconds = 0)
     {
         var fixture = new ProviderRuntimeFixture(mode, configuration, invalidContract, launcher, invalidLauncher, launcherChild,
-            retrySafe, retryApproved, maximumAttempts, saveConfigurations);
+            retrySafe, retryApproved, maximumAttempts, saveConfigurations, resourceIds, retryDelaySeconds);
         try
         {
             await new ExecutionRegistrationPort(fixture.Scope, fixture.Package.Verify(), fixture.Registry).RegisterAsync(default);

@@ -26,12 +26,12 @@ public sealed class ControlTokenService : IAsyncDisposable
     private readonly Task _nativeExit;
     private bool _disposed;
 
-    public ControlTokenService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public ControlTokenService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         NexusPipeline.Core.Maintenance.ResourceLeaseManager resources, SecretFieldService secrets, NativeClientBinding? native = null,
         CancellationToken hostStopping = default)
         : this(instance, database, lease, resources, secrets, native, new LocalConfirmationDialog(), hostStopping) { }
 
-    internal ControlTokenService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ControlTokenService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         NexusPipeline.Core.Maintenance.ResourceLeaseManager resources, SecretFieldService secrets, NativeClientBinding? native,
         ILocalConfirmationDialog dialog, CancellationToken hostStopping = default)
     {

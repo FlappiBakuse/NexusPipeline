@@ -53,9 +53,9 @@ internal static class StartSourceRows
         _ = Read(connection, transaction, identity.OperationId);
     }
 
-    internal static void VerifyInventory(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT o.operation_id FROM main.operations o LEFT JOIN main.execution_start_sources s ON s.operation_id=o.operation_id WHERE o.operation_kind='execution.start' AND s.operation_id IS NULL LIMIT 1;";
@@ -66,7 +66,7 @@ internal static class StartSourceRows
         foreach (var id in operations)
         {
             var source = Read(connection, transaction, id);
-            var parent = NexusPipeline.Platform.Storage.Sqlite.RecoveryJournalRegistry.ReadInside(connection, transaction, source.JournalId);
+            var parent = NexusPipeline.Platform.Storage.Sqlite.OperationRecoveryStore.ReadInside(connection, transaction, source.JournalId);
             using var inputs = AttemptPreparedBinding.ReadPlanInputs(instance, contracts, parent);
             var attempt = inputs.Plan;
             RequireAttempt(source, attempt);

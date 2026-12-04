@@ -40,11 +40,12 @@ internal sealed class AndroidRuntimeFixture : IDisposable
     internal AndroidRuntimeFixture(bool configuration = false, bool forceClose = true, bool launch = true, string? responseAction = null,
         string? stdout = null, string? stderr = null, int exitCode = 0, bool hang = false, string? overflowAction = null,
         string? serverAction = null, bool hooks = false, int mainExit = 0, int waitSeconds = 15, string? failAction = null, bool mumu = false,
-        bool mainWait = false, bool postWait = false, bool sharedOutput = false, bool accept = true, bool capture = false, string? captureMode = null, bool pairedCapture = false, int stopSeconds = 60)
+        bool mainWait = false, bool postWait = false, bool sharedOutput = false, bool accept = true, bool capture = false, string? captureMode = null,
+        bool pairedCapture = false, int stopSeconds = 60, bool importConfiguration = false)
     {
         var captureRuntime = capture ? new ExecutionJudgementRuntime(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE") ??
-            throw new IOException("capture_fixture_host_missing"), null) : null;
-        Base = new(judgementRuntime: captureRuntime);
+            throw new IOException("capture_fixture_host_missing"), Environment.GetEnvironmentVariable("NEXUS_TEST_PYTHON_EXE")) : null;
+        Base = new(saved: !importConfiguration, judgementRuntime: captureRuntime);
         try
         {
             var native = Environment.GetEnvironmentVariable("NEXUS_ANDROID_TOOL_FIXTURE_EXE") ?? throw new IOException("android_tool_fixture_missing");

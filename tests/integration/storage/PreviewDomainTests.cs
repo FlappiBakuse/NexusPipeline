@@ -130,7 +130,7 @@ public sealed class PreviewDomainTests
         var before = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.Parent);
         var domain = Assert.Single(Domains(before)); Assert.False(domain.Closed);
         Assert.Throws<IOException>(() => PreviewDomainEvidence.RequireColdStopped(domain.Source));
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             PreviewDomainEvidence.RequireSourceInside(connection, transaction, domain.Source);
@@ -145,7 +145,7 @@ public sealed class PreviewDomainTests
         Assert.Null(new JobClosureStore(source.Instance, source.Database, new()).ReadForExecutionEvidence(
             fixture.Parent, primary.WriterId, primary.JobName, primary.SessionId));
         var configuration = Assert.Single(before.Attempt.ConfigurationPlans).Plan;
-        var child = new RecoveryJournalRegistry(source.Database).ReadSnapshot().Journals.Single(item =>
+        var child = new OperationRecoveryStore(source.Database).ReadSnapshot().Journals.Single(item =>
             item.PlanPath == configuration.RelativePath && item.PlanDigest == configuration.Sha256);
         Assert.Throws<IOException>(() => StepWritersEvidence.RequireConfigurationStopped(source.Instance,
             source.Database, new(), child.JournalId));
@@ -180,7 +180,7 @@ public sealed class PreviewDomainTests
                 RequireBound(fixture, open.Source);
                 Assert.Throws<IOException>(() => PreviewDomainEvidence.RequireColdStopped(open.Source));
                 Assert.True(OwnedPreviewJob.ObserveStopped(open.Source.JobName, open.Source.Primary.SessionId));
-                using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+                using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true))
                 using (var command = connection.CreateCommand())
                 {
                     command.CommandText = "SELECT COUNT(*) FROM main.journal_writer_jobs WHERE journal_id=$parent OR job_name=$preview;";
@@ -191,7 +191,7 @@ public sealed class PreviewDomainTests
                 await preview.DisposeAsync();
                 Assert.False(Assert.Single(Domains(fixture.State)).Closed);
                 const int reopenCount = 12;
-                var initialHistory = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId)
+                var initialHistory = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId)
                     .Select(revision => revision.Export()).ToArray();
                 for (var ordinal = 0; ordinal < reopenCount; ordinal++)
                 {
@@ -200,7 +200,7 @@ public sealed class PreviewDomainTests
                 }
                 Assert.Equal(open.Source, Assert.Single(Domains(fixture.State)).Source);
                 Assert.Equal(opened, Assert.Single(DomainEvents(fixture.State)));
-                Assert.Equal(initialHistory, new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId)
+                Assert.Equal(initialHistory, new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId)
                     .Select(revision => revision.Export()).ToArray());
                 RequireTamperRejected(fixture, open.Source);
                 File.WriteAllText(fixture.HookMarker + ".main.release", "release");
@@ -219,7 +219,7 @@ public sealed class PreviewDomainTests
                 var imageMetadata = new ImageMetadataRead(fixture.Source.Instance, fixture.Source.Database, new()).Read(final.Journal);
                 Assert.Equal(final.Attempt.AttemptId, imageMetadata.Plan.AttemptId);
                 Assert.NotEmpty(imageMetadata.Captures);
-                var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
+                var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
                 PreviewDomainCodec.RequireHistory(history, final.Total, final.Attempt.ExecutionPlan.Sha256);
                 var changed = JsonNode.Parse(final.Latest.Export())!.AsObject();
                 foreach (var participant in changed["participants"]!.AsArray().OfType<JsonObject>()
@@ -279,7 +279,7 @@ public sealed class PreviewDomainTests
         var next = JsonNode.Parse(state.Latest.Export())!.AsObject(); next["revision"] = state.Latest.Revision + 1;
         next["participants"]!.AsArray().Add(closed);
         var forged = JournalDocument.Read(JsonSerializer.SerializeToUtf8Bytes(next), new());
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Throws<IOException>(() => PreviewDomainProjection.RequireInside(connection, transaction, state,
             state.Latest, forged, null));
@@ -287,7 +287,7 @@ public sealed class PreviewDomainTests
 
     private static void RequireBound(PcStageFixture fixture, PreviewDomainSource source)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         PreviewDomainEvidence.RequireSourceInside(connection, transaction, source); transaction.Commit();
     }

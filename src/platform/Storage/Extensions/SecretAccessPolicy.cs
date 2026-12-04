@@ -11,13 +11,13 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 public sealed class SecretAccessPolicy : ISecretAccessPolicy
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly AsyncLocal<Invocation?> _current = new();
     private readonly OwnSecretPolicy _own = new();
 
-    public SecretAccessPolicy(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    public SecretAccessPolicy(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
@@ -25,7 +25,7 @@ public sealed class SecretAccessPolicy : ISecretAccessPolicy
         _instance = instance; _database = database; _lease = lease; _resources = resources;
     }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         _lease.VerifyHeld(_instance);
         if (instance != _instance || !ReferenceEquals(database, _database) || !ReferenceEquals(lease, _lease) || !ReferenceEquals(resources, _resources))

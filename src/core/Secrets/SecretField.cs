@@ -93,4 +93,6 @@ public interface ISecretFieldStore
     ValueTask<SecretFieldStatus> ApplyAsync(Guid operationId, SecretFieldKey key, long expectedRevision,
         SecretDisposition disposition, SecretValue? value, CancellationToken cancellationToken);
     ValueTask<SecretValue> ReadAsync(SecretFieldKey key, CancellationToken cancellationToken);
+    ValueTask<(SecretValue? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        SecretFieldKey key, CancellationToken cancellationToken);
 }

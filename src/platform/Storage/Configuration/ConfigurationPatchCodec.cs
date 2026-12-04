@@ -13,7 +13,7 @@ public sealed class ConfigurationPatchReader(ContractReader contracts)
     internal static ConfigurationPatchRequest DecodeValidated(JsonElement value) =>
         Decode(value.Deserialize<ConfigPatch>() ?? throw new JsonException("null_contract"));
 
-    private static ConfigurationPatchRequest Decode(ConfigPatch wire)
+    internal static ConfigurationPatchRequest Decode(ConfigPatch wire)
     {
         var binding = new ConfigurationPatchBinding(Guid.Parse(wire.OperationId), wire.ResourceId, wire.ExpectedRevision, wire.SourceSha256);
         return ConfigurationPatchPolicy.Freeze(new ConfigurationPatchRequest(binding, wire.Edits.Select(edit => new ConfigurationValueEdit(

@@ -14,7 +14,7 @@ internal static class HelperPeerReader
     {
         bootstrap.RequireCurrent();
         var current = ProcessIdentityReader.Read(Environment.ProcessId); bootstrap.RequireHelper(current);
-        using var connection = DatabaseConnections.Open(bootstrap.Inputs.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(bootstrap.Inputs.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT writer_id,process_id,created_file_time,image_path,image_sha256,user_sid,elevated " +
             "FROM main.journal_writers WHERE journal_id=$journal LIMIT 3;";
@@ -32,7 +32,7 @@ internal static class HelperPeerReader
         var file = bootstrap.Inputs.Plan.Before.Snapshot.Entries.SingleOrDefault(item => item.RelativePath == relative) ?? throw Invalid();
         if (file.Kind != FileObjectKind.File || file.Sha256 != parent.ImageSha256 || !relative.EndsWith(".exe", StringComparison.Ordinal)) throw Invalid();
         var content = bootstrap.Inputs.Plan.Before.Contents.SingleOrDefault(item => item.SizeBytes == file.SizeBytes && item.Sha256 == file.Sha256) ?? throw Invalid();
-        using var input = new ImmutableBlobStore(bootstrap.Inputs.Instance, bootstrap.Inputs.Contracts).OpenVerified(content);
+        using var input = new RuntimePayloadStore(bootstrap.Inputs.Instance, bootstrap.Inputs.Contracts).OpenVerified(content);
         UpdateBuildProfile.RequireBundle(input, "NexusPipeline.Host.dll", bootstrap.Inputs.Manifest.Profile);
         bootstrap.RequireCurrent();
         return new(self.WriterId, parent);

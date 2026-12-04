@@ -187,7 +187,7 @@ public sealed class PatchServiceTests
     {
         internal RuntimeInstance Instance { get; }
         internal InstanceLease Lease { get; }
-        internal StateDatabase Database { get; }
+        internal NexusStateDatabase Database { get; }
         internal ConfigurationRevisionStore Store { get; }
         internal ConfigurationPatchService Service { get; }
         internal ResourceLeaseManager Resources { get; }
@@ -205,7 +205,7 @@ public sealed class PatchServiceTests
         {
             _root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "patch-service-" + Guid.NewGuid().ToString("N"));
             Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(_root, "runtime"));
-            var database = StateDatabase.CreateFresh(Instance);
+            var database = NexusStateDatabase.CreateFresh(Instance);
             Database = database;
             var changes = AutomationDefinitionSeed.Create(_root);
             new AutomationDefinitionStore(database).Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
@@ -223,7 +223,7 @@ public sealed class PatchServiceTests
         {
             var path = Path.Combine(_root, Guid.NewGuid().ToString("N")); File.WriteAllText(path, text);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
-            var tree = new FileTreeArchive(scanner, new(Instance, new())).Capture(path, default);
+            var tree = new RuntimeTreeTransfer(scanner, new(Instance, new())).Capture(path, default);
             var change = new ConfigurationRevisionChange(Address, expected, 1, _contract, tree.Snapshot, ConfigurationUpdateKind.Manual);
             Store.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
         }

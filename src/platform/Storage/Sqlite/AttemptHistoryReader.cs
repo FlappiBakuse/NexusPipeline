@@ -1,15 +1,23 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
+using NexusPipeline.Platform.Storage.Execution;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-public sealed class AttemptHistoryReader(StateDatabase database) : IAttemptHistoryReader
+public sealed class AttemptHistoryReader(NexusStateDatabase database, RuntimeInstance? archive = null) : IAttemptHistoryReader
 {
     public AttemptHistoryPage ReadPage(AttemptHistoryQuery query)
     {
         AttemptHistoryPolicy.Validate(query);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        if (archive is { } instance && RunSummaryArchive.ReadIndexed(instance, query.RunId) is { } summary)
+        {
+            if (summary.HistoryRetiredAt is not null) return new([], null);
+            var page = summary.Attempts.Where(item => item.Facts.Ordinal > query.AfterOrdinal).Take(query.Limit + 1)
+                .Select(item => item.Receipt ?? throw new IOException("attempt_history_metadata_unrecognized")).ToArray();
+            return page.Length > query.Limit ? new(page[..query.Limit], page[query.Limit - 1].Facts.Ordinal) : new(page, null);
+        }
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ReadInside(connection, transaction, query);
     }
@@ -17,8 +25,8 @@ public sealed class AttemptHistoryReader(StateDatabase database) : IAttemptHisto
     internal static AttemptHistoryPage ReadInside(SqliteConnection connection, SqliteTransaction transaction, AttemptHistoryQuery query)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT attempt_id," + AttemptReceiptStore.ReceiptColumns + " FROM records.attempt_receipts WHERE run_id=$run AND ordinal>$ordinal " +
-            "AND NOT EXISTS(SELECT 1 FROM records.run_records WHERE run_id=$run AND history_retired_at_utc_ticks IS NOT NULL) ORDER BY ordinal LIMIT $limit;";
+        command.CommandText = "SELECT attempt_id," + AttemptReceiptStore.ReceiptColumns + " FROM main.attempt_receipts WHERE run_id=$run AND ordinal>$ordinal " +
+            "AND NOT EXISTS(SELECT 1 FROM main.run_records WHERE run_id=$run AND history_retired_at_utc_ticks IS NOT NULL) ORDER BY ordinal LIMIT $limit;";
         command.Parameters.AddWithValue("$run", query.RunId.ToString("D"));
         command.Parameters.AddWithValue("$ordinal", query.AfterOrdinal);
         command.Parameters.AddWithValue("$limit", query.Limit + 1);

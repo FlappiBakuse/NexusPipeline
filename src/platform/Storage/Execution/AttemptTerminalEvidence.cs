@@ -39,7 +39,7 @@ internal static class AttemptTerminalEvidence
     internal static ImmutableArray<ExecutionStepFact> Steps(AttemptWriterState state) =>
         StepResultCodec.CompletedFacts(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
 
-    internal static void RequireArtifacts(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireArtifacts(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state)
     {
         if (OperatingSystem.IsWindows()) PreviewDomainEvidence.RequireStopped(database, state);
@@ -58,7 +58,7 @@ internal static class AttemptTerminalEvidence
         if (OperatingSystem.IsWindows())
             foreach (var capture in ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).Where(value => value.Result is not null))
                 new CaptureEvidenceReader(instance, database, contracts).RequireResolvedForRecovery(state.Journal, state.Attempt, state.Total,
-                    new JournalStore(instance, contracts).ReadAllRevisions(state.Journal.JournalId), capture.Binding.Primary.StepId);
+                    new OperationStateStore(instance, contracts).ReadAllRevisions(state.Journal.JournalId), capture.Binding.Primary.StepId);
         _ = new RetryHookEvidence(instance, database, contracts).RequireAll(state.Attempt, state.Total, state.Latest.Root, verifyContents: true);
         foreach (var hook in HookResultCodec.Read(state.Latest.Root, state.Total))
         {
@@ -74,16 +74,16 @@ internal static class AttemptTerminalEvidence
         }
     }
 
-    internal static void RequireStopped(StateDatabase database, Guid journalId)
+    internal static void RequireStopped(NexusStateDatabase database, Guid journalId)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var observed = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId);
         if (!observed.IsComplete || observed.State != WriterState.Stopped) throw new IOException("attempt_writer_stop_unconfirmed");
     }
 
-    internal static void RequireCollected(StateDatabase database, AttemptWriterState state)
+    internal static void RequireCollected(NexusStateDatabase database, AttemptWriterState state)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireCollectedInside(connection, transaction, state, state.Latest); transaction.Commit();
     }

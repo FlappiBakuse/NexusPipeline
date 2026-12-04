@@ -30,7 +30,7 @@ public sealed class WriterBoundaryTests
     public async Task FreezesFailedStart()
     {
         await using var fixture = new RunWriterFixture(); await fixture.StartAsync();
-        fixture.Base.Execute("CREATE TRIGGER configuration.fixture_fail_run_gate BEFORE UPDATE OF writer_gate ON configuration_run_sessions " +
+        fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_run_gate BEFORE UPDATE OF writer_gate ON configuration_run_sessions " +
             "WHEN NEW.writer_gate=1 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         TimeSpan frozen;
         try
@@ -43,7 +43,7 @@ public sealed class WriterBoundaryTests
             await Task.Delay(TimeSpan.FromSeconds(15));
             Assert.Equal(frozen, fixture.Writer.ElapsedSinceStart);
         }
-        finally { fixture.Base.Execute("DROP TRIGGER configuration.fixture_fail_run_gate;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fixture_fail_run_gate;"); }
         var stopped = await fixture.StopAsync();
         Assert.Equal(frozen.Ticks / TimeSpan.TicksPerMillisecond, Current(fixture).ClosedElapsedMilliseconds);
         fixture.Seal(stopped);
@@ -65,25 +65,25 @@ public sealed class WriterBoundaryTests
         await using var fixture = new RunWriterFixture(); await fixture.StartAsync();
         var stopped = await fixture.StopAsync(); fixture.Seal(stopped); fixture.Restore();
         var frozen = Current(fixture).ClosedElapsedMilliseconds!.Value;
-        fixture.Base.Execute("UPDATE configuration.configuration_run_sessions SET closed_elapsed_milliseconds=closed_elapsed_milliseconds+1;");
+        fixture.Base.Execute("UPDATE main.configuration_run_sessions SET closed_elapsed_milliseconds=closed_elapsed_milliseconds+1;");
         var path = fixture.Base.Source.Database.DatabasePath;
         Assert.Equal(frozen + 1, Current(fixture).ClosedElapsedMilliseconds);
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration);
         Assert.Contains(before, member => member.StartsWith("configuration.db:", StringComparison.Ordinal));
         try
         {
-            Assert.Equal("writer_job_closure_gate_unbound", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Base.Source.Instance,
+            Assert.Equal("writer_job_closure_gate_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Source.Instance,
                 Path.Combine(fixture.Base.Source.Root, "duration-diagnostic"), new JournalStartupAdmission(fixture.Base.Source.Instance, new()))).Message);
             Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
             Assert.Equal(frozen + 1, Current(fixture).ClosedElapsedMilliseconds);
         }
-        finally { fixture.Base.Execute($"UPDATE configuration.configuration_run_sessions SET closed_elapsed_milliseconds={frozen};"); }
+        finally { fixture.Base.Execute($"UPDATE main.configuration_run_sessions SET closed_elapsed_milliseconds={frozen};"); }
         fixture.Base.VerifyOriginal();
     }
 
     private static (Guid Journal, Guid Writer, string JobName, long Session)[] ReadJobs(RunWriterFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Base.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Base.Source.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT journal_id,writer_id,job_name,session_id FROM main.journal_writer_jobs ORDER BY journal_id,writer_id,job_name;";
         using var rows = command.ExecuteReader();

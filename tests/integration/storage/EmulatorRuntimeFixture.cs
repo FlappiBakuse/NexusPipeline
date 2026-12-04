@@ -55,6 +55,7 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
         Emulators = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Installed.Roots, Installed.Activator, () => [], shared);
         var catalog = source.Definitions.Read();
         var found = Emulators.DiscoverAsync(source.ScriptId, catalog.Revision, [_rootId], () => { }, default).AsTask().GetAwaiter().GetResult();
+        Assert.True(found.Targets.Any(target => target.Endpoint == "127.0.0.1:" + port), JsonSerializer.Serialize(found));
         Selected = Assert.Single(found.Targets, target => target.Endpoint == "127.0.0.1:" + port); Assert.Equal(Vendor, Selected.Selection.Vendor);
         var script = catalog.Scripts.Single(script => script.Id == source.ScriptId);
         var android = script.Target!.Android! with { Tool = new(_rootId, adb), Endpoint = Selected.Endpoint,

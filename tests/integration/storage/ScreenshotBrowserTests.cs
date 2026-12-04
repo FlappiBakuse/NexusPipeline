@@ -27,7 +27,7 @@ public sealed class ScreenshotBrowserTests
             ?? throw new IOException("explicit_acceptance_application_required");
         if (!Path.IsPathFullyQualified(application) || !File.Exists(Path.Combine(application, "NexusPipeline.exe")))
             throw new IOException("explicit_acceptance_application_required");
-        object? context = null; RuntimeInstance? instance = null; StateDatabase? database = null;
+        object? context = null; RuntimeInstance? instance = null; NexusStateDatabase? database = null;
         await FrontendBrowserTests.RunAsync(inputs, "NEXUS_SCREENSHOT_BROWSER_SCRIPT",
             seed: catalog => { instance = catalog.Instance; database = catalog.Database; context = Seed(catalog, android); },
             browserContext: () => context, application: application, timeoutSeconds: 300);

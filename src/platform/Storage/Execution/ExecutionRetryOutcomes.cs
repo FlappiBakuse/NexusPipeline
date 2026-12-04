@@ -79,7 +79,7 @@ internal static class ExecutionRetryCancellation
 {
     internal const string Kind = "execution.retry.cancel";
 
-    internal static OperationAcceptance Commit(StateDatabase database, Guid operationId, string subject,
+    internal static OperationAcceptance Commit(NexusStateDatabase database, Guid operationId, string subject,
         Guid startOperation, Guid runId, Guid attemptId, DateTimeOffset now)
     {
         if (now.Offset != TimeSpan.Zero) throw RetryIntentCodec.Invalid();
@@ -108,9 +108,9 @@ internal static class ExecutionRetryCancellation
         });
     }
 
-    internal static void VerifyInventory(StateDatabase database)
+    internal static void VerifyInventory(NexusStateDatabase database)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT o.operation_id,r.operation_id FROM main.operations o LEFT JOIN main.execution_retry_intents r " +

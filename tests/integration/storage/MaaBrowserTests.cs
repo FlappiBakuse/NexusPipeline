@@ -107,7 +107,7 @@ public sealed class MaaBrowserTests
             globalOptionValues = new { Login = new { type = "input", values = new { user = "original-user" } } }
         }));
         var script = new AutomationDefinitionStore(source.Catalog.Database).Read().Scripts[0];
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(source.Catalog.Instance, new())).Capture(source.ConfigurationFile!, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(source.Catalog.Instance, new())).Capture(source.ConfigurationFile!, default).Snapshot;
         source.Save(new(source.Address, 1, 1, AdapterConfigurationPolicy.Contract(script, script.AdapterResources[0]), tree, ConfigurationUpdateKind.Manual));
     }
 }

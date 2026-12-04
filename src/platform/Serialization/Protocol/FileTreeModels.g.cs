@@ -46,5 +46,5 @@ public sealed record FileTreePhysicalObject
     public required string RelativePath { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by file-tree.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }

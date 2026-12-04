@@ -29,7 +29,7 @@ public sealed class AdmissionCoordinator(ResourceLeaseManager resources, IExecut
         ResourceOperationLease? root = admission.Lease;
         if (root is null)
             return port.Lookup(identity) ?? throw new ExecutionSelectionException(admission.Denial == ResourceLeaseDenial.Conflict
-                ? "execution_resource_conflict" : "execution_host_unavailable");
+                ? "execution_resource_conflict" : "execution_host_unavailable") { AdmissionAvailable = admission.ConflictReleased };
         IPreparedExecutionAdmission? prepared = null;
         try
         {

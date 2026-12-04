@@ -12,13 +12,13 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class ExtensionStoreNetwork
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly Func<ProxyPreferences> _readProxy;
     private readonly SecretFieldService _secrets;
 
-    internal ExtensionStoreNetwork(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ExtensionStoreNetwork(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, Func<ProxyPreferences> readProxy, SecretFieldService secrets)
     {
         ArgumentNullException.ThrowIfNull(readProxy); ArgumentNullException.ThrowIfNull(secrets);

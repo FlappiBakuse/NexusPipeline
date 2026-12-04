@@ -57,8 +57,8 @@ public sealed class EditorOutputTests
             var file = Assert.Single(saved.Tree.Entries, entry => entry.Kind == FileObjectKind.File);
             var expected = !save ? "snapshot-" + target.Address.ResourceId :
                 expectedShape == FileObjectKind.Directory ? "edited-directory" : "edited-" + target.Address.ResourceId;
-            Assert.Equal(System.Text.Encoding.UTF8.GetBytes(expected), File.ReadAllBytes(
-                Path.Combine(edit.Base.Instance.RuntimeRoot, $"blobs/content/{file.Sha256}.bin")));
+            using var reader = new StreamReader(edit.Base.Revisions.OpenCurrentFile(saved, file));
+            Assert.Equal(expected, reader.ReadToEnd());
         }
         edit.VerifyOriginals(); ConfigurationEditInventory.VerifyReadOnly(edit.Base.Database);
     }
@@ -122,7 +122,7 @@ public sealed class EditorOutputTests
         await fixture.WriteAsync(fixture.Edit.Request.Targets.Select(target => (object)new { target = Path.Combine(target.TargetPath, "guard.json"), kind = "file", atomic = true,
             value = sameBytes ? "guard-original" : "unauthorized" }).ToArray());
         var stopped = await fixture.Editor.StopAsync(TimeSpan.FromSeconds(5));
-        var journals = new JournalStore(fixture.Edit.Base.Instance, new());
+        var journals = new OperationStateStore(fixture.Edit.Base.Instance, new());
         var before = fixture.Edit.Session.Resources.ToDictionary(resource => resource.JournalId, resource => journals.Read(resource.JournalId).Revision);
         if (sameBytes)
             Assert.Equal("configuration_edit_output_identity_scope_exceeded", Assert.Throws<IOException>(() => fixture.Seal(stopped)).Message);
@@ -213,8 +213,7 @@ public sealed class EditorOutputTests
         var savedAfter = fixture.Edit.Base.Revisions.Read(target.Address)!;
         Assert.Equal(savedBefore.Revision, savedAfter.Revision);
         Assert.Equal(savedBefore.Tree.Entries.ToArray(), savedAfter.Tree.Entries.ToArray());
-        Assert.True(new BlobReferenceIndex(fixture.Edit.Base.Instance, new(), fixture.Edit.Base.Database, new(fixture.Edit.Base.Instance, new()))
-            .IsReferenced(new(relative, content.SizeBytes, content.Sha256!)));
+        new RuntimePayloadStore(fixture.Edit.Base.Instance, new()).Verify(new(relative, content.SizeBytes, content.Sha256!));
     }
 
     [Fact(DisplayName = "Corrupt Job Stop Evidence Cannot Authorize Restoration When The Native Job Has Disappeared")]
@@ -223,8 +222,16 @@ public sealed class EditorOutputTests
         using var fixture = new EditorOutputFixture();
         await fixture.WriteAsync(fixture.Edit.Request.Targets.Select(target => (object)new { target = target.TargetPath, kind = "file", value = "edited-unrestored" }).ToArray());
         var stopped = await fixture.Editor.StopAsync(TimeSpan.FromSeconds(5)); fixture.Editor.Dispose();
-        File.WriteAllText(Path.Combine(fixture.Edit.Base.Instance.RuntimeRoot, stopped.Reference.RelativePath), "{\"unknown\":true}");
-        Assert.ThrowsAny<IOException>(() => fixture.Edit.Exchange.Restore(fixture.Edit.Session.Resources[0].JournalId));
+        var journalId = fixture.Edit.Session.Resources[0].JournalId;
+        using (var connection = DatabaseConnections.Open(fixture.Edit.Base.Database.DatabasePath))
+        {
+            using var corrupt = DatabaseConnections.Command(connection, null,
+                "UPDATE main.journal_writer_job_closures SET closure_json=zeroblob(plan_size) WHERE journal_id=$journal AND plan_digest=$digest;");
+            corrupt.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+            corrupt.Parameters.AddWithValue("$digest", stopped.Reference.Sha256);
+            Assert.Equal(1, corrupt.ExecuteNonQuery());
+        }
+        Assert.ThrowsAny<IOException>(() => fixture.Edit.Exchange.Restore(journalId));
         Assert.All(fixture.Edit.Request.Targets, target => Assert.Equal("edited-unrestored", File.ReadAllText(target.TargetPath)));
         Assert.All(fixture.Edit.Initial.Changes, change => Assert.Equal(1, fixture.Edit.Base.Revisions.Read(change.Address)!.Revision));
     }
@@ -269,7 +276,13 @@ public sealed class EditorOutputTests
         Assert.Equal(edit.SessionId, stopped.Closure.OperationId);
         Assert.Equal(writers.FirstOrDefault(), stopped.Closure.Root);
         if (writers.Length == 0) Assert.Empty(stopped.Closure.Family);
-        foreach (var writer in writers) Assert.Contains(writer, stopped.Closure.Family);
+        foreach (var writer in writers)
+        {
+            var member = Assert.Single(stopped.Closure.Family,
+                candidate => KernelProcessIdentity.From(candidate) == KernelProcessIdentity.From(writer));
+            Assert.Equal(writer.ImageSha256, member.ImageSha256);
+            Assert.Equal(writer.IsElevated, member.IsElevated);
+        }
         Assert.All(stopped.Closure.Family, writer => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(writer)));
         var closures = new JobClosureStore(edit.Base.Instance, edit.Base.Database, new());
         foreach (var resource in edit.Session.Resources)

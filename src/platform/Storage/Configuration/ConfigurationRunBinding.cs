@@ -13,22 +13,21 @@ internal sealed record BoundConfigurationRun(RegisteredJournal ParentJournal, Ru
 
 internal static class ConfigurationRunBinding
 {
-    internal static BoundConfigurationRun Read(RuntimeInstance instance, StateDatabase database, ContractReader contracts, ConfigurationRunStatus session,
+    internal static BoundConfigurationRun Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, ConfigurationRunStatus session,
         RunBindingEvidence? evidence = null)
     {
-        var registered = new RecoveryJournalRegistry(database).ReadSnapshot(session.ParentJournalId).Journals.ToDictionary(item => item.JournalId);
+        var registered = new OperationRecoveryStore(database).ReadSnapshot(session.ParentJournalId).Journals.ToDictionary(item => item.JournalId);
         if (!registered.TryGetValue(session.ParentJournalId, out var parentJournal) || parentJournal.Kind != JournalKind.RunAttempt ||
             parentJournal.OperationId != session.OwnerOperationId) throw new IOException("configuration_run_parent_unbound");
         if (evidence is null) evidence = RunBindingEvidence.Read(instance, database, contracts, session);
         else evidence.RequireInvocation(instance, database, session);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var expected = evidence.Plans.ToHashSet();
         var resources = ImmutableArray.CreateBuilder<BoundRunResource>();
         var codec = new ConfigurationPlanCodec(instance, contracts, blobs);
         foreach (var resource in session.Resources)
         {
-            var path = Path.Combine(instance.RuntimeRoot, resource.PlanPath);
-            var reference = new BlobReference(resource.PlanPath, new FileInfo(path).Length, resource.PlanDigest);
+            var reference = RuntimePayloadStore.PlanReference(instance, resource.PlanPath, resource.PlanDigest);
             if (!expected.Remove(reference)) throw new IOException("configuration_run_parent_coverage_invalid");
             var plan = codec.ReadStructure(reference, out var state);
             if (plan.RunState is null || plan.EditPolicy is null || plan.Editor is not null || plan.PhysicalClaims.IsDefaultOrEmpty ||

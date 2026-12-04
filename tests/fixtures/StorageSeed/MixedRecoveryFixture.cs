@@ -13,7 +13,7 @@ using NexusPipeline.Platform.Storage.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
-internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadApplyRoots Roots, RecoveryJournalRegistry Registry)
+internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadApplyRoots Roots, OperationRecoveryStore Registry)
 {
     internal static MixedRecoveryFixture Create(bool unknownLast)
     {
@@ -38,21 +38,14 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         new PreparedRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
         new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.UpdateApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
         new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.ExtensionApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
-        new AssetRecoveryHandler(Attempt.Instance, new(), Attempt.Database, _ => new(true, WriterState.Stopped)),
-        Secret()
+        new AssetRecoveryHandler(Attempt.Instance, new(), Attempt.Database, _ => new(true, WriterState.Stopped))
     ];
-
-    private IJournalRecoveryHandler Secret()
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        return new NexusPipeline.Platform.Storage.Secrets.PreparationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, _ => new(true, WriterState.Stopped));
-    }
 
     private void Configuration(JournalKind kind, int ordinal)
     {
         var target = Path.Combine(Attempt.Root, "configuration-" + ordinal);
         File.WriteAllBytes(target, [20, (byte)ordinal]);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), Attempt.Source.Blobs);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Attempt.Source.Blobs);
         var before = archive.Capture(target, default);
         var plan = new FrozenConfigurationExchange(Attempt.Instance.InstanceId, Guid.NewGuid(), Id(ordinal), kind, target,
             PhysicalObjectIdentity.Read(Attempt.Root), before, before);
@@ -80,7 +73,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         var target = Roots.HostPayloadRoot;
         Directory.CreateDirectory(target);
         File.WriteAllBytes(Path.Combine(target, "payload.bin"), [30, 5]);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), Attempt.Source.Blobs);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Attempt.Source.Blobs);
         var before = archive.Capture(target, default);
         var plan = new FrozenPayloadApply(Attempt.Instance.InstanceId, Guid.NewGuid(), Id(5), JournalKind.UpdateApply,
             PayloadAction.Upgrade, null, target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), before, before,
@@ -105,7 +98,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Mutation)
+            new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Mutation)
         }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(
             ExtensionWorkspacePath.For(target, package.OperationId))));
         using var root = resources.TryAcquire(package.OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
@@ -139,7 +132,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
             Phase = "prepared", Revision = 1, UpdatedAt = "2026-10-19T00:00:00Z", PlanPath = journal.PlanPath,
             PlanDigest = journal.PlanDigest, ResourceKeys = journal.ResourceKeys, Participants = [], Receipts = []
         };
-        new JournalStore(Attempt.Instance, new()).Create(JsonSerializer.SerializeToUtf8Bytes(wire));
+        new OperationStateStore(Attempt.Instance, new()).Create(JsonSerializer.SerializeToUtf8Bytes(wire));
     }
 
     private static Guid Id(int ordinal) => Guid.Parse($"00000000-0000-0000-0000-{ordinal:000000000000}");

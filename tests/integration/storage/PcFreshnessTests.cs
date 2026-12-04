@@ -27,7 +27,7 @@ public sealed class PcFreshnessTests(ITestOutputHelper output)
         Assert.Equal("windowReady", (await second.ReadReportAsync(secondWindow)).GetProperty("status").GetString());
         Assert.Equal(one.ImageSha256, two.ImageSha256);
         var path = one.ImagePath;
-        var target = new PcTargetImage(path, new FileInfo(path).Length, one.ImageSha256, PhysicalObjectIdentity.Read(path));
+        var target = path;
         using var ready = Measure(() => PcTargetReadiness.Capture(target, default, PcReadinessMode.VisibleWindow), out var capture);
         Assert.Equal(ExecutionTargetReadiness.Ready, ready.State);
         var processes = Measure(() => ready.Use(identities => identities.Select(identity => identity.ProcessId).Order().ToArray()), out var use);

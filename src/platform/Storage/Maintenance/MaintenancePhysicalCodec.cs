@@ -22,7 +22,7 @@ internal sealed record MaintenancePhysicalEntry(MaintenancePhysicalIntent Intent
 internal sealed class MaintenancePhysicalCodec(RuntimeInstance instance, ContractReader contracts)
 {
     internal const string Format = "nexus.maintenance.payload-physical";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

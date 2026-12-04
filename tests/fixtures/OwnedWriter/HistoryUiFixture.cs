@@ -20,7 +20,7 @@ internal static class HistoryUiFixture
         var roots = new InstanceRoot(contracts);
         var instance = reuse ? roots.OpenExisting(Path.Combine(root, "runtime")) : roots.OpenOrCreate(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = reuse ? StateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics")) : StateDatabase.CreateFresh(instance);
+        var database = reuse ? NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics")) : NexusStateDatabase.CreateFresh(instance);
         var records = new RunRecordStore(database);
         var elapsed = Stopwatch.StartNew();
         const int count = HistoryReadSeed.Count;

@@ -8,13 +8,11 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed record ExecutionStepEvidence(BlobReference Artifact, EngineOutcome Engine, BusinessOutcome Business, long Generation, string ReasonCode);
 internal sealed record StepEvidenceDocument(string Format, int Version, StepEvidenceBinding Binding, string Stage,
-    BlobReference? RawOutput, ProcessIdentity? Root, int? ExitCode, EngineOutcome Engine, BusinessOutcome Business,
+    RawOutputReference? RawOutput, ProcessIdentity? Root, int? ExitCode, EngineOutcome Engine, BusinessOutcome Business,
     long Generation, string ReasonCode, BlobReference? PreviousObservation, BlobReference? Closure)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StepStopObservation? Stop { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public BlobReference? Judgement { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BlobReference? ProviderControl { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -35,22 +33,18 @@ internal static class StepEvidenceCodec
             new JsonStringEnumConverter<BusinessOutcome>(JsonNamingPolicy.CamelCase, false) }
     };
 
-    internal static BlobReference Write(ImmutableBlobStore blobs, StepEvidenceDocument document)
+    internal static BlobReference Write(RuntimePayloadStore blobs, StepEvidenceDocument document)
     { Validate(document, document.Binding); return blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, Options)); }
 
-    internal static StepEvidenceDocument Read(ImmutableBlobStore blobs, StepEvidenceBinding expected, BlobReference reference)
+    internal static StepEvidenceDocument Read(RuntimePayloadStore blobs, StepEvidenceBinding expected, BlobReference reference)
     {
         Plan(reference);
         using var stream = blobs.OpenVerified(reference);
-        var value = BlobReadStream.ReadEvidence(stream, () =>
-        {
-            var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
-            using var parsed = StrictJson.Parse(bytes);
-            var document = parsed.RootElement.Deserialize<StepEvidenceDocument>(Options) ?? throw Invalid();
-            if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(document, Options))) throw Invalid();
-            Validate(document, expected); return document;
-        });
-        if (value.Binding != expected) throw Invalid();
+        var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
+        using var parsed = StrictJson.Parse(bytes);
+        var value = parsed.RootElement.Deserialize<StepEvidenceDocument>(Options) ?? throw Invalid();
+        if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(value, Options))) throw Invalid();
+        Validate(value, expected);
         return value;
     }
 
@@ -75,7 +69,7 @@ internal static class StepEvidenceCodec
             value.Engine == EngineOutcome.Cancelled || value.Business == BusinessOutcome.Cancelled ||
             value.Business == BusinessOutcome.NotApplicable && (value.Root is null || value.Stage != "collected" && value.ExitCode is null ||
                 value.ReasonCode != "execution_judgement_not_applicable" && value.ReasonCode != value.Stop?.ReasonCode) ||
-            value.Generation != 0 && value.Judgement is null) throw Invalid();
+            value.Generation != 0 && value.Stage != "collected") throw Invalid();
         if (value.TaskAdapter is not null && (value.Stage != "collected" || value.RawOutput is null)) throw Invalid();
         if (value.DailyAdapterTerminal && (value.TaskAdapter is null || value.Root is null || value.Stop is not null)) throw Invalid();
         if (value.WorkspaceOutput is not null && (value.Stage != "collected" || value.ProviderControl is null || value.Root is null)) throw Invalid();
@@ -84,7 +78,7 @@ internal static class StepEvidenceCodec
             stop.ObservedBytes < 0 || stop.BusinessAcceptedElapsedMilliseconds < 0 || stop.BusinessAcceptedElapsedMilliseconds > stop.ElapsedMilliseconds ||
             stop.ReasonCode is not ("execution_business_failed" or "execution_success_grace_expired" or "execution_step_stall_timeout" or "execution_step_total_timeout")))
             throw Invalid();
-        foreach (var reference in new[] { value.RawOutput, value.PreviousObservation, value.Closure, value.Judgement, value.ProviderControl, value.TaskAdapter,
+        foreach (var reference in new[] { value.PreviousObservation, value.Closure, value.ProviderControl, value.TaskAdapter,
             value.WorkspaceOutput }.OfType<BlobReference>()) Plan(reference);
     }
 

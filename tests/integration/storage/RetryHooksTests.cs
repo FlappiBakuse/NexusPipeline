@@ -75,7 +75,7 @@ public sealed class RetryHooksTests
         Assert.Equal(["pre", "post"], fixture.Calls);
         Assert.Equal(["preHook", "process", "process", "postHook"], state.AllJobs.Select(job => job.Role));
         var invocation = Assert.Single(ExecutionInvocationCodec.Read(state.Latest.Root, state.Total));
-        var history = new JournalStore(provider.Source.Instance, new()).ReadAllRevisions(receipt.JournalId);
+        var history = new OperationStateStore(provider.Source.Instance, new()).ReadAllRevisions(receipt.JournalId);
         var initial = history.Single(item => item.Revision == invocation.BeforeRevision);
         var deferred = Assert.Single(RetryHookCodec.Read(initial.Root, state.Total));
         Assert.Equal("postHook", deferred.Role); Assert.Equal("deferred", deferred.Disposition);
@@ -162,7 +162,7 @@ public sealed class RetryHooksTests
         var bytes = state.Latest.Export();
         Assert.ThrowsAny<Exception>(() => new AttemptTerminalStore(fixture.Provider.Source.Instance,
             fixture.Provider.Source.Database, new(), fixture.Provider.Source.Lease).RecordHookCollected(receipt.JournalId, late));
-        Assert.Equal(bytes, new JournalStore(fixture.Provider.Source.Instance, new()).Read(receipt.JournalId).Export());
+        Assert.Equal(bytes, new OperationStateStore(fixture.Provider.Source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(["pre", "post"], fixture.Calls);
     }
 
@@ -175,15 +175,11 @@ public sealed class RetryHooksTests
         var source = fixture.Provider.Source;
         var artifact = new HookEvidenceReader(source.Instance, source.Database, new())
             .Read(inherited.Result.Binding, "preHook", inherited.Result.Artifact);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, inherited.Result.Binding, artifact.RawOutput!);
         Assert.NotEmpty(raw.Parts); var part = raw.Parts[0].Content;
-        var references = new BlobReferenceIndex(source.Instance, new(), source.Database, blobs);
-        using (var exclusive = new FileStream(Path.Combine(source.Instance.RuntimeRoot, part.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.True(references.IsReferenced(part));
-        var candidate = Assert.Single(new CleanupPlanCodec(source.Instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [part]).Items);
-        Assert.Equal(CleanupStepResult.SkippedReferenced, new BlobCleanup(source.Instance, blobs, references).RemoveVerified(candidate));
-        blobs.Verify(part);
+        blobs.Verify(inherited.Result.Artifact);
+        Assert.Equal(part.SizeBytes, RunLogFile.Read(source.Instance, part).LongLength);
     }
 
     [Fact(DisplayName = "A Real Successful Pre From Another Run Cannot Become An Invocations Inherited Authority")]
@@ -195,7 +191,7 @@ public sealed class RetryHooksTests
         await using var fixture = await RetryHooksFixture.Create();
         var receipt = await fixture.Provider.RunAsync(); var state = Read(fixture, receipt.JournalId);
         var inherited = Assert.Single(RetryHookCodec.Read(state.Latest.Root, state.Total));
-        var prefix = new JournalStore(fixture.Provider.Source.Instance, new()).ReadAllRevisions(receipt.JournalId)
+        var prefix = new OperationStateStore(fixture.Provider.Source.Instance, new()).ReadAllRevisions(receipt.JournalId)
             .Single(document => document.Revision == inherited.BeforeRevision);
         var before = state with
         {
@@ -210,7 +206,7 @@ public sealed class RetryHooksTests
             { InvocationOrdinal = 1 };
         var bytes = state.Latest.Export(); var operations = fixture.Provider.Base.Count("operations");
         Assert.ThrowsAny<Exception>(() => owner.RequireNew(before, inherited with { Source = source }));
-        Assert.Equal(bytes, new JournalStore(fixture.Provider.Source.Instance, new()).Read(receipt.JournalId).Export());
+        Assert.Equal(bytes, new OperationStateStore(fixture.Provider.Source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(operations, fixture.Provider.Base.Count("operations"));
     }
 

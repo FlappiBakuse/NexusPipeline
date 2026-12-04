@@ -7,7 +7,7 @@ internal sealed class UnenteredPayloadLease : IDisposable
 {
     private readonly HeldStorageResources _held = new();
 
-    internal static UnenteredPayloadLease Acquire(RuntimeInstance instance, FrozenPayloadApply plan, ImmutableBlobStore blobs, BlobReference planReference)
+    internal static UnenteredPayloadLease Acquire(RuntimeInstance instance, FrozenPayloadApply plan, RuntimePayloadStore blobs, BlobReference planReference)
     {
         var lease = new UnenteredPayloadLease();
         try

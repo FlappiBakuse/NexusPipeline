@@ -6,14 +6,14 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 public static class ConfigurationEditInventory
 {
-    public static void VerifyReadOnly(StateDatabase database)
+    public static void VerifyReadOnly(NexusStateDatabase database)
     {
         try
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM configuration.configuration_edit_sessions s " +
+            command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM main.configuration_edit_sessions s " +
                 "JOIN main.operations o ON o.operation_id=s.session_id LIMIT 4097;";
             var sessions = new List<(Guid Id, string Subject, string Kind, string Status)>();
             using (var row = command.ExecuteReader()) while (row.Read()) sessions.Add((Guid.Parse(row.GetString(0)), row.GetString(1), row.GetString(2), row.GetString(3)));
@@ -26,7 +26,7 @@ public static class ConfigurationEditInventory
                     throw new IOException("configuration_edit_operation_unbound");
                 foreach (var resource in session.Resources) VerifyResource(connection, transaction, session, resource);
                 if (session.CompletionOperationId is { } completion) VerifyCompletion(connection, transaction, session, completion, item.Subject);
-                else if (!session.IsDraft) _ = ConfigurationRevisionRows.Binding(connection, transaction, session.Resources[0].Address.BindingId);
+                else if (!session.IsDraft) _ = ConfigurationRevisionRows.Binding(database, transaction, session.Resources[0].Address.BindingId);
             }
         }
         catch (Exception error) when (error is ConfigurationException or FormatException or InvalidOperationException or ArgumentException)
@@ -48,7 +48,7 @@ public static class ConfigurationEditInventory
                 row.GetString(3) != resource.PlanPath || row.GetString(4) != resource.PlanDigest ||
                 session.CompletionOperationId.HasValue && row.GetString(2) != "committed") throw new IOException("configuration_edit_journal_unbound");
         if (resource.ExpectedRevision == 0) return;
-        command.CommandText = "SELECT contract_revision,contract_digest,instance_key,requires_instance FROM configuration.configuration_revisions " +
+        command.CommandText = "SELECT contract_revision,contract_digest,instance_key,requires_instance FROM main.configuration_revisions " +
             "WHERE binding_id=$binding AND resource_id=$id AND revision=$revision;";
         command.Parameters.AddWithValue("$binding", resource.Address.BindingId.ToString("D"));
         command.Parameters.AddWithValue("$id", resource.Address.ResourceId); command.Parameters.AddWithValue("$revision", resource.ExpectedRevision);
@@ -70,7 +70,7 @@ public static class ConfigurationEditInventory
             if (!row.Read() || row.GetString(0) != subject || row.GetString(2) != "completed" ||
                 row.GetString(1) != kind)
                 throw new IOException("configuration_edit_completion_unbound");
-        command.CommandText = "SELECT binding_id,resource_id,revision FROM configuration.configuration_batch_items WHERE operation_id=$operation;";
+        command.CommandText = "SELECT binding_id,resource_id,revision FROM main.configuration_batch_items WHERE operation_id=$operation;";
         var actual = new List<(Guid Binding, string Resource, long Revision)>();
         using (var row = command.ExecuteReader()) while (row.Read()) actual.Add((Guid.Parse(row.GetString(0)), row.GetString(1), row.GetInt64(2)));
         if (projected && session.Phase == ConfigurationEditPhase.Saved)

@@ -25,7 +25,7 @@ public sealed class BatchStoreTests
         Assert.True(result.IsNew);
         Assert.All(result.Items, item => Assert.True(item.IsNew));
         Assert.Equal(new[] { "extra", "main" }, result.Items.Select(item => item.Saved.Address.ResourceId).Order(StringComparer.Ordinal));
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var store = new ConfigurationRevisionStore(fixture.Instance, reopened, new());
         var savedMain = Assert.IsType<ConfigurationRevision>(store.Read(main.Address));
         var savedExtra = Assert.IsType<ConfigurationRevision>(store.Read(extra.Address));
@@ -58,10 +58,6 @@ public sealed class BatchStoreTests
         fixture.Execute($"CREATE TRIGGER {triggerName} BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         Assert.Throws<SqliteException>(() => fixture.Batches.Commit(identity, prepared, DateTimeOffset.UtcNow));
         AssertCurrentBatch(fixture, initial, 1);
-        var previous = initial.Changes.Select(ContentReference).ToArray();
-        var candidates = previous.Concat(next.Changes.Select(ContentReference)).ToHashSet();
-        var references = new BlobReferenceIndex(fixture.Instance, new(), fixture.Database, new(fixture.Instance, new()));
-        Assert.Equal(previous.OrderBy(item => item.RelativePath), references.ReadReferenced(candidates).OrderBy(item => item.RelativePath));
         Assert.Null(fixture.Batches.Lookup(identity, next));
         fixture.Execute("DROP TRIGGER " + triggerName + ";");
         Assert.True(fixture.Batches.Commit(identity, prepared, DateTimeOffset.UtcNow).IsNew);
@@ -203,7 +199,7 @@ public sealed class BatchStoreTests
         ConfigurationRevisionBatch batch = new([fixture.Capture("main", "main"), fixture.Capture("extra", "extra")]);
         var operation = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
         fixture.Save(operation, batch);
-        fixture.Execute("DELETE FROM configuration.configuration_batch_items WHERE ordinal=1;");
+        fixture.Execute("DELETE FROM main.configuration_batch_items WHERE ordinal=1;");
         Assert.Equal("configuration_batch_result_unrecognized", Assert.Throws<IOException>(() => fixture.Batches.Lookup(operation, batch)).Message);
         Assert.All(batch.Changes, change => Assert.Equal(1, fixture.Revisions.Read(change.Address)!.Revision));
     }
@@ -258,7 +254,7 @@ public sealed class BatchStoreTests
             new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
-        var key = held == "definitions" ? "automation:definitions" : held == "blobs" ? "blobs:content" :
+        var key = held == "definitions" ? "automation:definitions" : held == "blobs" ? "runtime:payloads" :
             held is "main" or "extra" ? ConfigurationRevisionService.ResourceKey(new(fixture.Binding, held)) : null;
         using var conflicting = key is null ? null : resources.TryAcquire(Guid.NewGuid(), [new(key, ResourceClaimMode.Mutation)]).Lease;
         if (held == "recovery") index.BlockUnknown("fixture_unknown");

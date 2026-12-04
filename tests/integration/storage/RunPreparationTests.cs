@@ -35,7 +35,7 @@ public sealed class RunPreparationTests
         Assert.Equal(fixture.Saved.Revision, saved.Revision);
         Assert.Equal(original, fixture.Read(saved.Tree));
         fixture.VerifyOriginal();
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Source.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals);
     }
 
     [Fact(DisplayName = "A Prepared Run Retains The Borrowed Root Claims And Host Write After Its Caller Disposes The Root")]

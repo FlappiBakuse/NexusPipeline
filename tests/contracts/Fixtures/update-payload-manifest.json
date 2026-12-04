@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 1,
   "product": "NexusPipeline",
   "productVersion": "0.18.0",
   "installationGeneration": "g0180",
@@ -17,7 +17,7 @@
     "bootstrapProtocolVersion": 1,
     "runtimeProfileId": "win-x64-en-zh-v1",
     "runtimeProfileSha256": "1111111111111111111111111111111111111111111111111111111111111111",
-    "runtimeInventorySha256": "beb0bd5e66cbf20a1d6b3bbef1cacd02aa13c07bf63e5fcfd0cfe13c4d6dc40c"
+    "runtimeInventorySha256": "0e94bf98eaa18fe8854c1f738c9608c388ffbef6a703d1c17e4064ec8285c37b"
   },
   "files": [
     {
@@ -43,6 +43,12 @@
       "sizeBytes": 1,
       "sha256": "084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5",
       "kind": "desktop-entry"
+    },
+    {
+      "path": "resources/desktop/NexusPipeline.Launcher.exe",
+      "sizeBytes": 1,
+      "sha256": "ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879",
+      "kind": "desktop-runtime"
     },
     {
       "path": "resources/desktop/locales/en-US.pak",

@@ -87,7 +87,7 @@ public sealed class InstalledWorkTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+                using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
                 using (var check = DatabaseConnections.Command(connection, null, "SELECT status FROM main.operations WHERE operation_id=$0;", id.ToString("D")))
                     if ((string?)check.ExecuteScalar() == status) return;
                 await Task.Delay(20, timeout.Token);

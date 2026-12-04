@@ -12,23 +12,23 @@ internal sealed class MaintenanceHandoffInputs : IDisposable
     private readonly List<IDisposable> _held = [];
     private readonly SavedUpdateFeed _head;
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal ContractReader Contracts { get; }
     internal MaintenanceOperationRow Operation { get; }
     internal FrozenPayloadApply Plan { get; }
     internal HostUpdateSource Source { get; }
     internal UpdatePayloadManifest Manifest { get; }
 
-    private MaintenanceHandoffInputs(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private MaintenanceHandoffInputs(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         MaintenanceOperationRow row, FrozenPayloadApply plan, HostUpdateSource source, UpdatePayloadManifest manifest,
         SavedUpdateFeed head)
     { Instance = instance; Database = database; Contracts = contracts; Operation = row; Plan = plan; Source = source; Manifest = manifest; _head = head; }
 
-    internal static MaintenanceHandoffInputs Hold(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static MaintenanceHandoffInputs Hold(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, UpdateFeedVerifier verifier, Guid operationId, Guid handoffId, CancellationToken cancellation)
     {
         var row = Read(database, operationId, handoffId);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var plan = new PayloadPlanCodec(instance, contracts, blobs, roots).Read(row.Plan);
         var codec = new UpdateSourceCodec(instance, contracts); var source = codec.ReadMetadata(row.Source);
         MaintenancePendingStore.RequireRow(row, source, plan);
@@ -50,7 +50,7 @@ internal sealed class MaintenanceHandoffInputs : IDisposable
     internal void RequireCurrent()
     {
         if (_held.Count == 0 || Read(Database, Plan.OperationId, Operation.HandoffId!.Value) != Operation) throw Invalid();
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireInside(connection, transaction); transaction.Commit();
     }
@@ -61,7 +61,7 @@ internal sealed class MaintenanceHandoffInputs : IDisposable
             Operation.Identity.OperationId, Operation.Identity.SubjectId) != Operation) throw Invalid();
         UpdateFeedRows.RequireAccepted(connection, transaction, Source.Feed);
         if (UpdateFeedRows.ReadHead(connection, transaction, Source.Feed.Identity.Channel) != _head) throw Invalid();
-        var journal = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, Plan.JournalId);
+        var journal = OperationRecoveryStore.ReadJournalInside(connection, transaction, Plan.JournalId);
         if (journal.OperationId != Plan.OperationId || journal.Kind != JournalKind.UpdateApply ||
             journal.PlanPath != Operation.Plan.RelativePath || journal.PlanDigest != Operation.Plan.Sha256 ||
             !journal.ResourceKeys.SequenceEqual(Plan.ResourceKeys) ||
@@ -69,10 +69,10 @@ internal sealed class MaintenanceHandoffInputs : IDisposable
                 JournalPhase.Reverting or JournalPhase.Reverted or JournalPhase.Committed)) throw Invalid();
     }
 
-    private static MaintenanceOperationRow Read(StateDatabase database, Guid operationId, Guid handoffId)
+    private static MaintenanceOperationRow Read(NexusStateDatabase database, Guid operationId, Guid handoffId)
     {
         if (operationId == Guid.Empty || handoffId == Guid.Empty) throw Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var row = MaintenanceOperationRows.ReadAll(connection, transaction).SingleOrDefault(item => item.Identity.OperationId == operationId) ?? throw Invalid();
         if (row.State != HostUpdateState.Starting &&

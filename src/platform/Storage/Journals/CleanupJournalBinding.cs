@@ -13,7 +13,7 @@ internal sealed record BoundFileCleanup(FrozenFileCleanup Plan, JsonObject Docum
 internal static class CleanupJournalBinding
 {
     internal static FrozenFileCleanup ReadPlan(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal,
-        StateDatabase? database = null, PayloadApplyRoots? roots = null)
+        NexusStateDatabase? database = null, PayloadApplyRoots? roots = null)
     {
         var plan = ReadPagePlan(instance, contracts, journal, database, roots);
         RequirePreviousPages(instance, contracts, plan, database, roots);
@@ -21,12 +21,11 @@ internal static class CleanupJournalBinding
     }
 
     private static FrozenFileCleanup ReadPagePlan(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal,
-        StateDatabase? database, PayloadApplyRoots? roots)
+        NexusStateDatabase? database, PayloadApplyRoots? roots)
     {
         if (journal.Kind != JournalKind.FileCleanup) throw new IOException("cleanup_kind_unbound");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, journal.PlanPath));
         var plan = new CleanupPlanCodec(instance, contracts, new(instance, contracts), database, roots)
-            .Read(new(journal.PlanPath, new FileInfo(path).Length, journal.PlanDigest));
+            .Read(RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest));
         if (plan.OperationId != journal.OperationId || plan.JournalId != journal.JournalId ||
             !journal.ResourceKeys.SequenceEqual(FileCleanupItems.Keys(plan)))
             throw new IOException("cleanup_plan_registration_unbound");
@@ -41,12 +40,12 @@ internal static class CleanupJournalBinding
     }
 
     internal static BoundFileCleanup Read(RuntimeInstance instance, ContractReader contracts, RecoveryRegistrySnapshot snapshot, Guid journalId,
-        StateDatabase? database = null, PayloadApplyRoots? roots = null) =>
+        NexusStateDatabase? database = null, PayloadApplyRoots? roots = null) =>
         ReadExact(instance, contracts, snapshot.Journals.Single(item => item.JournalId == journalId),
             snapshot.FileEffects.Where(item => item.JournalId == journalId).ToArray(), database, roots);
 
     internal static BoundFileCleanup ReadExact(RuntimeInstance instance, ContractReader contracts, RegisteredJournal registered,
-        IReadOnlyList<FileEffect> effects, StateDatabase? database = null, PayloadApplyRoots? roots = null)
+        IReadOnlyList<FileEffect> effects, NexusStateDatabase? database = null, PayloadApplyRoots? roots = null)
     {
         var bound = ReadHistoryPage(instance, contracts, registered, effects, database, roots);
         RequirePreviousPages(instance, contracts, bound.Plan, database, roots);
@@ -54,11 +53,11 @@ internal static class CleanupJournalBinding
     }
 
     internal static BoundFileCleanup ReadHistoryPage(RuntimeInstance instance, ContractReader contracts, RegisteredJournal registered,
-        IReadOnlyList<FileEffect> effects, StateDatabase? database, PayloadApplyRoots? roots)
+        IReadOnlyList<FileEffect> effects, NexusStateDatabase? database, PayloadApplyRoots? roots)
     {
         var journalId = registered.JournalId;
         var plan = ReadPagePlan(instance, contracts, registered, database, roots);
-        var store = new JournalStore(instance, contracts);
+        var store = new OperationStateStore(instance, contracts);
         var history = store.ReadAllRevisions(journalId);
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw new IOException("cleanup_sql_prefix_missing");
         if (projected.Phase != registered.Phase) throw new IOException("cleanup_sql_phase_unbound");
@@ -96,7 +95,7 @@ internal static class CleanupJournalBinding
     }
 
     private static void RequirePreviousPages(RuntimeInstance instance, ContractReader contracts, FrozenFileCleanup plan,
-        StateDatabase? database, PayloadApplyRoots? roots)
+        NexusStateDatabase? database, PayloadApplyRoots? roots)
     {
         if (plan.ExtensionWork is not { } work) return;
         _ = new ExtensionWorkHistory(instance, database ?? throw new IOException("extension_work_database_required"),

@@ -16,7 +16,7 @@ internal sealed class InstallationPorts : IAsyncDisposable
     private readonly SecretAccessPolicy _authorization;
     private readonly ExtensionStoreNetwork _network;
 
-    internal InstallationPorts(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal InstallationPorts(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, HostLifecycle lifecycle, RecoveryIndex recovery, ContractReader contracts)
     {
         var execution = new ExecutionAdmissionService(instance, database, contracts, lease, resources, recovery, new(), new(5, 6, 7));

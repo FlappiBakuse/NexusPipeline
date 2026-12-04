@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Windows;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class CompletionActionStore(StateDatabase database, InstanceLease lease,
+internal sealed class CompletionActionStore(NexusStateDatabase database, InstanceLease lease,
     CompletionCandidateStore candidates, CompletionIntentSource source, ICompletionLocalAuthorization authorization, TimeProvider clock,
     CompletionSchedulingBarrier scheduling)
     : ICompletionActionStore
@@ -88,7 +88,7 @@ internal sealed class CompletionActionStore(StateDatabase database, InstanceLeas
     public CompletionActionSnapshot? Read(Guid operationId, string subject)
     {
         lease.VerifyHeld(lease.Instance);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return CompletionActionRows.Read(connection, transaction, operationId, subject);
     }

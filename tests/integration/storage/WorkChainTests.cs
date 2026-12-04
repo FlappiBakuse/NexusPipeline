@@ -23,7 +23,7 @@ public sealed class WorkChainTests
         await using var fixture = await WorkCleanupFixture.CreateAsync();
         var owner = fixture.Original.Package.Catalog;
         var accepted = await fixture.RunAsync(Guid.NewGuid());
-        var registry = new RecoveryJournalRegistry(owner.Database);
+        var registry = new OperationRecoveryStore(owner.Database);
         var registered = registry.ReadJournal(accepted.JournalId);
         Assert.Equal(JournalPhase.Committed, registered.Phase);
         var codec = new CleanupPlanCodec(owner.Instance, owner.Contracts, new(owner.Instance, owner.Contracts),
@@ -37,7 +37,7 @@ public sealed class WorkChainTests
             "self-previous" => work.Page with { PreviousJournalId = registered.JournalId, PreviousPlan = accepted.Plan },
             _ => throw new ArgumentOutOfRangeException(nameof(change))
         };
-        var blobs = new ImmutableBlobStore(owner.Instance, owner.Contracts);
+        var blobs = new RuntimePayloadStore(owner.Instance, owner.Contracts);
         var pageReference = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(page,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         var candidate = plan with { ExtensionWork = new(pageReference, page, work.Origin) };

@@ -99,7 +99,7 @@ public sealed class StartAcceptanceTests
             fixture.Identity, fixture.Draft, fixture.Prepared, DateTimeOffset.UtcNow)).Message);
         var replay = Assert.IsType<AttemptAcceptanceResult>(fixture.Acceptance.LookupStart(fixture.Identity));
         Assert.False(replay.Acceptance.IsNew); Assert.Equal(fixture.Prepared.Reference, replay.Plan);
-        Assert.ThrowsAny<IOException>(() => new JournalStore(fixture.Source.Instance, new()).Read(replay.JournalId));
+        Assert.ThrowsAny<IOException>(() => new OperationStateStore(fixture.Source.Instance, new()).Read(replay.JournalId));
         Assert.Equal(replay, fixture.Accept());
     }
 
@@ -123,7 +123,7 @@ public sealed class StartAcceptanceTests
                 Total = Source.Builder.Freeze(Draft);
                 var total = Total.Plan.ReadWire(); var attemptId = Guid.NewGuid().ToString("D");
                 var journalId = Guid.NewGuid();
-                var start = new NexusPipeline.Platform.Storage.ImmutableBlobStore(Source.Instance, new()).PersistPlan(
+                var start = new NexusPipeline.Platform.Storage.RuntimePayloadStore(Source.Instance, new()).PersistPlan(
                     StartRequestCodec.Encode(Identity, Request, Guid.Parse(total.RunId), journalId));
                 var candidate = new RunAttemptPlan
                 {

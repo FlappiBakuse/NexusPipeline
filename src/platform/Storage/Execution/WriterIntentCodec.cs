@@ -13,7 +13,7 @@ internal sealed record StepWriterIntent(string Format, int Version, string StepI
 {
     public string Role { get; init; } = "process";
     public Guid? JudgementOwnerId { get; init; }
-    public BlobReference? FileLogBaseline { get; init; }
+    public FileLogBaselineReference? FileLogBaseline { get; init; }
 }
 
 internal sealed record StepWriterState(string StepId, string JobName, Guid WriterId, int SessionId,
@@ -21,7 +21,7 @@ internal sealed record StepWriterState(string StepId, string JobName, Guid Write
 {
     public string Role { get; init; } = "process";
     public Guid? JudgementOwnerId { get; init; }
-    public BlobReference? FileLogBaseline { get; init; }
+    public FileLogBaselineReference? FileLogBaseline { get; init; }
 }
 
 internal static class WriterIntentCodec
@@ -131,7 +131,7 @@ internal static class WriterIntentCodec
         var identity = participant.GetProperty("identity");
         var decoded = ExecutionParticipantText.Read<StepWriterIntent>(identity, Options, Invalid);
         var item = decoded.Value;
-        if (item.FileLogBaseline is { } baseline) StepEvidenceCodec.Plan(baseline);
+        if (item.FileLogBaseline is { } baseline) LogBaselineCodec.RequireReference(baseline);
         if (!decoded.MatchesOriginal || item.Format != Format || item.Version != 1 ||
             string.IsNullOrWhiteSpace(item.StepId) || item.StepId.Length > 120 || item.WriterId == Guid.Empty || item.SessionId < 0 ||
             item.Role is not ("preHook" or "process" or "judgement" or "postHook") || (item.Role == "judgement") != item.JudgementOwnerId.HasValue || item.JudgementOwnerId == Guid.Empty ||

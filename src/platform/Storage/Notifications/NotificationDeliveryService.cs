@@ -8,19 +8,19 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 public sealed class NotificationDeliveryService
 {
     internal const string PendingRoutesSql = "SELECT s.relative_path,s.size_bytes,s.sha256,p.next_ordinal,p.route_count " +
-        "FROM notifications.notification_receipt_progress p INDEXED BY ix_notification_receipt_pending " +
-        "JOIN notifications.notification_receipt_sources s ON s.operation_id=p.operation_id " +
+        "FROM main.notification_receipt_progress p INDEXED BY ix_notification_receipt_pending " +
+        "JOIN main.notification_receipt_sources s ON s.operation_id=p.operation_id " +
         "WHERE p.next_ordinal<p.route_count ORDER BY p.operation_id LIMIT $0;";
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
 
-    public NotificationDeliveryService(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+    public NotificationDeliveryService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw NotificationReceiptCodec.Invalid();
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
     }
@@ -37,9 +37,8 @@ public sealed class NotificationDeliveryService
         if (maximumRoutes is < 1 or > 200) throw new ArgumentOutOfRangeException(nameof(maximumRoutes));
         using var paths = DirectoryAttributeScope.Hold(_instance);
         using var identity = InstanceReadScope.Hold(_instance, _lease);
-        using var blobs = reads.CaptureMetadata();
         var pending = new List<(BlobReference Source, int Ordinal)>();
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
         using (var command = NotificationDeliveryRows.Command(connection, null,
             PendingRoutesSql, maximumRoutes))
         using (var rows = command.ExecuteReader())
@@ -64,13 +63,12 @@ public sealed class NotificationDeliveryService
         if (runId == Guid.Empty) throw new ArgumentException("notification_run_invalid", nameof(runId));
         using var paths = DirectoryAttributeScope.Hold(_instance);
         using var identity = InstanceReadScope.Hold(_instance, _lease);
-        using var blobs = BlobReadScope.Hold(_instance);
         using var reads = new NotificationAttemptReads(_instance, _database, _contracts, _lease);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         BlobReference reference;
         using (var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM notifications.notification_receipt_sources WHERE run_id=$0;", runId.ToString("D")))
+            "SELECT relative_path,size_bytes,sha256 FROM main.notification_receipt_sources WHERE run_id=$0;", runId.ToString("D")))
         using (var row = command.ExecuteReader())
         {
             if (!row.Read()) return new(false, false, 0, 0, 0, 0, 0, 0);
@@ -90,8 +88,8 @@ public sealed class NotificationDeliveryService
             {
                 if (target.Delivery is null) { counts[(int)NotificationDeliveryState.Skipped]++; continue; }
                 // The route and its targets were already verified in this transaction.
-                _ = evidence.ReadMetadata(target.Delivery, connection, transaction, out var state, source.Catalog);
-                counts[(int)state.State]++;
+                _ = evidence.ReadMetadata(target.Delivery, connection, transaction, out var transition, source.Catalog);
+                counts[(int)transition.State]++;
             }
         }
         transaction.Commit();
@@ -104,29 +102,22 @@ public sealed class NotificationDeliveryService
     {
         _lease.VerifyHeld(_instance);
         ReceiptReadContext source;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             source = new NotificationReceiptCodec(_instance, _database, _contracts).ReadContext(reference, connection, transaction);
             transaction.Commit();
         }
-        var held = new List<IDisposable>();
-        try
+        var codec = new ReceiptRouteCodec(_instance, _database, _contracts);
+        var prepared = codec.Prepare(source, ordinal);
+        _lease.PublishExecution(() =>
         {
-            var blobs = new ImmutableBlobStore(_instance, _contracts);
-            held.Add(blobs.OpenVerified(reference));
-            held.Add(NotificationPlanAccess.Hold(_instance, _contracts, source.Snapshot.Document.Catalog));
-            var codec = new ReceiptRouteCodec(_instance, _database, _contracts);
-            var prepared = codec.Prepare(source, ordinal);
-            held.Add(blobs.OpenVerified(prepared.Reference));
-            foreach (var delivery in prepared.Deliveries) held.Add(blobs.OpenVerified(delivery.Reference));
-            _lease.PublishExecution(() => _database.Write((connection, transaction) =>
+            _database.Write((connection, transaction) =>
             {
                 ReceiptRouteRows.PublishInside(connection, transaction, source.Snapshot, prepared.Document,
                     prepared.Reference, prepared.Deliveries, DateTimeOffset.UtcNow, _lease.StartupGeneration);
                 return true;
-            }));
-        }
-        finally { foreach (var item in held) item.Dispose(); }
+            });
+        });
     }
 }

@@ -14,9 +14,11 @@ public sealed class HostSettingsService
     private readonly HostSettingsStore _store;
     private readonly HostSettingsRuntime _runtime;
     private readonly StartupRegistrationCoordinator? _startup;
-    public HostLogLevel EffectiveLogLevel => _runtime.Read().Effective.LogLevel;
+    private readonly object _observations = new();
+    internal RuntimeConfigStore? Config { get; init; }
+    public HostLogLevel EffectiveLogLevel => Config?.Read(refresh: false).Settings?.LogLevel ?? _runtime.Read().Effective.LogLevel;
 
-    public HostSettingsService(RuntimeInstance instance, StateDatabase database, InstanceLease instanceLease,
+    public HostSettingsService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease instanceLease,
         ResourceLeaseManager resources, SettingsStartupValues startup, StartupRegistrationCoordinator? startupRegistration = null)
     {
         instanceLease.VerifyHeld(instance);
@@ -32,11 +34,28 @@ public sealed class HostSettingsService
 
     public SettingsRuntimeSnapshot Read()
     {
-        _runtime.PublishSaved(_store.Read());
+        ObserveSaved();
         if (_startup is null) return _runtime.Read();
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         _runtime.PublishStartupRegistration(_startup.ReadRegisteredEnabled());
         return _runtime.Read() with { StartupEffect = _startup.ReadPendingStatus() };
+    }
+
+    internal SettingsRuntimeSnapshot RefreshStartupRegistration()
+    {
+        if (_startup is not null)
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            lock (_observations) _startup.RefreshRegistration();
+        }
+        return Read();
+    }
+
+    internal HostSettingsSnapshot ReadControlSettings() => _store.Read();
+
+    private void ObserveSaved()
+    {
+        lock (_observations) _runtime.ObserveSaved(_store.Read());
     }
 
     public void PublishDesktopMode(DesktopMode mode)
@@ -104,7 +123,7 @@ public sealed class HostSettingsService
             ? PrepareStartup(operation, before, change) : null;
         var result = _store.Commit(operation, change, acceptedAt, draft);
         if (draft is not null) NotifySaved(operation.OperationId);
-        _runtime.PublishSaved(_store.Read());
+        ObserveSaved();
         if (draft is not null) result = ExecuteStartup(operation.OperationId, lease, result);
         return result;
     }

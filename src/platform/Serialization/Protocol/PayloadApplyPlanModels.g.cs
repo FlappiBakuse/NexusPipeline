@@ -44,7 +44,7 @@ public sealed record PayloadApplyPlan
     public required string TargetPath { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by payload-apply-plan.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
     /// <summary>Schema field <c>before</c>; constraints are owned by payload-apply-plan.schema.json.</summary>
     [JsonPropertyName("before")]
     public required FileTree Before { get; init; }
@@ -102,5 +102,5 @@ public sealed record PayloadApplyPlanOriginalObjectsItem
     public required string RelativePath { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by payload-apply-plan.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }

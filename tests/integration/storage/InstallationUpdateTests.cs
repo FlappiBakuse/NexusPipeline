@@ -62,7 +62,7 @@ public sealed class InstallationUpdateTests
         var checkpoint = InstallerCheckpointCodec.Seal(prepared.Frame.Checkpoint with { TargetManifest = target });
         var path = Path.Combine(fixture.Checkpoint, "identity.pending"); var identity = File.ReadAllBytes(path);
         var record = new InstallationUpdateCommit("nexus.installation.update-commit", 1, checkpoint, identity);
-        var reference = new ImmutableBlobStore(fixture.Instance, new()).PersistPlan(
+        var reference = new RuntimePayloadStore(fixture.Instance, new()).PersistPlan(
             JsonSerializer.SerializeToUtf8Bytes(record, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         Assert.Throws<IOException>(() => new InstallationUpdateCheckpoint(fixture.Instance, new())
             .Read(reference, fixture.Installation, fixture.Source, fixture.Plan));

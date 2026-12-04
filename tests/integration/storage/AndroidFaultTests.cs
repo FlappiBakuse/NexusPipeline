@@ -84,11 +84,11 @@ public sealed class AndroidFaultTests
         {
             var receipt = await fixture.RunAsync(); var source = fixture.Source;
             var saved = AndroidCaptureTests.ReadCapture(fixture);
-            var journal = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
+            var journal = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
             var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
             if (fault == "rollback")
             {
-                fixture.Base.Execute("CREATE TRIGGER records.fixture_generic_image BEFORE INSERT ON execution_image_entries " +
+                fixture.Base.Execute("CREATE TRIGGER main.fixture_generic_image BEFORE INSERT ON execution_image_entries " +
                     "BEGIN SELECT RAISE(ABORT,'fixture_generic_image'); END;");
                 try
                 {
@@ -96,14 +96,14 @@ public sealed class AndroidFaultTests
                     Assert.Equal(0, fixture.Base.Count("execution_image_catalog"));
                     Assert.Equal(0, fixture.Base.Count("execution_image_entries"));
                 }
-                finally { fixture.Base.Execute("DROP TRIGGER records.fixture_generic_image;"); }
+                finally { fixture.Base.Execute("DROP TRIGGER main.fixture_generic_image;"); }
             }
             projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database, new());
+            var reader = new ImageCatalogReader(source.Instance, source.Database);
             var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             if (fault == "dimensions")
             {
-                fixture.Base.Execute($"UPDATE records.execution_image_entries SET width=width+1 WHERE attempt_id='{receipt.Facts.AttemptId:D}';");
+                fixture.Base.Execute($"UPDATE main.execution_image_entries SET width=width+1 WHERE attempt_id='{receipt.Facts.AttemptId:D}';");
                 Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
             }
@@ -126,7 +126,7 @@ public sealed class AndroidFaultTests
                 Assert.Equal(image.SizeBytes, input.Length);
                 Assert.Equal(1, fixture.Base.Count("execution_image_catalog"));
             }
-            Assert.Equal(journal, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+            Assert.Equal(journal, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
             Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         });
     }

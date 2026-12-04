@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class BindingSkipStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+internal sealed class BindingSkipStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
 {
     [SupportedOSPlatform("windows")]
     internal bool TrySkip(Guid journalId, string stepId) => lease.PublishExecution(() =>
@@ -35,7 +35,7 @@ internal sealed class BindingSkipStore(RuntimeInstance instance, StateDatabase d
         document["participants"]!.AsArray().Add(BindingSkipCodec.Participant(decision, step.ScriptId));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document);
         _ = WriterIntentCodec.ReadJobs(JournalDocument.Read(bytes, contracts).Root, state.Total);
-        new JournalStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes);
+        new OperationStateStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes);
         ExecutionAttemptProjection.Synchronize(instance, database, contracts,
             AttemptWriterState.Read(instance, database, contracts, journalId));
         return true;
@@ -63,7 +63,7 @@ internal sealed class BindingSkipStore(RuntimeInstance instance, StateDatabase d
                 DispatchIntentCodec.Read(before.Root, state.Total) is not null) throw Invalid();
             var step = state.Total.Steps.Single(step => step.StepId == item.StepId);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step);";
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step);";
             command.Parameters.AddWithValue("$parent", state.Journal.JournalId.ToString("D")); command.Parameters.AddWithValue("$step", item.StepId);
             if ((long)command.ExecuteScalar()! != 0) throw Invalid();
             if (item.ReasonCode == "execution_daily_success_limit" && ExecutionBindingSuccesses.CountInside(connection, transaction, step.BindingId!,

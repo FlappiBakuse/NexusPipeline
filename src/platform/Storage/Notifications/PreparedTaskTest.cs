@@ -17,16 +17,16 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 internal sealed class PreparedTaskTest : IDisposable
 {
     private readonly List<IDisposable> _held;
-    private readonly ImmutableArray<NotificationCatalogEntry> _entries;
+    private readonly NotificationCatalogSnapshot _catalog;
     internal TaskTestSnapshot Source { get; }
     internal NotificationDeliverySnapshot Delivery { get; }
     private bool _disposed;
 
     private PreparedTaskTest(TaskTestSnapshot source, NotificationDeliverySnapshot delivery,
-        ImmutableArray<NotificationCatalogEntry> entries, List<IDisposable> held)
-    { Source = source; Delivery = delivery; _entries = entries; _held = held; }
+        NotificationCatalogSnapshot catalog, List<IDisposable> held)
+    { Source = source; Delivery = delivery; _catalog = catalog; _held = held; }
 
-    internal static PreparedTaskTest Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedTaskTest Capture(RuntimeInstance instance, NexusStateDatabase database,
         Guid operation, string subject, long catalogRevision, Guid taskId, long taskRevision)
     {
         _ = TaskTestCodec.Identity(operation, subject, catalogRevision, taskId, taskRevision);
@@ -35,34 +35,30 @@ internal sealed class PreparedTaskTest : IDisposable
         {
             NotificationCatalogSnapshot catalog;
             ImmutableArray<NotificationDeliverySecret> secrets;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
-                var cursor = NotificationCatalogRows.ReadCurrent(connection, transaction) ?? throw new NotificationTaskException("notification_task_missing");
-                if (cursor.Revision != catalogRevision) throw new NotificationTaskException("notification_revision_conflict");
-                catalog = new NotificationCatalogCodec(instance, contracts).Read(cursor.Reference);
-                NotificationCatalogRows.RequireTaskEntries(connection, transaction, catalog.Document.Tasks);
+                var config = NotificationConfigDocument.Read(connection, transaction);
+                if (config.Revision != catalogRevision) throw new NotificationTaskException("notification_revision_conflict");
+                catalog = new NotificationCatalogCodec(instance).Persist(config.Catalog());
                 var task = catalog.Catalog.Tasks.SingleOrDefault(task => task.Id == taskId) ?? throw new NotificationTaskException("notification_task_missing");
                 if (task.Revision != taskRevision) throw new NotificationTaskException("notification_revision_conflict");
                 var fields = ImmutableArray.CreateBuilder<NotificationDeliverySecret>();
                 foreach (var field in Enum.GetValues<NotificationSecretField>())
                 {
                     var reference = SecretFieldRows.ReadField(connection, transaction, SecretFieldKey.NotificationTask(instance.InstanceId, taskId, field));
+                    config.RequireSecret(taskId, field, reference.SecretId);
                     fields.Add(new(field, reference, reference.SecretId is { } id ? SecretFieldStore.ReadPayload(connection, transaction, id) : null));
                 }
                 secrets = fields.ToImmutable(); transaction.Commit();
             }
-            var blobs = new ImmutableBlobStore(instance, contracts);
-            held.Add(NotificationPlanAccess.Hold(instance, contracts, catalog.Reference));
-            foreach (var entry in catalog.Document.Tasks) held.Add(NotificationPlanAccess.Hold(instance, contracts, entry.Definition));
             var files = new SecretPayloadFiles(instance, new UserSecretProtector());
             foreach (var field in secrets) if (field.Payload is { } payload) held.Add(files.HoldVerified(payload));
-            var codec = new TaskTestCodec(instance, database, contracts);
+            var codec = new TaskTestCodec(instance, database);
             var source = codec.Persist(new(TaskTestCodec.Format, 1, instance.InstanceId, operation, subject,
                 catalogRevision, catalog.Reference, catalog.Document.Tasks.Single(task => task.TaskId == taskId), secrets));
-            var delivery = new NotificationDeliveryCodec(instance, contracts).Persist(codec.Delivery(source));
-            held.Add(blobs.OpenVerified(source.Reference)); held.Add(blobs.OpenVerified(delivery.Reference));
-            return new(source, delivery, catalog.Document.Tasks, held);
+            var delivery = new NotificationDeliveryCodec(instance).Prepare(codec.Delivery(source));
+            return new(source, delivery, catalog, held);
         }
         catch { foreach (var item in held) item.Dispose(); throw; }
     }
@@ -71,12 +67,11 @@ internal sealed class PreparedTaskTest : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var source = Source.Document;
-        var cursor = NotificationCatalogRows.ReadCurrent(connection, transaction);
-        if (cursor is null || cursor.Revision != source.ExpectedCatalogRevision || cursor.Reference != source.Catalog)
-            throw new NotificationTaskException("notification_revision_conflict");
-        NotificationCatalogRows.RequireTaskEntries(connection, transaction, _entries);
+        var config = NotificationConfigDocument.Read(connection, transaction);
+        config.RequireCatalog(_catalog.Catalog);
         foreach (var field in source.Secrets)
         {
+            config.RequireSecret(source.Task.TaskId, field.Field, field.Reference.SecretId);
             SecretFieldRows.RequireReference(connection, transaction, SecretFieldKey.NotificationTask(source.InstanceId, source.Task.TaskId, field.Field), field.Reference);
             NotificationDeliveryRows.RequirePayload(connection, transaction, field, allowRetired: false);
         }
@@ -93,7 +88,7 @@ internal sealed class PreparedTaskTest : IDisposable
     }
 }
 
-internal sealed class TaskTestCodec(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class TaskTestCodec(RuntimeInstance instance, NexusStateDatabase database)
 {
     internal const string Format = "nexus.notification.saved-task-test";
     internal const string OperationKind = "notification.saved-test";
@@ -116,19 +111,18 @@ internal sealed class TaskTestCodec(RuntimeInstance instance, StateDatabase data
     internal TaskTestSnapshot Persist(TaskTestDocument document)
     {
         Require(document);
-        return new(document, new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document)));
+        return new(document, new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(document)));
     }
 
     internal TaskTestSnapshot Read(BlobReference reference, SqliteConnection connection, SqliteTransaction transaction)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<TaskTestDocument>(reference);
+        var document = new NotificationCatalogCodec(instance).ReadDocument<TaskTestDocument>(reference);
         Require(document);
         var result = new TaskTestSnapshot(document, reference);
         TaskTestRows.RequireSaved(connection, transaction, result);
-        var catalog = new NotificationCatalogCodec(instance, contracts).Read(document.Catalog);
+        var catalog = new NotificationCatalogCodec(instance).Read(document.Catalog);
         if (catalog.Catalog.Revision != document.ExpectedCatalogRevision || !catalog.Document.Tasks.Contains(document.Task))
             throw Invalid();
-        new NotificationCatalogCodec(instance, contracts).RequirePublishedCursor(connection, transaction, catalog);
         foreach (var field in document.Secrets)
         {
             NotificationDeliveryRows.RequirePayload(connection, transaction, field, allowRetired: true);

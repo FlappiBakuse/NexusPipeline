@@ -7,7 +7,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScheduledExecutionAdmission(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ScheduledExecutionAdmission(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ExecutionAdmissionService execution, TimeProvider clock) : IScheduledExecutionAdmission
 {
     public ValueTask<IExecutionAdmissionReceipt> StartAsync(ScheduledOccurrence occurrence, CancellationToken cancellation)

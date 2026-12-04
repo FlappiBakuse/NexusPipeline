@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-public sealed class ExecutionPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+public sealed class ExecutionPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
     public FrozenExecutionPlan Inspect(ExecutionPlan wire, ReadOnlyMemory<byte> definitionBytes) => Inspect(wire, definitionBytes, null);
 

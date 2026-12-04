@@ -32,7 +32,7 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
             [catalog.Queues.Single() with { ScriptIds = [source.OtherScriptId] }], [], []);
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "capacity-fixture", change), change, DateTimeOffset.UtcNow);
         var request = source.Request(new QueueTarget(source.QueueId));
-        var before = new RecoveryJournalRegistry(source.Database).ReadActiveSnapshot();
+        var before = new OperationRecoveryStore(source.Database).ReadActiveSnapshot();
         using var preview = fixture.Service.DryRun(request, DateTimeOffset.UtcNow);
         Assert.Null(preview.ReadPlan()); Assert.False(preview.Explanation.HasRunnable); Assert.True(preview.Explanation.HasBlockedItems);
         Assert.All(preview.Explanation.Items, item => Assert.Equal(JournalCapacityPolicy.Reason, item.ReasonCode));
@@ -40,10 +40,10 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         Assert.Equal(preview.Explanation.ReasonCode, Assert.Throws<ExecutionSelectionException>(() =>
             fixture.Service.Start(operation, "capacity-fixture", request, DateTimeOffset.UtcNow)).Message);
         Assert.Null(fixture.Inbox.Take(operation));
-        var after = new RecoveryJournalRegistry(source.Database).ReadActiveSnapshot();
+        var after = new OperationRecoveryStore(source.Database).ReadActiveSnapshot();
         Assert.Equal(before.Revision, after.Revision);
         Assert.Equal(before.Isolations, after.Isolations);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadOwned(connection, transaction, operation, "capacity-fixture"));
     }
@@ -59,7 +59,6 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         long peak = 0, history = 0, revision = 1;
         RecordRevision();
         var root = ProcessIdentityReader.Read(Environment.ProcessId);
-        var raw = fixture.Blobs.PersistPlan("{\"stream\":\"controlled output\"}"u8.ToArray());
         var closure = fixture.Blobs.PersistPlan("{\"closed\":true}"u8.ToArray());
         foreach (var step in plan.Steps)
         {
@@ -72,7 +71,7 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
                 document["phase"] = "applying";
                 Publish();
             }
-            var evidence = new StepEvidenceDocument(StepEvidenceCodec.Format, 1, binding, "observed", raw, root, 0,
+            var evidence = new StepEvidenceDocument(StepEvidenceCodec.Format, 1, binding, "observed", null, root, 0,
                 EngineOutcome.Succeeded, BusinessOutcome.Succeeded, 0, "execution_step_observed", null, null);
             var first = StepEvidenceCodec.Write(fixture.Blobs, evidence);
             var observed = new StepResultIntent(StepResultCodec.Format, 1, binding, "observed", first,
@@ -239,10 +238,7 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         const long priorRevision = 6;
         document["revision"] = priorRevision;
         var blobs = fixture.Blobs;
-        var stdout = blobs.PersistContent("controlled failure\n"u8.ToArray(), default);
-        var raw = RawOutputCodec.Write(blobs, new(RawOutputCodec.Format, 1, prior, Guid.NewGuid(), true,
-            stdout.SizeBytes, 0, stdout.SizeBytes, stdout.SizeBytes + 1, stdout.SizeBytes, stdout.SizeBytes + 2, null,
-            [new(0, ProcessOutputSource.StandardOutput, stdout)]));
+        var raw = RawOutputTestFile.Write(blobs.Instance, prior, "controlled failure\n"u8);
         var observation = AdapterObservationCodec.Write(blobs, prior, raw, sampleStep,
             [new(sampleIds[0], AdapterObservationState.Failed, "fixture_task_failed"),
              new(sampleIds[1], AdapterObservationState.Succeeded, "fixture_task_completed", AdapterCompletion.Completed)],
@@ -332,13 +328,11 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
     private static ExecutionPlan WithPcTarget(ExecutionPlan plan)
     {
         var step = plan.Steps[0];
-        var image = new ExecutionPlanInterpreterImage { Path = step.ExecutablePath, SizeBytes = step.ImageSizeBytes, Sha256 = step.ImageSha256,
-            Identity = step.ImageIdentity, ParentIdentity = step.ParentIdentity, RuntimeFiles = [] };
         var target = new NexusPipeline.Platform.Serialization.Protocol.ExecutionTarget { Kind = "pc", LaunchByHost = true, WaitSeconds = 1, ForceCloseAtEnd = false, Pc = new()
         {
-            Launch = new() { LaunchKind = "native", Source = image, Command = image, SourceArguments = [], Arguments = [],
-                WorkingDirectory = step.WorkingDirectory, WorkingDirectoryIdentity = step.WorkingDirectoryIdentity },
-            ReadyImage = image, ReadinessMode = "process"
+            Launch = new() { LaunchKind = "native", SourcePath = step.ExecutablePath, CommandPath = step.ExecutablePath, SourceArguments = [], Arguments = [],
+                WorkingDirectory = step.WorkingDirectory },
+            ReadyExecutable = step.ExecutablePath, ReadinessMode = "process"
         } };
         return plan with { Steps = [step with { Target = target }] };
     }

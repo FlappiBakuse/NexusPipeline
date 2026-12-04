@@ -11,8 +11,8 @@ internal static class ExtensionImageRows
         string extensionId, string documentName)
     {
         using var command = Command(connection, transaction, extensionId);
-        command.CommandText = "SELECT i.image_id,i.content_type,length(i.content),i.width,i.height FROM extensions.extension_images i " +
-            "JOIN extensions.extension_image_references r ON r.extension_id=i.extension_id AND r.image_id=i.image_id " +
+        command.CommandText = "SELECT i.image_id,i.content_type,i.size_bytes,i.width,i.height FROM main.extension_images i " +
+            "JOIN main.extension_image_references r ON r.extension_id=i.extension_id AND r.image_id=i.image_id " +
             "WHERE r.extension_id=$extension AND r.document_name=$name ORDER BY i.image_id;";
         command.Parameters.AddWithValue("$name", documentName);
         using var rows = command.ExecuteReader(); var result = new List<ExtensionImageInfo>();
@@ -26,16 +26,18 @@ internal static class ExtensionImageRows
     }
 
     internal static ExtensionImageContent Read(SqliteConnection connection, SqliteTransaction? transaction,
-        string extensionId, string imageId)
+        string extensionId, string imageId, ExtensionAssetFiles files)
     {
         using var command = Command(connection, transaction, extensionId);
-        command.CommandText = "SELECT content_type,content,width,height FROM extensions.extension_images i " +
-            "WHERE extension_id=$extension AND image_id=$image AND EXISTS(SELECT 1 FROM extensions.extension_image_references r " +
+        command.CommandText = "SELECT content_type,size_bytes,width,height,operation_id FROM main.extension_images i " +
+            "WHERE extension_id=$extension AND image_id=$image AND EXISTS(SELECT 1 FROM main.extension_image_references r " +
             "WHERE r.extension_id=i.extension_id AND r.image_id=i.image_id);";
         command.Parameters.AddWithValue("$image", imageId);
         using var row = command.ExecuteReader();
         if (!row.Read()) throw new IOException("extension_image_unavailable");
-        var bytes = (byte[])row[1]; var info = ExtensionImageBytes.Inspect(row.GetString(0), bytes);
+        var type = row.GetString(0);
+        var bytes = files.Read(ExtensionAssetFiles.Image(extensionId, imageId, type), Guid.ParseExact(row.GetString(4), "D"), imageId, row.GetInt32(1));
+        var info = ExtensionImageBytes.Inspect(type, bytes);
         if (info.Id != imageId || info.Width != row.GetInt32(2) || info.Height != row.GetInt32(3))
             throw new IOException("extension_image_unrecognized");
         return new(info, bytes);
@@ -43,30 +45,30 @@ internal static class ExtensionImageRows
 
     internal static DocumentCommit Write(SqliteConnection connection, SqliteTransaction transaction,
         OperationIdentity identity, string extensionId, string name, long expectedRevision, byte[] json,
-        IReadOnlyList<string> images, ExtensionImageContent? addition)
+        IReadOnlyList<string> images, ExtensionImageContent? addition, ExtensionAssetFiles files)
     {
         var commit = ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
-            expectedRevision, json, ExtensionDocumentRows.Digest(json));
+            expectedRevision, json, ExtensionDocumentRows.Digest(json), files);
         if (!commit.IsNew) return commit;
         using (var inventory = Command(connection, transaction, extensionId))
         {
-            inventory.CommandText = "SELECT COUNT(*) FROM extensions.extension_images i WHERE extension_id=$extension AND NOT EXISTS(" +
-                "SELECT 1 FROM extensions.extension_image_references r WHERE r.extension_id=i.extension_id AND r.image_id=i.image_id);";
+            inventory.CommandText = "SELECT COUNT(*) FROM main.extension_images i WHERE extension_id=$extension AND NOT EXISTS(" +
+                "SELECT 1 FROM main.extension_image_references r WHERE r.extension_id=i.extension_id AND r.image_id=i.image_id);";
             if (Convert.ToInt64(inventory.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) != 0)
                 throw new IOException("extension_image_orphan_unrecognized");
         }
-        if (addition is not null) Insert(connection, transaction, extensionId, addition);
+        if (addition is not null) Insert(connection, transaction, identity.OperationId, extensionId, addition, files);
         using var command = Command(connection, transaction, extensionId);
         command.Parameters.AddWithValue("$name", name);
-        command.CommandText = "DELETE FROM extensions.extension_image_references WHERE extension_id=$extension AND document_name=$name;";
+        command.CommandText = "DELETE FROM main.extension_image_references WHERE extension_id=$extension AND document_name=$name;";
         command.ExecuteNonQuery();
         foreach (var id in images)
         {
-            command.CommandText = "INSERT INTO extensions.extension_image_references(extension_id,document_name,image_id) VALUES($extension,$name,$image);";
+            command.CommandText = "INSERT INTO main.extension_image_references(extension_id,document_name,image_id) VALUES($extension,$name,$image);";
             command.Parameters.AddWithValue("$image", id); command.ExecuteNonQuery(); command.Parameters.RemoveAt("$image");
         }
-        command.CommandText = "SELECT image_id FROM extensions.extension_images i WHERE extension_id=$extension AND NOT EXISTS(" +
-            "SELECT 1 FROM extensions.extension_image_references r WHERE r.extension_id=i.extension_id AND r.image_id=i.image_id);";
+        command.CommandText = "SELECT image_id FROM main.extension_images i WHERE extension_id=$extension AND NOT EXISTS(" +
+            "SELECT 1 FROM main.extension_image_references r WHERE r.extension_id=i.extension_id AND r.image_id=i.image_id);";
         var retiring = new List<string>();
         using (var rows = command.ExecuteReader())
         {
@@ -76,49 +78,61 @@ internal static class ExtensionImageRows
                 retiring.Add(rows.GetString(0));
             }
         }
-        foreach (var id in retiring) Retire(connection, transaction, extensionId, id);
-        command.CommandText = "SELECT COUNT(*),COALESCE(SUM(length(content)),0) FROM extensions.extension_images WHERE extension_id=$extension;";
+        foreach (var id in retiring) Retire(connection, transaction, identity.OperationId, extensionId, id, files);
+        command.CommandText = "SELECT COUNT(*),COALESCE(SUM(size_bytes),0) FROM main.extension_images WHERE extension_id=$extension;";
         using var totals = command.ExecuteReader();
         if (!totals.Read() || totals.GetInt64(0) > 32 || totals.GetInt64(1) > 268435456)
             throw new IOException("extension_image_inventory_limit");
+        totals.Close();
+        files.StageImageLinks(connection, transaction, identity.OperationId, extensionId, name, images);
         return commit;
     }
 
-    private static void Insert(SqliteConnection connection, SqliteTransaction transaction, string extensionId, ExtensionImageContent addition)
+    private static void Insert(SqliteConnection connection, SqliteTransaction transaction,
+        Guid operationId, string extensionId, ExtensionImageContent addition, ExtensionAssetFiles files)
     {
         using var command = Command(connection, transaction, extensionId);
         command.Parameters.AddWithValue("$image", addition.Info.Id);
-        command.CommandText = "SELECT content_type,content,width,height FROM extensions.extension_images WHERE extension_id=$extension AND image_id=$image;";
+        command.CommandText = "SELECT content_type,size_bytes,width,height,operation_id FROM main.extension_images WHERE extension_id=$extension AND image_id=$image;";
         using (var row = command.ExecuteReader())
         {
             if (row.Read())
             {
                 if (row.GetString(0) != addition.Info.ContentType || row.GetInt32(2) != addition.Info.Width ||
-                    row.GetInt32(3) != addition.Info.Height || !((byte[])row[1]).AsSpan().SequenceEqual(addition.Content.Span))
+                    row.GetInt32(3) != addition.Info.Height || !files.Read(ExtensionAssetFiles.Image(extensionId, addition.Info.Id, addition.Info.ContentType),
+                        Guid.ParseExact(row.GetString(4), "D"), addition.Info.Id, row.GetInt32(1)).AsSpan().SequenceEqual(addition.Content.Span))
                     throw new IOException("extension_image_existing_content_changed");
                 return;
             }
         }
-        command.CommandText = "INSERT INTO extensions.extension_images(extension_id,image_id,content_type,content,width,height) " +
-            "VALUES($extension,$image,$type,$content,$width,$height);";
-        command.Parameters.AddWithValue("$type", addition.Info.ContentType); command.Parameters.AddWithValue("$content", addition.Content.ToArray());
+        files.Stage(connection, transaction, operationId, ExtensionAssetFiles.Image(extensionId, addition.Info.Id, addition.Info.ContentType),
+            null, addition.Info.Id, addition.Content);
+        command.CommandText = "INSERT INTO main.extension_images(extension_id,image_id,content_type,size_bytes,operation_id,width,height) " +
+            "VALUES($extension,$image,$type,$size,$operation,$width,$height);";
+        command.Parameters.AddWithValue("$type", addition.Info.ContentType); command.Parameters.AddWithValue("$size", addition.Content.Length);
+        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
         command.Parameters.AddWithValue("$width", addition.Info.Width); command.Parameters.AddWithValue("$height", addition.Info.Height);
         command.ExecuteNonQuery();
     }
 
-    private static void Retire(SqliteConnection connection, SqliteTransaction transaction, string extensionId, string imageId)
+    private static void Retire(SqliteConnection connection, SqliteTransaction transaction,
+        Guid operationId, string extensionId, string imageId, ExtensionAssetFiles files)
     {
         using var command = Command(connection, transaction, extensionId);
         command.Parameters.AddWithValue("$image", imageId);
-        command.CommandText = "SELECT content_type,content,width,height FROM extensions.extension_images WHERE extension_id=$extension AND image_id=$image;";
+        command.CommandText = "SELECT content_type,size_bytes,width,height,operation_id FROM main.extension_images WHERE extension_id=$extension AND image_id=$image;";
+        string relative;
         using (var row = command.ExecuteReader())
         {
             if (!row.Read()) throw new IOException("extension_image_retirement_missing");
-            var info = ExtensionImageBytes.Inspect(row.GetString(0), (byte[])row[1]);
+            relative = ExtensionAssetFiles.Image(extensionId, imageId, row.GetString(0));
+            var content = files.Read(relative, Guid.ParseExact(row.GetString(4), "D"), imageId, row.GetInt32(1));
+            var info = ExtensionImageBytes.Inspect(row.GetString(0), content);
             if (info.Id != imageId || info.Width != row.GetInt32(2) || info.Height != row.GetInt32(3))
                 throw new IOException("extension_image_retirement_unrecognized");
         }
-        command.CommandText = "DELETE FROM extensions.extension_images WHERE extension_id=$extension AND image_id=$image;";
+        files.Stage(connection, transaction, operationId, relative, imageId, null, ReadOnlyMemory<byte>.Empty);
+        command.CommandText = "DELETE FROM main.extension_images WHERE extension_id=$extension AND image_id=$image;";
         if (command.ExecuteNonQuery() != 1) throw new IOException("extension_image_retirement_changed");
     }
 

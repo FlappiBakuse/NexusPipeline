@@ -10,7 +10,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
 
-internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, StateDatabase Database, RunAttemptPlan Plan,
+internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, NexusStateDatabase Database, RunAttemptPlan Plan,
     FrozenConfigurationExchange Configuration, BlobReference ConfigurationReference)
 {
     internal Guid JournalId => Guid.Parse(Plan.JournalId);
@@ -35,7 +35,7 @@ internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, StateData
         using var total = source.Codec.Freeze(source.Plan);
         var plan = AttemptPlanSeed.Create(source, total);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, source.Blobs);
+        var archive = new RuntimeTreeTransfer(scanner, source.Blobs);
         var target = source.Plan.Steps[0].ConfigurationTargets.Single();
         var candidate = Path.Combine(source.Root, "candidate");
         Directory.CreateDirectory(candidate);
@@ -70,12 +70,12 @@ internal sealed record AttemptTestFixture(ExecutionPlanFixture Source, StateData
     internal JournalRecoveryResult Recover(Func<Guid, AttemptWriterObservation>? writers = null, IAttemptPersistenceObserver? observer = null)
     {
         using var lease = InstanceLease.Acquire(Instance, new());
-        var journal = new RecoveryJournalRegistry(Database).ReadSnapshot().Journals.Single(item => item.JournalId == JournalId);
+        var journal = new OperationRecoveryStore(Database).ReadSnapshot().Journals.Single(item => item.JournalId == JournalId);
         return new PreparedRecoveryHandler(Instance, new(), Database,
             writers ?? (id => new(Instance.InstanceId, id, true, WriterState.Stopped)), observer).Prepare(journal).Execute();
     }
 
-    private static FileTreePhysicalIdentity Identity(PhysicalObjectIdentity identity) => new() { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId };
+    private static ExecutionValuesPhysicalIdentity Identity(PhysicalObjectIdentity identity) => new() { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId };
     private static FileTree Tree(FileTreeSnapshot tree) => new()
     {
         Shape = tree.Shape.ToString().ToLowerInvariant(), Entries = tree.Entries.Select(item => new FileTreeEntriesItem

@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage.Scheduling;
@@ -29,7 +28,7 @@ public sealed class CheckInTests
         var identity = Payload(secretId);
         Assert.Equal(NexusPipeline.Platform.Security.UserSecretProtector.Scheme, identity.Scheme);
         var ciphertext = Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "secrets", "payloads",
-            $"{secretId:D}-{identity.Digest}.bin");
+            $"{secretId:D}-{identity.Digest}.dpapi");
         var original = File.ReadAllBytes(ciphertext);
         Assert.Equal(identity.Digest, Convert.ToHexStringLower(SHA256.HashData(original)));
         Assert.Equal(task, await Publish(task, 1, "keep"));
@@ -67,7 +66,7 @@ public sealed class CheckInTests
         SecretPayloadIdentity Payload(Guid id)
         {
             using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath,
-                readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+                readOnly: true);
             return SecretFieldStore.ReadPayload(connection, null, id);
         }
 
@@ -102,6 +101,11 @@ public sealed class CheckInTests
         var state = await fixture.Call("read-state", new { }, read: true);
         Assert.Equal(0, state.GetProperty("configurationRevision").GetInt64()); Assert.Empty(state.GetProperty("tasks").EnumerateArray());
         var first = await Save("first", scheduled: false); var second = await Save("second", scheduled: true);
+        var root = Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "data", "plugins", "game-checkin");
+        var savedTasks = File.ReadAllText(Path.Combine(root, "tasks.json"));
+        using var stored = JsonDocument.Parse(savedTasks);
+        Assert.Equal(2, stored.RootElement.GetProperty("tasks").GetArrayLength());
+        Assert.DoesNotContain("synthetic-private-token", savedTasks, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, TaskView(state, first).GetProperty("nextRunAt").ValueKind);
         Assert.NotEqual(JsonValueKind.Null, TaskView(state, second).GetProperty("nextRunAt").ValueKind);
         Assert.Equal(0, fixture.Http.Roles); Assert.Equal(0, fixture.Http.Submissions);
@@ -135,10 +139,8 @@ public sealed class CheckInTests
                 Assert.False((await fixture.Secrets.GetStateAsync(new("game-checkin", task, field), default)).IsReadable);
         }
         Assert.Empty(state.GetProperty("tasks").EnumerateArray()); inputs.VerifyUnchanged();
-        using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
-        using var documents = connection.CreateCommand(); documents.CommandText = "SELECT content FROM extensions.extension_documents WHERE extension_id='game-checkin';";
-        using var rows = documents.ExecuteReader();
-        while (rows.Read()) Assert.DoesNotContain("synthetic-private-token", Encoding.UTF8.GetString((byte[])rows.GetValue(0)), StringComparison.Ordinal);
+        foreach (var document in Directory.EnumerateFiles(root, "*.json"))
+            Assert.DoesNotContain("synthetic-private-token", File.ReadAllText(document), StringComparison.Ordinal);
 
         async Task<Guid> Save(string name, bool scheduled)
         {
@@ -152,7 +154,7 @@ public sealed class CheckInTests
         }
         long Count(string sql)
         {
-            using var read = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var read = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
             using var query = read.CreateCommand(); query.CommandText = sql; return (long)query.ExecuteScalar()!;
         }
     }

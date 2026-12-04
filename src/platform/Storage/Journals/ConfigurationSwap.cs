@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 
@@ -11,7 +12,7 @@ public sealed record PreparedConfigurationExchange(FrozenConfigurationExchange P
     internal ConfigurationRestorationProof? Reconstruction { get; init; }
 }
 
-public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive archive)
+public sealed class ConfigurationSwap(FileTreeScanner scanner, RuntimeTreeTransfer archive)
 {
     public PreparedConfigurationExchange Prepare(FrozenConfigurationExchange plan, ConfigurationWriterObservation writers, CancellationToken cancellationToken)
     {
@@ -38,7 +39,7 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
         VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
         RequireMissing(backup);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
-        PhysicalObjectMove.MoveVerified(new(plan.TargetPath, plan.ParentIdentity, plan.Before.OriginalIdentity!,
+        MoveConfiguration(new(plan.TargetPath, plan.ParentIdentity, plan.Before.OriginalIdentity!,
             backup, prepared.WorkIdentity, plan.Before.Snapshot.Shape));
         VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
@@ -55,7 +56,7 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
         VerifyTree(candidate, plan.Candidate.Snapshot, prepared.CandidateObjects);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
         var identity = prepared.CandidateObjects.Single(item => item.RelativePath.Length == 0).Identity;
-        PhysicalObjectMove.MoveVerified(new(candidate, prepared.WorkIdentity, identity,
+        MoveConfiguration(new(candidate, prepared.WorkIdentity, identity,
             plan.TargetPath, plan.ParentIdentity, plan.Candidate.Snapshot.Shape));
         VerifyTree(plan.TargetPath, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
@@ -73,7 +74,7 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
         RequireMissing(spent);
         if (plan.Candidate.Snapshot.Shape == FileObjectKind.Missing) return;
         var identity = prepared.CandidateObjects.Single(item => item.RelativePath.Length == 0).Identity;
-        PhysicalObjectMove.MoveVerified(new(plan.TargetPath, plan.ParentIdentity, identity,
+        MoveConfiguration(new(plan.TargetPath, plan.ParentIdentity, identity,
             spent, prepared.WorkIdentity, plan.Candidate.Snapshot.Shape));
         VerifyTree(spent, plan.Candidate.Snapshot, prepared.CandidateObjects);
     }
@@ -91,14 +92,14 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
             RequireMissing(backup);
             var staged = ReconstructedPath(prepared);
             var objects = ReadReconstructed(staged, prepared);
-            PhysicalObjectMove.MoveVerified(new(staged, prepared.WorkIdentity, objects[0].Identity,
+            MoveConfiguration(new(staged, prepared.WorkIdentity, objects[0].Identity,
                 plan.TargetPath, plan.ParentIdentity, plan.Before.Snapshot.Shape));
             _ = ReadReconstructed(plan.TargetPath, prepared);
             return;
         }
         VerifyTree(backup, plan.Before.Snapshot, plan.Before.OriginalObjects);
         if (plan.Before.Snapshot.Shape == FileObjectKind.Missing) return;
-        PhysicalObjectMove.MoveVerified(new(backup, prepared.WorkIdentity, plan.Before.OriginalIdentity!,
+        MoveConfiguration(new(backup, prepared.WorkIdentity, plan.Before.OriginalIdentity!,
             plan.TargetPath, plan.ParentIdentity, plan.Before.Snapshot.Shape));
         VerifyTree(plan.TargetPath, plan.Before.Snapshot, plan.Before.OriginalObjects);
     }
@@ -158,16 +159,18 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
     public bool CanRestore(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
         => InspectRestoration(prepared, writers).FailureCode is null;
 
-    internal (bool NeedsReconstruction, string? FailureCode) InspectRestoration(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
+    internal (bool NeedsReconstruction, string? FailureCode) InspectRestoration(PreparedConfigurationExchange prepared,
+        ConfigurationWriterObservation writers, bool hasTrustedCopy = false)
     {
         using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, inspectInterruptedReconstruction: true);
         var scene = InspectScene(prepared);
-        return scene.NeedsReconstruction && IsMissing(ReconstructedPath(prepared)) ?
+        return scene.NeedsReconstruction && !hasTrustedCopy && IsMissing(ReconstructedPath(prepared)) ?
             (true, archive.InspectRestorationSource(prepared.Plan.Before)) : scene;
     }
 
-    internal ConfigurationRestorationProof StageOriginal(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers)
+    internal ConfigurationRestorationProof StageOriginal(PreparedConfigurationExchange prepared, ConfigurationWriterObservation writers,
+        Action<string>? stageTrustedCopy = null)
     {
         using var pathLease = StableDirectoryLease.Acquire(prepared.WorkPath);
         VerifyPrepared(prepared, writers, inspectInterruptedReconstruction: true);
@@ -175,7 +178,11 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
             throw new IOException("configuration_reconstruction_scene_changed");
         var source = prepared.Plan.Before;
         var staged = ReconstructedPath(prepared);
-        if (IsMissing(staged)) archive.MaterializeNew(source, staged, CancellationToken.None);
+        if (IsMissing(staged))
+        {
+            if (stageTrustedCopy is null) archive.MaterializeNew(source, staged, CancellationToken.None);
+            else stageTrustedCopy(staged);
+        }
         var objects = ReadReconstructed(staged, prepared);
         return new(ConfigurationRestorationProof.Digest(objects));
     }
@@ -214,6 +221,19 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
         return targetBefore && backupBefore ? (false, unverified) : (!targetBefore && !backupBefore, null);
     }
 
+    private static void MoveConfiguration(FileObjectMove move)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { PhysicalObjectMove.MoveVerified(move); return; }
+            catch (IOException error) when (error.InnerException is Win32Exception { NativeErrorCode: 32 or 33 })
+            {
+                if (attempt == 2) throw new IOException("configuration_file_in_use", error);
+                Thread.Sleep(TimeSpan.FromMilliseconds(25 * (attempt + 1)));
+            }
+        }
+    }
+
     private bool MatchesRestored(PreparedConfigurationExchange prepared)
     {
         var plan = prepared.Plan;
@@ -227,10 +247,10 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
     private IReadOnlyList<PhysicalTreeObject>? TryReadReconstructed(string path, PreparedConfigurationExchange prepared)
     {
         var plan = prepared.Plan;
-        var actual = scanner.Capture(path, CancellationToken.None);
-        if (!SameTree(actual, plan.Before.Snapshot)) return null;
-        PhysicalTreeIdentity.RequireSingleLinks(path, actual);
-        var objects = PhysicalTreeIdentity.Capture(path, actual);
+        using var held = TreeReadLease.Capture(path, PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), scanner,
+            CancellationToken.None, "configuration.reconstructed.hash", out var actual);
+        if (!SameTree(actual.Snapshot, plan.Before.Snapshot)) return null;
+        var objects = actual.Objects;
         return HasReconstructionIdentity(objects, prepared) ? objects : null;
     }
 
@@ -285,8 +305,9 @@ public sealed class ConfigurationSwap(FileTreeScanner scanner, FileTreeArchive a
 
     private bool Matches(string path, FileTreeSnapshot expected, IReadOnlyList<PhysicalTreeObject> identities)
     {
-        var actual = scanner.Capture(path, CancellationToken.None);
-        return SameTree(actual, expected) && PhysicalTreeIdentity.Capture(path, actual).SequenceEqual(identities);
+        using var held = TreeReadLease.Capture(path, PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), scanner,
+            CancellationToken.None, "configuration.scene.hash", out var actual);
+        return SameTree(actual.Snapshot, expected) && actual.Objects.SequenceEqual(identities);
     }
 
     private static bool SameTree(FileTreeSnapshot actual, FileTreeSnapshot expected) =>

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Threading.Channels;
 using NexusPipeline.Platform.Processes;
 
@@ -9,11 +8,12 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
 {
     private abstract record Work;
     private sealed record Data(long Offset, ProcessOutputSource Source, byte[] Bytes, int? FileId = null, long? FileOffset = null) : Work;
-    private sealed record Barrier(Header Header, TaskCompletionSource<BlobReference> Result) : Work;
+    private sealed record Barrier(Header Header, TaskCompletionSource<RawOutputReference> Result) : Work;
     private sealed record Header(long Observed, long? OutOffset, long? OutOrder, long? ErrorOffset, long? ErrorOrder,
         string? Failure, bool Final, ImmutableArray<FileLogEpoch> Files, bool FilesComplete);
     private readonly object _gate = new();
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimeInstance _instance;
+    private readonly string _logPath;
     private readonly LiveLogWriter? _live;
     private readonly StepEvidenceBinding _binding;
     private readonly long _maximumRecordedBytes;
@@ -21,39 +21,50 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
     private readonly Guid _segmentId = Guid.NewGuid();
     private readonly Channel<Work> _queue = Channel.CreateBounded<Work>(new BoundedChannelOptions(128)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false });
-    private readonly TaskCompletionSource<BlobReference> _final = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<RawOutputReference> _final = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _observed, _order, _accepted;
     private int _queuedData;
-    private Task<BlobReference>? _pendingSnapshot;
+    private Task<RawOutputReference>? _pendingSnapshot;
     private long? _outOffset, _outOrder, _errorOffset, _errorOrder;
     private bool _outClosed, _errorClosed;
     private string? _failure;
     private Header? _finalHeader;
-    private readonly BlobReference? _baseline;
+    private readonly FileLogBaselineReference? _baseline;
     private readonly List<FileLogEpoch> _files = [];
     private bool _filesComplete;
     private readonly ExecutionOutputDecoder? _decoder;
+    private readonly JudgementLogTail? _judgementLog;
     private readonly Channel<byte> _changes = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
         { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite, AllowSynchronousContinuations = false });
     internal ChannelReader<byte> Changes => _changes.Reader;
     internal long JudgementBytes { get { lock (_gate) return _judgementBytes; } }
     private long _judgementBytes;
     private long _fileMetadataBytes;
-    private readonly List<FileStream> _held = [];
-    internal Task<BlobReference> Completion => _final.Task;
+    internal Task<RawOutputReference> Completion => _final.Task;
 
-    internal RawOutputRecorder(ImmutableBlobStore blobs, StepEvidenceBinding binding, BlobReference? baseline = null, bool decodeLines = false, long maximumRecordedBytes = RawOutputCodec.MaximumRecordedBytes, BindingRawAllowance? bindingAllowance = null, LiveLogWriter? live = null,
-        Action<string>? observeLine = null)
+    internal RawOutputRecorder(RuntimeInstance instance, string logPath, StepEvidenceBinding binding, FileLogBaselineReference? baseline = null, bool decodeLines = false, long maximumRecordedBytes = RawOutputCodec.MaximumRecordedBytes, BindingRawAllowance? bindingAllowance = null, LiveLogWriter? live = null,
+        Action<string>? observeLine = null, bool captureJudgementLog = false)
     {
         if (maximumRecordedBytes is < 0 or > RawOutputCodec.MaximumRecordedBytes) throw new ArgumentOutOfRangeException(nameof(maximumRecordedBytes));
         _maximumRecordedBytes = maximumRecordedBytes; _bindingAllowance = bindingAllowance; _live = live;
-        _blobs = blobs; _binding = binding; _baseline = baseline; _filesComplete = baseline is null;
+        _instance = instance; _logPath = logPath; _binding = binding; _baseline = baseline; _filesComplete = baseline is null;
+        _judgementLog = captureJudgementLog ? new() : null;
         _decoder = !decodeLines ? null : new(baseline is not null, line =>
         {
             // Matching is synchronous and pure; only persistence notifications may coalesce.
+            _judgementLog?.AppendLine(line);
             observeLine?.Invoke(line); _changes.Writer.TryWrite(0);
         }, reason => _failure ??= reason);
         _ = Task.Run(RecordAsync);
+    }
+
+    internal (string Text, bool Truncated) ReadJudgementLog()
+    {
+        lock (_gate)
+        {
+            if (_judgementLog is null || _failure is not null) throw new IOException("execution_judgement_log_unverified");
+            return (_judgementLog.Text(), _judgementLog.IsTruncated);
+        }
     }
 
     public bool TryWrite(ProcessOutputSource source, ReadOnlySpan<byte> bytes)
@@ -75,7 +86,7 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
             _observed += bytes.Length;
             if (_accepted + bytes.Length > _maximumRecordedBytes)
             { _failure ??= "execution_output_record_limit"; return false; }
-            // Reserve one bounded queue slot for collection even when the byte producer outruns CAS persistence.
+            // Reserve one bounded queue slot for collection even when the byte producer outruns the sequential writer.
             if (Volatile.Read(ref _queuedData) >= 127)
             { _failure ??= "execution_output_queue_overflow"; return false; }
             if (_bindingAllowance is not null && !_bindingAllowance.TryRecord(bytes.Length))
@@ -86,7 +97,6 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
             {
                 Interlocked.Decrement(ref _queuedData);
                 _bindingAllowance?.ReleaseUnrecorded(bytes.Length);
-                CryptographicOperations.ZeroMemory(copy);
                 _failure ??= "execution_output_queue_overflow"; return false;
             }
             _accepted += bytes.Length;
@@ -159,13 +169,13 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
         }
     }
 
-    internal Task<BlobReference> SnapshotAsync()
+    internal Task<RawOutputReference> SnapshotAsync()
     {
         lock (_gate)
         {
             if (_finalHeader is not null) return Completion;
             if (_pendingSnapshot is { IsCompleted: false }) return _pendingSnapshot;
-            var result = new TaskCompletionSource<BlobReference>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var result = new TaskCompletionSource<RawOutputReference>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!_queue.Writer.TryWrite(new Barrier(Snapshot(false), result)))
                 return Completion;
             return _pendingSnapshot = result.Task;
@@ -182,41 +192,80 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
 
     private async Task RecordAsync()
     {
-        var parts = ImmutableArray.CreateBuilder<RawOutputPart>();
-        var buffer = new byte[65536]; var used = 0; long offset = 0;
-        var source = ProcessOutputSource.StandardOutput; int? fileId = null; long? fileOffset = null; string? storageFailure = null;
         try
         {
+            var relative = Path.GetRelativePath(_instance.RuntimeRoot, _logPath).Replace('\\', '/');
+            var path = RunLogFile.PathFor(_instance, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var log = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 65536);
+            using var metadata = new FileStream(RunLogFile.MetadataPath(path), FileMode.Append, FileAccess.Write, FileShare.Read, 65536);
+            var logStart = log.Position;
+            var metadataStart = metadata.Position;
+            RunLogFile.Append(metadata, new(logStart, "start", Binding: _binding, Segment: _segmentId));
+            var publishedEpochs = new Dictionary<int, FileLogEpoch>();
+            var partCount = 0;
+            var bytesInPart = 0;
+            Data? previous = null;
+            string? storageFailure = null;
             await foreach (var work in _queue.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 if (work is Data data)
                 {
                     Interlocked.Decrement(ref _queuedData);
-                    try
+                    if (storageFailure is not null) continue;
+                    var changed = previous is null || data.Source != previous.Source || data.FileId != previous.FileId ||
+                        data.Offset != previous.Offset + previous.Bytes.Length ||
+                        data.FileOffset != previous.FileOffset + previous.Bytes.Length;
+                    var needed = changed || bytesInPart + data.Bytes.Length > 65536 || bytesInPart == 0;
+                    if (needed && (partCount == RawOutputCodec.MaximumParts || _bindingAllowance?.TryRecordPart() == false))
                     {
-                        if (storageFailure is not null) continue;
-                        if (used != 0 && (data.Source != source || data.FileId != fileId || data.FileOffset != (fileOffset is null ? null : fileOffset + used) ||
-                            data.Offset != offset + used || used + data.Bytes.Length > buffer.Length)) Flush();
-                        if (storageFailure is not null) continue;
-                        if (used == 0) { offset = data.Offset; source = data.Source; fileId = data.FileId; fileOffset = data.FileOffset; }
-                        data.Bytes.CopyTo(buffer, used); used += data.Bytes.Length;
-                        if (used == buffer.Length) Flush();
+                        storageFailure = "execution_output_part_limit";
+                        continue;
                     }
-                    finally { CryptographicOperations.ZeroMemory(data.Bytes); }
+                    if (changed)
+                    {
+                        RunLogFile.Append(metadata, new(log.Position, "source", data.Offset, data.Source, data.FileId, data.FileOffset));
+                        bytesInPart = 0;
+                    }
+                    if (needed) { partCount++; bytesInPart = 0; }
+                    bytesInPart = (bytesInPart + data.Bytes.Length) % 65536;
+                    log.Write(data.Bytes);
+                    previous = data;
                 }
                 else if (work is Barrier barrier)
                 {
-                    try { Flush(); barrier.Result.SetResult(Persist(barrier.Header)); }
+                    try { barrier.Result.SetResult(Seal(barrier.Header)); }
                     catch (Exception error) { barrier.Result.SetException(error); }
                 }
             }
-            Flush();
-            Header header; lock (_gate) header = _finalHeader ?? throw new IOException("execution_output_end_missing");
-            var artifact = Persist(header);
-            var complete = header.Final && header.OutOffset is not null && header.ErrorOffset is not null &&
-                header.FilesComplete && header.Observed == parts.Sum(part => part.Content.SizeBytes) && header.Failure is null && storageFailure is null;
+            Header header;
+            lock (_gate) header = _finalHeader ?? throw new IOException("execution_output_end_missing");
+            var artifact = Seal(header);
+            var complete = header.OutOffset is not null && header.ErrorOffset is not null &&
+                header.FilesComplete && header.Observed == artifact.LogEnd - artifact.LogStart && artifact.FailureCode is null;
+            log.Dispose();
+            metadata.Dispose();
             _live?.Complete(complete, complete ? null : "run_log_original_incomplete");
             _final.SetResult(artifact);
+
+            RawOutputReference Seal(Header header)
+            {
+                foreach (var epoch in header.Files)
+                {
+                    if (publishedEpochs.GetValueOrDefault(epoch.Id) == epoch) continue;
+                    RunLogFile.Append(metadata, new(log.Position, "file", Epoch: epoch.Id, File: epoch));
+                    publishedEpochs[epoch.Id] = epoch;
+                }
+                var fault = header.Failure ?? storageFailure;
+                if (header.Final)
+                    RunLogFile.Append(metadata, new(log.Position, "end", header.Observed,
+                        Completeness: fault is null && header.OutOffset is not null && header.ErrorOffset is not null && header.FilesComplete
+                            ? "complete" : "partial"));
+                log.Flush();
+                metadata.Flush();
+                return new(relative, _segmentId, logStart, log.Position, metadataStart, metadata.Position, header.Observed,
+                    header.OutOffset, header.OutOrder, header.ErrorOffset, header.ErrorOrder, header.Final, header.FilesComplete, fault, _baseline);
+            }
         }
         catch (Exception error)
         {
@@ -224,48 +273,17 @@ internal sealed class RawOutputRecorder : IOutputByteSink, IDisposable
             while (_queue.Reader.TryRead(out var pending))
             {
                 if (pending is Barrier barrier) barrier.Result.TrySetException(error);
-                else if (pending is Data data)
-                { Interlocked.Decrement(ref _queuedData); CryptographicOperations.ZeroMemory(data.Bytes); }
+                else if (pending is Data) Interlocked.Decrement(ref _queuedData);
             }
             _live?.Complete(false, "run_log_storage_failed");
             _final.TrySetException(error);
             _changes.Writer.TryComplete();
-        }
-        finally { CryptographicOperations.ZeroMemory(buffer); }
-
-        void Flush()
-        {
-            if (used == 0) return;
-            try
-            {
-                if (parts.Count == RawOutputCodec.MaximumParts || storageFailure is null && _bindingAllowance?.TryRecordPart() == false)
-                    storageFailure ??= "execution_output_part_limit";
-                if (storageFailure is null)
-                {
-                    var reference = _blobs.PersistContent(buffer.AsMemory(0, used), CancellationToken.None);
-                    _held.Add(_blobs.OpenVerified(reference));
-                    parts.Add(new(offset, source, reference) { FileSourceId = fileId, FileOffset = fileOffset });
-                }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { storageFailure ??= "execution_output_storage_failed"; }
-            finally { CryptographicOperations.ZeroMemory(buffer.AsSpan(0, used)); used = 0; }
-        }
-
-        BlobReference Persist(Header header)
-        {
-            var recorded = parts.Sum(part => part.Content.SizeBytes);
-            return RawOutputCodec.Write(_blobs, new(RawOutputCodec.Format, 1, _binding, _segmentId,
-                header.Final, header.Observed, header.Observed - recorded, header.OutOffset, header.OutOrder,
-                header.ErrorOffset, header.ErrorOrder, header.Failure ?? storageFailure, parts.ToImmutable())
-                { FileLogBaseline = _baseline, FileSources = header.Files, FilesComplete = header.FilesComplete });
         }
     }
 
     public void Dispose()
     {
         if (!Completion.IsCompleted) throw new IOException("execution_output_collection_pending");
-        foreach (var handle in _held) handle.Dispose();
-        _held.Clear(); _live?.Dispose();
+        _live?.Dispose();
     }
 }

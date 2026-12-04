@@ -42,14 +42,9 @@ public sealed class BatchCrashTests(ITestOutputHelper output)
         var stopped = await saving.StopAsync();
         Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-processes.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var store = new ConfigurationRevisionStore(fixture.Instance, database, new());
         AssertCurrent(store, committed ? next : initial, committed ? 2 : 1);
-        var oldContent = ContentReferences(initial).ToHashSet();
-        var candidates = oldContent.Concat(ContentReferences(next)).ToHashSet();
-        var references = new BlobReferenceIndex(fixture.Instance, new(), database, new(fixture.Instance, new()));
-        Assert.Equal((committed ? candidates : oldContent).OrderBy(reference => reference.Sha256, StringComparer.Ordinal),
-            references.ReadReferenced(candidates).OrderBy(reference => reference.Sha256, StringComparer.Ordinal));
         var batches = new ConfigurationBatchStore(fixture.Instance, database, new());
         var recovered = batches.Lookup(operation, next);
         if (committed) AssertReplay(recovered, operation.OperationId, next);

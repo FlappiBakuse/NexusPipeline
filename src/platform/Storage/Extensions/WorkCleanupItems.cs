@@ -13,7 +13,7 @@ internal sealed class WorkCleanupItems
     private readonly IReadOnlySet<int> _previous;
     private IReadOnlySet<int> Previous => _execution?.ProtectedPrevious ?? _previous;
 
-    internal WorkCleanupItems(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal WorkCleanupItems(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, FrozenFileCleanup plan, ExtensionWorkExecution? execution)
     {
         _plan = plan; _execution = execution;

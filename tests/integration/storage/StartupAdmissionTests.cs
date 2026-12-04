@@ -85,7 +85,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         var fixture = Create("known-active");
         Complete(fixture);
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Instance, fixture.Contracts));
         Assert.Equal(fixture.Database.InstanceId, reopened.InstanceId);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -99,7 +99,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         var fixture = Create("known-active");
         Complete(fixture);
         var original = PhysicalObjectIdentity.Read(fixture.Target);
-        var journals = new JournalStore(fixture.Instance, fixture.Contracts);
+        var journals = new OperationStateStore(fixture.Instance, fixture.Contracts);
         var history = journals.ReadAllRevisions(fixture.JournalId).Select(item => item.Export()).ToArray();
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
         reservation.Start();
@@ -151,7 +151,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         var fixture = CompletedFamilies();
         var admission = new JournalStartupAdmission(fixture.Instance, fixture.Contracts);
         var original = Fingerprints(fixture.Instance.RuntimeRoot);
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), admission);
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), admission);
         Assert.Equal(original, Fingerprints(fixture.Instance.RuntimeRoot));
         AssertCompleted(fixture, database);
         var journal = Path.Combine(fixture.Instance.RuntimeRoot, "journals", fixture.JournalId.ToString("D"));
@@ -166,12 +166,12 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
             {
                 var before = Fingerprints(fixture.Instance.RuntimeRoot, lockHeld: true);
                 Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
-                    StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), admission, lease)).Message);
+                    NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), admission, lease)).Message);
                 Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot, lockHeld: true));
             }
             var history = Path.Combine(fixture.Instance.RuntimeRoot, "journals");
             var beforeRecovery = Fingerprints(history);
-            Assert.Empty(new RecoveryJournalRegistry(database).ReadActiveSnapshot().Journals);
+            Assert.Empty(new OperationRecoveryStore(database).ReadActiveSnapshot().Journals);
             Assert.True(recovery.Recover(lease).Current.IsReady);
             Assert.Equal(beforeRecovery, Fingerprints(history));
             AssertCompleted(fixture, database);
@@ -192,14 +192,14 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
             command.Parameters.AddWithValue("$journal", fixture.JournalId.ToString("D"));
             return command.ExecuteNonQuery();
         });
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath))
             _ = DatabaseConnections.Scalar(connection, "PRAGMA journal_mode=DELETE;");
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() =>
             JournalResourceClaims.VerifyInventory(fixture.Instance, fixture.Database, fixture.Contracts)).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() =>
-            StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
+            NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
                 new JournalStartupAdmission(fixture.Instance, fixture.Contracts))).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         Directory.Move(fixture.Instance.RuntimeRoot, fixture.Instance.RuntimeRoot + "-released");
@@ -223,13 +223,13 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         var contracts = previous?.Contracts ?? new ContractReader();
         var instance = previous?.Instance ?? new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = previous?.Database ?? StateDatabase.CreateFresh(instance);
+        var database = previous?.Database ?? NexusStateDatabase.CreateFresh(instance);
         var target = Path.Combine(root, "target.config");
         File.WriteAllBytes(target, [1, 2, 3]);
         var candidate = Path.Combine(root, "candidate.config");
         File.WriteAllBytes(candidate, [4, 5]);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "configuration.exchange");
         var plan = new FrozenConfigurationExchange(instance.InstanceId, operation.OperationId, Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(root), archive.Capture(target, default), archive.Capture(candidate, default));
@@ -247,7 +247,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
             reference.RelativePath, reference.Sha256, ["configuration:startup-fixture"]);
         var effect = new FileEffect(plan.JournalId, kind == JournalKind.FileCleanup ? "remove-owned" : "install-candidate",
             kind == JournalKind.FileCleanup ? FileEffectAction.RemoveOwned : FileEffectAction.InstallCandidate, FileEffectState.Pending, reference.Sha256, null);
-        new RecoveryJournalRegistry(database).AcceptPrepared(operation, registered, [effect], DateTimeOffset.UtcNow);
+        new OperationRecoveryStore(database).AcceptPrepared(operation, registered, [effect], DateTimeOffset.UtcNow);
         WriteJournal(instance, contracts, registered, fault);
         return new(root, instance, contracts, database, target, registered);
     }
@@ -294,7 +294,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
             ["participantId"] = Guid.NewGuid(), ["kind"] = "directory", ["resourceKey"] = "configuration:startup-fixture",
             ["identity"] = new JsonObject { ["format"] = "nexus.configuration.workspace", ["version"] = 17 }
         });
-        new JournalStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
     }
 
     private static OwnedWorkerIdentity Start(OwnedWorkerJob job, Fixture fixture, int port, OwnedProcessOutput? streams = null) => job.Start(
@@ -314,9 +314,9 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         }
     }
 
-    private static void AssertCompleted(Fixture fixture, StateDatabase database)
+    private static void AssertCompleted(Fixture fixture, NexusStateDatabase database)
     {
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var journal = AssertRegistration(registry, fixture.Registered, JournalPhase.Committed);
         Assert.DoesNotContain(registry.ReadSnapshot().Isolations, item => item.JournalId == journal.JournalId);
         var effect = Assert.Single(new FileEffectOutbox(database).Read(journal.JournalId));
@@ -347,7 +347,7 @@ public sealed class StartupAdmissionTests(ITestOutputHelper output)
         .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(root, path) + ":" +
             Convert.ToHexStringLower(SHA256.HashData(lockHeld ? Quiescent(path) : File.ReadAllBytes(path)))).ToArray();
 
-    private sealed record Fixture(string Root, RuntimeInstance Instance, ContractReader Contracts, StateDatabase Database, string Target, RegisteredJournal Registered)
+    private sealed record Fixture(string Root, RuntimeInstance Instance, ContractReader Contracts, NexusStateDatabase Database, string Target, RegisteredJournal Registered)
     {
         internal Guid JournalId => Registered.JournalId;
     }

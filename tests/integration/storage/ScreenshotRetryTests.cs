@@ -28,7 +28,7 @@ public sealed class ScreenshotRetryTests
     {
         using var inputs = new BuiltExtensionInputs("live-screenshot", "NEXUS_PACKAGED_SCREENSHOT_RECEIPT");
         await using var host = new FrontendHostFixture();
-        StateDatabase? database = null; RuntimeInstance? instance = null;
+        NexusStateDatabase? database = null; RuntimeInstance? instance = null;
         object? context = null;
         await host.StartAsync(inputs, controlledPackage: catalog =>
         {
@@ -89,11 +89,11 @@ public sealed class ScreenshotRetryTests
         else
         {
             Assert.Equal(1, receipts[0].Facts.Ordinal);
-            using var connection = DatabaseConnections.Open(database!.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+            using var connection = DatabaseConnections.Open(database!.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT reason_code FROM main.execution_retry_outcomes";
             Assert.Equal("retry_budget_unknown", command.ExecuteScalar());
-            command.CommandText = "SELECT count(*) FROM records.attempt_receipts";
+            command.CommandText = "SELECT count(*) FROM main.attempt_receipts";
             Assert.Equal(1L, command.ExecuteScalar());
             command.CommandText = "SELECT count(*) FROM main.execution_start_sources";
             Assert.Equal(1L, command.ExecuteScalar());

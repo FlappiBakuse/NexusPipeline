@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Storage.Records;
 internal enum RetirementContentKind { Logs, Images }
 
 internal sealed record RecordRetirementArtifact(StepEvidenceBinding Binding, string Role, BlobReference Artifact,
-    ImmutableArray<BlobReference> RawOutputs, ImmutableArray<BlobReference> RetainedContents);
+    ImmutableArray<RawOutputReference> RawOutputs, ImmutableArray<BlobReference> RetainedContents);
 internal sealed record RecordRetirementWriter(StepEvidenceBinding Binding, string Role, BlobReference Closure, ProcessIdentity? Root);
 internal sealed record RecordRetirementAttempt(AttemptReceipt Receipt, int Revision, string JournalSha256, string HistorySha256,
     ImmutableArray<RecordRetirementArtifact> Artifacts, ImmutableArray<RecordRetirementWriter> Writers,
@@ -32,9 +32,9 @@ internal static class RecordRetirementCodec
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
-    internal static BlobReference Write<T>(ImmutableBlobStore blobs, T value) => blobs.PersistPlan(BoundedJson.Serialize(value, Options));
+    internal static BlobReference Write<T>(RuntimePayloadStore blobs, T value) => blobs.PersistPlan(BoundedJson.Serialize(value, Options));
 
-    internal static T Read<T>(ImmutableBlobStore blobs, BlobReference reference)
+    internal static T Read<T>(RuntimePayloadStore blobs, BlobReference reference)
     {
         StepEvidenceCodec.Plan(reference);
         using var input = blobs.OpenVerified(reference);
@@ -74,7 +74,7 @@ internal static class RecordRetirementCodec
                     artifact.Binding.ParentOperationId != attempt.Receipt.OperationId || artifact.Role is not ("process" or "preHook" or "postHook") ||
                     artifact.RawOutputs.IsDefault || artifact.RawOutputs.Length > 8192 || artifact.RetainedContents.IsDefault || artifact.RetainedContents.Length > 32768) throw Invalid();
                 StepEvidenceCodec.Plan(artifact.Artifact);
-                foreach (var output in artifact.RawOutputs) StepEvidenceCodec.Plan(output);
+                if (artifact.RawOutputs.Any(output => output is null || output.SegmentId == Guid.Empty)) throw Invalid();
                 foreach (var content in artifact.RetainedContents)
                     if (content is null || !Digest(content.Sha256) || content.SizeBytes < 0 ||
                         content.RelativePath != $"blobs/content/{content.Sha256}.bin") throw Invalid();

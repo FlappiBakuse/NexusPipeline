@@ -8,23 +8,25 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
 public sealed class SecretFieldStore : ISecretFieldStore
 {
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly RuntimeInstance _instance;
     private readonly UserSecretProtector _protector = new();
     private readonly SecretPayloadFiles _files;
     private readonly SecretOperationFlights _flights = new();
     private readonly ISecretPreparationObserver? _observer;
+    private sealed record MutationReceipt(string Kind, long Revision, Guid? SecretId, bool Readable, string? Proof);
 
-    public SecretFieldStore(RuntimeInstance instance, StateDatabase database, ISecretPreparationObserver? observer = null)
+    public SecretFieldStore(RuntimeInstance instance, NexusStateDatabase database, ISecretPreparationObserver? observer = null)
     {
         if (instance.InstanceId != database.InstanceId || !string.Equals(database.DatabasePath,
-            Path.Combine(instance.RuntimeRoot, "state", "runtime.db"), StringComparison.OrdinalIgnoreCase))
+            DatabaseLayout.RuntimePath(instance), StringComparison.OrdinalIgnoreCase))
             throw new IOException("secret_store_instance_unbound");
         _instance = instance;
         _database = database;
@@ -36,72 +38,94 @@ public sealed class SecretFieldStore : ISecretFieldStore
     {
         RequireInstanceKey(key);
         cancellationToken.ThrowIfCancellationRequested();
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-        return ValueTask.FromResult(Status(SecretFieldRows.ReadField(connection, null, key), connection, null));
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
+        return ValueTask.FromResult(Status(key, SecretFieldRows.ReadField(connection, null, key), connection, null));
     }
 
     internal Dictionary<NotificationSecretField, SecretFieldStatus> ReadNotificationStates(Guid taskId,
         Func<NotificationSecretField, List<IDisposable>?>? heldForField = null, Action? requireAccess = null)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var fields = SecretFieldRows.ReadNotificationFields(connection, transaction, _instance.InstanceId, taskId);
         var statuses = new Dictionary<NotificationSecretField, SecretFieldStatus>();
         foreach (var field in Enum.GetValues<NotificationSecretField>())
         {
             requireAccess?.Invoke();
-            statuses.Add(field, Status(fields.GetValueOrDefault(field) ?? new(0, null), connection, transaction, heldForField?.Invoke(field)));
+            var key = SecretFieldKey.NotificationTask(_instance.InstanceId, taskId, field);
+            statuses.Add(field, Status(key, fields.GetValueOrDefault(field) ?? new(0, null), connection, transaction, heldForField?.Invoke(field)));
         }
         transaction.Commit();
         return statuses;
     }
 
     public ValueTask<SecretValue> ReadAsync(SecretFieldKey key, CancellationToken cancellationToken)
+        => ValueTask.FromResult(ReadVersioned(key, cancellationToken, allowUnavailable: false).Content!);
+
+    public ValueTask<(SecretValue? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        SecretFieldKey key, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ReadVersioned(key, cancellationToken, allowUnavailable: true));
+
+    private (SecretValue? Content, Guid? SecretId, long Revision) ReadVersioned(
+        SecretFieldKey key, CancellationToken cancellationToken, bool allowUnavailable)
     {
         RequireInstanceKey(key);
         key.RequireGenericRead();
         cancellationToken.ThrowIfCancellationRequested();
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-        var state = SecretFieldRows.ReadField(connection, null, key);
-        if (state.SecretId is not { } id) throw new IOException("secret_not_configured");
-        var value = _files.Read(ReadPayload(connection, null, id));
-        if (cancellationToken.IsCancellationRequested) { value.Dispose(); cancellationToken.ThrowIfCancellationRequested(); }
-        return ValueTask.FromResult(value);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var state = SecretFieldRows.ReadField(connection, transaction, key);
+        if (state.SecretId is not { } id)
+        {
+            if (!allowUnavailable) throw new IOException("secret_not_configured");
+            return (null, null, state.Revision);
+        }
+        SecretValue? value = null;
+        try { value = _files.Read(ReadPayload(connection, transaction, id), key); }
+        catch (Exception error) when (allowUnavailable &&
+            error is IOException or CryptographicException or Win32Exception or UnauthorizedAccessException) { }
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            transaction.Commit();
+            return (value, id, state.Revision);
+        }
+        catch { value?.Dispose(); throw; }
     }
 
     internal SecretValue ReadHostProxy(SecretFieldReference expected)
     {
         ArgumentNullException.ThrowIfNull(expected);
         var key = SecretFieldKey.HostProxyPassword(_instance.InstanceId);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         SecretFieldRows.RequireReference(connection, null, key, expected);
         if (expected.SecretId is not { } id) throw new IOException("secret_not_configured");
-        return _files.Read(ReadPayload(connection, null, id));
+        return _files.Read(ReadPayload(connection, null, id), key);
     }
 
     internal SecretValue ReadProjectInput(SecretFieldKey key, SecretFieldReference expected)
     {
         RequireInstanceKey(key); key.RequireExtensionOwner(key.ExtensionId!);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         SecretFieldRows.RequireReference(connection, null, key, expected);
         if (expected.SecretId is not { } id) throw new IOException("secret_not_configured");
-        return _files.Read(ReadPayload(connection, null, id));
+        return _files.Read(ReadPayload(connection, null, id), key);
     }
 
     internal SecretValue ReadControlBearer(SecretFieldReference expected)
     {
         ArgumentNullException.ThrowIfNull(expected);
         var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         SecretFieldRows.RequireReference(connection, null, key, expected);
         if (expected.SecretId is not { } id) throw new IOException("secret_not_configured");
-        return _files.Read(ReadPayload(connection, null, id));
+        return _files.Read(ReadPayload(connection, null, id), key);
     }
 
     internal SecretPayloadLease HoldControlBearer(SecretFieldReference expected)
     {
         var key = SecretFieldKey.HostControlBearer(_instance.InstanceId);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         SecretFieldRows.RequireReference(connection, null, key, expected);
         if (expected.SecretId is not { } id) throw new IOException("secret_not_configured");
         return _files.HoldVerified(ReadPayload(connection, null, id), trackPath: true);
@@ -137,21 +161,18 @@ public sealed class SecretFieldStore : ISecretFieldStore
         cancellationToken.ThrowIfCancellationRequested();
         var identity = Identity(operationId, key, expectedRevision, disposition);
         string? proof;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
         {
-            proof = value is null ? null : SecretReplayProof.Compute(_instance, connection, identity, value);
+            proof = value is null ? null : CredentialIdentity.Compute(_instance, connection, identity, value);
             var replay = ReadReplay(connection, null, identity, proof);
             if (replay is not null) return ValueTask.FromResult(replay);
         }
-        if (value is not null)
-        {
-            using var draft = new PreparationPlanCodec(_instance, new(), _database).Freeze(identity, Guid.NewGuid(), key, expectedRevision, value, cancellationToken);
-            return ValueTask.FromResult(new SecretPreparationExecutor(_instance, new(), _database, _observer).Execute(identity, draft));
-        }
         var prior = GetStateAsync(key, cancellationToken).GetAwaiter().GetResult();
+        if (prior.Revision != expectedRevision) throw new InvalidOperationException("secret_revision_conflict");
+        using var staged = value is null ? null : _files.WriteCandidate(key, value);
+        if (staged is not null) _observer?.Reached(SecretPreparationPoint.CiphertextFlushed, operationId);
         using var retirement = disposition != SecretDisposition.Keep && prior.SecretId is { } previousId
             ? SecretFieldRetirement.Prepare(_instance, _database, operationId, previousId) : null;
-        SecretPayloadIdentity? candidate = null;
         var result = _database.Write((connection, transaction) =>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -159,15 +180,17 @@ public sealed class SecretFieldStore : ISecretFieldStore
             if (!accepted.IsNew)
                 return (State: ReadReplay(connection, transaction, identity, proof) ?? throw new IOException("secret_operation_result_missing"), IsNew: false);
             var before = SecretFieldRows.ReadField(connection, transaction, key);
-            var next = SecretMutationPolicy.Apply(before, expectedRevision, disposition, candidate?.SecretId);
-            if (disposition == SecretDisposition.Keep && (before.Revision != prior.Revision || before.SecretId != prior.SecretId))
+            if (before.Revision != prior.Revision || before.SecretId != prior.SecretId)
                 throw new InvalidOperationException("secret_revision_conflict");
+            var candidate = staged is null ? null : RegisterCandidate(connection, transaction, operationId, staged.Identity.SecretId, staged);
+            var next = SecretMutationPolicy.Apply(before, expectedRevision, disposition, candidate?.SecretId);
             var readable = disposition == SecretDisposition.Set || disposition == SecretDisposition.Keep && prior.IsReadable;
-            WriteResult(connection, transaction, operationId, key, next, candidate, readable, proof);
+            WriteResult(connection, transaction, identity, key, next, candidate, readable, proof);
             retirement?.RegisterInside(connection, transaction);
             return (State: new SecretFieldStatus(next.Revision, next.SecretId, next.SecretId is not null, readable), IsNew: true);
-        });
+        }, durable: true);
         if (result.IsNew) retirement?.Materialize(_database);
+        if (result.IsNew && staged is not null) _observer?.Reached(SecretPreparationPoint.Published, operationId);
         return ValueTask.FromResult(result.State);
     }
 
@@ -180,20 +203,20 @@ public sealed class SecretFieldStore : ISecretFieldStore
             || (disposition == SecretDisposition.Set) != (value is not null)) throw new ArgumentException("secret_mutation_invalid");
         cancellationToken.ThrowIfCancellationRequested();
         var identity = Identity(operationId, key, expectedRevision, disposition);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-        var proof = value is null ? null : SecretReplayProof.Compute(_instance, connection, identity, value);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
+        var proof = value is null ? null : CredentialIdentity.Compute(_instance, connection, identity, value);
         return ReadReplay(connection, null, identity, proof);
     }
 
-    private SecretFieldStatus Status(SecretFieldReference state, SqliteConnection connection, SqliteTransaction? transaction,
+    private SecretFieldStatus Status(SecretFieldKey key, SecretFieldReference state, SqliteConnection connection, SqliteTransaction? transaction,
         List<IDisposable>? held = null)
     {
         if (state.SecretId is not { } id) return new(state.Revision, null, false, false);
         try
         {
             var payload = ReadPayload(connection, transaction, id);
-            if (held is null) { using var material = _files.Read(payload); }
-            else held.Add(_files.HoldReadable(payload));
+            if (held is null) { using var material = _files.Read(payload, key); }
+            else held.Add(_files.HoldReadable(payload, key));
             return new(state.Revision, id, true, true);
         }
         catch (Exception error) when (error is IOException or CryptographicException or Win32Exception or UnauthorizedAccessException)
@@ -207,71 +230,94 @@ public sealed class SecretFieldStore : ISecretFieldStore
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT o.subject_id,o.request_digest,o.operation_kind,m.result_revision,m.result_secret_id,m.result_readable,m.replay_proof " +
-            "FROM main.operations o LEFT JOIN system.secret_mutations m ON m.operation_id=o.operation_id WHERE o.operation_id=$id;";
+        command.CommandText = """
+            SELECT m.subject,m.request_digest,m.receipt_json FROM main.operation_deduplication m WHERE m.operation_id=$id;
+            """;
         command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D"));
         using var reader = command.ExecuteReader();
-        if (!reader.Read()) return null;
-        if (reader.GetString(0) != identity.SubjectId || reader.GetString(1) != identity.RequestDigest || reader.GetString(2) != identity.Kind)
-            throw new OperationConflictException();
-        if (reader.IsDBNull(3))
+        if (!reader.Read())
         {
-            reader.Dispose();
-            var pending = SecretPreparationRows.Read(connection, transaction, identity.OperationId, proof);
-            throw new IOException(pending == SecretPreparationState.Cancelled ? "secret_preparation_not_executed" : "secret_preparation_recovery_pending");
+            reader.Close();
+            if (OperationRows.ReadExisting(connection, transaction, identity) is not null)
+                throw new IOException("secret_operation_result_missing");
+            return null;
         }
-        if (!SecretReplayProof.Matches(reader.IsDBNull(6) ? null : reader.GetString(6), proof)) throw new OperationConflictException();
-        return new(reader.GetInt64(3), reader.IsDBNull(4) ? null : Guid.Parse(reader.GetString(4)), !reader.IsDBNull(4), reader.GetBoolean(5));
+        if (reader.GetString(0) != identity.SubjectId || reader.GetString(1) != identity.RequestDigest || identity.Kind != "secret.change")
+            throw new OperationConflictException();
+        var receipt = reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<MutationReceipt>(reader.GetString(2), RuntimeConfigStore.Json);
+        if (receipt is null || receipt.Revision < 0 || receipt.SecretId == Guid.Empty || receipt.Readable && receipt.SecretId is null)
+            throw new IOException("secret_operation_result_missing");
+        if (receipt.Kind != identity.Kind || !CredentialIdentity.Matches(receipt.Proof, proof)) throw new OperationConflictException();
+        return new(receipt.Revision, receipt.SecretId, receipt.SecretId is not null, receipt.Readable);
     }
 
     internal static SecretPayloadIdentity ReadPayload(SqliteConnection connection, SqliteTransaction? transaction, Guid id, bool allowRetired = false)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM system.secret_payloads WHERE secret_id=$id;";
+        command.CommandText = "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM main.secret_payloads WHERE secret_id=$id;";
         command.Parameters.AddWithValue("$id", id.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read() || reader.GetString(4) != "committed" && !(allowRetired && reader.GetString(4) == "retired")) throw new IOException("secret_payload_reference_unverified");
         return new(id, reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3));
     }
 
-    internal static void WriteResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, SecretFieldKey key,
+    internal static void WriteResult(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity operation, SecretFieldKey key,
         SecretFieldReference next, SecretPayloadIdentity? candidate, bool readable, string? proof)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         if (candidate is not null)
         {
-            command.CommandText = "UPDATE system.secret_payloads SET state='committed' WHERE secret_id=$secret AND state='prepared';";
+            command.CommandText = "UPDATE main.secret_payloads SET state='committed' WHERE secret_id=$secret AND state='prepared';";
             command.Parameters.AddWithValue("$secret", candidate.SecretId.ToString("D"));
             if (command.ExecuteNonQuery() != 1) throw new IOException("secret_candidate_state_changed");
             command.Parameters.Clear();
         }
         SecretFieldRows.RequireDatabaseKey(connection, transaction, key);
-        command.CommandText = "INSERT INTO system.secret_fields(owner_kind,owner_id,subject_id,field,revision,secret_id) VALUES($kind,$owner,$subject,$field,$revision,$secret) " +
+        command.CommandText = "INSERT INTO main.secret_fields(owner_kind,owner_id,subject_id,field,revision,secret_id) VALUES($kind,$owner,$subject,$field,$revision,$secret) " +
             "ON CONFLICT(owner_kind,owner_id,subject_id,field) DO UPDATE SET revision=excluded.revision,secret_id=excluded.secret_id;";
         SecretFieldRows.BindKey(command, key);
         command.Parameters.AddWithValue("$revision", next.Revision);
         command.Parameters.AddWithValue("$secret", next.SecretId is { } secret ? secret.ToString("D") : DBNull.Value);
         command.ExecuteNonQuery();
         command.Parameters.Clear();
-        command.CommandText = "INSERT INTO system.secret_mutations(operation_id,result_revision,result_secret_id,result_readable,replay_proof) " +
-            "VALUES($operation,$revision,$secret,$readable,$proof);";
-        command.Parameters.AddWithValue("$revision", next.Revision);
-        command.Parameters.AddWithValue("$secret", next.SecretId is { } resultSecret ? resultSecret.ToString("D") : DBNull.Value);
-        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        command.Parameters.AddWithValue("$readable", readable);
-        command.Parameters.AddWithValue("$proof", (object?)proof ?? DBNull.Value);
-        command.ExecuteNonQuery();
+        command.CommandText = """
+            INSERT INTO main.operation_deduplication(subject,operation_id,request_digest,receipt_json)
+            SELECT subject_id,operation_id,request_digest,$receipt FROM main.operations
+            WHERE operation_id=$operation AND subject_id=$subject AND request_digest=$digest
+                AND operation_kind=$kind AND status='accepted';
+            """;
+        command.Parameters.AddWithValue("$operation", operation.OperationId.ToString("D"));
+        command.Parameters.AddWithValue("$subject", operation.SubjectId);
+        command.Parameters.AddWithValue("$digest", operation.RequestDigest);
+        command.Parameters.AddWithValue("$kind", operation.Kind);
+        var receipt = JsonSerializer.Serialize(new MutationReceipt(operation.Kind, next.Revision, next.SecretId, readable, proof), RuntimeConfigStore.Json);
+        command.Parameters.AddWithValue("$receipt", receipt);
+        if (command.ExecuteNonQuery() != 1) throw new IOException("secret_operation_result_missing");
         command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation;";
         command.ExecuteNonQuery();
+        SecretBindingManifest.Stage(connection, transaction, operation, key, next, receipt);
     }
 
-    public static void VerifyInventory(StateDatabase database)
+    internal static SecretPayloadIdentity RegisterCandidate(SqliteConnection connection, SqliteTransaction transaction, Guid operation,
+        Guid? expectedSecretId, SecretPayloadLease staged)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System);
+        staged.RequireCurrent();
+        var candidate = staged.Identity;
+        if (candidate.SecretId != expectedSecretId) throw new IOException("secret_candidate_identity_changed");
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "INSERT INTO main.secret_payloads VALUES($0,$1,$2,$3,$4,$5,'prepared');", candidate.SecretId.ToString("D"),
+            operation.ToString("D"), candidate.Scheme, candidate.OwnerSid, candidate.Digest, candidate.SizeBytes);
+        command.ExecuteNonQuery();
+        return candidate;
+    }
+
+    public static void VerifyInventory(NexusStateDatabase database)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT owner_kind,owner_id,subject_id,field,revision,secret_id FROM system.secret_fields;";
+        command.CommandText = "SELECT owner_kind,owner_id,subject_id,field,revision,secret_id FROM main.secret_fields;";
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
@@ -284,7 +330,14 @@ public sealed class SecretFieldStore : ISecretFieldStore
             var subject = Guid.ParseExact(rows.GetString(2), "D");
             if (rows.GetString(2) != subject.ToString("D")) throw new IOException("secret_field_identity_invalid");
             Guid? ownerInstance = kind == FieldOwnerKind.NotificationTask ? Guid.ParseExact(rows.GetString(1), "D") : null;
-            _ = new SecretFieldKey(kind, kind == FieldOwnerKind.Extension ? rows.GetString(1) : null, subject, rows.GetString(3), ownerInstance);
+            try
+            {
+                _ = new SecretFieldKey(kind, kind == FieldOwnerKind.Extension ? rows.GetString(1) : null, subject, rows.GetString(3), ownerInstance);
+            }
+            catch (ArgumentException error)
+            {
+                throw new IOException("secret_field_owner_invalid", error);
+            }
             if (kind == FieldOwnerKind.NotificationTask)
             {
                 if (rows.GetString(1) != database.InstanceId.ToString("D")) throw new IOException("secret_notification_instance_unbound");

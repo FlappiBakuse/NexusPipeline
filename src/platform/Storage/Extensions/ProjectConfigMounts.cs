@@ -10,7 +10,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal sealed record ProjectConfigMount(string Path, ConfigurationRevision Saved, BlobReference Manifest);
-internal sealed record CapturedConfigFile(string Path, ConfigurationReadStamp Source, PhysicalObjectIdentity Identity, BlobReference Content);
+internal sealed record CapturedConfigFile(string Path, ConfigurationReadStamp Source, BlobReference Content);
 
 [SupportedOSPlatform("windows")]
 internal sealed class ProjectConfigMounts : IDisposable
@@ -19,7 +19,7 @@ internal sealed class ProjectConfigMounts : IDisposable
     private readonly InstanceLease _lease;
     private readonly RuntimeInstance _instance;
     private readonly ConfigurationRevisionStore _revisions;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly ProjectReadLease _resources;
     private readonly List<IDisposable> _held = [];
     private readonly Dictionary<string, (CapturedConfigFile File, byte[] Bytes)> _files = new(StringComparer.OrdinalIgnoreCase);
@@ -41,7 +41,7 @@ internal sealed class ProjectConfigMounts : IDisposable
     internal ImmutableArray<ConfigurationReadStamp> ReadSet => ConfigurationReadPolicy.Freeze(_markers.Concat(_files.Values.Select(item => item.File.Source))
         .DistinctBy(item => (item.Address, item.RelativePath)).ToArray());
 
-    internal ProjectConfigMounts(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    internal ProjectConfigMounts(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         SelectedProjectSource source, ResourceOperationLease? actualRoot = null, ConfigurationRevisionBatch? staged = null,
         CancellationToken cancellation = default)
     {
@@ -65,11 +65,20 @@ internal sealed class ProjectConfigMounts : IDisposable
             (left.Path.Equals(right.Path, StringComparison.OrdinalIgnoreCase) || left.Path.StartsWith(right.Path + "/", StringComparison.OrdinalIgnoreCase)))))
             throw new IOException("project_configuration_mount_overlap");
         var claims = _markers.Select(item => new ResourceClaim(ConfigurationRevisionService.ResourceKey(item.Address), ResourceClaimMode.Reference))
-            .Append(new("blobs:content", ResourceClaimMode.Reference)).Append(new("automation:definitions", ResourceClaimMode.Reference));
+            .Append(new("runtime:payloads", ResourceClaimMode.Reference)).Append(new("automation:definitions", ResourceClaimMode.Reference));
         _resources = ProjectReadLease.Acquire(resources, claims, actualRoot);
         try
         {
-            if (source.Draft is null) _held.Add(new ConfigurationReadLease(instance, _revisions, _blobs, _markers));
+            if (source.Draft is null)
+            {
+                long bytes = 0;
+                foreach (var mount in Mounts)
+                {
+                    var entry = new ConfigurationReadFiles(mount.Saved).Require(_markers.Single(item => item.Address == mount.Saved.Address));
+                    if ((bytes += entry.SizeBytes) > 32 * 1024 * 1024) throw new ConfigurationException("configuration_read_set_limit");
+                    _held.Add(_revisions.OpenSavedFile(mount.Saved, entry));
+                }
+            }
             foreach (var mount in Mounts) _held.Add(_blobs.OpenVerified(mount.Manifest));
             RequireCurrent();
         }
@@ -119,13 +128,13 @@ internal sealed class ProjectConfigMounts : IDisposable
         if (_files.Count >= 128 || entry.SizeBytes is < 1 or > 8 * 1024 * 1024 || _bytes + entry.SizeBytes > 32 * 1024 * 1024)
             throw new IOException("project_configuration_source_limit");
         var reference = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
-        var input = _blobs.OpenVerified(reference);
+        var input = _source.Draft is null ? _revisions.OpenSavedFile(mount.Saved, entry) : _blobs.OpenVerified(reference);
         try
         {
             var bytes = new byte[checked((int)entry.SizeBytes)]; input.ReadExactly(bytes); cancellation.ThrowIfCancellationRequested();
             var stamp = new ConfigurationReadStamp(mount.Saved.Address, mount.Saved.Revision, _source.Binding.Revision,
                 mount.Saved.Contract, path, entry.Sha256!);
-            var captured = new CapturedConfigFile(relative, stamp, PhysicalObjectIdentity.Read(input.SafeFileHandle), reference);
+            var captured = new CapturedConfigFile(relative, stamp, reference);
             _source.ReserveInput(relative, bytes.Length);
             _files.Add(relative, (captured, bytes)); _bytes += bytes.LongLength; _held.Add(input); file = Value(captured, bytes); return true;
         }
@@ -134,6 +143,15 @@ internal sealed class ProjectConfigMounts : IDisposable
 
     internal ImmutableArray<CapturedConfigFile> Capture()
     { RequireCurrent(); return _files.Values.Select(item => item.File).OrderBy(item => item.Path, StringComparer.Ordinal).ToImmutableArray(); }
+
+    internal BlobReference[] FreezeContents(CancellationToken cancellation)
+    {
+        RequireCurrent();
+        if (_source.Draft is null)
+            foreach (var mount in Mounts) _revisions.FreezeProfileContent(mount.Saved, cancellation);
+        return Mounts.SelectMany(item => item.Saved.Tree.Entries).Where(entry => entry.Kind == FileObjectKind.File)
+            .Select(entry => BlobReference.Content(entry.Sha256!, entry.SizeBytes)).ToArray();
+    }
 
     internal bool TryList(string relative, out SourceDirectory? directory)
     {

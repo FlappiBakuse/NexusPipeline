@@ -20,12 +20,12 @@ internal sealed record ConfigurationRunProgress(ConfigurationRunStatus Session, 
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class RunProgressCapture(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal ConfigurationRunProgress Read(ConfigurationRunStatus session, RunWriterProcess writer, bool sealedOutput)
     {
         using var history = new HistoryReadScope(instance, database, contracts);
-        using var parents = JournalReadScope.HoldParents(instance, contracts, database.AttemptReads);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, database.AttemptReads);
         writer.RequireScope(instance, session.SessionId);
         writer.RequireSampling(session, sealedOutput);
         var elapsed = writer.ElapsedSinceStart;
@@ -39,7 +39,7 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, StateDatabase
     internal ConfigurationRunProgress ReadRestored(ConfigurationRunStatus session)
     {
         using var history = new HistoryReadScope(instance, database, contracts);
-        using var parents = JournalReadScope.HoldParents(instance, contracts, database.AttemptReads);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, database.AttemptReads);
         var stopped = new RunStopEvidence(instance, database, contracts).ReadRestored(session);
         return Read(session, stopped.Elapsed, sealedOutput: true, stopped.WasExecuted, stopped.Binding);
     }
@@ -48,9 +48,9 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, StateDatabase
         BoundConfigurationRun? bound = null)
     {
         var binding = bound ?? ConfigurationRunBinding.Read(instance, database, contracts, session);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var swap = new ConfigurationSwap(scanner, archive);
         var revisions = new ConfigurationRevisionStore(instance, database, contracts);
         var result = ImmutableArray.CreateBuilder<RunProgressItem>();
@@ -69,8 +69,8 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, StateDatabase
             FileTreeSnapshot? candidate = null; string reason;
             try
             {
-                var physical = new JournalStore(instance, contracts).Read(resource.JournalId);
-                var registered = new RecoveryJournalRegistry(database).ReadJournal(resource.JournalId);
+                var physical = new OperationStateStore(instance, contracts).Read(resource.JournalId);
+                var registered = new OperationRecoveryStore(database).ReadJournal(resource.JournalId);
                 if (physical.Revision != registered.Revision || physical.Phase != registered.Phase ||
                     !sealedOutput && (physical.Phase != JournalPhase.Applied || session.Phase != ConfigurationRunPhase.Running || session.IsWriterAdmissionClosed))
                     throw new IOException("configuration_run_sampling_closed");

@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 public sealed class InstalledPortFactory
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _recovery;
@@ -22,7 +22,7 @@ public sealed class InstalledPortFactory
     private readonly ContractReader _contracts;
     private readonly InstalledPortDependencies _dependencies;
 
-    public InstalledPortFactory(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public InstalledPortFactory(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ExtensionActivator activator, ContractReader contracts, RecoveryIndex recovery,
         InstalledPortDependencies dependencies)
     {

@@ -6,14 +6,14 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal static class ExtensionListingMetadata
 {
-    internal static ExtensionMetadata? Read(StateDatabase database, BoundExtensionInstallation installation,
+    internal static ExtensionMetadata? Read(NexusStateDatabase database, BoundExtensionInstallation installation,
         ExtensionMetadata? metadata)
     {
         if (metadata is null) return null;
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT MIN(o.created_at),MAX(o.created_at),MAX(r.revision) " +
-            "FROM extensions.extension_installation_revisions r JOIN main.operation_journals j ON j.journal_id=r.journal_id " +
+            "FROM main.extension_installation_revisions r JOIN main.operation_journals j ON j.journal_id=r.journal_id " +
             "JOIN main.operations o ON o.operation_id=j.operation_id " +
             "WHERE r.extension_id=$id AND r.revision<=$revision AND r.is_installed=1 " +
             "AND j.operation_kind='extensionApply' AND j.phase='committed' " +

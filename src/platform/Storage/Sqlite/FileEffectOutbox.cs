@@ -3,11 +3,11 @@ using NexusPipeline.Core.Configuration;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-public sealed class FileEffectOutbox(StateDatabase database)
+public sealed class FileEffectOutbox(NexusStateDatabase database)
 {
     public IReadOnlyList<FileEffect> Read(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         return FileEffectRows.Read(connection, journalId);
     }
 
@@ -19,7 +19,7 @@ public sealed class FileEffectOutbox(StateDatabase database)
         {
             RecordInside(connection, transaction, journalId, stepId, expectedState, nextState, receiptDigest, noEffect);
             return true;
-        });
+        }, durable: nextState == FileEffectState.Started);
     }
 
     internal static void RecordInside(SqliteConnection connection, SqliteTransaction transaction,

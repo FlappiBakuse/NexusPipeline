@@ -28,10 +28,9 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     {
         var (database, _) = RecordStoreFixture.NewStore();
         var expected = SeedHistory(database, count);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false,
-            domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        RegisteredJournal[] Read() => RecoveryJournalRegistry.ReadHistoryInside(connection, transaction).ToArray();
+        RegisteredJournal[] Read() => OperationRecoveryStore.ReadHistoryInside(connection, transaction).ToArray();
         var selects = new List<string>();
         SQLitePCL.strdelegate_trace trace = (_, sql) =>
         {
@@ -75,7 +74,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     {
         var (database, _) = RecordStoreFixture.NewStore();
         var expected = SeedHistory(database, 129);
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         using var history = registry.ReadHistory().GetEnumerator();
         Assert.True(history.MoveNext());
         Assert.Equal(expected[0].JournalId, history.Current.JournalId);
@@ -101,10 +100,10 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     {
         var (database, _) = RecordStoreFixture.NewStore();
         var journals = SeedHistory(database, 2);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath);
         using var transaction = connection.BeginTransaction(deferred: false);
         var id = journals[0].JournalId.ToString("D");
-        RegisteredJournal[] Read() => RecoveryJournalRegistry.ReadHistoryInside(connection, transaction).ToArray();
+        RegisteredJournal[] Read() => OperationRecoveryStore.ReadHistoryInside(connection, transaction).ToArray();
         using var damage = DatabaseConnections.Command(connection, transaction,
             "PRAGMA ignore_check_constraints=ON; UPDATE main.operation_journals SET operation_kind='unknown' WHERE journal_id=$0;",
             journals[1].JournalId.ToString("D"));
@@ -116,14 +115,14 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
             "WITH RECURSIVE keys(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM keys WHERE n<4096) " +
             "INSERT INTO main.journal_resources SELECT $0,printf('fixture:%04d',n) FROM keys;", id);
         Assert.Equal(4096, populate.ExecuteNonQuery());
-        Assert.Equal(4096, RecoveryJournalRegistry.ReadHistoryInside(connection, transaction).First().ResourceKeys.Count);
+        Assert.Equal(4096, OperationRecoveryStore.ReadHistoryInside(connection, transaction).First().ResourceKeys.Count);
         Assert.Equal("recovery_registry_journal_invalid", Assert.Throws<IOException>(() => Read()).Message);
         using var excess = DatabaseConnections.Command(connection, transaction,
             "INSERT INTO main.journal_resources VALUES($0,'fixture:4097');", id);
         Assert.Equal(1, excess.ExecuteNonQuery());
         Assert.Equal("recovery_registry_resource_limit", Assert.Throws<IOException>(() => Read()).Message);
         transaction.Rollback();
-        Assert.Equal(2, new RecoveryJournalRegistry(database).ReadHistory().Count());
+        Assert.Equal(2, new OperationRecoveryStore(database).ReadHistory().Count());
     }
 
     [Fact(DisplayName = "Completed Recovery History Selects The Released Family Owner And Preserves The Cursor")]
@@ -138,14 +137,14 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
             Assert.Equal(1, release.ExecuteNonQuery());
             return true;
         });
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var selected = Assert.Single(registry.ReadHistory(completedFamiliesOnly: true, after: journals[0].JournalId.ToString("D")));
         Assert.Equal(journals[1].JournalId, selected.JournalId);
         Assert.Equal(JournalPhase.Committed, selected.Phase);
         Assert.Empty(registry.ReadHistory(completedFamiliesOnly: true, after: selected.JournalId.ToString("D")));
     }
 
-    private static RegisteredJournal[] SeedHistory(StateDatabase database, int count, int offset = 0)
+    private static RegisteredJournal[] SeedHistory(NexusStateDatabase database, int count, int offset = 0)
     {
         var digest = new string('a', 64);
         var journals = Enumerable.Range(offset + 1, count).Select(index =>
@@ -156,7 +155,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
         database.Write((connection, transaction) =>
         {
             foreach (var journal in journals.Reverse())
-                RecoveryJournalRegistry.AcceptPreparedInside(connection, transaction,
+                OperationRecoveryStore.AcceptPreparedInside(connection, transaction,
                     new(journal.OperationId, "fixture:history", journal.PlanDigest, "configuration.edit"), journal, [],
                     DateTimeOffset.UtcNow, null, writer);
             return true;
@@ -186,8 +185,8 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
         File.WriteAllText(Path.Combine(root, "journals"), "preserve unknown journal root");
         using var observation = new DatabaseObservation(database);
         var before = Fingerprints(root);
-        var registry = new RecoveryJournalRegistry(database);
-        var evidence = new JournalRecoveryEvidence(instance, new(instance, contracts));
+        var registry = new OperationRecoveryStore(database);
+        var evidence = new OperationStateRecoveryEvidence(instance, new(instance, contracts));
         Assert.Equal("journal_root_shape_unrecognized", Assert.Throws<IOException>(() => evidence.VerifyRecognizedAll(registry.ReadSnapshot().Journals)).Message);
         var index = new RecoveryIndex();
         Assert.Equal("journal_root_shape_unrecognized", Assert.Throws<IOException>(() => new RecoveryCoordinator(registry, evidence, index).VerifyAndPublish()).Message);
@@ -202,7 +201,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
         fixture.Document["revision"] = 2;
         fixture.Document["phase"] = "applying";
         var ahead = fixture.Store.Append(fixture.Registered.JournalId, 1, JsonSerializer.SerializeToUtf8Bytes(fixture.Document));
-        var evidence = new JournalRecoveryEvidence(fixture.Instance, fixture.Store);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Store);
         var before = AssertRegistration(fixture.Registry, fixture.Registered, JournalPhase.Prepared);
         evidence.VerifyRecognizedAll([before]);
         Assert.Equal("journal_registry_reconciliation_required", Assert.Throws<IOException>(() => evidence.VerifyAll([before])).Message);
@@ -223,7 +222,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
         else File.WriteAllText(Path.Combine(fixture.JournalDirectory, "0000000002.json"), "{\"format\":");
         using var observation = new DatabaseObservation(fixture.Database);
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var evidence = new JournalRecoveryEvidence(fixture.Instance, fixture.Store);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Store);
         void Verify() => evidence.VerifyRecognizedAll(fixture.Registry.ReadSnapshot().Journals);
         if (fault == "torn-revision") Assert.Equal("invalid_json", Assert.Throws<JsonException>(Verify).Message);
         else
@@ -239,7 +238,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     public void CommitsJournalIsolation()
     {
         var fixture = Create();
-        var reopened = new RecoveryJournalRegistry(fixture.Database);
+        var reopened = new OperationRecoveryStore(fixture.Database);
         var snapshot = reopened.ReadSnapshot();
         Assert.False(snapshot.IsReady);
         var journal = AssertRegistration(reopened, fixture.Registered, JournalPhase.Prepared);
@@ -291,7 +290,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     {
         var fixture = Create();
         var index = new RecoveryIndex();
-        var coordinator = new RecoveryCoordinator(fixture.Registry, new JournalRecoveryEvidence(fixture.Instance, fixture.Store), index);
+        var coordinator = new RecoveryCoordinator(fixture.Registry, new OperationStateRecoveryEvidence(fixture.Instance, fixture.Store), index);
         var result = coordinator.VerifyAndPublish();
         Assert.True(result.IsReady);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -320,7 +319,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
     {
         var fixture = Create();
         var index = new RecoveryIndex();
-        var coordinator = new RecoveryCoordinator(fixture.Registry, new JournalRecoveryEvidence(fixture.Instance, fixture.Store), index);
+        var coordinator = new RecoveryCoordinator(fixture.Registry, new OperationStateRecoveryEvidence(fixture.Instance, fixture.Store), index);
         Assert.True(coordinator.VerifyAndPublish().IsReady);
         if (fault == "unknown-entry") File.WriteAllText(Path.Combine(fixture.Instance.RuntimeRoot, "journals", "foreign.data"), "preserve");
         else if (fault == "changed-plan") File.WriteAllText(fixture.PlanPath, "unrecognized");
@@ -373,15 +372,12 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
                 _ => "INSERT INTO main.file_effects VALUES($id,'fixture-step','installCandidate','started',$digest,$digest); " +
                     "UPDATE main.operation_journals SET phase='committed',revision=2 WHERE journal_id=$id; DELETE FROM main.resource_isolations WHERE journal_id=$id;"
             };
-            // Fund the deliberately corrupt row so this fixture reaches recovery-content validation.
-            if (fault is "unknown-effect-digest" or "terminal-unclosed-effect")
-                command.CommandText = "UPDATE main.recovery_capacity_reservations SET effect_limit=1,remaining_effects=1 WHERE owner_journal_id=$id;" + command.CommandText;
             command.ExecuteNonQuery();
         }
         using var observation = new DatabaseObservation(fixture.Database);
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         var index = new RecoveryIndex();
-        var coordinator = new RecoveryCoordinator(fixture.Registry, new JournalRecoveryEvidence(fixture.Instance, fixture.Store), index);
+        var coordinator = new RecoveryCoordinator(fixture.Registry, new OperationStateRecoveryEvidence(fixture.Instance, fixture.Store), index);
         if (fault == "terminal-unclosed-effect") Assert.Throws<IOException>(() => coordinator.VerifyAndPublish());
         else
         {
@@ -403,10 +399,10 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture-subject", new string('a', 64), "configuration.exchange");
         database.Accept(operation, DateTimeOffset.UtcNow);
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var digest = Convert.ToHexStringLower(SHA256.HashData("{}"u8));
         var planPath = $"blobs/plans/{digest}.json";
         var fullPlan = Path.Combine(root, planPath);
@@ -423,7 +419,7 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
             ["planPath"] = planPath, ["planDigest"] = digest, ["resourceKeys"] = new JsonArray("configuration:fixture"),
             ["participants"] = new JsonArray(), ["receipts"] = new JsonArray()
         };
-        var store = new JournalStore(instance, contracts);
+        var store = new OperationStateStore(instance, contracts);
         store.Create(JsonSerializer.SerializeToUtf8Bytes(document));
         return new(instance, database, registry, store, registered, document, fullPlan, Path.Combine(root, "journals", registered.JournalId.ToString("D")));
     }
@@ -435,6 +431,6 @@ public sealed class RecoveryRegistryTests(ITestOutputHelper output)
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(input));
         }).ToArray();
-    private sealed record Fixture(RuntimeInstance Instance, StateDatabase Database, RecoveryJournalRegistry Registry, JournalStore Store,
+    private sealed record Fixture(RuntimeInstance Instance, NexusStateDatabase Database, OperationRecoveryStore Registry, OperationStateStore Store,
         RegisteredJournal Registered, JsonObject Document, string PlanPath, string JournalDirectory);
 }

@@ -16,17 +16,17 @@ internal static class ConfigurationJournalBinding
 {
     private const string OutputFormat = "nexus.configuration.edit-output-reference";
 
-    internal static BoundConfigurationJournal Read(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, StateDatabase database,
+    internal static BoundConfigurationJournal Read(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, NexusStateDatabase database,
         ConfigurationPlanCodec.OpenedPlan? opened = null)
         => ReadCore(instance, physical, contracts, database, opened, verifyContent: true, verifyOutputContent: true);
 
     internal static BoundConfigurationJournal ReadForRestoration(RuntimeInstance instance, JournalDocument physical, ContractReader contracts,
-        StateDatabase database, ConfigurationPlanCodec.OpenedPlan? opened = null, bool verifyOutputContent = false)
+        NexusStateDatabase database, ConfigurationPlanCodec.OpenedPlan? opened = null, bool verifyOutputContent = false)
         => ReadCore(instance, physical, contracts, database, opened, verifyContent: false, verifyOutputContent: verifyOutputContent);
 
     internal static bool HasSealedOutput(JournalDocument physical) => HasSealedOutput(physical.Root.GetProperty("participants"));
 
-    private static BoundConfigurationJournal ReadCore(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, StateDatabase database,
+    private static BoundConfigurationJournal ReadCore(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, NexusStateDatabase database,
         ConfigurationPlanCodec.OpenedPlan? opened, bool verifyContent, bool verifyOutputContent)
     {
         var document = physical.Root;
@@ -115,9 +115,8 @@ internal static class ConfigurationJournalBinding
 
     private static FrozenConfigurationExchange ReadPlan(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, bool verifyContent)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, physical.PlanPath));
-        var reference = new BlobReference(physical.PlanPath, new FileInfo(path).Length, physical.PlanDigest);
-        var codec = new ConfigurationPlanCodec(instance, contracts, new ImmutableBlobStore(instance, contracts));
+        var reference = RuntimePayloadStore.PlanReference(instance, physical.PlanPath, physical.PlanDigest);
+        var codec = new ConfigurationPlanCodec(instance, contracts, new RuntimePayloadStore(instance, contracts));
         return verifyContent ? codec.Read(reference) : codec.ReadStructure(reference);
     }
 }

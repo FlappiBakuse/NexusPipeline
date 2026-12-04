@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AssetRecoveryHandler(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class AssetRecoveryHandler(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     Func<Guid, WriterStopObservation> writers) : IJournalRecoveryHandler
 {
     public JournalKind Kind => JournalKind.AssetPrepare;

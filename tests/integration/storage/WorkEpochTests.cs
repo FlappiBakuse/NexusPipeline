@@ -61,7 +61,7 @@ public sealed class WorkEpochTests
             Assert.Equal("Confirmed", saved.RootElement.GetProperty("after").GetString());
             await Completed(repeat);
             WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new());
-            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM main.work_effect_claims;"; Assert.Equal(3L, command.ExecuteScalar());
             command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"; Assert.Equal(2L, command.ExecuteScalar());

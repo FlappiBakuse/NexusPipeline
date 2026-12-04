@@ -22,7 +22,7 @@ internal sealed class ApplicationRecipeFixture : IDisposable
     internal string Candidate { get; }
     internal byte[] Manifest { get; }
     internal ArchivedFileTree Before { get; }
-    internal ImmutableBlobStore Blobs { get; }
+    internal RuntimePayloadStore Blobs { get; }
     internal UpdatePayloadManifest Payload { get; }
     internal HostUpdateFeed Feed { get; }
     internal JsonNode Recipe { get; }
@@ -41,7 +41,7 @@ internal sealed class ApplicationRecipeFixture : IDisposable
         File.WriteAllBytes(Path.Combine(Candidate, "resources/desktop/new.bin"), [7, 11]);
         var originalManifest = ApplicationPayloadSeed.Write(Original);
         Manifest = ApplicationPayloadSeed.Write(Candidate, "0.18.1");
-        Before = new FileTreeArchive(new(SnapshotBudget.Default), Blobs).CaptureApplication(Original, default);
+        Before = new RuntimeTreeTransfer(new(SnapshotBudget.Default), Blobs).CaptureApplication(Original, default);
         var binding = new UpdateStoreBinding(ExtensionStoreChannel.Stable, Guid.NewGuid(), 1,
             "https://store.example.test/catalog.json", new('a', 64), "https://store.example.test/catalog.sig.json");
         HostUpdateRelease Release(string version, byte[] manifest, long id) => new(version, "0.18.0",

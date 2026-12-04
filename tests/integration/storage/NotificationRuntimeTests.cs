@@ -2,8 +2,10 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
+using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Storage.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -12,46 +14,124 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class NotificationRuntimeTests
 {
-    [Fact(DisplayName = "One Async Notification Pass Reuses Protected Catalog Bytes Across Acknowledgements And Releases Them")]
-    public async Task ReusesPassCatalog()
+    [Fact]
+    public async Task WaitsForDeferredDeliveryDeadline()
     {
-        var locks = new List<FileStream>(); string[] paths = []; var requests = 0;
+        var delivered = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var sink = new NotificationHttpSink((_, _) =>
         {
-            if (Interlocked.Increment(ref requests) == 1)
-                foreach (var path in paths)
-                {
-                    var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    locks.Add(file); file.Lock(0, file.Length);
-                }
+            delivered.TrySetResult(DateTimeOffset.UtcNow);
             return Task.FromResult(new NotificationSinkReply(200, ""));
         });
         await using var fixture = new RuntimeFixture();
         await fixture.Save(sink.Address);
-        var accepted = fixture.Enqueue(); _ = fixture.Enqueue();
+        var accepted = fixture.Enqueue();
         var source = fixture.Base.Source;
-        var snapshot = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery);
-        var catalog = new NotificationCatalogCodec(source.Instance, new()).Read(snapshot.Document.Catalog);
-        paths = catalog.Document.Tasks.Select(item => Path.Combine(source.Instance.RuntimeRoot, item.Definition.RelativePath))
-            .Append(Path.Combine(source.Instance.RuntimeRoot, catalog.Reference.RelativePath)).ToArray();
-        try
+        var operation = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery).Document.OperationId;
+        var due = DateTimeOffset.UtcNow.AddMilliseconds(1500);
+        source.Database.Write((connection, transaction) =>
         {
-            await fixture.Runtime.RunPassAsync();
-            Assert.Equal(2, sink.Requests.Count);
-            Assert.False(fixture.Runtime.HasPendingActivity);
-            Assert.Null(fixture.Runtime.FailureCode);
-        }
-        finally
+            using var command = DatabaseConnections.Command(connection, transaction,
+                "UPDATE main.notification_deliveries SET next_attempt_at_utc_ticks=$0 WHERE operation_id=$1;",
+                due.UtcTicks, operation.ToString("D"));
+            Assert.Equal(1, command.ExecuteNonQuery());
+            return true;
+        });
+        fixture.Runtime.Start();
+        var received = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(12));
+        Assert.InRange(received, due, due.AddSeconds(2));
+    }
+
+    [Fact]
+    public async Task PublishesTaskConfigurationAndDurableDeliveryStates()
+    {
+        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
+        await using var fixture = new RuntimeFixture();
+        await fixture.Save(sink.Address);
+        var source = fixture.Base.Source;
+        var saved = NotificationConfigDocument.Read(source.Instance);
+        var task = Assert.Single(saved.Tasks);
+        var channel = Assert.Single(saved.Channels);
+        Assert.Equal(task.ChannelId, channel.Id);
+        Assert.NotEqual(Guid.Empty, channel.Secrets["webhook-url"]);
+        var bytes = File.ReadAllText(Path.Combine(new RuntimeLayout(source.Instance).Config, "notifications.json"));
+        Assert.DoesNotContain(sink.Address.AbsoluteUri, bytes, StringComparison.Ordinal);
+
+        var accepted = fixture.Enqueue();
+        var delivery = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery);
+        using var state = source.Lease.OpenState().Open();
+        Assert.Equal(NotificationDeliveryState.Queued, NotificationDispatchLedger.Read(state, null, delivery.Document.OperationId)!.State);
+        await fixture.Runtime.RunPassAsync();
+        Assert.Equal(NotificationDeliveryState.Succeeded, NotificationDispatchLedger.Read(state, null, delivery.Document.OperationId)!.State);
+        Assert.Single(sink.Requests);
+    }
+    [Fact]
+    public async Task ReadsExternalTaskEditsAndFreezesQueuedInputs()
+    {
+        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
+        await using var fixture = new RuntimeFixture();
+        await fixture.Save(sink.Address);
+        var source = fixture.Base.Source;
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, NotificationConfigDocument.FileName);
+        var document = NotificationConfigDocument.Read(source.Instance);
+        var first = fixture.Enqueue();
+        Assert.False(File.Exists(Path.Combine(source.Instance.RuntimeRoot, first.Delivery.RelativePath)));
+        var changed = document with
         {
-            foreach (var file in locks) { file.Unlock(0, file.Length); file.Dispose(); }
-        }
-        var original = File.ReadAllBytes(paths[0]);
-        try
+            Tasks = [document.Tasks[0] with { Name = "Externally edited" }],
+            Channels = [document.Channels[0] with { Configuration = document.Channels[0].Configuration with { TimeoutSeconds = 2 } }]
+        };
+        File.WriteAllBytes(path, NexusPipeline.Platform.Storage.Settings.RuntimeConfigStore.Encode(changed));
+        var second = fixture.Enqueue();
+        Assert.False(File.Exists(Path.Combine(source.Instance.RuntimeRoot, second.Delivery.RelativePath)));
+        var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
+        var codec = new NotificationCatalogCodec(source.Instance);
+        Assert.Equal("runtime task", Assert.Single(codec.Read(evidence.Read(first.Delivery).Document.Catalog).Catalog.Tasks).Name);
+        var updated = Assert.Single(codec.Read(evidence.Read(second.Delivery).Document.Catalog).Catalog.Tasks);
+        Assert.Equal("Externally edited", updated.Name);
+        Assert.Equal(2, updated.Configuration.TimeoutSeconds);
+        File.WriteAllText(path, "[");
+        Assert.ThrowsAny<IOException>(() => fixture.Enqueue());
+        Assert.Equal("[", File.ReadAllText(path));
+        File.WriteAllBytes(path, NexusPipeline.Platform.Storage.Settings.RuntimeConfigStore.Encode(changed));
+        await fixture.Runtime.RunPassAsync();
+        Assert.Equal(2, sink.Requests.Count);
+        Assert.False(fixture.Runtime.HasPendingActivity);
+    }
+
+    [Fact]
+    public async Task QueuedNotificationWaitsForTheConfigurationToBeRepaired()
+    {
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var sink = new NotificationHttpSink((_, _) =>
         {
-            File.WriteAllBytes(paths[0], [1]);
-            Assert.ThrowsAny<Exception>(() => new NotificationCatalogCodec(source.Instance, new()).Read(catalog.Reference));
-        }
-        finally { File.WriteAllBytes(paths[0], original); }
+            delivered.TrySetResult();
+            return Task.FromResult(new NotificationSinkReply(200, ""));
+        });
+        await using var fixture = new RuntimeFixture();
+        await fixture.Save(sink.Address);
+        var accepted = fixture.Enqueue();
+        var source = fixture.Base.Source;
+        var operation = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery).Document.OperationId;
+        using var config = new RuntimeConfigStore(source.Instance);
+        config.Changed += source.Database.NotifyAdmissionChanged;
+        var storage = new StorageAdmission(config, source.Database);
+        fixture.Runtime.AutomaticAllowed = storage.AllowsNotifications;
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, NotificationConfigDocument.FileName);
+        var original = File.ReadAllBytes(path);
+        File.WriteAllText(path, "[");
+        Assert.False(storage.AllowsNotifications());
+        await fixture.Runtime.RunPassAsync();
+        using (var state = source.Database.Open())
+            Assert.Equal(NotificationDeliveryState.Queued, NotificationDispatchLedger.Read(state, null, operation)!.State);
+        Assert.Empty(sink.Requests);
+        Assert.True(fixture.Base.Index.Current.IsReady);
+
+        fixture.Runtime.Start();
+        File.WriteAllBytes(path, original);
+        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Single(sink.Requests);
+        Assert.Null(fixture.Runtime.FailureCode);
     }
 
     [Fact(DisplayName = "An Idle Notification Worker Wakes For Each Committed Queue Registration Without Duplicating Delivery")]
@@ -134,7 +214,8 @@ public sealed class NotificationRuntimeTests
         await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
         await using var fixture = new RuntimeFixture();
         await fixture.Save(sink.Address); _ = fixture.Enqueue();
-        fixture.Base.Execute("CREATE TRIGGER notifications.fail_runtime_notify_result BEFORE INSERT ON notification_delivery_transitions WHEN NEW.ordinal=2 BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        _ = fixture.Base.Source.Lease.OpenState();
+        fixture.Base.Execute("CREATE TRIGGER main.fail_runtime_notify_result BEFORE UPDATE OF terminal_json ON notification_deliveries WHEN NEW.terminal_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
             await fixture.Runtime.RunPassAsync();
@@ -142,7 +223,7 @@ public sealed class NotificationRuntimeTests
             Assert.Single(sink.Requests);
             Assert.Null(fixture.Base.Resources.TryAcquire(Guid.NewGuid(), [new("secrets:fields", ResourceClaimMode.Mutation)]).Lease);
         }
-        finally { fixture.Base.Execute("DROP TRIGGER notifications.fail_runtime_notify_result;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fail_runtime_notify_result;"); }
         await fixture.Runtime.RunPassAsync();
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Single(sink.Requests);
         Assert.NotNull(fixture.Base.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
@@ -154,7 +235,7 @@ public sealed class NotificationRuntimeTests
         await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
         await using var fixture = new RuntimeFixture();
         await fixture.Save(sink.Address); _ = fixture.Enqueue();
-        fixture.Base.Execute("DELETE FROM notifications.notification_delivery_pending;");
+        fixture.Base.Execute("UPDATE main.notification_deliveries SET state='Sent';");
         Assert.Throws<IOException>(() => fixture.Runtime.TryReleaseSettled());
         Assert.True(fixture.Runtime.HasPendingActivity); Assert.Empty(sink.Requests);
         Assert.Null(fixture.Base.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
@@ -170,20 +251,19 @@ public sealed class NotificationRuntimeTests
         var source = fixture.Base.Source;
         source.Lease.BindDatabase(source.Database);
         var path = source.Database.DatabasePath;
-        const DatabaseDomain domains = DatabaseDomain.Runtime | DatabaseDomain.Notifications;
         var saved = new object[3];
         SQLitePCL.sqlite3 handle;
-        using (var connection = DatabaseConnections.Open(path, readOnly: true, domains: domains))
+        using (var connection = DatabaseConnections.Open(path, readOnly: true))
         using (var command = DatabaseConnections.Command(connection, null,
-            "SELECT operation_id,source_operation_id,state FROM notifications.notification_delivery_pending;"))
+            "SELECT operation_id,source_operation_id,state FROM main.notification_deliveries;"))
         using (var row = command.ExecuteReader())
         {
             Assert.True(row.Read());
             Assert.Equal(3, row.GetValues(saved));
             Assert.False(row.Read());
         }
-        fixture.Base.Execute("DELETE FROM notifications.notification_delivery_pending;");
-        using (var connection = DatabaseConnections.Open(path)) handle = connection.Handle!;
+        fixture.Base.Execute("UPDATE main.notification_deliveries SET state='Sent';");
+        using (var connection = DatabaseConnections.Open(path, readOnly: true)) handle = connection.Handle!;
 
         var restored = false;
         Exception? restoreError = null;
@@ -192,9 +272,9 @@ public sealed class NotificationRuntimeTests
             if (restored || restoreError is not null || !sql.StartsWith("BEGIN", StringComparison.Ordinal)) return;
             try
             {
-                using var writer = DatabaseConnections.Open(path, allowPooling: false, domains: domains);
+                using var writer = DatabaseConnections.Open(path, allowPooling: false);
                 using var insert = DatabaseConnections.Command(writer, null,
-                    "INSERT INTO notifications.notification_delivery_pending VALUES($0,$1,$2);", saved);
+                    "UPDATE main.notification_deliveries SET state=$2 WHERE operation_id=$0 AND source_operation_id=$1;", saved);
                 restored = insert.ExecuteNonQuery() == 1;
             }
             catch (Exception error) { restoreError = error; }
@@ -274,8 +354,10 @@ public sealed class NotificationRuntimeTests
         await fixture.Save(sink.Address); var first = fixture.Enqueue();
         await fixture.Runtime.RunPassAsync();
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Single(sink.Requests);
-        using var historical = new FileStream(Path.Combine(fixture.Base.Source.Instance.RuntimeRoot, first.Delivery.RelativePath),
-            FileMode.Open, FileAccess.Read, FileShare.None);
+        using (var historical = fixture.Base.Source.Lease.OpenState().Open())
+        using (var corrupt = DatabaseConnections.Command(historical, null,
+            "UPDATE notification_deliveries SET document_json=X'7B7D' WHERE sha256=$0;", first.Delivery.Sha256))
+            Assert.Equal(1, corrupt.ExecuteNonQuery());
         _ = fixture.Enqueue(); await fixture.Runtime.RunPassAsync();
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Equal(2, sink.Requests.Count);
         await using var restart = fixture.NewRuntime();
@@ -313,7 +395,9 @@ public sealed class NotificationRuntimeTests
             var operation = Guid.NewGuid();
             using var root = Base.Resources.TryAcquire(operation, TaskTestService.AdmissionClaims).Lease;
             Assert.NotNull(root);
-            return Runtime.EnqueueSavedTest(root, operation, "local:runtime-fixture", 1, _task, 1);
+            var document = NotificationConfigDocument.Read(Base.Source.Instance);
+            var task = document.Tasks.Single(item => item.Id == _task);
+            return Runtime.EnqueueSavedTest(root, operation, "local:runtime-fixture", document.Revision, _task, task.Revision);
         }
         public async ValueTask DisposeAsync() { await Runtime.DisposeAsync(); Base.Dispose(); }
     }

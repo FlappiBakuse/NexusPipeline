@@ -13,11 +13,18 @@ internal static class StepResultAdmission
     internal static bool SuppressesLocalStop(ExecutionCancellationIntent? close) => close is not null &&
         close.ReasonCode != DispatchIntentCodec.CompletionReason;
 
+    internal static bool SuppressesLocalStop(NexusStateDatabase database, AttemptWriterState state)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        return SuppressesLocalStop(ExecutionCancellationRows.Read(connection, transaction, state.Journal, state.Attempt));
+    }
+
     internal static IReadOnlyList<ResultAdmissionItem> Read(RuntimeInstance instance, ContractReader contracts,
         JournalDocument projected, IReadOnlyList<JournalDocument> tail)
     {
         var result = new List<ResultAdmissionItem>();
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var projectedResults = StepResultCodec.ReadAll(projected.Root);
         var business = projectedResults.GroupBy(item => item.Binding.JobName).ToDictionary(group => group.Key, group => group.Last().Business);
         var previousCount = projectedResults.Count;

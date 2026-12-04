@@ -19,15 +19,15 @@ internal sealed class ConfigurationRestorationFailure(Exception error) : IOExcep
 public sealed class ConfigurationEditExchange
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly JournalWriterStore _writers;
-    private readonly JournalStore _journals;
-    private readonly RecoveryJournalRegistry _registry;
+    private readonly OperationStateStore _journals;
+    private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _effects;
     private readonly IEditFileObserver? _observer;
 
-    public ConfigurationEditExchange(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationEditExchange(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         IEditFileObserver? observer = null)
     {
         if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot)
@@ -51,7 +51,6 @@ public sealed class ConfigurationEditExchange
         if (!_writers.IsRegistered(journalId, JournalWriterStore.CurrentWriter.WriterId))
             throw new IOException("configuration_edit_executor_unbound");
         Materialize(journalId);
-        using var history = _journals.ProtectReadHistory(journalId);
         var physical = _journals.Read(journalId);
         var binding = ConfigurationJournalBinding.Read(_instance, physical, _contracts, _database);
         if (physical.Phase != JournalPhase.Prepared || binding.Prepared is not null)
@@ -86,16 +85,19 @@ public sealed class ConfigurationEditExchange
 
     public ConfigurationRecoveryResult Restore(Guid journalId) => Restore(journalId, null);
 
-    internal ConfigurationRecoveryResult Restore(Guid journalId, IConfigurationPersistenceObserver? observer, Action<string>? phase = null)
+    internal ConfigurationRecoveryResult Restore(Guid journalId, IConfigurationPersistenceObserver? observer, Action<string>? phase = null,
+        ActiveRunBackups? backups = null)
     {
-        var registered = MaterializeRegistered(journalId);
-        using var history = registered.Phase is JournalPhase.Committed or JournalPhase.Quarantined
-            ? null : _journals.ProtectReadHistory(journalId);
-        return new ConfigurationRecovery(new ConfigurationRecoverySession(_instance, journalId, _contracts, _database,
-            () => Observation(journalId), observer, _journals, phase)).Recover();
+        MaterializeRegistered(journalId);
+        var session = new ConfigurationRecoverySession(_instance, journalId, _contracts, _database,
+            () => Observation(journalId), observer, _journals, phase, backups);
+        var result = new ConfigurationRecovery(session).Recover();
+        if (result != ConfigurationRecoveryResult.Quarantined) backups?.ReleaseRestored(journalId, session.TargetPath);
+        return result;
     }
 
-    internal async Task RestoreCancelledRunAsync(ConfigurationRunStatus session, Guid journalId, IConfigurationPersistenceObserver? observer)
+    internal async Task RestoreCancelledRunAsync(ConfigurationRunStatus session, Guid journalId, IConfigurationPersistenceObserver? observer,
+        ActiveRunBackups? backups = null)
     {
         var phase = "configuration-read";
         Exception initial;
@@ -121,7 +123,7 @@ public sealed class ConfigurationEditExchange
 
         void RestoreCurrent()
         {
-            if (Restore(journalId, observer, next => phase = next) == ConfigurationRecoveryResult.Quarantined)
+            if (Restore(journalId, observer, next => phase = next, backups) == ConfigurationRecoveryResult.Quarantined)
                 throw new IOException("configuration_run_restoration_unverified");
         }
 

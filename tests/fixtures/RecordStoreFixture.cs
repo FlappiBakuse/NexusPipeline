@@ -8,12 +8,12 @@ namespace NexusPipeline.StorageTests;
 
 internal static class RecordStoreFixture
 {
-    internal static (StateDatabase Database, RunRecordStore Store) NewStore()
+    internal static (NexusStateDatabase Database, RunRecordStore Store) NewStore()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         return (database, new(database));
     }
 

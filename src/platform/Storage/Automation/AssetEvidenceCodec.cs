@@ -53,8 +53,8 @@ internal sealed class AssetEvidenceCodec(RuntimeInstance instance, ContractReade
         return value;
     }
 
-    internal static string WorkspacePath(AssetPreparationPlan plan) => "asset-preparations/" + plan.JournalId;
-    internal static PhysicalObjectIdentity Physical(FileTreePhysicalIdentity value) => new(value.VolumeSerial, value.FileId);
-    private static FileTreePhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
+    internal static string WorkspacePath(AssetPreparationPlan plan) => "temp/asset-preparations/" + plan.JournalId;
+    internal static PhysicalObjectIdentity Physical(ExecutionValuesPhysicalIdentity value) => new(value.VolumeSerial, value.FileId);
+    private static ExecutionValuesPhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
     private static bool CanonicalId(string value) => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty && id.ToString("D") == value;
 }

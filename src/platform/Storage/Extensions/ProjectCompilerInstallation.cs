@@ -21,7 +21,7 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     internal ExtensionManifest Manifest { get; }
     internal BlobReference ManifestContent { get; }
 
-    internal ProjectCompilerInstallation(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal ProjectCompilerInstallation(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, ExtensionActivator activator, string extensionId)
     {
         _instance = instance; _evidence = new(instance, database, contracts, roots); _activator = activator;
@@ -43,7 +43,7 @@ internal sealed class ProjectCompilerInstallation : IDisposable
         catch { _held.Dispose(); throw; }
     }
 
-    internal BlobReference PersistManifest(ImmutableBlobStore blobs, CancellationToken cancellation)
+    internal BlobReference PersistManifest(RuntimePayloadStore blobs, CancellationToken cancellation)
     {
         RequireCurrent();
         if (blobs.Instance != _instance) throw Invalid();

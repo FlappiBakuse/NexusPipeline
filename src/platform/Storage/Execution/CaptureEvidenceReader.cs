@@ -12,7 +12,7 @@ using NexusPipeline.Platform.Storage.Records;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class CaptureEvidenceReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal ImmutableArray<CaptureSavedEvidence> ReadMetadata(RegisteredJournal journal, RunAttemptPlan attempt,
         ExecutionPlan total, IReadOnlyList<JournalDocument> history, AndroidControlEvidence? androidReader = null) =>
@@ -53,7 +53,7 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatab
                 foreach (var frame in CaptureFramePolicy.Images(saved.Result, binding.CaptureId))
                     held.Add(OpenPng(saved, frame.Png));
             }
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             var pngs = saved.Result is null ? new HashSet<BlobReference>() :
                 CaptureFramePolicy.Images(saved.Result, binding.CaptureId).Select(frame => frame.Png).ToHashSet();
             foreach (var reference in saved.References.Distinct().Where(reference => !pngs.Contains(reference)))
@@ -64,14 +64,14 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatab
     }
 
     [SupportedOSPlatform("windows")]
-    internal FileStream OpenCaptured(ExecutionCaptureBinding binding, BlobReference result, Guid? frameId = null)
+    internal Stream OpenCaptured(ExecutionCaptureBinding binding, BlobReference result, Guid? frameId = null)
     {
         _ = AttemptPreparedBinding.Read(instance, contracts, database, binding.Primary.ParentJournalId);
-        var journal = new RecoveryJournalRegistry(database).ReadJournal(binding.Primary.ParentJournalId);
+        var journal = new OperationRecoveryStore(database).ReadJournal(binding.Primary.ParentJournalId);
         var attempt = AttemptPreparedBinding.ReadPlan(instance, contracts, journal);
         var total = new ExecutionPlanCodec(instance, contracts, new(instance, contracts))
             .Read(AttemptPlanCodec.Reference(attempt.ExecutionPlan)).ReadWire();
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journal.JournalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journal.JournalId);
         var projected = history.Where(document => document.Revision <= journal.Revision).ToArray();
         var saved = ReadMetadata(journal, attempt, total, projected).SingleOrDefault(value =>
             value.State.Binding == binding && value.State.Result == result && value.Result?.Outcome == "captured") ?? throw Invalid();
@@ -79,11 +79,11 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatab
     }
 
     [SupportedOSPlatform("windows")]
-    internal FileStream OpenOriginalCaptured(ExecutionCaptureBinding binding, BlobReference result, Guid frameId,
+    internal Stream OpenOriginalCaptured(ExecutionCaptureBinding binding, BlobReference result, Guid frameId,
         AttemptValidatedRead validatedRead)
     {
-        var journal = new RecoveryJournalRegistry(database).ReadJournal(binding.Primary.ParentJournalId);
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journal.JournalId);
+        var journal = new OperationRecoveryStore(database).ReadJournal(binding.Primary.ParentJournalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journal.JournalId);
         // Reuse this request's validated capture graph only after reading and comparing current journal bytes.
         validatedRead = validatedRead.WithCoherentFreshHistory(history);
         if (journal.Phase != JournalPhase.Committed || history[^1].Revision != journal.Revision ||
@@ -94,7 +94,7 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatab
     }
 
     [SupportedOSPlatform("windows")]
-    private FileStream OpenSavedCaptured(CaptureSavedEvidence saved, Guid frameId)
+    private Stream OpenSavedCaptured(CaptureSavedEvidence saved, Guid frameId)
     {
         var binding = saved.State.Binding;
         RequireActuallyStopped(saved);
@@ -138,11 +138,11 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, StateDatab
                     throw new IOException("execution_capture_helper_stop_unconfirmed");
     }
 
-    private FileStream OpenPng(CaptureSavedEvidence saved, BlobReference png)
+    private Stream OpenPng(CaptureSavedEvidence saved, BlobReference png)
     {
         if (saved.Result is not { Outcome: "captured" } result ||
             !CaptureFramePolicy.Images(result, saved.State.Binding.CaptureId).Any(frame => frame.Png == png)) throw Invalid();
-        var input = new ImmutableBlobStore(instance, contracts).OpenVerified(png);
+        var input = new RuntimePayloadStore(instance, contracts).OpenVerified(png);
         try
         {
             if (saved.Source.Window is { } window) RgbCapturePng.Verify(input, window.Width, window.Height);

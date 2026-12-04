@@ -27,7 +27,7 @@ public sealed record LocalExtensionSnapshot(IReadOnlyList<LocalExtensionCandidat
 public sealed record LocalExtensionApply(Guid OperationId, string Status);
 
 [SupportedOSPlatform("windows")]
-internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     PayloadApplyRoots roots, ExtensionRuntimeLifecycle runtime, ExtensionApplyWorkflow workflow,
     Func<string, ExtensionStoreChannel, CancellationToken, Task<ExtensionCatalogView>> refresh,
     Func<string, ExtensionStoreChannel, Task> installBundle, SemaphoreSlim mutation, CancellationToken stopping)
@@ -72,7 +72,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDataba
 
     internal async Task RunMaintenanceWhenIdleAsync(Func<Task> maintenance, CancellationToken cancellation)
     {
-        if (!await mutation.WaitAsync(0, cancellation).ConfigureAwait(false)) return;
+        await mutation.WaitAsync(cancellation).ConfigureAwait(false);
         try { await maintenance().ConfigureAwait(false); }
         finally { mutation.Release(); }
     }
@@ -159,7 +159,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDataba
         }
         var channel = new HostSettingsStore(database).Read().Values.Updates.PluginSource == PluginSourceChannel.Develop
             ? ExtensionStoreChannel.Develop : ExtensionStoreChannel.Stable;
-        foreach (var bundle in inventory.Bundles)
+        foreach (var bundle in database.Recovery.Reason is null ? inventory.Bundles : Enumerable.Empty<string>())
         {
             try { await ImportBundleAsync(bundle).ConfigureAwait(false); }
             catch (Exception error) when (InvalidInput(error))
@@ -237,6 +237,11 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDataba
                 if (CanUpdate(installed, selection.Entry, selection.Catalog.Identity))
                     views.Add(View(input, "pendingUpdate", null) with { UpdateCatalog = selection.Catalog.Identity });
                 else views.Add(View(input, "unavailable", "extension_local_id_conflict"));
+                return;
+            }
+            if (database.Recovery.Reason is not null)
+            {
+                views.Add(View(input, "awaitingVerification", "extension_registry_not_installed"));
                 return;
             }
             var paired = FindArchive(input, selection.Entry, inputs);
@@ -396,7 +401,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, StateDataba
         if (input.Tree is not { } tree) return input.Entry.ArtifactSha256 == package.Archive.Sha256;
         try
         {
-            using var bytes = new ImmutableBlobStore(instance, contracts).OpenVerified(package.Archive);
+            using var bytes = new RuntimePayloadStore(instance, contracts).OpenVerified(package.Archive);
             using var zip = ExtensionPackageArchive.OpenFrozen(bytes, tree.Snapshot, stopping);
             return true;
         }

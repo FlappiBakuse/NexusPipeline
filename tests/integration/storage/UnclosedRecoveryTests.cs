@@ -52,19 +52,19 @@ public sealed class UnclosedRecoveryTests
         Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(input + ".stopped", JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(source.Instance, new());
-        var database = StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "recovery-inspection"),
+        var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "recovery-inspection"),
             new JournalStartupAdmission(source.Instance, new()));
         var roots = new PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
         var index = new StartupJournalRecovery(source.Instance, new(), database, roots).Recover(lease);
         Assert.True(index.Current.IsReady); Assert.NotEmpty(index.Current.Isolations);
-        Assert.Equal(JournalPhase.Quarantined, new RecoveryJournalRegistry(database).ReadJournal(journalId).Phase);
+        Assert.Equal(JournalPhase.Quarantined, new OperationRecoveryStore(database).ReadJournal(journalId).Phase);
         Assert.Null(new AttemptReceiptStore(database).Read(binding.AttemptId));
         Assert.Null(new JobClosureStore(source.Instance, database, new()).ReadForExecutionEvidence(journalId,
             binding.WriterId, binding.JobName, binding.SessionId));
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
-        var before = new JournalStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
+        var before = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
         _ = new StartupJournalRecovery(source.Instance, new(), database, roots).Recover(lease);
-        var after = new JournalStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
+        var after = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
         Assert.Equal(before.Length, after.Length);
         for (var i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i]);
     }

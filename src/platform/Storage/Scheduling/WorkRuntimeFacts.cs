@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WorkRuntimeFacts(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ScheduledWorkRegistry registry, ContractReader contracts, TimeProvider clock)
 {
     private const int RecentRunLimit = 16;
@@ -31,7 +31,7 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, StateDatabase d
             item.ExtensionId == entry.ExtensionId && item.ProviderId == entry.ProviderId);
         var publicPlans = plans is null ? null : await plans.ReadPlansAsync(cancellation).ConfigureAwait(false);
         var saved = ReadRuns(entry.ExtensionId, providerId, ids.ToHashSet(), cancellation);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var now = clock.GetUtcNow(); var after = now;
         var watermark = ScheduleMinuteRows.Checkpoint(connection, transaction);
@@ -110,7 +110,7 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, StateDatabase d
         CancellationToken cancellation, Guid? operationId = null, (Guid RunId, Guid AttemptId)? writer = null)
     {
         var result = new List<RecordedRun>();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (operationId is { } id)
         {

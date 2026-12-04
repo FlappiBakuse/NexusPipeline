@@ -48,7 +48,7 @@ public sealed class OutputCrashTests(ITestOutputHelper output)
         var stopped = await owner.StopAsync(); Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-editor-owner.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
         var index = recovery.Recover(lease);
         var recovered = index.Current;
@@ -61,7 +61,7 @@ public sealed class OutputCrashTests(ITestOutputHelper output)
             session.Resources.Select(resource => resource.Address.ResourceId).Order(StringComparer.Ordinal));
         Assert.Equal(point == "stopped" ? session.SessionId : session.Resources[ordinal].JournalId, fault.GetProperty("id").GetGuid());
         var frozenAtFault = point is "JournalFlushed" or "SqlProjected";
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var isolated = new HashSet<Guid>();
         for (var position = 0; position < session.Resources.Length; position++)
         {

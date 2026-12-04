@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class PreparedHookDecision : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly AcceptedExecutionAdmission _accepted;
@@ -24,11 +24,11 @@ internal sealed class PreparedHookDecision : IDisposable
     private readonly List<IDisposable> _inputs = [];
     internal RetryHookIntent Intent { get; }
 
-    private PreparedHookDecision(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private PreparedHookDecision(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, AcceptedExecutionAdmission accepted, ResourceOperationBorrow borrow, RetryHookIntent intent)
     { _instance = instance; _database = database; _contracts = contracts; _lease = lease; _accepted = accepted; _borrow = borrow; Intent = intent; }
 
-    internal static PreparedHookDecision? Inherit(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedHookDecision? Inherit(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, string stepId)
     {
         var borrow = Borrow(instance, lease, resources, accepted);
@@ -51,7 +51,7 @@ internal sealed class PreparedHookDecision : IDisposable
         catch { borrow.Dispose(); throw; }
     }
 
-    internal static PreparedHookDecision? DeferPost(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedHookDecision? DeferPost(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index, AcceptedExecutionAdmission accepted, string stepId, Func<TimeSpan>? bindingElapsed = null)
     {
         var borrow = Borrow(instance, lease, resources, accepted);
@@ -141,7 +141,7 @@ internal sealed class PreparedHookDecision : IDisposable
 
 internal static class LiveHookEvidence
 {
-    internal static void Require(StateDatabase database, ResourceLeaseManager resources, RecoveryIndex index,
+    internal static void Require(NexusStateDatabase database, ResourceLeaseManager resources, RecoveryIndex index,
         AcceptedExecutionAdmission accepted, AttemptWriterState state)
     {
         if (!resources.UsesRecoveryIndex(index) || state.Journal.JournalId != accepted.Receipt.JournalId ||
@@ -155,15 +155,15 @@ internal static class LiveHookEvidence
         foreach (var configuration in accepted.Prepared.Configurations.Values)
             foreach (var resource in configuration.Request.Resources)
             { journals.Add(resource.JournalId); operations.Add(resource.OperationId); }
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT r.journal_id,r.operation_id FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s USING(session_id) WHERE s.parent_journal_id=$parent;";
+            command.CommandText = "SELECT r.journal_id,r.operation_id FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s USING(session_id) WHERE s.parent_journal_id=$parent;";
             command.Parameters.AddWithValue("$parent", state.Journal.JournalId.ToString("D"));
             using var rows = command.ExecuteReader();
             while (rows.Read()) { journals.Add(Guid.Parse(rows.GetString(0))); operations.Add(Guid.Parse(rows.GetString(1))); }
         }
-        var registered = new RecoveryJournalRegistry(database).ReadActiveSnapshot();
+        var registered = new OperationRecoveryStore(database).ReadActiveSnapshot();
         foreach (var journal in registered.Journals.Where(item => journals.Contains(item.JournalId)))
             if (journal.Phase == JournalPhase.Quarantined) throw Invalid();
         if (current.Isolations.Concat(registered.Isolations).Any(item => Conflicts(item.ResourceKey, item.Mode) &&

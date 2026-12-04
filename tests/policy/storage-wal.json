@@ -1,6 +1,6 @@
 {
   "group": "storage-wal",
   "classes": [
-    "NexusPipeline.StorageTests.WalEvidenceTests"
+    "NexusPipeline.StorageTests.RuntimeStorageTests"
   ]
 }

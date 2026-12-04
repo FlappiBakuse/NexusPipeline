@@ -74,7 +74,9 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
     {
         var tree = Tree ?? throw Invalid();
         using var hold = TreeReadLease.Acquire(Path, PhysicalObjectIdentity.Read(System.IO.Path.GetDirectoryName(Path)!), tree);
-        var staging = PhysicalPathPolicy.NormalizeWithoutLinks(System.IO.Path.Combine(instance.RuntimeRoot, "staging"));
+        var staging = PhysicalPathPolicy.NormalizeWithoutLinks(new RuntimeLayout(instance).Downloads);
+        Directory.CreateDirectory(staging);
+        using var stagingLease = StableDirectoryLease.Acquire(staging);
         var name = System.IO.Path.Combine(staging, $"local-extension-{Guid.NewGuid():N}.zip");
         PhysicalObjectIdentity? owned = null;
         try
@@ -94,7 +96,6 @@ internal sealed record LocalExtensionInput(string Path, string CandidateId, Exte
                         using var destination = entry.Open();
                         source.CopyTo(destination);
                     }
-                output.Flush(flushToDisk: true);
             }
             var result = OpenDraft(name, owned);
             if (owned != PhysicalObjectIdentity.Read(result.Input.SafeFileHandle))

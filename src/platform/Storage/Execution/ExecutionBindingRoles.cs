@@ -11,7 +11,6 @@ internal static class ExecutionBindingRoles
         var roles = ImmutableArray.CreateBuilder<string>();
         if (step.Hooks?.Any(hook => hook.Role == "preHook") == true) roles.Add("preHook");
         roles.Add("process");
-        if (step.JudgementWorker is not null) roles.Add("judgement");
         if (step.Hooks?.Any(hook => hook.Role == "postHook") == true) roles.Add("postHook");
         return roles.ToImmutable();
     }
@@ -25,8 +24,7 @@ internal static class ExecutionBindingRoles
 
     internal static (string Path, string Sha256) Image(ExecutionPlanStep step, string role) => role switch
     {
-        "process" => (step.ExecutablePath, step.ImageSha256),
-        "judgement" when step.JudgementWorker is not null => (step.JudgementWorker.Broker.Path, step.JudgementWorker.Broker.Sha256),
+        "process" => (step.ExecutablePath, step.ImageSha256 ?? string.Empty),
         "preHook" or "postHook" => (Hook(step, role).Command.Path, Hook(step, role).Command.Sha256),
         _ => throw new IOException("execution_writer_role_unbound")
     };

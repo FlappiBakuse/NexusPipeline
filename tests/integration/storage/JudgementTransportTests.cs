@@ -10,7 +10,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementTransportTests
 {
-    [Fact(DisplayName = "The Actual Broker Rejects Validly Bound Replies That Exceed The Cumulative Allowance")]
+    [Fact(DisplayName = "The Runner Rejects Validly Bound Replies That Exceed The Cumulative Allowance")]
     public async Task RejectsOversizedProbePrefix()
     {
         const string source = """
@@ -22,12 +22,13 @@ function nexusJudge() {
   return {outcome:'succeeded',reason:'only allowed if the whole prefix fits'};
 }
 """;
-        await using var worker = new JudgementWorkerFixture("javascript", source, timeoutSeconds: 10);
-        await worker.StartAsync();
-        var invocation = worker.Invocation(1, true) with { ProbeEvidenceAllowance = 350_000 };
         var body = JsonSerializer.SerializeToElement(new { ok = true, status = 200, body = new string('a', 196_608),
             truncated = false, error = (string?)null });
-        var response = await worker.SendProbeRepliesAsync(invocation, 2, request => JudgementProbeProtocol.Success(request, body));
+        await using var worker = new JudgementWorkerFixture("javascript", source, timeoutSeconds: 10,
+            observeProbe: (request, _) => Task.FromResult(JudgementProbeProtocol.Success(request, body)));
+        await worker.StartAsync();
+        var invocation = worker.Invocation(1, true) with { ProbeEvidenceAllowance = 550_000 };
+        var response = (await worker.InvokeAsync(invocation, CancellationToken.None)).Response;
         Assert.Equal("judgement_worker_execution_failed", response.FaultCode);
         Assert.Null(response.Result);
         Assert.Equal(2, response.ProbeCount);
@@ -112,10 +113,11 @@ function nexusJudge() {
             timeoutSeconds: 5, observeProbe: Observe);
         await worker.StartAsync();
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.InvokeAsync(worker.Invocation(1, true), CancellationToken.None));
+        var result = await worker.InvokeAsync(worker.Invocation(1, true), CancellationToken.None);
+        Assert.Equal("judgement_worker_timeout", result.Response.FaultCode);
         Assert.Equal(1, Volatile.Read(ref entered));
         Assert.Equal(1, Volatile.Read(ref cancelled));
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(10));
-        Assert.Empty(worker.Client.Probes);
+        Assert.Empty(result.Probes);
     }
 }

@@ -66,7 +66,7 @@ public sealed class MaaInstalledTests
         var owner = fixture.Package.Catalog; var operation = Guid.NewGuid();
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
-            new("extension:maa-framework", ResourceClaimMode.Mutation), new("blobs:content", ResourceClaimMode.Reference),
+            new("extension:maa-framework", ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference)
         }.Concat(PhysicalResourceAdmission.Read(fixture.Target)).Concat(PhysicalResourceAdmission.Read(
             ExtensionWorkspacePath.For(fixture.Target, operation))));

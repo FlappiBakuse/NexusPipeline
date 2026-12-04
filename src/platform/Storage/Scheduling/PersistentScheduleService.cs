@@ -19,7 +19,7 @@ public sealed class PersistentScheduleService
 {
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly HostLifecycle _lifecycle;
@@ -31,19 +31,23 @@ public sealed class PersistentScheduleService
     private readonly ScheduledProviderDispatch _providers;
     private readonly ManualWorkRuntime _manual;
     private readonly WorkRuntimeFacts _workFacts;
+    private readonly Func<bool>? _automaticAllowed;
     private IWorkNotificationPorts? _notificationPorts;
     private ScheduleRuntimeService? _runtime;
     private ScheduleOccurrenceStore? _store;
     private Task _completion = Task.CompletedTask;
     private bool _stopping;
     private bool _wasStopped;
+    internal Settings.RuntimeConfigStore? Configuration { get; set; }
+    internal void InvalidateProviderPlans() => _providers.InvalidatePlans();
     public string? FailureCode { get; private set; }
     public bool IsRunning { get { lock (_gate) return _runtime is not null && !_completion.IsCompleted && !_stopping && FailureCode is null; } }
     public IReadOnlyList<ScheduleDiagnostic> Diagnostics { get { lock (_gate) return _store?.Diagnostics ?? []; } }
     public Task Completion { get { lock (_gate) return _completion; } }
 
-    public PersistentScheduleService(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
-        HostLifecycle lifecycle, RecoveryIndex recovery, ExecutionAdmissionService execution, TimeProvider? clock = null, ContractReader? contracts = null)
+    public PersistentScheduleService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+        HostLifecycle lifecycle, RecoveryIndex recovery, ExecutionAdmissionService execution, TimeProvider? clock = null,
+        ContractReader? contracts = null, Func<bool>? automaticAllowed = null)
     {
         lease.VerifyHeld(instance);
         if (!resources.UsesRecoveryIndex(recovery) || !lifecycle.UsesRecoveryIndex(recovery) ||
@@ -52,6 +56,7 @@ public sealed class PersistentScheduleService
         _instance = instance; _database = database; _lease = lease; _resources = resources; _lifecycle = lifecycle;
         _recovery = recovery; _execution = execution; _clock = clock ?? TimeProvider.System;
         _contracts = contracts ?? new();
+        _automaticAllowed = automaticAllowed;
         var (manualStore, pendingManual) = ManualWorkStore.OpenWithStartupAudit(instance, database, lease, resources, _contracts, _clock);
         var providerPublication = new ScheduledProviderPublication(instance, database, _contracts, lease, resources, _clock);
         if (!providerPublication.ReconcilePendingOwners())
@@ -72,7 +77,7 @@ public sealed class PersistentScheduleService
         _startup.RetirePriorOwners();
     }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         _lease.VerifyHeld(_instance);
         if (_instance.InstanceId != instance.InstanceId || _database.DatabasePath != database.DatabasePath ||
@@ -181,7 +186,8 @@ public sealed class PersistentScheduleService
             var admission = new ScheduledExecutionAdmission(_instance, _database, _lease, _execution, _clock);
             var startup = new StartupQueueDispatch(_instance, _database, _lease, _startup, _execution, _clock);
             var runtime = new ScheduleRuntimeService(store, admission, _clock, startup, _lifecycle, _providers,
-                new RunDaysMaintenance(_instance, _database, _lease, _resources, _clock));
+                new RunDaysMaintenance(_instance, _database, _lease, _resources, _clock), _automaticAllowed,
+                _database, _recovery, Configuration);
             _runtime = runtime;
             // Publish initial metadata before readiness; otherwise first writes race the startup resource leases.
             _completion = Observe(runtime);

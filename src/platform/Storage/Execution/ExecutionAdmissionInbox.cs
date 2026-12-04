@@ -12,6 +12,7 @@ public sealed class ExecutionAdmissionInbox
     private readonly Dictionary<Guid, AcceptedExecutionAdmission> _pending = [];
     private readonly HashSet<Guid> _reserved = [];
     private readonly SemaphoreSlim _available = new(0, 64);
+    private readonly ChangeSignal _space = new();
     private readonly int _capacity;
     private ResourceLeaseManager? _resources;
     private RecoveryIndex? _index;
@@ -36,7 +37,7 @@ public sealed class ExecutionAdmissionInbox
             if (_pending.ContainsKey(operationId) || _reserved.Contains(operationId))
                 throw new IOException("execution_admission_already_owned");
             if (_pending.Count + _reserved.Count >= _capacity)
-                throw new ExecutionSelectionException("execution_admission_inbox_full");
+                throw new ExecutionSelectionException("execution_admission_inbox_full") { AdmissionAvailable = _space.Observe() };
             _reserved.Add(operationId);
             return new Reservation(this, operationId);
         }
@@ -76,7 +77,7 @@ public sealed class ExecutionAdmissionInbox
         lock (_gate)
         {
             if (!_pending.Remove(operationId, out var accepted)) return null;
-            _ = _available.Wait(0); return accepted;
+            _ = _available.Wait(0); _space.Pulse(); return accepted;
         }
     }
 
@@ -85,7 +86,7 @@ public sealed class ExecutionAdmissionInbox
         lock (_gate)
         {
             if (_pending.Count == 0) return null;
-            var next = _pending.First(); _pending.Remove(next.Key); _ = _available.Wait(0); return next.Value;
+            var next = _pending.First(); _pending.Remove(next.Key); _ = _available.Wait(0); _space.Pulse(); return next.Value;
         }
     }
 
@@ -97,7 +98,7 @@ public sealed class ExecutionAdmissionInbox
             lock (_gate)
             {
                 if (_pending.Count == 0) continue;
-                var next = _pending.First(); _pending.Remove(next.Key); return next.Value;
+                var next = _pending.First(); _pending.Remove(next.Key); _space.Pulse(); return next.Value;
             }
         }
     }
@@ -108,7 +109,8 @@ public sealed class ExecutionAdmissionInbox
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            lock (owner._gate) owner._reserved.Remove(operationId);
+            lock (owner._gate)
+                if (owner._reserved.Remove(operationId)) owner._space.Pulse();
         }
     }
 }

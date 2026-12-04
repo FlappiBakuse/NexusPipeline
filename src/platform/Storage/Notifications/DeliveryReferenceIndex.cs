@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 
 internal static class DeliveryReferenceIndex
 {
-    internal static HashSet<BlobReference> ReadReferenced(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static HashSet<BlobReference> ReadReferenced(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         IReadOnlySet<BlobReference> candidates)
     {
         var referenced = new HashSet<BlobReference>();
@@ -19,18 +19,14 @@ internal static class DeliveryReferenceIndex
             if (secrets.TryGetValue(id, out var matches))
                 referenced.UnionWith(matches.Where(item => item.Sha256 == digest && item.SizeBytes == sizeBytes));
         }
-        NotificationReferenceMetadata.Visit(instance, database, contracts, (source, expanded, routes) =>
+        NotificationReferenceMetadata.Visit(instance, database, contracts, (source, expanded) =>
         {
             var document = source.Document;
             if (!expanded)
                 foreach (var item in document.Tasks.SelectMany(task => task.Secrets))
                     if (item.Payload is { } payload) IncludeSecret(payload.SecretId, payload.Digest, payload.SizeBytes);
             if (!hasContent) return;
-            Include(routes);
-            Include(new[] { source.Reference, document.TotalPlan, document.DefinitionBundle, document.Catalog }
-                .Concat(new NotificationCatalogCodec(instance, contracts).Read(document.Catalog).Document.Tasks.Select(task => task.Definition)));
-            if (!expanded && document.Screenshot is { } screenshot)
-                Include([new($"blobs/content/{screenshot.Sha256}.bin", screenshot.SizeBytes, screenshot.Sha256)]);
+            Include([document.TotalPlan, document.DefinitionBundle]);
         }, (delivery, state) =>
         {
             if (!NotificationDeliveryStates.ReleasesReferences(state.State))
@@ -39,33 +35,23 @@ internal static class DeliveryReferenceIndex
                     if (item.Payload is { } payload) IncludeSecret(payload.SecretId, payload.Digest, payload.SizeBytes);
                 if (state.Network?.ProxyPayload is { } proxy) IncludeSecret(proxy.SecretId, proxy.Digest, proxy.SizeBytes);
             }
-            if (hasContent) Include(new NotificationDeliveryEvidence(instance, database, contracts).ReadReferences(delivery, state.State));
+            if (hasContent) Include(new NotificationDeliveryEvidence(instance, database, contracts).ReadReferences(delivery));
         }, source =>
         {
             if (!hasContent) return;
-            Include([source.Reference, source.Document.Catalog, source.Document.Task.Definition]);
-        }, source =>
-        {
-            if (!hasContent) return;
-            Include(new[] { source.Reference, source.Document.Invocation, source.Document.Begin, source.Document.Catalog }
-                .Concat(new NotificationCatalogCodec(instance, contracts).Read(source.Document.Catalog).Document.Tasks.Select(item => item.Definition)));
-        }, source =>
-        {
-            if (!hasContent) return;
-            Include(new[] { source.Reference, source.Document.Invocation, source.Document.Begin, source.Document.Catalog }
-                .Concat(new NotificationCatalogCodec(instance, contracts).Read(source.Document.Catalog).Document.Tasks.Select(item => item.Definition)));
+            Include([source.Document.Invocation, source.Document.Begin]);
         });
         return referenced;
     }
 
-    internal static bool IsSecretReferenced(RuntimeInstance instance, StateDatabase database,
+    internal static bool IsSecretReferenced(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid secretId, string digest, long sizeBytes)
     {
-        var candidate = new BlobReference($"secrets/payloads/{secretId:D}-{digest}.bin", sizeBytes, digest);
+        var candidate = new BlobReference($"secrets/payloads/{secretId:D}-{digest}.dpapi", sizeBytes, digest);
         return ReadReferenced(instance, database, contracts, new HashSet<BlobReference> { candidate }).Contains(candidate);
     }
 
-    internal static void VerifyReadOnly(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyReadOnly(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         NotificationReferenceInventory.VerifyReadOnly(instance, database, contracts);
     }

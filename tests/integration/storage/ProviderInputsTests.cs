@@ -111,12 +111,18 @@ public sealed class ProviderInputsTests
         Assert.Equal(before.Files, source.Snapshot().Files);
         using var saved = builder.Freeze(draft);
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
-        var blobs = new ImmutableBlobStore(source.Instance, contracts);
+        var blobs = new RuntimePayloadStore(source.Instance, contracts);
         var codec = new ExecutionPlanCodec(source.Instance, contracts, blobs);
         var stored = codec.Read(saved.Reference).ReadWire();
         Assert.Equal(preview.Steps.Select(step => step.StepId), stored.Steps.Select(step => step.StepId));
         Assert.All(stored.Steps, step => Assert.Equal(previewProviders[0].Manifest, step.Provider!.Manifest));
-        Assert.Equal(before.Rows, source.Snapshot().Rows);
+        var after = source.Snapshot();
+        const string payloadRows = "(main, runtime_payloads):";
+        Assert.Equal(before.Rows.Where(row => !row.StartsWith(payloadRows, StringComparison.Ordinal)),
+            after.Rows.Where(row => !row.StartsWith(payloadRows, StringComparison.Ordinal)));
+        Assert.Empty(before.Rows.Except(after.Rows));
+        Assert.Contains(after.Rows, row => row.StartsWith(payloadRows, StringComparison.Ordinal) &&
+            row.Contains(saved.Reference.RelativePath, StringComparison.Ordinal));
 
         var end = stored.Steps[^1];
         var changed = end with { ImageSha256 = new string('0', 64) };

@@ -25,7 +25,7 @@ public sealed class RestoredHistoryTests
         await fixture.StartAsync();
         var stopped = await fixture.StopAsync(); Assert.True(stopped.CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
         Assert.True(index.Current.IsReady);
@@ -55,14 +55,14 @@ public sealed class RestoredHistoryTests
         Assert.True(ready.Current.IsReady);
         var again = reader.Read(fixture.JournalId, fixture.Plan);
         Assert.Equal(before.Latest.Export(), again.Latest.Export());
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal(hadInstalledVersion ? 2 : 1,
             ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
     }
 
     private static async Task<PayloadApplyResult> ApplyNext(InstallationCrashFixture fixture,
-        StateDatabase database, InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index,
+        NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index,
         ExtensionActivator activator, bool upgrade)
     {
         var package = new BoundPackageFixture("data-specialized",
@@ -77,7 +77,7 @@ public sealed class RestoredHistoryTests
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference), new("settings:host", claimMode)
+            new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", claimMode)
         }.Concat(PhysicalResourceAdmission.Read(target))
             .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, package.OperationId))));
         using var root = resources.TryAcquire(package.OperationId, claims).Lease ?? throw new IOException("fixture_root_blocked");

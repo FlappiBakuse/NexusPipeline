@@ -27,7 +27,7 @@ internal static class AttemptCrashFixture
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
             var plan = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).Read(reference).ReadWire();
             var journalId = Guid.Parse(plan.JournalId);
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"));
             var observer = new Observer(point, revision, report);
             object result;
             if (mode == "accept")
@@ -36,7 +36,7 @@ internal static class AttemptCrashFixture
             else
             {
                 VerifyStopped(input, instance.InstanceId, journalId);
-                var registered = new RecoveryJournalRegistry(database).ReadSnapshot().Journals.Single(item => item.JournalId == journalId);
+                var registered = new OperationRecoveryStore(database).ReadSnapshot().Journals.Single(item => item.JournalId == journalId);
                 result = new PreparedRecoveryHandler(instance, contracts, database, id =>
                 {
                     VerifyStopped(input, instance.InstanceId, id);
@@ -45,7 +45,7 @@ internal static class AttemptCrashFixture
             }
             OwnedFixtureEvidence.WriteReport(report, new { status = "completed", result = result.ToString(), processId = Environment.ProcessId,
                 instanceId = instance.InstanceId, journalId, receipt = new AttemptReceiptStore(database).Read(Guid.Parse(plan.AttemptId)),
-                snapshot = new RecoveryJournalRegistry(database).ReadSnapshot() });
+                snapshot = new OperationRecoveryStore(database).ReadSnapshot() });
             return 0;
         }
         catch (Exception error)

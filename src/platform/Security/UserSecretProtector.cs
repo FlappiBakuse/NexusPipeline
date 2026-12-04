@@ -13,10 +13,10 @@ public sealed class UserSecretProtector
 {
     public const string Scheme = "windows-user-dpapi-utf8-v1";
 
-    public ProtectedSecretPayload Protect(Guid instanceId, Guid secretId, SecretValue value)
+    public ProtectedSecretPayload Protect(Guid instanceId, Guid secretId, SecretFieldKey key, SecretValue value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var entropy = Entropy(instanceId, secretId);
+        var entropy = Entropy(instanceId, secretId, key);
         var plaintext = SecretPayloadCodec.Encode(instanceId, secretId, value);
         try
         {
@@ -28,9 +28,9 @@ public sealed class UserSecretProtector
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    public SecretValue Unprotect(Guid instanceId, Guid secretId, ProtectedSecretPayload payload)
+    public SecretValue Unprotect(Guid instanceId, Guid secretId, SecretFieldKey key, ProtectedSecretPayload payload)
     {
-        var entropy = Entropy(instanceId, secretId);
+        var entropy = Entropy(instanceId, secretId, key);
         using var identity = WindowsIdentity.GetCurrent();
         if (payload.ProtectionScheme != Scheme || payload.OwnerSid != identity.User?.Value || payload.Ciphertext.Length is < 1 or > 1048576 ||
             Convert.ToHexStringLower(SHA256.HashData(payload.Ciphertext.Span)) != payload.Sha256)
@@ -41,9 +41,10 @@ public sealed class UserSecretProtector
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
 
-    private static byte[] Entropy(Guid instanceId, Guid secretId)
+    private static byte[] Entropy(Guid instanceId, Guid secretId, SecretFieldKey key)
     {
+        ArgumentNullException.ThrowIfNull(key);
         if (instanceId == Guid.Empty || secretId == Guid.Empty) throw new ArgumentException("secret_protection_identity_invalid");
-        return Encoding.UTF8.GetBytes($"nexus.secret.protection/1/{instanceId:D}/{secretId:D}");
+        return Encoding.UTF8.GetBytes($"nexus.secret.protection/1/{instanceId:D}/{key.OwnerKind}/{key.ExtensionId}/{key.SubjectId:D}/{key.Field}/{secretId:D}");
     }
 }

@@ -16,7 +16,7 @@ public sealed class SnapshotPrototypeTests
         var root = Path.Combine(parent, "snapshot-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "source-runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential");
         using (var secret = new SecretValue("snapshot-secret-fixture-018"))
             await new SecretFieldStore(instance, database).ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, secret, default);

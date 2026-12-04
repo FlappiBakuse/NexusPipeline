@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
@@ -14,7 +15,7 @@ internal static class ConfigurationOutputEvidence
         var plan = source.Plan;
         var policy = plan.EditPolicy ?? throw new IOException("configuration_editor_write_policy_required");
         var objects = output.OriginalObjects;
-        FileTreeArchive.ValidateArchive(output); var canonical = FileTreePolicy.Freeze(output.Snapshot);
+        RuntimeTreeTransfer.ValidateArchive(output); var canonical = FileTreePolicy.Freeze(output.Snapshot);
         var originalIdentities = plan.Before.OriginalObjects.Select(item => item.Identity).ToHashSet();
         if (!canonical.Entries.SequenceEqual(output.Snapshot.Entries) || objects.Count != canonical.Entries.Count ||
             !objects.Select(item => item.RelativePath).SequenceEqual(canonical.Entries.Select(item => item.RelativePath)) ||
@@ -28,10 +29,10 @@ internal static class ConfigurationOutputEvidence
     }
 }
 
-internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
-    internal BlobReference Write(PreparedConfigurationExchange source, string sourceDigest, ArchivedFileTree output, BlobReference writerStop,
-        StateDatabase? database = null, AttemptWriterState? verifiedParent = null)
+    internal (BlobReference Reference, byte[] Bytes) Encode(PreparedConfigurationExchange source, string sourceDigest, ArchivedFileTree output, BlobReference writerStop,
+        NexusStateDatabase database, AttemptWriterState? verifiedParent = null)
     {
         var wire = new ConfigurationEditOutput
         {
@@ -41,18 +42,35 @@ internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader c
             Objects = output.OriginalObjects.Select(item => new FileTreePhysicalObject { RelativePath = item.RelativePath, Identity = FileTreeProtocol.ToWire(item.Identity) }).ToArray(),
             WriterStop = new() { Path = writerStop.RelativePath, SizeBytes = writerStop.SizeBytes, Sha256 = writerStop.Sha256 }
         };
-        var bytes = BoundedJson.Serialize(wire); _ = Decode(bytes, source, sourceDigest, database, verifiedParent); return blobs.PersistPlan(bytes);
+        var bytes = BoundedJson.Serialize(wire);
+        _ = Decode(bytes, source, sourceDigest, database, verifiedParent);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        return (new($"blobs/plans/{digest}.json", bytes.LongLength, digest), bytes);
     }
 
     internal PreparedConfigurationExchange Read(BlobReference reference, PreparedConfigurationExchange source, string sourceDigest,
-        StateDatabase? database = null, bool verifyContents = true)
+        NexusStateDatabase database, bool verifyContents = true)
     {
-        if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes > StrictJson.MaximumBytes)
-            throw new IOException("configuration_edit_output_reference_invalid");
-        using var input = blobs.OpenVerified(reference); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
+        var bytes = ReadBytes(database, source.Plan.JournalId, reference);
         var result = Decode(bytes, source, sourceDigest, database);
         if (verifyContents) foreach (var content in result.Plan.Candidate.Contents) blobs.Verify(content);
         return result;
+    }
+
+    internal static byte[] ReadBytes(NexusStateDatabase database, Guid journalId, BlobReference reference)
+    {
+        if (!StoredPlanFormat.IsReference(reference)) throw new IOException("configuration_edit_output_reference_invalid");
+        var bytes = HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
+        {
+            using var query = DatabaseConnections.Command(connection, transaction,
+                "SELECT output_json FROM main.configuration_edit_outputs WHERE journal_id=$journal AND digest=$digest;");
+            query.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+            query.Parameters.AddWithValue("$digest", reference.Sha256);
+            return query.ExecuteScalar() as byte[] ?? throw new IOException("configuration_edit_output_missing");
+        });
+        if (reference.SizeBytes != bytes.LongLength || reference.Sha256 != Convert.ToHexStringLower(SHA256.HashData(bytes)))
+            throw new IOException("configuration_edit_output_reference_invalid");
+        return bytes;
     }
 
     internal JsonElement Reference(BlobReference reference)
@@ -69,21 +87,21 @@ internal sealed class EditOutputCodec(RuntimeInstance instance, ContractReader c
         return new(reference.Path, reference.SizeBytes, reference.Sha256);
     }
 
-    private PreparedConfigurationExchange Decode(ReadOnlyMemory<byte> bytes, PreparedConfigurationExchange source, string sourceDigest, StateDatabase? database = null, AttemptWriterState? verifiedParent = null)
+    private PreparedConfigurationExchange Decode(ReadOnlyMemory<byte> bytes, PreparedConfigurationExchange source, string sourceDigest,
+        NexusStateDatabase database, AttemptWriterState? verifiedParent = null)
     {
         var wire = contracts.Read<ConfigurationEditOutput>(bytes, "configuration-edit-output.schema.json");
         var plan = source.Plan;
         var run = plan.Kind == JournalKind.ConfigExchange && plan.RunState is not null && !plan.PhysicalClaims.IsDefaultOrEmpty;
-        if (plan.Kind != JournalKind.ConfigEdit && !run || plan.EditPolicy is null || run && database is null || wire.InstanceId != instance.InstanceId.ToString("D") ||
+        if (plan.Kind != JournalKind.ConfigEdit && !run || plan.EditPolicy is null || wire.InstanceId != instance.InstanceId.ToString("D") ||
             wire.OperationId != plan.OperationId.ToString("D") || wire.JournalId != plan.JournalId.ToString("D") || wire.SourcePlanDigest != sourceDigest ||
             FileTreeProtocol.FromWire(wire.WorkIdentity) != source.WorkIdentity) throw new IOException("configuration_edit_output_unbound");
         var objects = Array.AsReadOnly(wire.Objects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
         var output = FileTreeProtocol.FromWire(wire.Output, objects);
         ConfigurationOutputEvidence.Require(source, output);
         var stop = new BlobReference(wire.WriterStop.Path, wire.WriterStop.SizeBytes, wire.WriterStop.Sha256);
-        var closure = new JobClosureCodec(instance, contracts, blobs).Read(stop);
+        var closure = new JobClosureStore(instance, database, contracts).ReadForConfiguration(plan.JournalId, stop, verifiedParent);
         if (!run && closure.OperationId != plan.OperationId || !closure.JournalIds.Contains(plan.JournalId)) throw new IOException("configuration_edit_output_writer_unbound");
-        if (database is not null) new JobClosureStore(instance, database, contracts).RequireReference(plan.JournalId, closure, stop, verifiedParent);
         if (!closure.WasExecuted && (plan.Candidate.Snapshot.Shape != output.Snapshot.Shape || !plan.Candidate.Snapshot.Entries.SequenceEqual(output.Snapshot.Entries) ||
             !source.CandidateObjects.SequenceEqual(objects))) throw new IOException("configuration_edit_unexecuted_writer_changed_scene");
         return source with { Plan = plan with { Candidate = output }, CandidateObjects = objects };

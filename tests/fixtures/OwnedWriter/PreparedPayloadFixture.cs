@@ -12,7 +12,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class PreparedPayloadFixture
 {
-    internal static void Accept(JsonElement input, RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static void Accept(JsonElement input, RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, IPayloadPersistenceObserver observer)
     {
         var initialArchive = input.GetProperty("initialArchive").GetString()!;
@@ -42,7 +42,7 @@ internal static class PreparedPayloadFixture
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-                new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)
+                new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)
             }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operationId))));
             using var root = resources.TryAcquire(operationId, claims).Lease ?? throw new IOException("fixture_root_blocked");
             using var verified = VerifiedExtensionPackage.Prepare(catalog, ExtensionStoreChannel.Stable, operationId, root,

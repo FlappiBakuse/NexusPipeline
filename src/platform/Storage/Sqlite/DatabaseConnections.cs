@@ -1,41 +1,39 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Platform.Storage.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class DatabaseConnections
 {
-    private const string RuntimeReadSnapshot = "SELECT rootpage FROM main.sqlite_schema LIMIT 1;";
-
     private sealed class ConnectionState
     {
-        internal DatabaseDomain Domains = DatabaseDomain.Runtime;
         internal bool Initialized;
-        internal string ReadSnapshotSql = RuntimeReadSnapshot;
+        internal RuntimeConfigStore? Config;
     }
+
     private static readonly ConditionalWeakTable<SQLitePCL.sqlite3, ConnectionState> States = new();
 
-    internal static SqliteConnection Open(string path, bool readOnly = false, bool allowPooling = true,
-        DatabaseDomain domains = DatabaseDomain.All, bool creating = false)
+    internal static SqliteConnection Open(string path, bool readOnly = false, bool allowPooling = true)
     {
         using var timing = StartupProfile.Measure("database.open");
-        domains = DatabaseLayout.Normalize(domains);
-        DatabaseConnectionPool.BorrowLease? shared = null;
+        var protectedPath = readOnly ? DatabaseReadScope.ProtectedPath(path) : null;
+        var shared = allowPooling ? DatabaseConnectionPool.Borrow(path, readOnly: readOnly) : null;
         SqliteConnection? connection = null;
         try
         {
-            var protectedPath = readOnly ? DatabaseReadScope.ProtectedPath(path) : null;
-            if (allowPooling) shared = DatabaseConnectionPool.Borrow(path, domains: domains, readOnly: readOnly);
+            var absolute = PhysicalPathPolicy.NormalizeWithoutLinks(shared?.Path ?? protectedPath ?? path);
+            var uri = new Uri(absolute).AbsoluteUri;
+            if (shared is { IsPooled: true }) uri += "?nexus_pool=" + shared.PoolIndex;
             connection = new(new SqliteConnectionStringBuilder
             {
-                DataSource = new Uri(Path.GetFullPath(shared?.Path ?? protectedPath ?? path)).AbsoluteUri +
-                    "?nexus_domains=" + ((int)domains).ToString(System.Globalization.CultureInfo.InvariantCulture) + (shared?.PoolSuffix ?? ""),
+                DataSource = uri,
                 Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite,
                 Cache = SqliteCacheMode.Private, Pooling = shared?.IsPooled ?? false,
-                DefaultTimeout = 2
+                DefaultTimeout = 5
             }.ToString());
             connection.Open();
-            Configure(connection, path, domains, readOnly, creating, shared?.CacheBudgetKiB ?? 8192);
+            Configure(connection, readOnly, shared?.CacheBudgetKiB ?? 8192);
             shared?.Attach(connection);
             return connection;
         }
@@ -47,91 +45,46 @@ internal static class DatabaseConnections
         }
     }
 
-    internal static SqliteConnection OpenFrozen(string path)
+    internal static SqliteTransaction BeginRead(SqliteConnection connection)
     {
-        var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri + "?immutable=1";
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = uri, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-        try { connection.Open(); return connection; }
-        catch { connection.Dispose(); throw; }
-    }
-
-    internal static SqliteTransaction BeginRead(SqliteConnection connection) => BeginRead(connection, null);
-
-    internal static SqliteTransaction BeginRead(SqliteConnection connection, DatabaseDomain? domains)
-    {
-        if (connection.Handle is not { } handle || !States.TryGetValue(handle, out var state))
-            throw new IOException("database_read_snapshot_unbound");
-        var selected = domains is { } requested ? DatabaseLayout.Normalize(requested) : state.Domains;
-        if ((selected & state.Domains) != selected) throw new IOException("database_read_snapshot_unbound");
         var transaction = connection.BeginTransaction(deferred: true);
         try
         {
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            // One statement acquires shared snapshots in SQLite database-index order before business reads.
-            command.CommandText = selected == state.Domains ? state.ReadSnapshotSql : ReadSnapshotSql(selected);
-            command.ExecuteScalar();
+            using var command = Command(connection, transaction, "SELECT instance_id FROM state_identity WHERE singleton=1;");
+            if (command.ExecuteScalar() is not string) throw new IOException("database_read_snapshot_unbound");
             return transaction;
         }
         catch { transaction.Dispose(); throw; }
     }
 
-    private static void Configure(SqliteConnection connection, string path, DatabaseDomain domains, bool readOnly, bool creating,
-        int cacheBudgetKiB)
+    internal static void Configure(SqliteConnection connection, bool readOnly, int cacheBudgetKiB = 8192)
     {
         var state = States.GetValue(connection.Handle!, _ => new());
+        if (state.Initialized) return;
         using var command = connection.CreateCommand();
-        var changed = !state.Initialized;
-        if (!state.Initialized)
-        {
-            command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;";
-            command.ExecuteNonQuery();
-            if (!readOnly) ConfigureWriter(command, "main");
-            state.Initialized = true;
-        }
-        foreach (var domain in DatabaseLayout.Domains.Where(domain => (domains & domain) != 0 && (state.Domains & domain) == 0))
-        {
-            var file = PhysicalPathPolicy.NormalizeWithoutLinks(DatabaseLayout.PathFor(path, domain));
-            if (!File.Exists(file)) throw new IOException("database_set_incomplete");
-            var alias = DatabaseLayout.Alias(domain);
-            command.CommandText = "ATTACH DATABASE $path AS " + alias + ";";
-            command.Parameters.AddWithValue("$path", readOnly ? new Uri(file).AbsoluteUri + "?mode=ro" : PhysicalPathPolicy.NativePath(file));
-            command.ExecuteNonQuery(); command.Parameters.Clear();
-            if (!readOnly) ConfigureWriter(command, alias);
-            state.Domains |= domain; changed = true;
-        }
-        if (!changed) return;
-        var selected = DatabaseLayout.Domains.Where(domain => (state.Domains & domain) != 0).ToArray();
-        state.ReadSnapshotSql = ReadSnapshotSql(state.Domains);
-        int Weight(DatabaseDomain domain) => selected.Length <= 3 ? 1 : domain switch
-        { DatabaseDomain.Runtime => 4, DatabaseDomain.Configuration => 3, _ => 1 };
-        var unit = cacheBudgetKiB / selected.Sum(Weight);
-        foreach (var domain in DatabaseLayout.Domains.Where(domain => (state.Domains & domain) != 0))
-        {
-            command.CommandText = $"PRAGMA {DatabaseLayout.Alias(domain)}.cache_size=-{Math.Max(64, unit * Weight(domain))};";
-            command.ExecuteNonQuery();
-        }
-        if (!readOnly && !creating) DatabaseRelations.Configure(connection);
+        command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; " +
+            $"PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-{cacheBudgetKiB};";
+        command.ExecuteNonQuery();
         if (readOnly)
         {
-            command.CommandText = "PRAGMA query_only=ON;"; command.ExecuteNonQuery();
+            command.CommandText = "PRAGMA query_only=ON;";
+            command.ExecuteNonQuery();
         }
+        state.Initialized = true;
     }
 
-    private static string ReadSnapshotSql(DatabaseDomain domains) => domains == DatabaseDomain.Runtime ? RuntimeReadSnapshot :
-        "SELECT " + string.Join(",", DatabaseLayout.Domains.Where(domain => (domains & domain) != 0).Select(domain =>
-            "(SELECT rootpage FROM " + DatabaseLayout.Alias(domain) + ".sqlite_schema LIMIT 1)")) + ";";
-
-    private static void ConfigureWriter(SqliteCommand command, string alias)
+    internal static RuntimeConfigStore Configuration(SqliteConnection connection, SqliteTransaction? transaction)
     {
-        command.CommandText = $"PRAGMA {alias}.journal_mode=PERSIST;";
-        if (!string.Equals(Convert.ToString(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture), "persist", StringComparison.Ordinal))
-            throw new IOException("database_rollback_mode_unavailable");
-        command.CommandText = $"PRAGMA {alias}.synchronous=FULL;"; command.ExecuteNonQuery();
+        if (connection.Handle is not { } handle || !States.TryGetValue(handle, out var state))
+            throw new IOException("config_database_unbound");
+        if (state.Config is { } config) return config;
+        var path = PhysicalPathPolicy.NormalizeSyntax(SQLitePCL.raw.sqlite3_db_filename(handle, "main").utf8_to_string()
+            ?? throw new IOException("config_database_unbound"));
+        var root = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(path)!)!;
+        using var command = Command(connection, transaction, "SELECT instance_id FROM state_identity WHERE singleton=1;");
+        var id = Guid.Parse(command.ExecuteScalar() as string ?? throw new IOException("config_database_unbound"));
+        return state.Config = new(new(id, root, default), watch: false);
     }
-
-    internal static DatabaseDomain Domains(SqliteConnection connection) =>
-        connection.Handle is { } handle && States.TryGetValue(handle, out var state) ? state.Domains : DatabaseDomain.Runtime;
 
     internal static bool IsBound(SqliteConnection connection, string path)
     {
@@ -151,6 +104,22 @@ internal static class DatabaseConnections
     {
         using var command = connection.CreateCommand(); command.CommandText = sql;
         return command.ExecuteScalar() ?? throw new IOException("Missing database metadata");
+    }
+
+    internal static void SetDurability(SqliteConnection connection, bool durable)
+    {
+        using var command = Command(connection, null, durable ? "PRAGMA synchronous=FULL;" : "PRAGMA synchronous=NORMAL;");
+        command.ExecuteNonQuery();
+    }
+
+    internal static int Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params object?[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        for (var index = 0; index < values.Length; index++)
+            command.Parameters.AddWithValue("$" + index, values[index] is Guid id ? id.ToString("D") : values[index] ?? DBNull.Value);
+        return command.ExecuteNonQuery();
     }
 
     internal static void RejectLinks(string path) => PhysicalPathPolicy.NormalizeWithoutLinks(path);

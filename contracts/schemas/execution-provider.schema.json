@@ -37,16 +37,16 @@
       "const": "nexus.execution.provider/1"
     },
     "manifest": {
-      "$ref": "execution-plan.schema.json#/$defs/planReference"
+      "$ref": "execution-values.schema.json#/$defs/planReference"
     },
     "packageArchive": {
-      "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+      "$ref": "execution-values.schema.json#/$defs/interpreterImage"
     },
     "worker": {
-      "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+      "$ref": "execution-values.schema.json#/$defs/interpreterImage"
     },
     "upstream": {
-      "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+      "$ref": "execution-values.schema.json#/$defs/interpreterImage"
     },
     "upstreamArguments": {
       "type": "array",
@@ -67,7 +67,7 @@
       ],
       "properties": {
         "image": {
-          "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+          "$ref": "execution-values.schema.json#/$defs/interpreterImage"
         },
         "arguments": {
           "type": "array",
@@ -94,7 +94,7 @@
       "maxLength": 32767
     },
     "packageRootIdentity": {
-      "$ref": "file-tree.schema.json#/$defs/physicalIdentity"
+      "$ref": "execution-values.schema.json#/$defs/physicalIdentity"
     },
     "retry": {
       "$ref": "execution-provider-retry.schema.json"

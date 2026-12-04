@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
-using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Secrets;
 using NexusPipeline.Platform.Storage.Sqlite;
 
@@ -14,11 +14,11 @@ public sealed record NotificationSecretEdit(NotificationSecretField Field, long 
     SecretDisposition Disposition, SecretValue? Value);
 
 internal sealed class PreparedNotificationPublication(NotificationPublicationSnapshot publication,
-    ImmutableArray<PreparedSecretPayload> payloads, List<IDisposable> held, NotificationPlanDraft plans) : IDisposable
+    IReadOnlyDictionary<Guid, SecretPayloadLease> payloads, List<IDisposable> held) : IDisposable
 {
     internal NotificationPublicationSnapshot Publication { get; } = publication;
-    internal ImmutableArray<PreparedSecretPayload> Payloads { get; } = payloads;
-    internal NotificationPlanDraft Plans { get; } = plans;
+    internal IReadOnlyDictionary<Guid, SecretPayloadLease> Payloads { get; } = payloads;
+    internal IEnumerable<SecretFieldRetirement> Retirements => held.OfType<SecretFieldRetirement>();
 
     internal void RequireReadablePayloads()
     {
@@ -27,109 +27,75 @@ internal sealed class PreparedNotificationPublication(NotificationPublicationSna
 
     public void Dispose()
     {
-        foreach (var payload in Payloads) payload.Dispose();
+        foreach (var payload in Payloads.Values) payload.Dispose();
         for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();
         held.Clear();
     }
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class NotificationCatalogPreparation(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class NotificationCatalogPreparation(RuntimeInstance instance, NexusStateDatabase database)
 {
-    internal PreparedNotificationPublication Freeze(ResourceOperationLease root, ResourceLeaseManager resources,
-        Guid operationId, string subject, NotificationCatalogRequest request, IReadOnlyList<NotificationSecretEdit> edits)
+    internal PreparedNotificationPublication Freeze(Guid operationId, string subject, NotificationCatalogRequest request,
+        IReadOnlyList<NotificationSecretEdit> edits, ISecretPreparationObserver? observer = null)
     {
         RequireEdits(request, edits);
-        using var protectedBlobs = BlobReadScope.Hold(instance);
         var held = new List<IDisposable>();
-        var payloads = ImmutableArray.CreateBuilder<PreparedSecretPayload>();
+        var payloads = new Dictionary<Guid, SecretPayloadLease>();
         try
         {
-            var access = NotificationPlanAccess.Current(instance);
-            if (access is null)
-            {
-                access = NotificationPlanAccess.Open(instance, contracts, database.DatabasePath);
-                held.Add(access);
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: NotificationPublicationInventory.Domains);
-                using var transaction = DatabaseConnections.BeginRead(connection);
-                access.ProtectActive(connection, transaction);
-                transaction.Commit();
-            }
-            var plans = access.Draft = new NotificationPlanDraft(access);
-            var codec = new NotificationCatalogCodec(instance, contracts);
-            NotificationCatalogCursor? cursor;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: NotificationPublicationInventory.Domains))
-            {
-                cursor = NotificationCatalogRows.ReadCurrent(connection, null);
-                RequireExpectedRevision(cursor, request);
-                // The catalog may have advanced between history observation and admission of this mutation.
-                if (cursor is not null && !access.Retains(cursor.Reference))
-                {
-                    using var transaction = DatabaseConnections.BeginRead(connection);
-                    cursor = NotificationCatalogRows.ReadCurrent(connection, transaction);
-                    RequireExpectedRevision(cursor, request);
-                    access.ProtectActive(connection, transaction);
-                    transaction.Commit();
-                }
-            }
-            var before = codec.Read(cursor?.Reference ?? NotificationCatalogCodec.EmptyPlan(instance.InstanceId).Reference);
-            if (cursor is not null && before.Catalog.Revision != cursor.Revision) throw new IOException("notification_catalog_cursor_unbound");
-            var after = codec.Persist(NotificationPublicationCodec.Apply(before.Catalog, request), before);
+            var live = NotificationConfigDocument.Read(instance);
+            if (live.Revision != request.ExpectedCatalogRevision) throw new NotificationTaskException("notification_revision_conflict");
+            var codec = new NotificationCatalogCodec(instance);
+            var before = codec.Persist(live.Catalog());
+            var after = codec.Persist(NotificationPublicationCodec.Apply(before.Catalog, request));
             var statuses = request.Change is NotificationCatalogChange.Save or NotificationCatalogChange.Delete
                 ? new SecretFieldStore(instance, database).ReadNotificationStates(request.TaskId!.Value, field =>
                     request.Change == NotificationCatalogChange.Save &&
                     (edits.SingleOrDefault(edit => edit.Field == field)?.Disposition ?? SecretDisposition.Keep) == SecretDisposition.Keep ? held : null)
                 : new Dictionary<NotificationSecretField, SecretFieldStatus>();
+            foreach (var (field, status) in statuses) live.RequireSecret(request.TaskId!.Value, field, status.SecretId);
             var original = ReadSecrets(request, edits, operationId,
                 field => new(statuses[field].Revision, statuses[field].SecretId));
             var identity = new OperationIdentity(operationId, subject,
                 NotificationPublicationCodec.Digest(instance.InstanceId, subject, request, original), NotificationPublicationCodec.Kind(request.Change));
             var changes = ImmutableArray.CreateBuilder<NotificationSecretChange>();
-            using var batch = request.Change == NotificationCatalogChange.Save ?
-                PreparedSecretBatch.Acquire(instance, root, resources, identity, request.TaskId!.Value, original) : null;
+            var files = new SecretPayloadFiles(instance, new UserSecretProtector());
             foreach (var item in original)
             {
-                PreparedSecretPayload? payload = null;
+                SecretPayloadLease? payload = null;
                 SecretFieldRetirement? retirement = null;
+                var child = NotificationPublicationCodec.ChildOperation(operationId, item.Field);
                 if (item.Disposition == SecretDisposition.Set)
                 {
-                    payload = new PreparationPlanCodec(instance, contracts, database).FreezeNotification(batch!, item.Field,
+                    payload = files.WriteCandidate(SecretFieldKey.NotificationTask(instance.InstanceId, request.TaskId!.Value, item.Field),
                         edits.Single(edit => edit.Field == item.Field).Value!);
-                    payloads.Add(payload);
-                    retirement = payload.Retirement;
+                    payloads.Add(child, payload);
+                    observer?.Reached(SecretPreparationPoint.CiphertextFlushed, child);
                 }
-                else if (item.Disposition == SecretDisposition.Clear && item.Before.SecretId is { } oldId)
+                if (item.Disposition != SecretDisposition.Keep && item.Before.SecretId is { } oldId)
                 {
-                    retirement = SecretFieldRetirement.Prepare(instance, database,
-                        NotificationPublicationCodec.ChildOperation(operationId, item.Field), oldId);
+                    retirement = SecretFieldRetirement.Prepare(instance, database, child, oldId);
                     held.Add(retirement);
                 }
-                var plan = payload?.Plan.ReadWire();
                 var next = SecretMutationPolicy.Apply(item.Before, item.Before.Revision, item.Disposition,
-                    plan is null ? null : Guid.Parse(plan.Candidate.SecretId));
+                    payload?.Identity.SecretId);
                 var readable = item.Disposition == SecretDisposition.Set ||
                     item.Disposition == SecretDisposition.Keep && statuses[item.Field].IsReadable;
-                changes.Add(new(item.Field, NotificationPublicationCodec.ChildOperation(operationId, item.Field), item.Disposition,
-                    item.Before, next, readable, item.ReplayProof, plan is null ? null : Guid.Parse(plan.JournalId),
-                    payload?.Reference, retirement?.DescribeNotification()));
+                changes.Add(new(item.Field, child, item.Disposition,
+                    item.Before, next, readable, item.ReplayProof, retirement?.DescribeNotification()));
             }
             var document = new NotificationPublicationDocument("nexus.notification.publication", 1, instance.InstanceId,
                 operationId, subject, identity.RequestDigest, request, before.Reference, after.Reference, changes.ToImmutable());
-            var publication = new NotificationPublicationCodec(instance, contracts).Persist(document, before, after, protectedBlobs);
-            plans.Seal();
-            return new(publication, payloads.ToImmutable(), held, plans);
+            var publication = new NotificationPublicationCodec(instance).Persist(document, before, after);
+            return new(publication, payloads, held);
         }
         catch
         {
-            foreach (var payload in payloads) payload.Dispose();
+            foreach (var payload in payloads.Values) payload.Dispose();
             for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();
             throw;
         }
-    }
-
-    private static void RequireExpectedRevision(NotificationCatalogCursor? cursor, NotificationCatalogRequest request)
-    {
-        if ((cursor?.Revision ?? 0) != request.ExpectedCatalogRevision) throw new InvalidOperationException("notification_revision_conflict");
     }
 
     internal static void RequireEdits(NotificationCatalogRequest request, IReadOnlyList<NotificationSecretEdit> edits)
@@ -158,8 +124,8 @@ internal sealed class NotificationCatalogPreparation(RuntimeInstance instance, S
             {
                 var key = SecretFieldKey.NotificationTask(instance.InstanceId, request.TaskId!.Value, field);
                 var child = SecretFieldStore.Identity(NotificationPublicationCodec.ChildOperation(operationId, field), key, before.Revision, disposition);
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-                proof = SecretReplayProof.Compute(instance, connection, child, edit!.Value!);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+                proof = CredentialIdentity.Compute(instance, connection, child, edit!.Value!);
             }
             return new NotificationSecretRequest(field, disposition, before, proof);
         }).ToImmutableArray();

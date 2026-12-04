@@ -15,7 +15,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class StepLiveMedia
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly AcceptedExecutionAdmission _accepted;
@@ -35,7 +35,7 @@ internal sealed class StepLiveMedia
     private ILiveCaptureProcess? _process;
     private volatile bool _closing;
 
-    internal StepLiveMedia(ExecutionLiveMedia owner, RuntimeInstance instance, StateDatabase database,
+    internal StepLiveMedia(ExecutionLiveMedia owner, RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, InstanceLease lease, AcceptedExecutionAdmission accepted, StepWriterScope scope,
         ConfigurationWriterProcess? writer, ConfigurationRunController? controller, PcTargetStage? pc,
         AndroidTargetStage? android, TimeSpan stopTimeout, ResourceLeaseManager resources)
@@ -81,17 +81,16 @@ internal sealed class StepLiveMedia
     private async ValueTask<PreviewImage> CaptureAsync(CancellationToken cancellation)
     {
         PreviewImage frame;
-        try { frame = await CaptureDeviceAsync(cancellation).ConfigureAwait(false); }
+        try { frame = await CaptureDeviceAsync(cancellation, scalePreview: true).ConfigureAwait(false); }
         catch (IOException error) when (error.Message == "execution_capture_window_unavailable")
         { RequireLive(); throw new PreviewUnavailableException(PreviewAvailability.WindowNotReady); }
         catch (IOException error) when (error.Message == "run_live_capture_backend_unavailable")
         { RequireLive(); throw new PreviewUnavailableException(PreviewAvailability.Unavailable); }
-        var preview = await NexusPipeline.Platform.Media.PreviewScaler.ScaleAsync(frame, cancellation).ConfigureAwait(false);
         cancellation.ThrowIfCancellationRequested(); RequireLive();
-        return preview;
+        return frame;
     }
 
-    internal async ValueTask<PreviewImage> CaptureDeviceAsync(CancellationToken cancellation, string captureMethod = "printWindow")
+    internal async ValueTask<PreviewImage> CaptureDeviceAsync(CancellationToken cancellation, string captureMethod = "printWindow", bool scalePreview = false)
     {
         await _capture.WaitAsync(cancellation).ConfigureAwait(false);
         try
@@ -106,7 +105,7 @@ internal sealed class StepLiveMedia
             {
                 var runtime = ReadState().Total.CaptureRuntime ?? throw Closed();
                 var window = _pc.PrepareWindow();
-                try { _process = new WindowCaptureProcess(_instance, id, window, runtime, budget, domain.Job, captureMethod); }
+                try { _process = new WindowCaptureProcess(_instance, id, window, runtime, budget, domain.Job, captureMethod, scalePreview); }
                 catch { window.Dispose(); throw; }
             }
             else if (_android is { CanRunMain: true })
@@ -139,6 +138,8 @@ internal sealed class StepLiveMedia
                 }, _stopTimeout, cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested(); RequireLive();
                 var image = _process.ReadLiveFrame();
+                if (scalePreview && _pc is null)
+                    image = await NexusPipeline.Platform.Media.PreviewScaler.ScaleAsync(image, cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested(); RequireLive();
                 _process.RequireFramePublication();
                 return image;

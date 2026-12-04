@@ -73,7 +73,7 @@ public sealed class QueueOccurrenceTests
         var results = StepResultCodec.Read(state.Latest.Root, state.Total).ToDictionary(result => result.Binding.StepId);
         Assert.Equal(2, results.Count);
         var closures = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new());
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         for (var index = 0; index < state.Total.Steps.Count; index++)
         {
             var step = state.Total.Steps[index];
@@ -83,7 +83,7 @@ public sealed class QueueOccurrenceTests
             var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
             Assert.Equal(root, evidence.Root);
             Assert.Equal(configuration ? 0 : 37, evidence.ExitCode);
-            var output = RawOutputCodec.Read(blobs, result.Binding, Assert.IsType<BlobReference>(evidence.RawOutput));
+            var output = RawOutputCodec.Read(blobs, result.Binding, Assert.IsType<RawOutputReference>(evidence.RawOutput));
             Assert.True(output.IsComplete);
             Assert.Equal(configuration ? "done\n"u8.ToArray() : "ready\n中文尾行"u8.ToArray(),
                 CapturedStream(blobs, output, ProcessOutputSource.StandardOutput));
@@ -155,13 +155,12 @@ public sealed class QueueOccurrenceTests
         Assert.True(fixture.Base.Index.Current.IsReady);
     }
 
-    private static byte[] CapturedStream(ImmutableBlobStore blobs, RawOutputManifest output, ProcessOutputSource source)
+    private static byte[] CapturedStream(RuntimePayloadStore blobs, RawOutputManifest output, ProcessOutputSource source)
     {
         using var bytes = new MemoryStream();
         foreach (var part in output.Parts.Where(part => part.FileSourceId is null && part.Source == source))
         {
-            using var content = blobs.OpenVerified(part.Content);
-            content.CopyTo(bytes);
+            bytes.Write(RunLogFile.Read(blobs.Instance, part.Content));
         }
         return bytes.ToArray();
     }

@@ -60,7 +60,7 @@ public sealed class GenericConfigurationTests
         foreach (var path in paths)
         {
             var target = Path.Combine(root.Path, path.RelativePath); File.WriteAllText(target, "{\"fixture\":true}");
-            var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(fixture.Instance, new())).Capture(target, default).Snapshot;
+            var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(fixture.Instance, new())).Capture(target, default).Snapshot;
             Save(fixture, binding, path, 0, tree);
         }
         var before = fixture.Snapshot();
@@ -143,7 +143,7 @@ public sealed class GenericConfigurationTests
         using var accepted = fixture.Take(operation);
         var candidate = Assert.Single(accepted.Prepared.Configurations.Values)
             .Use(items => Assert.Single(Assert.Single(items).Plan.Candidate.Contents));
-        using var saved = new ImmutableBlobStore(source.Instance, new()).OpenVerified(candidate);
+        using var saved = new RuntimePayloadStore(source.Instance, new()).OpenVerified(candidate);
         using var contents = new MemoryStream();
         saved.CopyTo(contents);
         Assert.Equal(original, contents.ToArray());

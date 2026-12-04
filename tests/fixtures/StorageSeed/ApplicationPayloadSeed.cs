@@ -19,6 +19,7 @@ internal static class ApplicationPayloadSeed
         WriteMissing(ApplicationTree.MaintenanceEntry, [31, 37, 41]);
         WriteMissing("README.md", "Controlled application fixture"u8.ToArray());
         WriteMissing(ApplicationTree.DesktopEntry, [43, 47]);
+        WriteMissing(ApplicationTree.LauncherEntry, [79, 83]);
         WriteMissing(ApplicationTree.DesktopArchive, [53, 59]);
         WriteMissing("resources/desktop/locales/en-US.pak", [61, 67]);
         WriteMissing("resources/desktop/locales/zh-CN.pak", [71, 73]);
@@ -41,14 +42,14 @@ internal static class ApplicationPayloadSeed
             sha256 = entry.Sha256!, kind = ApplicationManifest.Kind(entry.RelativePath) }).ToArray();
         var runtime = new
         {
-            schemaVersion = 2, electronVersion = "44.9.0", electronArchiveSha256 = new string('a', 64),
+            schemaVersion = 1, electronVersion = "44.9.0", electronArchiveSha256 = new string('a', 64),
             runtimeProfileId = "win-x64-en-zh-v1", runtimeProfileSha256 = new string('b', 64),
             files = files.Where(file => file.path.StartsWith("resources/desktop/", StringComparison.Ordinal) && file.kind != "desktop-app")
                 .Select(file => new { path = file.path[18..], file.sizeBytes, file.sha256 }).OrderBy(file => file.path, StringComparer.Ordinal)
         };
         var bytes = Canonical(new
         {
-            schemaVersion = 2, product = "NexusPipeline", productVersion = version, installationGeneration = "g0180", rid = "win-x64",
+            schemaVersion = 1, product = "NexusPipeline", productVersion = version, installationGeneration = "g0180", rid = "win-x64",
             sourceSha = new string('c', 40), sourceTreeSha = new string('d', 40), buildId = new string('e', 64), frontendHash = new string('f', 64),
             desktop = new { entryPoint = ApplicationTree.DesktopEntry, appArchive = ApplicationTree.DesktopArchive,
                 runtime.electronVersion, runtime.electronArchiveSha256, packageLockSha256 = new string('a', 64), bootstrapProtocolVersion = 1,
@@ -70,8 +71,8 @@ internal static class ApplicationPayloadSeed
             schemaVersion = 1, packageKind = "update", product = "NexusPipeline", rid = "win-x64", installationGeneration = "g0180",
             target = new { version = root.GetProperty("productVersion").GetString(), buildId = root.GetProperty("buildId").GetString(),
                 frontendHash = root.GetProperty("frontendHash").GetString(), payloadManifestSha256 = Digest(manifest) }, @base = (object?)null,
-            requirements = new { readerProtocol = 2, requiredCapabilities = new[] {
-                "payload-manifest-v2", "single-delta-v1", "transaction-recovery-v1" }, routeId = "g0180-no-store-change-v1" },
+            requirements = new { readerProtocol = 1, requiredCapabilities = new[] {
+                "payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1" }, routeId = "g0180-no-store-change-v1" },
             includedFiles = included.OrderBy(file => file.path, StringComparer.Ordinal), reusedFiles = Array.Empty<object>(),
             removedFiles = Array.Empty<object>(), bundledFiles = Array.Empty<object>(),
             manualCover = new { allowed = false, minimumSourceVersion = "0.18.0", exactBaseRequired = false,

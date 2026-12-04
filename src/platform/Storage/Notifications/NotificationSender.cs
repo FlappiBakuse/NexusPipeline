@@ -15,9 +15,9 @@ internal sealed class NotificationSender : IAsyncDisposable
 {
     internal static ImmutableArray<ResourceClaim> Claims { get; } = [
         new("notifications:catalog", ResourceClaimMode.Reference), new("secrets:fields", ResourceClaimMode.Reference),
-        new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)];
+        new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)];
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly SecretFieldService _secrets;
@@ -33,13 +33,13 @@ internal sealed class NotificationSender : IAsyncDisposable
     private readonly TaskCompletionSource _disposeFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal string? FailureCode { get; private set; }
 
-    internal NotificationSender(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal NotificationSender(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         SecretFieldService secrets, NotificationWebhookEndpoints? endpoints = null,
         Func<MailKit.Net.Smtp.SmtpClient>? smtpClientFactory = null)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw new IOException("notification_sender_instance_unbound");
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
         _secrets = secrets; _smtpClientFactory = smtpClientFactory; _endpoints = endpoints ?? NotificationWebhookEndpoints.Production;
@@ -52,7 +52,7 @@ internal sealed class NotificationSender : IAsyncDisposable
     {
         _lease.VerifyHeld(_instance);
         NotificationDeliverySnapshot snapshot;
-        using (reads?.CaptureMetadata()) snapshot = new NotificationDeliveryEvidence(_instance, _database, _contracts).Read(reference);
+        snapshot = new NotificationDeliveryEvidence(_instance, _database, _contracts).Read(reference);
         if (NotificationDeliveryOrigins.Reference(snapshot.Document) is null) throw new IOException("notification_delivery_registration_required");
         var id = snapshot.Document.OperationId;
         var completed = Enter(id);
@@ -63,14 +63,13 @@ internal sealed class NotificationSender : IAsyncDisposable
             borrow.VerifyHeld();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _stopping.Token);
             NotificationTaskDefinition task;
-            using (reads?.CaptureMetadata())
+
             {
-                var catalog = new NotificationCatalogCodec(_instance, _contracts).Read(snapshot.Document.Catalog);
+                var catalog = new NotificationCatalogCodec(_instance).Read(snapshot.Document.Catalog);
                 task = catalog.Catalog.Tasks.Single(item => item.Id == snapshot.Document.Task.TaskId);
             }
-            timeout.CancelAfter(TimeSpan.FromSeconds(task.Configuration.TimeoutSeconds));
             NotificationDeliveryNetwork network;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 var state = NotificationDeliveryRows.ReadState(connection, transaction, id);
@@ -80,18 +79,24 @@ internal sealed class NotificationSender : IAsyncDisposable
             }
             timeout.Token.ThrowIfCancellationRequested();
             NotificationDeliveryTransition claimed;
-            using (reads?.CaptureMetadata()) claimed = _store.Claim(snapshot, network);
+            claimed = _store.Claim(snapshot, network);
             NotificationTransportResult outcome;
             var dispatched = false;
             try
             {
                 using var preparedNetwork = PreparedNotificationNetwork.Capture(_instance, _database,
                     actualSenderRoot, id, _secrets, network);
-                using var preparedSecrets = PreparedDeliverySecrets.Acquire(_instance, _database,
-                    _lease, _contracts, actualSenderRoot, expectedOwner, reference);
-                using var material = NotificationSecretMaterial.Capture(preparedSecrets);
-                using var attachment = NotificationAttachment.Open(_instance, _database, _contracts, snapshot.Document.Attachment);
+                PreparedDeliverySecrets secrets;
+
+                    secrets = PreparedDeliverySecrets.Acquire(_instance, _database,
+                        _lease, _contracts, actualSenderRoot, expectedOwner, reference);
+                using var preparedSecrets = secrets;
+                NotificationSecretMaterial captured;
+                captured = NotificationSecretMaterial.Capture(preparedSecrets);
+                using var material = captured;
+                using var attachment = NotificationAttachment.Open(_instance, snapshot.Document.Attachment);
                 borrow.VerifyHeld(); _lease.VerifyHeld(_instance); timeout.Token.ThrowIfCancellationRequested();
+                timeout.CancelAfter(TimeSpan.FromSeconds(task.Configuration.TimeoutSeconds));
                 if (task.Kind == NotificationTaskKind.Smtp)
                     outcome = await NotificationSmtpTransport.SendAsync(snapshot, task, material, attachment, timeout.Token,
                         _smtpClientFactory, () => dispatched = true).ConfigureAwait(false);
@@ -108,7 +113,7 @@ internal sealed class NotificationSender : IAsyncDisposable
             { outcome = new(dispatched ? NotificationTransportOutcome.Unknown : NotificationTransportOutcome.Rejected, null); }
             try
             {
-                using (reads?.CaptureMetadata()) _store.Publish(snapshot, claimed, outcome);
+                _store.Publish(snapshot, claimed, outcome);
                 return outcome.State;
             }
             catch (SqliteException)
@@ -128,7 +133,6 @@ internal sealed class NotificationSender : IAsyncDisposable
 
     internal int ReconcilePendingResults(NotificationAttemptReads? reads = null)
     {
-        using var capture = reads?.CaptureMetadata();
         _lease.VerifyHeld(_instance);
         PendingResult[] saved; lock (_gate) saved = _pending.Values.ToArray();
         foreach (var item in saved)
@@ -146,7 +150,6 @@ internal sealed class NotificationSender : IAsyncDisposable
     internal bool ReconcileStoppedOwner(ResourceOperationLease actualSenderRoot, ResourceLeaseManager expectedOwner, BlobReference reference,
         NotificationAttemptReads? reads = null)
     {
-        using var capture = reads?.CaptureMetadata();
         var snapshot = new NotificationDeliveryEvidence(_instance, _database, _contracts).Read(reference);
         if (NotificationDeliveryOrigins.Reference(snapshot.Document) is null) throw new IOException("notification_delivery_registration_required");
         using var borrow = actualSenderRoot.Borrow(expectedOwner, snapshot.Document.OperationId, Claims);
@@ -162,15 +165,14 @@ internal sealed class NotificationSender : IAsyncDisposable
     private IReadOnlyList<BlobReference> ReadForSource(BlobReference source, string requiredState, Guid? after, int maximum)
     {
         if (maximum is < 1 or > 4) throw new ArgumentOutOfRangeException(nameof(maximum));
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var sourceOperation = NotificationDeliveryOrigins.ReadOperation(_instance, _database, _contracts, source, connection, transaction);
         var result = new List<BlobReference>();
         using (var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT d.relative_path,d.size_bytes,d.sha256 FROM notifications.notification_delivery_pending p " +
-            "JOIN notifications.notification_deliveries d ON d.operation_id=p.operation_id " +
-            "WHERE p.state=$3 AND p.operation_id>$0 AND p.source_operation_id=$1 ORDER BY p.operation_id LIMIT $2;",
-            after?.ToString("D") ?? "", sourceOperation.ToString("D"), maximum, requiredState))
+            "SELECT d.relative_path,d.size_bytes,d.sha256 FROM main.notification_deliveries d " +
+            "WHERE d.state=$3 AND d.operation_id>$0 AND d.source_operation_id=$1 ORDER BY d.operation_id LIMIT $2;",
+            after?.ToString("D") ?? "", sourceOperation.ToString("D"), maximum, requiredState == "queued" ? "Pending" : "Sending"))
         using (var rows = command.ExecuteReader())
             while (rows.Read()) result.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetString(2)));
         foreach (var reference in result)

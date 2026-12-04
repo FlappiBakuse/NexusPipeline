@@ -28,6 +28,7 @@ public sealed class ApplicationRecipeTests
             ["NexusPipeline.update.exe"] = [31, 37, 41],
             ["README.md"] = "candidate"u8.ToArray(),
             ["resources/desktop/NexusPipeline.Desktop.exe"] = [43, 47],
+            [ApplicationTree.LauncherEntry] = [79, 83],
             ["resources/desktop/locales/en-US.pak"] = [61, 67],
             ["resources/desktop/locales/zh-CN.pak"] = [71, 73],
             ["resources/desktop/new.bin"] = [7, 11],
@@ -83,7 +84,7 @@ public sealed class ApplicationRecipeTests
         {
             var name = parsed.Reused[0].RelativePath;
             File.WriteAllBytes(Path.Combine(fixture.Original, name), [97]);
-            before = new FileTreeArchive(new(SnapshotBudget.Default), fixture.Blobs).CaptureApplication(fixture.Original, default);
+            before = new RuntimeTreeTransfer(new(SnapshotBudget.Default), fixture.Blobs).CaptureApplication(fixture.Original, default);
         }
         Assert.Throws<IOException>(() => parsed.RequireBefore(before, fixture.Payload, fixture.Feed, fixture.Blobs, fixture.Contracts));
     }

@@ -35,7 +35,8 @@ public sealed class BundledStartupTests
         Assert.All(items, item => Assert.True(item.GetProperty("isInstalled").GetBoolean()));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "plugins")));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
-        Assert.True(File.Exists(Path.Combine(host.Root, "runtime", "initial-extensions.json")));
+        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(Path.Combine(host.Root, "runtime")), readOnly: true))
+            Assert.Equal(1L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM initial_extension_state;"));
         var installedDates = Dates(state, "live-screenshot");
         Assert.Equal(installedDates.Created, installedDates.Updated);
         Assert.True(installedDates.Created <= DateTimeOffset.UtcNow);
@@ -61,7 +62,9 @@ public sealed class BundledStartupTests
         }
         await host.ChangeStoppedAsync(root =>
         {
-            File.Delete(Path.Combine(root, "initial-extensions.json"));
+            using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(root)))
+            using (var command = DatabaseConnections.Command(connection, null, "DELETE FROM initial_extension_state;"))
+                Assert.Equal(1, command.ExecuteNonQuery());
             var info = Path.Combine(host.Root, "host", "package-info");
             Directory.CreateDirectory(info);
             File.WriteAllText(Path.Combine(info, "recipe.json"), "{\"packageKind\":\"update\",\"bundledFiles\":[]}");
@@ -204,10 +207,9 @@ public sealed class BundledStartupTests
         Assert.False(Directory.Exists(Path.Combine(host.Root, "runtime", "extensions", "live-screenshot")));
         Assert.True(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
         var state = Path.Combine(host.Root, "runtime", "state");
-        using var database = DatabaseConnections.Open(Path.Combine(state, "runtime.db"), readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var database = DatabaseConnections.Open(Path.Combine(state, "nexus.db"), readOnly: true);
         using var query = database.CreateCommand();
-        query.CommandText = "SELECT (SELECT count(*) FROM main.operations WHERE subject_id='host:initial-extensions' AND operation_kind='extension.apply') + (SELECT count(*) FROM extensions.extension_installations);";
+        query.CommandText = "SELECT (SELECT count(*) FROM main.operations WHERE subject_id='host:initial-extensions' AND operation_kind='extension.apply') + (SELECT count(*) FROM main.extension_installations);";
         Assert.Equal(0L, query.ExecuteScalar());
     }
 
@@ -349,7 +351,7 @@ public sealed class BundledStartupTests
         Directory.Delete(source, recursive: true);
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(host, Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
             new JournalStartupAdmission(instance, new(), roots), lease);
         var recovery = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
@@ -364,8 +366,7 @@ public sealed class BundledStartupTests
         Assert.Equal(installed.Select(item => (item.ExtensionId, item.InstalledRevision, item.IsInstalled, item.DesiredEnabled)),
             runtime.ReadStates().Select(item => (item.ExtensionId, item.InstalledRevision, item.IsInstalled, item.DesiredEnabled)));
         Assert.False(Directory.Exists(source));
-        using var complete = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(instance.RuntimeRoot, "initial-extensions.json")));
-        Assert.True(complete.RootElement.GetProperty("complete").GetBoolean());
+        Assert.True(new InitialExtensionStateStore(instance, database, lease).Read()?.Complete);
     }
 
     private static long Revision(JsonDocument state, string extensionId) => state.RootElement.GetProperty("items").EnumerateArray()

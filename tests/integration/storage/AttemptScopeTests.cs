@@ -16,7 +16,7 @@ public sealed class AttemptScopeTests
     {
         using var fixture = new StepWriterFixture();
         var source = fixture.Base.Source;
-        var blobs = new NexusPipeline.Platform.Storage.ImmutableBlobStore(source.Instance, new());
+        var blobs = new NexusPipeline.Platform.Storage.RuntimePayloadStore(source.Instance, new());
         var original = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId);
         var overflow = Enumerable.Range(0, 260).Select(index => blobs.PersistContent(BitConverter.GetBytes(index), default)).ToArray();
         using (var active = source.Lease.BindAttemptReads(source.Database).Start(source.Instance, source.Database, new(), fixture.JournalId)!)
@@ -49,7 +49,7 @@ public sealed class AttemptScopeTests
         var receipt = Assert.IsType<NexusPipeline.Core.Execution.AttemptReceipt>(await fixture.Consumer.RunNextAsync());
         var source = fixture.Source;
         var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
-        var registered = new RecoveryJournalRegistry(source.Database).ReadJournal(receipt.JournalId);
+        var registered = new OperationRecoveryStore(source.Database).ReadJournal(receipt.JournalId);
         var graph = AttemptPreparedBinding.ReadPlanGraph(source.Instance, new(), registered);
         var path = Path.Combine(source.Instance.RuntimeRoot, graph.Plan.ExecutionPlan.RelativePath);
         var original = File.ReadAllBytes(path);
@@ -66,7 +66,7 @@ public sealed class AttemptScopeTests
                 try
                 {
                     Assert.Throws<IOException>(ReadTerminal);
-                    Assert.Equal(registered.Revision + 1, new RecoveryJournalRegistry(source.Database).ReadJournal(receipt.JournalId).Revision);
+                    Assert.Equal(registered.Revision + 1, new OperationRecoveryStore(source.Database).ReadJournal(receipt.JournalId).Revision);
                 }
                 finally { SetRevision(registered.Revision); }
                 ReadTerminal();
@@ -131,7 +131,7 @@ public sealed class AttemptScopeTests
         Assert.False(active.ParsedHistory.TryRead<StepWriterState>(appended.Root, before.Total, out _));
         ExecutionAttemptProjection.Synchronize(source.Instance, source.Database, new(), before);
         Assert.True(active.ParsedHistory.TryRead<StepWriterState>(appended.Root, before.Total, out var jobs));
-        Assert.Equal(appended.Revision, new RecoveryJournalRegistry(source.Database).ReadJournal(fixture.JournalId).Revision);
+        Assert.Equal(appended.Revision, new OperationRecoveryStore(source.Database).ReadJournal(fixture.JournalId).Revision);
         var current = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.JournalId);
         Assert.Same(Assert.Single(jobs), Assert.Single(current.Steps));
     }

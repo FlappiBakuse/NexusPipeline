@@ -14,16 +14,15 @@ internal static class ConfigurationFileEffects
     }.Select(item => new FileEffect(journalId, item.Item1, item.Item2, FileEffectState.Pending, planDigest, null)).ToArray();
 }
 
-internal sealed class InitialConfigurationJournal(RuntimeInstance instance, ContractReader contracts, StateDatabase database)
+internal sealed class InitialConfigurationJournal(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     internal void VerifyPreparedPlan(RegisteredJournal journal)
     {
         if (database.InstanceId != instance.InstanceId || journal.Phase != JournalPhase.Prepared || journal.Revision != 1 ||
             journal.Kind is not (JournalKind.ConfigExchange or JournalKind.ConfigEdit))
             throw new IOException("missing_configuration_journal_not_initial");
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, journal.PlanPath));
-        var reference = new BlobReference(journal.PlanPath, new FileInfo(path).Length, journal.PlanDigest);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
         var plan = new ConfigurationPlanCodec(instance, contracts, blobs).ReadStructure(reference);
         if (plan.InstanceId != instance.InstanceId || plan.OperationId != journal.OperationId || plan.JournalId != journal.JournalId || plan.Kind != journal.Kind)
             throw new IOException("missing_configuration_journal_plan_unbound");
@@ -33,10 +32,9 @@ internal sealed class InitialConfigurationJournal(RuntimeInstance instance, Cont
 
     internal void MaterializeIfAbsent(RegisteredJournal journal)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", journal.JournalId.ToString("D")));
-        if (Directory.Exists(path)) return;
+        if (new OperationStateStore(instance, contracts).Exists(journal.JournalId)) return;
         VerifyPreparedPlan(journal);
-        var current = new RecoveryJournalRegistry(database).ReadJournal(journal.JournalId);
+        var current = new OperationRecoveryStore(database).ReadJournal(journal.JournalId);
         if (current.OperationId != journal.OperationId || current.Kind != journal.Kind || current.Phase != journal.Phase || current.Revision != journal.Revision ||
             current.PlanDigest != journal.PlanDigest || current.PlanPath != journal.PlanPath || !current.ResourceKeys.SequenceEqual(journal.ResourceKeys))
             throw new IOException("missing_configuration_journal_registration_changed");
@@ -49,6 +47,6 @@ internal sealed class InitialConfigurationJournal(RuntimeInstance instance, Cont
             UpdatedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'"), ResourceKeys = journal.ResourceKeys,
             Participants = [], Receipts = []
         };
-        new JournalStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
     }
 }

@@ -30,6 +30,15 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
             var id = asset.GetProperty("id").GetString()!;
             Assert.False(asset.TryGetProperty("palette", out _));
             Assert.Equal("controlled.png", asset.GetProperty("name").GetString());
+            var pluginData = Path.Combine(execution.Source.Instance.RuntimeRoot, "data", "plugins", "custom-wallpaper");
+            var settingsPath = Path.Combine(pluginData, "settings.json");
+            Assert.Equal(image, File.ReadAllBytes(Path.Combine(pluginData, "images", id + ".png")));
+            var settingsBytes = File.ReadAllBytes(settingsPath);
+            using (var settings = JsonDocument.Parse(settingsBytes))
+                Assert.Equal(id, Assert.Single(settings.RootElement.GetProperty("assets").EnumerateArray()).GetProperty("id").GetString());
+            File.WriteAllText(settingsPath, "{}");
+            await Assert.ThrowsAsync<IOException>(() => Read(frontend));
+            File.WriteAllBytes(settingsPath, settingsBytes);
             state = await Upload(frontend, image);
             Assert.Single(state.GetProperty("assets").EnumerateArray());
             var settingsOperation = Guid.NewGuid();

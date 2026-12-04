@@ -6,7 +6,7 @@ internal static class BootstrapArchive
 {
     internal static ArchivedFileTree Select(ArchivedFileTree candidate, string entryPath)
     {
-        FileTreeArchive.ValidateArchive(candidate);
+        RuntimeTreeTransfer.ValidateArchive(candidate);
         PhysicalPathPolicy.ValidateRelativePath(entryPath);
         if (!candidate.Snapshot.Entries.Any(entry => entry.RelativePath == entryPath && entry.Kind == FileObjectKind.File))
             throw new IOException("maintenance_bootstrap_entry_missing");
@@ -18,7 +18,7 @@ internal static class BootstrapArchive
         var result = new ArchivedFileTree(new(candidate.Snapshot.Shape, Array.AsReadOnly(entries)),
             Array.AsReadOnly(candidate.OriginalObjects.Where(item => paths.Contains(item.RelativePath)).ToArray()),
             Array.AsReadOnly(candidate.Contents.Where(blob => hashes.Contains(blob.Sha256)).ToArray()));
-        FileTreeArchive.ValidateArchive(result);
+        RuntimeTreeTransfer.ValidateArchive(result);
         return result;
     }
 }

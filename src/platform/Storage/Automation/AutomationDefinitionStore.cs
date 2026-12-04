@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomationDefinitionStore
+public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAutomationDefinitionStore
 {
     public static OperationIdentity Identity(Guid operationId, string subjectId, AutomationChanges changes) =>
         new(operationId, subjectId, Digest(changes), "automation.change");
@@ -20,26 +20,19 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
 
     public AutomationCatalog Read()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = VerifySnapshot(connection, transaction, AutomationRows.Read(connection, transaction));
+        var result = database.AutomationConfig.Read(connection, transaction).Catalog;
+        VerifyRoots(result.Roots);
         transaction.Commit();
         return result;
-    }
-
-    internal AutomationCatalog VerifySnapshot(SqliteConnection connection, SqliteTransaction transaction, AutomationCatalog catalog)
-    {
-        VerifyRoots(catalog.Roots);
-        return Configuration.BindingConfigurationSource.Read(database, connection, transaction, catalog);
     }
 
     // The source lease re-checks its definitions on every read, so it needs the revision without materializing the catalog.
     public long ReadRevision()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT revision FROM automation.automation_catalog_state WHERE singleton=1;";
-        return Convert.ToInt64(command.ExecuteScalar() ?? throw new IOException("automation_catalog_revision_missing"), CultureInfo.InvariantCulture);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        return database.AutomationConfig.ReadRevision(connection, null);
     }
 
     public AutomationChangeResult Commit(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt)
@@ -65,7 +58,7 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
 
     internal AutomationChangeResult? Lookup(OperationIdentity operation)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return Lookup(connection, transaction, operation);
     }
@@ -75,43 +68,36 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
 
     internal (AutomationChangeResult? Accepted, string[] Extensions) ReadReorderInputs(OperationIdentity operation, AutomationDefinitionKind kind)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var accepted = Lookup(connection, transaction, operation);
         if (accepted is not null || kind != AutomationDefinitionKind.Script) return (accepted, []);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT DISTINCT extension_id FROM automation.automations WHERE extension_id IS NOT NULL LIMIT 4097;";
-        using var reader = command.ExecuteReader();
-        var ids = new List<string>();
-        while (reader.Read())
-        {
-            if (ids.Count == 4096) throw new IOException("automation_persisted_limit");
-            ids.Add(reader.GetString(0));
-        }
-        return (null, [.. ids]);
+        var ids = database.AutomationConfig.Read(connection, transaction).Catalog.Scripts
+            .Select(item => item.ExtensionId).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        return (null, ids);
     }
 
     internal AutomationChangeResult CommitReorder(OperationIdentity operation, AutomationReorder reorder, DateTimeOffset acceptedAt,
         SpecializedScriptPolicy.Listings? listings, Action requireWrite)
     {
         if (operation != ReorderIdentity(operation.OperationId, operation.SubjectId, reorder)) throw new OperationConflictException();
-        using var notifications = Notifications.PreparedNotificationSelections.Capture(database);
+        var notifications = Notifications.PreparedNotificationSelections.Capture(database);
         return database.Write((connection, transaction) =>
         {
             var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
             if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
-            var before = AutomationRows.Read(connection, transaction);
+            var snapshot = database.AutomationConfig.Read(connection, transaction);
+            var before = snapshot.Catalog;
             var next = reorder.Apply(before);
-            _ = VerifySnapshot(connection, transaction, before);
+            VerifyRoots(before.Roots);
             if (reorder.Kind == AutomationDefinitionKind.Script)
                 SpecializedScriptPolicy.RequireReorderInside(connection, transaction, before.Scripts, listings);
             notifications.RequireCurrentInside(connection, transaction);
             BoundedJson.RequireSize(next);
             requireWrite();
-            AutomationRowWriter.Reorder(connection, transaction, reorder, before, next.Revision);
+            database.AutomationConfig.PrepareInside(connection, transaction, snapshot, next);
             return Complete(connection, transaction, operation.OperationId, next.Revision);
-        });
+        }, durable: true);
     }
 
     internal AutomationChangeResult CommitImport(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt)
@@ -124,46 +110,29 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
         Action<SqliteConnection, SqliteTransaction, AutomationCatalog>? publish = null)
     {
         VerifySavedRoots(changes);
-        var usersOnly = operation.Kind == "automation.change" && publish is null && ChangesOnlyUsers(changes);
-        var domains = DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration;
-        if (!usersOnly) domains |= DatabaseDomain.Notifications | DatabaseDomain.Content;
-        bool skipPreflight;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: domains))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-        {
-            if (OperationRows.ReadExisting(connection, transaction, operation) is not null) return ReadResult(connection, transaction, operation.OperationId);
-            skipPreflight = usersOnly && !Configuration.BindingConfigurationSource.HasCurrent(connection, transaction);
-        }
-        var current = skipPreflight ? null : Read();
-        if (current is not null) ValidatePreflight(current, changes);
-        using var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
-        if (current is not null) notificationSelections.RequireChanges(current, changes);
+        if (Lookup(operation) is { } replay) return replay;
+        var current = Read();
+        ValidatePreflight(current, changes);
+        var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
+        notificationSelections.RequireChanges(current, changes);
         using var retirement = AutomationAssetRetirement.Prepare(database, operation, changes);
         var result = database.Write((connection, transaction) =>
         {
             var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
             if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
-            var before = AutomationRows.Read(connection, transaction);
-            // A configuration publication can create a binding source without advancing the catalog revision.
-            if (skipPreflight) _ = VerifySnapshot(connection, transaction, before);
-            else VerifyRoots(before.Roots);
+            var snapshot = database.AutomationConfig.Read(connection, transaction);
+            var before = snapshot.Catalog;
+            VerifyRoots(before.Roots);
             var next = AutomationEdits.Apply(before, changes);
             notificationSelections.RequireChangesInside(connection, transaction, before, changes);
             _ = BoundedJson.Serialize(next);
             retirement?.RetireOwners(connection, transaction);
-            AutomationRowWriter.Write(connection, transaction, before, next);
+            database.AutomationConfig.PrepareInside(connection, transaction, snapshot, next);
             publish?.Invoke(connection, transaction, before);
             return Complete(connection, transaction, operation.OperationId, next.Revision);
-        });
+        }, durable: true);
         if (result.IsNew) retirement?.MaterializeInitials();
         return result;
-    }
-
-    private static bool ChangesOnlyUsers(AutomationChanges changes)
-    {
-        static bool Empty<T>(ImmutableArray<T> items) => !items.IsDefault && items.IsEmpty;
-        return !changes.Users.IsDefaultOrEmpty && Empty(changes.Roots) && Empty(changes.Scripts) && Empty(changes.Bindings) &&
-            Empty(changes.Queues) && Empty(changes.Schedules) && Empty(changes.Removed);
     }
 
     private static void ValidatePreflight(AutomationCatalog current, AutomationChanges changes)
@@ -186,8 +155,8 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
 
     private static AutomationChangeResult Complete(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, long revision)
     {
-        AutomationRowWriter.Row(connection, transaction, "INSERT INTO automation.automation_mutations VALUES($0,$1);", operationId, revision);
-        AutomationRowWriter.Row(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operationId);
+        DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.automation_mutations VALUES($0,$1);", operationId, revision);
+        DatabaseConnections.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operationId);
         return ReadResult(connection, transaction, operationId) with { IsNew = true };
     }
 
@@ -195,7 +164,7 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT catalog_revision FROM automation.automation_mutations WHERE operation_id=$id;";
+        command.CommandText = "SELECT catalog_revision FROM main.automation_mutations WHERE operation_id=$id;";
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         var revision = command.ExecuteScalar();
         if (revision is null) throw new IOException("automation_operation_requires_reconciliation");
@@ -216,7 +185,7 @@ public sealed class AutomationDefinitionStore(StateDatabase database) : IAutomat
         VerifyRoots(changes.Roots);
     }
 
-    private void VerifyRoots(IEnumerable<AutomationRoot> roots)
+    internal void VerifyRoots(IEnumerable<AutomationRoot> roots)
     {
         foreach (var root in roots)
         {

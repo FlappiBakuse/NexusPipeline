@@ -39,7 +39,7 @@ public sealed class BaahTests
         Assert.Equal(new[] { "baah:0/2/邮件" }, invocation.TaskRetry!.Selection.Targets);
         Assert.Contains("baah:0/0/登录游戏", invocation.TaskRetry.Selection.SelectedIds);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var states = invocation.ConfigurationPlans.Select(reference =>
             new NexusPipeline.Platform.Storage.Journals.ConfigurationPlanCodec(fixture.Source.Instance, new(), blobs).ReadStructure(reference))
             .Select(plan => new RunStateCodec(fixture.Source.Instance, new(), blobs).ReadStructure(plan.RunState!))

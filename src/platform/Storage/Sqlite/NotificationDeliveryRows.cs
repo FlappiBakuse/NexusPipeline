@@ -19,13 +19,17 @@ internal static class NotificationDeliveryRows
         => AcceptCore(connection, transaction, snapshot, acceptedAt, generation, registration, false);
 
     internal static void AcceptExplicitInside(SqliteConnection connection, SqliteTransaction transaction,
-        NotificationDeliverySnapshot snapshot, DateTimeOffset acceptedAt, Guid generation) =>
-        AcceptCore(connection, transaction, snapshot, acceptedAt, generation, null, true);
+        NotificationDeliverySnapshot snapshot, DateTimeOffset acceptedAt, Guid generation, DateTimeOffset? nextAttemptAt = null) =>
+        AcceptCore(connection, transaction, snapshot, acceptedAt, generation, null, true, nextAttemptAt);
 
     private static void AcceptCore(SqliteConnection connection, SqliteTransaction transaction,
-        NotificationDeliverySnapshot snapshot, DateTimeOffset acceptedAt, Guid generation, NotificationReceiptSnapshot? registration, bool explicitSource)
+        NotificationDeliverySnapshot snapshot, DateTimeOffset acceptedAt, Guid generation, NotificationReceiptSnapshot? registration,
+        bool explicitSource, DateTimeOffset? nextAttemptAt = null)
     {
         var document = snapshot.Document;
+        var bytes = NotificationCatalogCodec.Encode(document);
+        if (NotificationCatalogCodec.InputReference(bytes) != snapshot.Reference)
+            throw new IOException("notification_delivery_document_unverified");
         if (!explicitSource && document.Source.Kind != "executionReceipt") throw TaskTestCodec.Invalid();
         var operation = Identity(snapshot);
         if (OperationRows.ReadExisting(connection, transaction, operation) is not null)
@@ -66,16 +70,22 @@ internal static class NotificationDeliveryRows
         if (document.Attachment is { } attachment) RequireAsset(connection, transaction, attachment);
         _ = OperationRows.Accept(connection, transaction, operation, acceptedAt);
         var reference = snapshot.Reference;
-        Execute(connection, transaction, "INSERT INTO notifications.notification_deliveries VALUES($0,$1,$2,$3,$4,$5,$6);",
+        Execute(connection, transaction, """
+            INSERT INTO main.notification_deliveries(operation_id,acceptance_id,source_attempt_id,source_operation_id,task_id,
+                relative_path,size_bytes,sha256,document_json,state,updated_at,next_attempt_at_utc_ticks)
+            VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,'Pending',$9,$10);
+            """,
             document.OperationId.ToString("D"), document.AcceptanceId.ToString("D"),
-            document.Source.Kind == "executionReceipt" ? document.Source.Receipt.Facts.AttemptId.ToString("D") : DBNull.Value, document.Task.TaskId.ToString("D"),
-            reference.RelativePath, reference.SizeBytes, reference.Sha256);
+            document.Source.Kind == "executionReceipt" ? document.Source.Receipt.Facts.AttemptId.ToString("D") : DBNull.Value,
+            NotificationDeliveryOrigins.SourceOperation(document) is { } source ? source.ToString("D") : DBNull.Value,
+            document.Task.TaskId.ToString("D"), reference.RelativePath, reference.SizeBytes, reference.Sha256, bytes,
+            acceptedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture), (nextAttemptAt ?? acceptedAt).UtcTicks);
         foreach (var field in document.Secrets)
-            Execute(connection, transaction, "INSERT INTO notifications.notification_delivery_secrets VALUES($0,$1,$2,$3);",
+            Execute(connection, transaction, "INSERT INTO main.notification_delivery_secrets VALUES($0,$1,$2,$3);",
                 document.OperationId.ToString("D"), NotificationSecretFields.Name(field.Field), field.Reference.Revision,
                 field.Reference.SecretId is { } id ? id.ToString("D") : DBNull.Value);
         if (document.Attachment is { } asset)
-            Execute(connection, transaction, "INSERT INTO notifications.notification_delivery_assets VALUES($0,$1,$2,$3,$4);",
+            Execute(connection, transaction, "INSERT INTO main.notification_delivery_assets VALUES($0,$1,$2,$3,$4);",
                 document.OperationId.ToString("D"), asset.RunId.ToString("D"), asset.Sha256, (int)asset.Kind, asset.SizeBytes);
         AppendInside(connection, transaction, snapshot, new("nexus.notification.delivery-transition", 1,
             document.OperationId, 0, NotificationDeliveryState.Queued, generation, null, "notification_queued", null));
@@ -113,7 +123,7 @@ internal static class NotificationDeliveryRows
         var document = snapshot.Document;
         using var command = Command(connection, transaction,
             "SELECT acceptance_id,source_attempt_id,task_id,relative_path,size_bytes,sha256 " +
-            "FROM notifications.notification_deliveries WHERE operation_id=$0;", document.OperationId.ToString("D"));
+            "FROM main.notification_deliveries WHERE operation_id=$0;", document.OperationId.ToString("D"));
         using var row = command.ExecuteReader();
         if (!row.Read() || row.GetString(0) != document.AcceptanceId.ToString("D") ||
             (row.IsDBNull(1) ? null : row.GetString(1)) != (document.Source.Kind == "executionReceipt" ? document.Source.Receipt.Facts.AttemptId.ToString("D") : null) ||
@@ -122,63 +132,27 @@ internal static class NotificationDeliveryRows
             throw new IOException("notification_delivery_sql_unbound");
     }
 
-    internal static NotificationDeliveryTransition ReadState(SqliteConnection connection,
-        SqliteTransaction? transaction, Guid operationId)
-    {
-        using var command = Command(connection, transaction,
-            "SELECT ordinal,document_json FROM notifications.notification_delivery_transitions WHERE operation_id=$0 ORDER BY ordinal;",
-            operationId.ToString("D"));
-        using var rows = command.ExecuteReader();
-        NotificationDeliveryTransition? prior = null;
-        while (rows.Read())
-        {
-            var saved = NotificationCatalogCodec.Decode<NotificationDeliveryTransition>(
-                System.Text.Encoding.UTF8.GetBytes(rows.GetString(1)));
-            if (saved.OperationId != operationId || saved.Ordinal != rows.GetInt32(0))
-                throw new IOException("notification_delivery_transition_unbound");
-            NotificationDeliveryStates.RequireSuccessor(prior, saved);
-            prior = saved;
-        }
-        return prior ?? throw new IOException("notification_delivery_state_missing");
-    }
+    internal static NotificationDeliveryTransition ReadState(SqliteConnection connection, SqliteTransaction? transaction, Guid operationId)
+        => NotificationDispatchLedger.Read(connection, transaction, operationId) ?? throw new IOException("notification_delivery_state_missing");
 
     internal static void AppendInside(SqliteConnection connection, SqliteTransaction transaction,
         NotificationDeliverySnapshot snapshot, NotificationDeliveryTransition next)
     {
         RequireSaved(connection, transaction, snapshot);
-        NotificationDeliveryTransition? before = null;
-        using (var count = Command(connection, transaction,
-            "SELECT count(*) FROM notifications.notification_delivery_transitions WHERE operation_id=$0;", next.OperationId.ToString("D")))
-            if ((long)count.ExecuteScalar()! != 0) before = ReadState(connection, transaction, next.OperationId);
-        if (before == next) { RequirePendingProjection(connection, transaction, next, NotificationDeliveryOrigins.SourceOperation(snapshot.Document)); return; }
-        NotificationDeliveryStates.RequireSuccessor(before, next);
-        if (next.OperationId != snapshot.Document.OperationId) throw new IOException("notification_delivery_transition_unbound");
-        Execute(connection, transaction, "INSERT INTO notifications.notification_delivery_transitions VALUES($0,$1,$2);",
-            next.OperationId.ToString("D"), next.Ordinal,
-            System.Text.Encoding.UTF8.GetString(NotificationCatalogCodec.Encode(next)));
-        if (NotificationDeliveryStates.ReleasesReferences(next.State))
-            Execute(connection, transaction, "DELETE FROM notifications.notification_delivery_pending WHERE operation_id=$0;", next.OperationId.ToString("D"));
-        else
-            Execute(connection, transaction, "INSERT INTO notifications.notification_delivery_pending VALUES($0,$1,$2) ON CONFLICT(operation_id) DO UPDATE SET state=excluded.state;",
-                next.OperationId.ToString("D"), NotificationDeliveryOrigins.SourceOperation(snapshot.Document) is { } source ? source.ToString("D") : DBNull.Value,
-                next.State.ToString().ToLowerInvariant());
+        NotificationDispatchLedger.Append(connection, transaction, snapshot, next);
         if (next.State is not (NotificationDeliveryState.Queued or NotificationDeliveryState.Sending))
             Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0 AND status='accepted';",
                 next.OperationId.ToString("D"));
     }
 
-    internal static void RequirePendingProjection(SqliteConnection connection, SqliteTransaction? transaction,
-        NotificationDeliveryTransition state, Guid? source = null)
+    internal static void RequireSourceIndex(SqliteConnection connection, SqliteTransaction? transaction,
+        NotificationDeliveryTransition state, Guid? source)
     {
         using var command = Command(connection, transaction,
-            "SELECT state,source_operation_id FROM notifications.notification_delivery_pending WHERE operation_id=$0;", state.OperationId.ToString("D"));
+            "SELECT source_operation_id FROM main.notification_deliveries WHERE operation_id=$0;", state.OperationId.ToString("D"));
         using var row = command.ExecuteReader();
-        var present = row.Read();
-        if (NotificationDeliveryStates.ReleasesReferences(state.State))
-        { if (present) throw new IOException("notification_delivery_pending_unbound"); return; }
-        if (!present || row.GetString(0) != state.State.ToString().ToLowerInvariant() ||
-            (row.IsDBNull(1) ? null : row.GetString(1)) != source?.ToString("D"))
-            throw new IOException("notification_delivery_pending_unbound");
+        if (!row.Read() || (row.IsDBNull(0) ? null : row.GetString(0)) != source?.ToString("D"))
+            throw new IOException("notification_delivery_source_unbound");
     }
 
     internal static void RequirePayload(SqliteConnection connection, SqliteTransaction? transaction,
@@ -191,7 +165,7 @@ internal static class NotificationDeliveryRows
         SecretPayloadIdentity expected, bool allowRetired)
     {
         using var command = Command(connection, transaction,
-            "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM system.secret_payloads WHERE secret_id=$0;",
+            "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM main.secret_payloads WHERE secret_id=$0;",
             expected.SecretId.ToString("D"));
         using var row = command.ExecuteReader();
         if (!row.Read() || new SecretPayloadIdentity(expected.SecretId, row.GetString(0), row.GetString(1),
@@ -202,11 +176,9 @@ internal static class NotificationDeliveryRows
 
     internal static void RequireAsset(SqliteConnection connection, SqliteTransaction? transaction, RecordAsset asset)
     {
-        using var command = Command(connection, transaction,
-            "SELECT b.size_bytes,b.relative_path FROM records.record_assets a JOIN content.blobs b ON a.digest=b.digest " +
-            "WHERE a.run_id=$0 AND a.digest=$1 AND a.kind=$2;", asset.RunId.ToString("D"), asset.Sha256, (int)asset.Kind);
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetInt64(0) != asset.SizeBytes || row.GetString(1) != $"blobs/content/{asset.Sha256}.bin")
+        asset.Validate();
+        if (asset.Kind != RecordAssetKind.Screenshot ||
+            NotificationReceiptAssets.Find(connection, transaction, asset.RunId, asset.Sha256)?.Item.SizeBytes != asset.SizeBytes)
             throw new IOException("notification_delivery_attachment_unbound");
     }
 

@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed record RemovalObservation(ArchivedFileTree Before, string? Reason)
 {
     internal static RemovalObservation Read(PayloadAction action, bool external, string target,
-        ExtensionInstalledFootprint? original, ImmutableBlobStore blobs, CancellationToken cancellation)
+        ExtensionInstalledFootprint? original, RuntimePayloadStore blobs, CancellationToken cancellation)
     {
         var missing = new ArchivedFileTree(new(FileObjectKind.Missing, []), [], []);
         if (external) return new(missing, "external-removal");
@@ -19,7 +19,7 @@ internal sealed record RemovalObservation(ArchivedFileTree Before, string? Reaso
         }
         catch (IOException) when (Directory.Exists(target) && PhysicalObjectIdentity.Read(target) == before.OriginalIdentity)
         {
-            var observed = new FileTreeArchive(new(new(4096, 268435456)), blobs).Capture(target, cancellation);
+            var observed = new RuntimeTreeTransfer(new(new(4096, 268435456)), blobs).Capture(target, cancellation);
             return new(observed, "files-changed");
         }
     }

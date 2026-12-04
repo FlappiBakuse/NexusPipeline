@@ -36,7 +36,7 @@ public sealed class CrossVolumeTests
         Assert.Equal(ConfigurationEditPhase.Editing, status.Phase);
         foreach (var resource in status.Resources)
         {
-            var physical = new JournalStore(fixture.Base.Instance, new()).Read(resource.JournalId);
+            var physical = new OperationStateStore(fixture.Base.Instance, new()).Read(resource.JournalId);
             var prepared = ConfigurationJournalBinding.Read(fixture.Base.Instance, physical, new(), fixture.Base.Database).Prepared!;
             Assert.Equal(targetVolume, prepared.Plan.ParentIdentity.VolumeSerial);
             Assert.Equal(targetVolume, PhysicalObjectIdentity.Read(prepared.WorkPath).VolumeSerial);

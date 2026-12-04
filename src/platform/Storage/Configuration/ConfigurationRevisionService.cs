@@ -13,7 +13,7 @@ public sealed class ConfigurationRevisionService
     private readonly ResourceLeaseManager _resources;
     private readonly IConfigurationRevisionStore _store;
 
-    public ConfigurationRevisionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationRevisionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ResourceLeaseManager resources)
     {
         instanceLease.VerifyHeld(instance);
@@ -41,6 +41,6 @@ public sealed class ConfigurationRevisionService
 
     public static string ResourceKey(ConfigurationAddress address) => $"configuration:{address.BindingId:D}:{address.ResourceId}";
     internal static IReadOnlyList<ResourceClaim> Claims(ConfigurationAddress address) => [
-        new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+        new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
         new(ResourceKey(address), ResourceClaimMode.Mutation)];
 }

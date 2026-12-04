@@ -36,7 +36,7 @@ internal sealed class PlanBuilderFixture : IDisposable
     internal string Configuration { get; }
     internal string Log { get; }
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal InstanceLease Lease { get; }
     internal ResourceLeaseManager Resources { get; }
     internal PayloadApplyRoots PayloadRoots { get; }
@@ -49,7 +49,7 @@ internal sealed class PlanBuilderFixture : IDisposable
         Root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "execution-builder-" + Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(Root, "runtime"));
         PayloadRoots = new(Path.Combine(Root, "host"), Path.Combine(Instance.RuntimeRoot, "extensions"));
-        Database = StateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance);
         var main = Path.Combine(Root, "script"); var other = Path.Combine(Root, "other-script");
         var external = Path.Combine(Root, "external");
         Directory.CreateDirectory(main); Directory.CreateDirectory(other); Directory.CreateDirectory(external);
@@ -89,7 +89,7 @@ internal sealed class PlanBuilderFixture : IDisposable
     {
         var catalog = Definitions.Read();
         var store = new ConfigurationRevisionStore(Instance, Database, new());
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(Instance, new()));
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Instance, new()));
         var scripts = catalog.Scripts.ToDictionary(script => script.Id);
         var roots = catalog.Roots.ToDictionary(root => root.Id);
         foreach (var binding in catalog.Bindings.Where(binding => scripts[binding.ScriptId].Kind == AutomationKind.Generic))
@@ -155,9 +155,8 @@ internal sealed class PlanBuilderFixture : IDisposable
         connection.Open();
         using var transaction = connection.BeginTransaction(deferred: true);
         var tables = new List<(string Alias, string Name)>();
-        foreach (var domain in DatabaseLayout.Domains)
+        const string alias = "main";
         {
-            var alias = DatabaseLayout.Alias(domain);
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = "SELECT name FROM " + alias + ".sqlite_schema WHERE type='table' ORDER BY name;";
@@ -173,10 +172,10 @@ internal sealed class PlanBuilderFixture : IDisposable
             while (reader.Read()) rows.Add(table + ":" + JsonSerializer.Serialize(Enumerable.Range(0, reader.FieldCount)
                 .Select(index => reader.IsDBNull(index) ? null : reader.GetValue(index)).ToArray()));
         }
-        // Rollback journals retain undo bytes after a failed transaction; compare the complete logical group and user files.
+        // SQLite sidecars contain transaction and locking metadata. Compare the logical rows and user files.
+        var state = new RuntimeLayout(Instance).Database;
         var files = Directory.GetFiles(Root, "*", SearchOption.AllDirectories)
-            .Where(path => Path.GetFileName(path) != "instance.lock" && !(Path.GetDirectoryName(path) ==
-                Path.GetDirectoryName(Database.DatabasePath) && DatabaseJournals.Known(Path.GetFileName(path))))
+            .Where(path => Path.GetFileName(path) != "instance.lock" && path != state && path != state + "-wal" && path != state + "-shm")
             .Select(path => "file:" + Path.GetRelativePath(Root, path) + ":" + PhysicalObjectIdentity.Read(path) + ":" +
                 Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))))
             .Concat(Directory.GetDirectories(Root, "*", SearchOption.AllDirectories)

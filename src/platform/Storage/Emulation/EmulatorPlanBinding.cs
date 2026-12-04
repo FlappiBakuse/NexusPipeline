@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Emulation;
 
 internal static class EmulatorPlanBinding
 {
-    internal static void Require(ExecutionPlan plan, ImmutableBlobStore blobs, ContractReader contracts, List<IDisposable> held)
+    internal static void Require(ExecutionPlan plan, RuntimePayloadStore blobs, ContractReader contracts, List<IDisposable> held)
     {
         Dictionary<(BlobReference Reference, string ExtensionId), ExtensionManifest>? manifests = null;
         foreach (var android in plan.Steps.Select(step => step.Target?.Android).OfType<Serialization.Protocol.ExecutionTargetAndroid>())

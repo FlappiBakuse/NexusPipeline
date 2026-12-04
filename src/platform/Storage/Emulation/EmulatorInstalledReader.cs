@@ -27,7 +27,7 @@ internal sealed class EmulatorInstalledSource(ExtensionInstalledMetadata install
         held.RequireNamespace();
     }
 
-    internal BlobReference PersistManifest(ImmutableBlobStore blobs)
+    internal BlobReference PersistManifest(RuntimePayloadStore blobs)
     {
         RequireHeld();
         return blobs.PersistContent(bytes, default);
@@ -42,7 +42,7 @@ internal sealed class EmulatorInstalledSource(ExtensionInstalledMetadata install
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class EmulatorInstalledReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     PayloadApplyRoots roots, ExtensionActivator activator)
 {
     internal EmulatorInstalledSource Open(string id, string capability)

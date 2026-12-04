@@ -16,7 +16,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
     {
         using var fixture = new ScheduleNativeFixture();
         var path = fixture.Source.Database.DatabasePath;
-        using var writer = DatabaseConnections.Open(path, allowPooling: false, domains: DatabaseDomain.Runtime);
+        using var writer = DatabaseConnections.Open(path, allowPooling: false);
         using (var setup = writer.BeginTransaction(deferred: false))
         {
             ScheduleCapacityHistory.Seed(writer, setup);
@@ -33,7 +33,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
             transaction.Commit();
         }
 
-        using (var other = DatabaseConnections.Open(path, allowPooling: false, domains: DatabaseDomain.Runtime))
+        using (var other = DatabaseConnections.Open(path, allowPooling: false))
         using (var delete = DatabaseConnections.Command(other, null,
             "DELETE FROM main.operations WHERE operation_id BETWEEN $0 AND $1;",
             "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004095"))
@@ -79,7 +79,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
         var evidence = new ScheduledProviderEvidence(source.Instance, new());
         var id = pending.Source.Document.OperationId.ToString("D");
 
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath))
         using (var transaction = connection.BeginTransaction())
         {
             using var digest = DatabaseConnections.Command(connection, transaction,
@@ -116,7 +116,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
         IReadOnlyList<List<string>> Inspect(string state, ScheduledProviderState expected)
         {
             using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true,
-                allowPooling: false, domains: DatabaseDomain.Runtime);
+                allowPooling: false);
             using var transaction = DatabaseConnections.BeginRead(connection);
             ScheduledProviderState? observed = null;
             void Read() => observed = evidence.Read(expected.Source.Reference, connection, transaction);

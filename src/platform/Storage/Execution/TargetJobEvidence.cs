@@ -11,11 +11,11 @@ using System.Text.Json.Nodes;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class TargetJobEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     ExecutionSqlScope? readScope = null)
 {
-    private ImmutableBlobStore? _blobs;
-    private ImmutableBlobStore Blobs => _blobs ??= new(instance, contracts);
+    private RuntimePayloadStore? _blobs;
+    private RuntimePayloadStore Blobs => _blobs ??= new(instance, contracts);
 
     internal IReadOnlyList<BlobReference> RequireAll(AttemptJournalView journal, ExecutionPlan total, string totalPlanSha256) =>
         ExecutionInvocationCodec.Views(journal).Select(ExecutionInvocationCodec.Current)
@@ -88,13 +88,13 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
                 if (root is null || ready.Mode != (pc.ReadinessMode == "process" ? "Process" : "VisibleWindow") ||
                     ready.Members.IsDefaultOrEmpty || ready.Members.Length > 4096 ||
                     ready.Members.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count() != ready.Members.Length ||
-                    ready.Members.Any(member => !SameImage(member, pc.ReadyImage))) throw Invalid();
+                    ready.Members.Any(member => !StringComparer.OrdinalIgnoreCase.Equals(member.ImagePath, pc.ReadyExecutable))) throw Invalid();
                 foreach (var member in ready.Members) RequireIdentity(member);
                 break;
             case "stopped":
                 var stopped = Read<TargetStoppedDocument>(artifact);
                 RequireHeader(stopped.Format, stopped.Version, stopped.Binding, "stopped", binding);
-                RequireInventory(stopped.Inventory);
+                RequireInventory(stopped.Inventory, kernelOnly: true);
                 if (stopped.Root != root || stopped.Inventory.ActiveProcesses != 0 || !stopped.Inventory.LivingFamily.IsEmpty ||
                     root is not null && !stopped.Inventory.AllFamily.Contains(root)) throw Invalid();
                 break;
@@ -102,7 +102,7 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
                 var intent = Read<TargetRetentionDocument>(artifact);
                 RequireRetention(intent, binding, root, pc);
                 RequireNecessary(intent, total, journal);
-                references.AddRange(intent.NecessaryClosures); references.Add(intent.PrimaryResult!);
+                references.Add(intent.PrimaryResult!);
                 break;
             case "retained":
                 var retained = Read<TargetRetainedDocument>(artifact);
@@ -114,7 +114,7 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
                 RequireNecessary(prepared, total, journal);
                 if (retained.Native is null || retained.Native.PreviousLimitFlags != 0x00002000 || retained.Native.EffectiveLimitFlags != 0 ||
                     !Same(prepared.Inventory, retained.Native.Inventory)) throw Invalid();
-                references.Add(retained.Intent); references.AddRange(prepared.NecessaryClosures); references.Add(prepared.PrimaryResult!);
+                references.Add(retained.Intent); references.Add(prepared.PrimaryResult!);
                 break;
             case "recoveredStopped" or "recoveredRetained":
                 var recovery = Read<TargetRecoveryDocument>(artifact);
@@ -122,7 +122,7 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
                 if (recovery.Intent is { } previous)
                 {
                     var original = Read<TargetRetentionDocument>(previous);
-                    references.Add(previous); references.AddRange(original.NecessaryClosures); references.Add(original.PrimaryResult!);
+                    references.Add(previous); references.Add(original.PrimaryResult!);
                 }
                 break;
             default: throw Invalid();
@@ -142,14 +142,14 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
             observed.LivingFamily.Any(member => member is null) || observed.LivingFamily.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count() != observed.LivingFamily.Length)
             throw Invalid();
         RequireIdentity(value.Creator);
-        if (root is not null) RequireIdentity(root);
-        foreach (var member in observed.LivingFamily) RequireIdentity(member);
+        if (root is not null) RequireOwned(root);
+        foreach (var member in observed.LivingFamily) RequireOwned(member);
         if (observed.Accounting is { } accounting && (!double.IsFinite(accounting.CpuSeconds) || accounting.CpuSeconds < 0 ||
             accounting.ActiveProcesses != observed.LivingFamily.Length || accounting.TotalProcesses < accounting.ActiveProcesses)) throw Invalid();
         if (item.Stage == "recoveredRetained")
         {
             if (value.Intent is null || root is null || observed.Kind != "retained" || observed.LimitFlags != 0 ||
-                observed.Accounting is null || observed.LivingFamily.IsEmpty || observed.LivingFamily.Any(member => !SameImage(member, pc.ReadyImage))) throw Invalid();
+                observed.Accounting is null || observed.LivingFamily.IsEmpty || observed.LivingFamily.Any(member => !SameImage(member, pc.ReadyExecutable))) throw Invalid();
             RequirePreviousRetention(journal, total, item, value.Intent);
             var prepared = Read<TargetRetentionDocument>(value.Intent);
             RequireRetention(prepared, item.Binding, root, pc); RequireNecessary(prepared, total, journal);
@@ -218,9 +218,9 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
         ProcessIdentity? root, ExecutionTargetPc pc)
     {
         RequireHeader(value.Format, value.Version, value.Binding, "retention", binding);
-        RequireInventory(value.Inventory);
+        RequireInventory(value.Inventory, kernelOnly: true);
         if (root is null || value.Root != root || !value.Inventory.AllFamily.Contains(root) || value.Inventory.LimitFlags != 0x00002000 ||
-            value.Inventory.ActiveProcesses == 0 || value.Inventory.LivingFamily.Any(member => !SameImage(member, pc.ReadyImage)) ||
+            value.Inventory.ActiveProcesses == 0 || value.Inventory.LivingFamily.Any(member => !SameImage(member, pc.ReadyExecutable)) ||
             value.TargetStage is not ("root" or "ready") || value.NecessaryClosures.IsDefaultOrEmpty ||
             value.NecessaryClosures.Length > 3 || value.NecessaryClosures.Distinct().Count() != value.NecessaryClosures.Length ||
             value.PrimaryResult is null) throw Invalid();
@@ -228,7 +228,7 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
         StepEvidenceCodec.Plan(value.PrimaryResult);
     }
 
-    internal static void RequireInventory(OwnedTargetInventory inventory)
+    internal static void RequireInventory(OwnedTargetInventory inventory, bool kernelOnly = false)
     {
         if (inventory is null || inventory.AllFamily.IsDefault || inventory.LivingFamily.IsDefault || inventory.AllFamily.Length > 4096 ||
             inventory.TotalProcesses != inventory.AllFamily.Length || inventory.TotalProcesses != inventory.RetainedKernelObjects ||
@@ -237,20 +237,34 @@ internal sealed class TargetJobEvidence(RuntimeInstance instance, StateDatabase 
             inventory.AllFamily.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count() != inventory.AllFamily.Length ||
             inventory.LivingFamily.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count() != inventory.LivingFamily.Length ||
             inventory.LivingFamily.Any(member => !inventory.AllFamily.Contains(member)) || inventory.LimitFlags is not (0 or 0x00002000)) throw Invalid();
-        foreach (var member in inventory.AllFamily) RequireIdentity(member);
+        foreach (var member in inventory.AllFamily)
+            if (kernelOnly) RequireOwned(member);
+            else RequireIdentity(member);
     }
 
     private static void RequireHeader(string format, int version, ExecutionTargetBinding actual, string suffix, ExecutionTargetBinding expected)
     { if (format != "nexus.execution.target-" + suffix || version != 1 || actual != expected) throw Invalid(); }
 
-    private static bool SameImage(ProcessIdentity value, ExecutionPlanInterpreterImage image) => value is not null &&
-        StringComparer.OrdinalIgnoreCase.Equals(value.ImagePath, image.Path) && value.ImageSha256 == image.Sha256;
+    private static bool SameImage(ProcessIdentity value, string path) => value is not null &&
+        StringComparer.OrdinalIgnoreCase.Equals(value.ImagePath, path);
+
+    private static void RequireOwned(ProcessIdentity value)
+    {
+        if (value is null || value.ImageSha256 != string.Empty || value.UserSid != string.Empty || value.IsElevated) throw Invalid();
+        RequireIdentity(KernelProcessIdentity.From(value));
+    }
 
     internal static void RequireIdentity(ProcessIdentity value)
     {
         if (value is null || value.ProcessId < 1 || value.CreatedAtUtc.Kind != DateTimeKind.Utc || value.CreatedAtUtc.ToFileTimeUtc() <= 0 ||
             !Path.IsPathFullyQualified(value.ImagePath) || !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(value.ImageSha256) ||
             string.IsNullOrWhiteSpace(value.UserSid)) throw Invalid();
+    }
+
+    internal static void RequireIdentity(KernelProcessIdentity value)
+    {
+        if (value.ProcessId < 1 || value.CreatedAtUtc.Kind != DateTimeKind.Utc || value.CreatedAtUtc.ToFileTimeUtc() <= 0 ||
+            string.IsNullOrEmpty(value.ImagePath) || !Path.IsPathFullyQualified(value.ImagePath)) throw Invalid();
     }
 
     private static bool Same<T>(T first, T second) => JsonElement.DeepEquals(JsonSerializer.SerializeToElement(first, StepResultCodec.Options),
@@ -401,7 +415,7 @@ internal static class TargetJobProjection
     private static IOException Invalid() => new("execution_target_stage_unbound");
 }
 
-internal sealed class HistoricalTargetEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class HistoricalTargetEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     ExecutionPlan total, string totalSha256)
 {
     private readonly Dictionary<TargetJobState, AttemptJournalView> _targets = [];

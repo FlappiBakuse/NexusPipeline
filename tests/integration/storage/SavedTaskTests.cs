@@ -49,9 +49,9 @@ public sealed class SavedTaskTests
         await using var fixture = new SavedTaskFixture();
         await fixture.Save(new(sink.Address, "saved"));
         var operation = Guid.NewGuid(); var operations = fixture.Base.Count("operations");
-        fixture.Base.Execute("CREATE TRIGGER notifications.fail_saved_delivery BEFORE INSERT ON notification_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fail_saved_delivery BEFORE INSERT ON notification_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try { Assert.Throws<SqliteException>(() => fixture.Enqueue(operation)); }
-        finally { fixture.Base.Execute("DROP TRIGGER notifications.fail_saved_delivery;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fail_saved_delivery;"); }
         Assert.Equal(operations, fixture.Base.Count("operations"));
         Assert.Equal(0, fixture.Base.Count("notification_saved_tests"));
         Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
@@ -81,10 +81,10 @@ public sealed class SavedTaskTests
             var source = fixture.Base.Source;
             var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
             Assert.Equal(accepted.Delivery, evidence.Read(accepted.Delivery).Reference);
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, domains: DatabaseDomain.Notifications))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath))
             using (var command = connection.CreateCommand())
             {
-                command.CommandText = "UPDATE notifications.notification_saved_tests SET sha256=$changed;";
+                command.CommandText = "UPDATE main.notification_saved_tests SET sha256=$changed;";
                 command.Parameters.AddWithValue("$changed", new string('0', 64));
                 Assert.Equal(1, command.ExecuteNonQuery());
             }

@@ -16,6 +16,9 @@ public sealed record Instance
     /// <summary>Schema field <c>version</c>; constraints are owned by instance.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
+    /// <summary>Schema field <c>dataFormatVersion</c>; constraints are owned by instance.schema.json.</summary>
+    [JsonPropertyName("dataFormatVersion")]
+    public required long DataFormatVersion { get; init; }
     /// <summary>Schema field <c>instanceId</c>; constraints are owned by instance.schema.json.</summary>
     [JsonPropertyName("instanceId")]
     public required string InstanceId { get; init; }

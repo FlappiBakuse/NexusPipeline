@@ -9,7 +9,7 @@ internal sealed class HistoryReadScope : IDisposable
 {
     [ThreadStatic] private static HistoryReadScope? _current;
     private readonly HistoryReadScope? _previous = _current;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly HistoryReadScope? _owner;
     private readonly bool _observeExternalCommits;
     private HistoryReadScope Owner => _owner ?? this;
@@ -19,12 +19,11 @@ internal sealed class HistoryReadScope : IDisposable
     private long? _snapshotVersion;
     private readonly Dictionary<Guid, RecoveryRegistrySnapshot> _snapshots = [];
     private DirectoryAttributeScope? _paths;
-    private BlobReadScope? _blobs;
     private InstanceReadScope? _identity;
     private bool _reading;
     private bool _disposed;
 
-    internal HistoryReadScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, bool observeExternalCommits = false)
+    internal HistoryReadScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, bool observeExternalCommits = false)
     {
         _database = database;
         _observeExternalCommits = observeExternalCommits;
@@ -33,37 +32,48 @@ internal sealed class HistoryReadScope : IDisposable
         try
         {
             _paths = DirectoryAttributeScope.Hold(instance);
-            _blobs = BlobReadScope.Hold(instance);
             _identity = InstanceReadScope.Hold(instance, contracts);
             _current = this;
         }
         catch { Release(); throw; }
     }
 
-    internal static T ReadDatabase<T>(StateDatabase database, Func<SqliteConnection, SqliteTransaction, T> read,
+    internal static T ReadDatabase<T>(NexusStateDatabase database, Func<SqliteConnection, SqliteTransaction, T> read,
         DatabaseDomain domains = DatabaseDomain.Runtime)
     {
         if (_current is { } current && ReferenceEquals(current._database, database) && !current.Owner._reading)
         {
             var scope = current.Owner;
             _ = DatabaseReadScope.ProtectedPath(database.DatabasePath);
-            RequireSql(scope, domains);
+            RequireSql(scope);
             scope._reading = true;
             try { return ReadInside(scope._sql!, read); }
             finally { scope._reading = false; }
         }
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: domains);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         return ReadInside(connection, read);
     }
 
-    internal static RecoveryRegistrySnapshot ReadSnapshot(StateDatabase database, Guid? required,
+    internal static string ReadPath(RuntimeInstance instance)
+    {
+        for (var scope = _current; scope is not null; scope = scope._previous)
+        {
+            var database = scope._database;
+            if (database.InstanceId == instance.InstanceId &&
+                StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, instance.RuntimeRoot))
+                return database.DatabasePath;
+        }
+        return DatabaseLayout.RuntimePath(instance);
+    }
+
+    internal static RecoveryRegistrySnapshot ReadSnapshot(NexusStateDatabase database, Guid? required,
         Func<SqliteConnection, SqliteTransaction, RecoveryRegistrySnapshot> read)
     {
         if (_current is not { } current || !ReferenceEquals(current._database, database) || current.Owner._reading)
             return ReadDatabase(database, read);
         var scope = current.Owner;
         _ = DatabaseReadScope.ProtectedPath(database.DatabasePath);
-        RequireSql(scope, DatabaseDomain.Runtime);
+        RequireSql(scope);
         var version = ReadVersion(scope);
         if (version is null) return ReadDatabase(database, read);
         if (scope._snapshotVersion != version) { scope._snapshots.Clear(); scope._snapshotVersion = version; }
@@ -79,14 +89,8 @@ internal sealed class HistoryReadScope : IDisposable
         ? scope._database.ReadInstallationVersion(DatabaseDomain.Runtime)?.Runtime
         : (long)DatabaseConnections.Scalar(scope._sql!, "PRAGMA main.data_version;");
 
-    private static void RequireSql(HistoryReadScope scope, DatabaseDomain domains)
-    {
-        var current = scope._sql is null ? 0 : DatabaseConnections.Domains(scope._sql);
-        if (scope._sql is not null && (current & domains) == domains) return;
-        scope._sql?.Dispose();
-        scope._snapshots.Clear(); scope._snapshotVersion = null;
-        scope._sql = DatabaseConnections.Open(scope._database.DatabasePath, readOnly: true, domains: current | domains);
-    }
+    private static void RequireSql(HistoryReadScope scope) =>
+        scope._sql ??= DatabaseConnections.Open(scope._database.DatabasePath, readOnly: true);
 
     private static T ReadInside<T>(SqliteConnection connection, Func<SqliteConnection, SqliteTransaction, T> read)
     {
@@ -112,8 +116,7 @@ internal sealed class HistoryReadScope : IDisposable
         try { _identity?.Dispose(); }
         finally
         {
-            try { _blobs?.Dispose(); }
-            finally { try { _paths?.Dispose(); } finally { _reads.Dispose(); } }
+            try { _paths?.Dispose(); } finally { _reads.Dispose(); }
         }
     }
 }

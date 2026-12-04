@@ -15,7 +15,7 @@ using System.Text.Json.Serialization;
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources, TimeProvider clock) : IScheduleOccurrenceStore
 {
     private readonly object _waitingGate = new();
@@ -25,16 +25,16 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
     private (SQLitePCL.sqlite3 Handle, long DataVersion, AutomationCatalog Catalog)? _catalogSnapshot;
     private IReadOnlyList<ScheduleDiagnostic> _diagnostics = [];
     internal IReadOnlyList<ScheduleDiagnostic> Diagnostics => Volatile.Read(ref _diagnostics);
+    internal DateTimeOffset? NextDue(DateTimeOffset after) =>
+        ScheduleMinutePolicy.NextOccurrence(new AutomationDefinitionStore(database).Read(), after);
 
     public ScheduleCheckpoint ReadCheckpoint()
     {
         RequireInstance();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var watermark = ScheduleMinuteRows.Checkpoint(connection, transaction);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT revision FROM automation.automation_catalog_state WHERE singleton=1;";
-        var revision = command.ExecuteScalar() is long value ? value : throw ScheduleMinuteCodec.Invalid();
+        var revision = database.AutomationConfig.ReadRevision(connection, transaction);
         return new(watermark, revision);
     }
 
@@ -50,7 +50,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
     {
         if (clock.GetUtcNow().ToUnixTimeSeconds() / 60 != minute) return null;
         _ = CommitMinuteCore(null, retainEmpty: true);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ScheduleMinuteRows.ReadMinute(connection, transaction, ScheduleMinuteCodec.OperationId(instance.InstanceId, minute), instance.InstanceId);
     }
@@ -61,14 +61,14 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
         var admission = resources.TryAcquire(Guid.NewGuid(),
             [new("scheduling:state", ResourceClaimMode.Mutation), new("automation:definitions", ResourceClaimMode.Reference),
                 new("settings:host", ResourceClaimMode.Reference)]);
-        using var root = admission.Lease ?? throw new IOException("schedule_admission_blocked");
+        using var root = admission.Lease ?? throw new ScheduleResourceUnavailable(admission);
         var committed = lease.PublishExecution(() =>
         {
             RequireInstance();
             var now = clock.GetUtcNow();
             if (now.Offset != TimeSpan.Zero || now < DateTimeOffset.UnixEpoch) throw new IOException("schedule_clock_invalid");
             var operationId = ScheduleMinuteCodec.OperationId(instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 if (ScheduleMinuteRows.ReadMinuteOccurrences(connection, transaction, operationId, instance.InstanceId) is { } prior)
@@ -77,16 +77,13 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
             AutomationCatalog catalog;
             ScheduleMinuteWatermark watermark;
             long catalogVersion, settingsRevision;
-            using var catalogConnection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-                domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System);
+            using var catalogConnection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using (var transaction = DatabaseConnections.BeginRead(catalogConnection))
             {
                 catalogVersion = ReadCatalogVersion(catalogConnection, transaction);
                 catalog = ReadCatalog(catalogConnection, transaction, catalogVersion);
                 watermark = ScheduleMinuteRows.Checkpoint(catalogConnection, transaction);
-                using var command = catalogConnection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-                settingsRevision = command.ExecuteScalar() is long value ? value : throw ScheduleMinuteCodec.Invalid();
+                settingsRevision = HostSettingsRows.ReadCurrent(catalogConnection, transaction).Revision;
             }
             var diagnostics = new List<ScheduleDiagnostic>();
             var expected = ScheduleMinutePolicy.Scan(instance.InstanceId, catalog, watermark, now, diagnostics.Add);
@@ -98,20 +95,18 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
             var document = new ScheduleMinuteDocument("nexus.schedule.minute", 1, instance.InstanceId,
                 ScheduleMinuteCodec.Subject, now, settingsRevision, expected);
             var identity = ScheduleMinuteCodec.Identity(document);
-            var catalogBytes = BoundedJson.Serialize(catalog);
             return database.Write((connection, transaction) =>
             {
                 if (ScheduleMinuteRows.ReadMinuteOccurrences(connection, transaction, operationId, instance.InstanceId) is { } replay)
                     return replay;
                 var actual = ScheduleMinuteRows.Checkpoint(connection, transaction);
-                // The write transaction reserves automation before comparing versions on the original reader.
-                if (actual != watermark || (ReadCatalogVersion(catalogConnection, null) != catalogVersion &&
-                    !BoundedJson.Serialize(AutomationRows.Read(connection, transaction)).AsSpan().SequenceEqual(catalogBytes)))
+                if (actual != watermark || database.AutomationConfig.ReadRevision(connection, transaction) != catalog.Revision)
                     throw new IOException("schedule_source_revision_conflict");
+                var settings = HostSettingsRows.ReadCurrent(connection, transaction);
+                if (settings.Revision != settingsRevision)
+                    throw new IOException("schedule_source_revision_conflict");
+                HostSettingsRows.EnsureFrozen(connection, transaction, settings);
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-                if (command.ExecuteScalar() is not long current || current != settingsRevision)
-                    throw new IOException("schedule_source_revision_conflict");
                 var waiting = ScheduleWaitingCapacity.CountInside(connection, transaction);
                 foreach (var candidate in document.Scan.Occurrences)
                 {
@@ -131,11 +126,8 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
         return committed;
     }
 
-    private static long ReadCatalogVersion(SqliteConnection connection, SqliteTransaction? transaction)
-    {
-        using var command = DatabaseConnections.Command(connection, transaction, "PRAGMA automation.data_version;");
-        return command.ExecuteScalar() is long value ? value : throw ScheduleMinuteCodec.Invalid();
-    }
+    private long ReadCatalogVersion(SqliteConnection connection, SqliteTransaction? transaction) =>
+        database.AutomationConfig.ReadRevision(connection, transaction);
 
     private AutomationCatalog ReadCatalog(SqliteConnection connection, SqliteTransaction transaction, long version)
     {
@@ -143,7 +135,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
         // The read transaction pins the catalog, and SQLite versions are local to the native handle.
         if (_catalogSnapshot is { } saved && ReferenceEquals(saved.Handle, handle) && saved.DataVersion == version)
             return saved.Catalog;
-        var catalog = AutomationRows.Read(connection, transaction);
+        var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
         _catalogSnapshot = (handle, version, catalog);
         return catalog;
     }
@@ -166,7 +158,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, StateDat
     private ImmutableArray<ScheduledOccurrence> ReadWaitingCore(int limit)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath);
-        using var transaction = DatabaseConnections.BeginRead(connection, DatabaseDomain.Runtime);
+        using var transaction = DatabaseConnections.BeginRead(connection);
         var ids = ScheduleWaitingCapacity.ReadPageInside(connection, transaction, limit);
         var waiting = ids.Select(id => ScheduleMinuteRows.ReadOccurrence(connection, transaction, id, instance.InstanceId)).ToImmutableArray();
         transaction.Commit();
@@ -271,7 +263,7 @@ internal static class ScheduleMinuteRows
             return new(connection, transaction, occurrences, minute.SettingsRevision);
         }
 
-        internal ScheduledOccurrence RequireWaiting(StateDatabase database, Guid id)
+        internal ScheduledOccurrence RequireWaiting(NexusStateDatabase database, Guid id)
         {
             if (!ReferenceEquals(_transaction.Connection, _connection) ||
                 !DatabaseConnections.IsBound(_connection, database.DatabasePath) ||
@@ -430,7 +422,8 @@ internal static class ScheduleMinuteRows
             command.Parameters.AddWithValue("$schedule", item.ScheduleId.ToString("D"));
             command.Parameters.AddWithValue("$date", item.LocalDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
             command.Parameters.AddWithValue("$minute", item.LocalMinute);
-            command.Parameters.AddWithValue("$position", position); command.ExecuteNonQuery();
+            command.Parameters.AddWithValue("$position", position);
+            if (command.ExecuteNonQuery() == 1) ScheduleWaitingCapacity.Enqueue(connection, transaction, item.OccurrenceId);
             command.CommandText = "INSERT INTO main.schedule_minute_occurrences(operation_id,position,occurrence_id) VALUES($id,$position,$occurrence);";
             command.ExecuteNonQuery();
             foreach (var name in new[] { "$occurrence", "$run", "$start", "$schedule", "$date", "$minute", "$position" }) command.Parameters.RemoveAt(name);
@@ -560,6 +553,7 @@ internal static class ScheduleOccurrenceOutcomes
         command.Parameters.AddWithValue("$occurrence", occurrence.Frozen.OccurrenceId.ToString("D"));
         command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$reason", reason); command.ExecuteNonQuery();
+        ScheduleWaitingCapacity.RetireOccurrence(connection, transaction, occurrence.Frozen.OccurrenceId);
         command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation;"; command.ExecuteNonQuery();
     }
 
@@ -573,9 +567,9 @@ internal static class ScheduleOccurrenceOutcomes
 
 internal static class ScheduleMinuteInventory
 {
-    internal static void Verify(StateDatabase database)
+    internal static void Verify(NexusStateDatabase database)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var checkpoint = ScheduleMinuteRows.Checkpoint(connection, transaction);
         using var command = connection.CreateCommand(); command.Transaction = transaction;

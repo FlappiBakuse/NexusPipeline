@@ -32,7 +32,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         using var lease = await AcquireStoppedInstance();
         var database = fixture.Open();
         lease.BindDatabase(database);
-        var journal = Assert.Single(new RecoveryJournalRegistry(database).ReadSnapshot().Journals,
+        var journal = Assert.Single(new OperationRecoveryStore(database).ReadSnapshot().Journals,
             item => item.Kind == JournalKind.UpdateApply);
         var ownership = new JournalRecoveryOwnership(database);
         using var execution = ownership.Begin([journal]);
@@ -55,7 +55,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         var proofRole = proofReads != 0 ? DatabaseDomain.Runtime : broad;
         var statements = proofReads != 0 ? runtimeSql : broadSql;
         var snapshots = statements.Where(sql => sql.Contains("rootpage FROM ", StringComparison.Ordinal)).Distinct();
-        using (var cold = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false, domains: proofRole))
+        using (var cold = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false))
         using (var aliases = cold.CreateCommand())
         {
             aliases.CommandText = "PRAGMA database_list;";
@@ -109,7 +109,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
 
         SQLitePCL.sqlite3 Trace(DatabaseDomain domains, List<string> statements)
         {
-            using var reader = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: domains);
+            using var reader = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             SQLitePCL.strdelegate_trace capture = (_, sql) => statements.Add(sql);
             var handle = reader.Handle!;
             SQLitePCL.raw.sqlite3_trace(handle, capture, null);
@@ -131,12 +131,12 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         if (interruptRecoveryOwner) await fixture.InterruptRecoveryOwner();
         var initialDb = fixture.Open();
         Assert.Equal(new WriterStopObservation(true, WriterState.Stopped), new JournalWriterStore(initialDb).Observe(fixture.JournalId));
-        var accepted = new RecoveryJournalRegistry(initialDb).ReadOperationJournal(fixture.OperationId);
+        var accepted = new OperationRecoveryStore(initialDb).ReadOperationJournal(fixture.OperationId);
         Assert.Equal(fixture.JournalId, accepted.JournalId);
         Assert.Equal(JournalPhase.Prepared, accepted.Phase);
         var effects = new FileEffectOutbox(initialDb).Read(accepted.JournalId);
         Assert.Equal(FileEffectAction.InstallCandidate, Assert.Single(effects).Action);
-        var journals = new JournalStore(fixture.Instance, new());
+        var journals = new OperationStateStore(fixture.Instance, new());
         Assert.ThrowsAny<IOException>(() => journals.Read(accepted.JournalId));
         var original = PhysicalObjectIdentity.Read(fixture.Target);
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
@@ -170,7 +170,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.Equal(0u, host.GetAccounting().ActiveProcesses);
         var database = fixture.Open();
         var registered = AssertRegistration(new(database), accepted, JournalPhase.Committed);
-        new JournalRecoveryEvidence(fixture.Instance, journals).VerifyAll([registered]);
+        new OperationStateRecoveryEvidence(fixture.Instance, journals).VerifyAll([registered]);
         AssertEffectsClosed(effects, new FileEffectOutbox(database).Read(registered.JournalId));
         Assert.Equal(original, PhysicalObjectIdentity.Read(fixture.Target));
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(fixture.Target));
@@ -290,7 +290,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         using var fixture = await Fixture.Create("six");
         await fixture.StopRoot();
         var database = fixture.Open(admission: true);
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var accepted = registry.ReadSnapshot();
         Assert.Equal(new[] { JournalKind.ConfigExchange, JournalKind.ConfigEdit, JournalKind.FileCleanup,
             JournalKind.RunAttempt, JournalKind.UpdateApply, JournalKind.ExtensionApply }.Order(), accepted.Journals.Select(item => item.Kind).Order());
@@ -313,8 +313,8 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.Equal(fixture.RunId, receipt.Facts.RunId); Assert.Equal(fixture.AttemptId, receipt.Facts.AttemptId);
         Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery);
-        var journals = new JournalStore(fixture.Instance, new());
-        new JournalRecoveryEvidence(fixture.Instance, journals).VerifyAll(bound);
+        var journals = new OperationStateStore(fixture.Instance, new());
+        new OperationStateRecoveryEvidence(fixture.Instance, journals).VerifyAll(bound);
         var histories = bound.ToDictionary(item => item.JournalId, item => journals.ReadAllRevisions(item.JournalId).Select(revision => revision.Export()).ToArray());
         var repeated = recovery.Recover(lease);
         Assert.True(repeated.Current.IsReady); Assert.Empty(repeated.Current.Isolations);
@@ -334,7 +334,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         await fixture.StopRoot();
         var database = fixture.Open();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var accepted = registry.ReadSnapshot();
         var plan = Assert.Single(accepted.Journals, item => item.Kind == JournalKind.ExtensionApply);
         Assert.Equal(plan.JournalId, accepted.Journals[^1].JournalId);
@@ -352,9 +352,9 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.Null(new AttemptReceiptStore(database).Read(fixture.AttemptId));
     }
 
-    private static void AssertReadOnlyRefusal(Fixture fixture, StateDatabase database)
+    private static void AssertReadOnlyRefusal(Fixture fixture, NexusStateDatabase database)
     {
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var accepted = registry.ReadOperationJournal(fixture.OperationId);
         Assert.Equal(fixture.JournalId, accepted.JournalId);
         var original = PhysicalObjectIdentity.Read(fixture.Target);
@@ -418,7 +418,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
             ? new(host.GetString()!, Report.GetProperty("extensionPayloadRoot").GetString()!)
             : new(Path.Combine(Root, "payload"), Path.Combine(Instance.RuntimeRoot, "extensions"));
 
-        internal StateDatabase Open(bool admission = false) => StateDatabase.OpenExisting(Instance,
+        internal NexusStateDatabase Open(bool admission = false) => NexusStateDatabase.OpenExisting(Instance,
             Path.Combine(Instance.RuntimeRoot, "diagnostics", "inspection"),
             admission ? new JournalStartupAdmission(Instance, new(), PayloadRoots) : null);
 

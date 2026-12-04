@@ -12,7 +12,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.StorageTests;
 
 [SupportedOSPlatform("windows")]
-internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance, StateDatabase Database, FileTreeScanner Scanner,
+internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, FileTreeScanner Scanner,
     PayloadApplyRoots Roots, FrozenPayloadApply Plan, PayloadPlanCodec Codec) : IDisposable
 {
     internal static PayloadTestFixture Create(JournalKind kind, PayloadAction action)
@@ -21,7 +21,7 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "payload-plan-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var roots = new PayloadApplyRoots(Path.Combine(root, "host-payload"), Path.Combine(root, "extensions"));
         Directory.CreateDirectory(roots.ExtensionPayloadRoot);
         var target = kind == JournalKind.UpdateApply ? roots.HostPayloadRoot : Path.Combine(roots.ExtensionPayloadRoot, "fixture-extension");
@@ -36,9 +36,9 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
             Directory.CreateDirectory(candidate);
             File.WriteAllBytes(Path.Combine(candidate, "README.md"), [3, 5, 7]);
         }
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenPayloadApply(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), kind, action,
             kind == JournalKind.UpdateApply ? null : "fixture-extension", target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!),
             archive.Capture(target, default), archive.Capture(candidate, default),
@@ -98,7 +98,7 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
             new PayloadSourceCodec(Instance, new()).ReadMetadata(Plan.ExtensionSource!).Claims);
         JournalRecoveryResult Execute()
         {
-            var journal = new RecoveryJournalRegistry(Database).ReadJournal(Plan.JournalId);
+            var journal = new OperationRecoveryStore(Database).ReadJournal(Plan.JournalId);
             PayloadWriterObservation Observe(Guid id)
             {
                 var writers = new JournalWriterStore(Database);

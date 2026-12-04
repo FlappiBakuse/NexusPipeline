@@ -33,8 +33,8 @@ public sealed class RecordRetirementTests
     public async Task RetiresStoppedContent()
     {
         using var fixture = await RecordRetirementFixture.CreateAsync();
-        var source = fixture.Source; var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
-        var registered = new RecoveryJournalRegistry(source.Database).ReadJournal(fixture.Receipt.JournalId);
+        var source = fixture.Source; var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var registered = new OperationRecoveryStore(source.Database).ReadJournal(fixture.Receipt.JournalId);
         _ = new PlanReferenceClosure(source.Instance, new(), new(source.Instance, new()), source.Database)
             .Read(registered, AttemptPreparedBinding.Reference(source.Instance, registered));
         var before = fixture.Items.ToArray();
@@ -51,13 +51,13 @@ public sealed class RecordRetirementTests
         fixture.RequireOriginalMetadata(original);
         source.Lease.Dispose();
         using var reopened = InstanceLease.Acquire(source.Instance, new());
-        var database = StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "retirement-reopen"),
+        var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "retirement-reopen"),
             new JournalStartupAdmission(source.Instance, new()));
-        var saved = new LogCatalogReader(source.Instance, database, new())
+        var saved = new LogCatalogReader(source.Instance, database)
             .ReadPage(new(fixture.Receipt.Facts.RunId, fixture.Receipt.Facts.AttemptId));
         Assert.Equal(after, saved.Items.ToArray());
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(database).Read(fixture.Receipt.Facts.AttemptId));
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
     }
 
     private static async Task<ContentRetirementPage> RetireOverHttpAsync(RecordRetirementFixture fixture, LogCatalogItem[] before)
@@ -70,7 +70,7 @@ public sealed class RecordRetirementTests
         var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new RecordControl(authority, new(new RunRecordStore(source.Database), new AttemptHistoryReader(source.Database), fixture.Catalog,
-            fixture.Logs, new ImageCatalogReader(source.Instance, source.Database, contracts), fixture.Retirement), contracts).Map(app);
+            fixture.Logs, new ImageCatalogReader(source.Instance, source.Database), fixture.Retirement), contracts).Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new(address) };
@@ -107,20 +107,20 @@ public sealed class RecordRetirementTests
     public async Task RevertsRetirementFailure()
     {
         using var fixture = await RecordRetirementFixture.CreateAsync();
-        var original = new JournalStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var original = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var before = fixture.Items; var commits = fixture.Source.Database.CommitSequence;
         var operation = Guid.NewGuid();
-        fixture.Hooks.Base.Execute("CREATE TRIGGER records.fail_retirement BEFORE INSERT ON record_retired_contents BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Hooks.Base.Execute("CREATE TRIGGER main.fail_retirement BEFORE INSERT ON record_retired_contents BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
             Assert.Throws<SqliteException>(() => fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId));
             Assert.Equal(commits, fixture.Source.Database.CommitSequence);
-            Assert.DoesNotContain(new RecoveryJournalRegistry(fixture.Source.Database).ReadHistory(), item => item.OperationId == operation);
+            Assert.DoesNotContain(new OperationRecoveryStore(fixture.Source.Database).ReadHistory(), item => item.OperationId == operation);
             foreach (var item in before)
                 using (var originalBytes = fixture.Logs.OpenOriginal(item.Key, item.SnapshotSha256))
                     Assert.Equal(item.RecordedBytes, originalBytes.Length);
         }
-        finally { fixture.Hooks.Base.Execute("DROP TRIGGER records.fail_retirement;"); }
+        finally { fixture.Hooks.Base.Execute("DROP TRIGGER main.fail_retirement;"); }
         Assert.NotNull(fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId));
         fixture.RequireOriginalMetadata(original);
     }
@@ -134,7 +134,7 @@ public sealed class RecordRetirementTests
         var item = fixture.Items[0]; var part = fixture.Logs.Describe(item.Key).Parts[0];
         var path = Path.Combine(fixture.Source.Instance.RuntimeRoot, "blobs", "content", part.Sha256 + ".bin");
         if (fault == "missing") File.Delete(path); else File.WriteAllText(path, "preserve-unknown");
-        var original = new JournalStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var original = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId));
         Assert.Contains(fixture.Items, current => current.Key == item.Key && current.ContentAvailability == RecordContentAvailability.Available);
         Assert.ThrowsAny<IOException>(() => fixture.Logs.OpenOriginal(item.Key, item.SnapshotSha256));
@@ -228,12 +228,12 @@ public sealed class RecordRetirementTests
     {
         using var fixture = await RecordRetirementFixture.CreateAsync();
         var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId));
-        var original = new JournalStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var original = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var id = page.OperationId.ToString("D");
         fixture.Hooks.Base.Execute(fault switch
         {
-            "family" => "UPDATE records.record_content_retirements SET family_digest='" + new string('0', 64) + "' WHERE operation_id='" + id + "';",
-            "membership" => "DELETE FROM records.record_retired_contents WHERE operation_id='" + id + "' AND digest=(SELECT min(digest) FROM records.record_retired_contents WHERE operation_id='" + id + "');",
+            "family" => "UPDATE main.record_content_retirements SET family_digest='" + new string('0', 64) + "' WHERE operation_id='" + id + "';",
+            "membership" => "DELETE FROM main.record_retired_contents WHERE operation_id='" + id + "' AND digest=(SELECT min(digest) FROM main.record_retired_contents WHERE operation_id='" + id + "');",
             _ => "UPDATE main.operations SET subject_id='foreign-subject' WHERE operation_id='" + id + "';"
         });
         Assert.ThrowsAny<IOException>(() => RecordRetirementInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new()));

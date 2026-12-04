@@ -13,7 +13,7 @@ public sealed class ConfigurationEditorProcess : IDisposable
 {
     private readonly ConfigurationWriterProcess _writer;
 
-    public ConfigurationEditorProcess(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    public ConfigurationEditorProcess(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         Guid sessionId, string subject)
     {
         lease.VerifyHeld(instance);
@@ -41,7 +41,7 @@ internal sealed class EditWriterScope : IConfigurationWriterScope
     public ImmutableArray<Guid> JournalIds { get; }
     public ConfigurationEditorCommand? Command { get; }
 
-    internal EditWriterScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid sessionId, string subject)
+    internal EditWriterScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid sessionId, string subject)
     {
         OperationId = sessionId; _subject = subject;
         _edits = new(instance, database, contracts); _closures = new(instance, database, contracts);
@@ -52,8 +52,7 @@ internal sealed class EditWriterScope : IConfigurationWriterScope
         var plans = new ConfigurationPlanCodec(instance, contracts, new(instance, contracts));
         foreach (var resource in session.Resources)
         {
-            var path = Path.Combine(instance.RuntimeRoot, resource.PlanPath);
-            var plan = plans.Read(new(resource.PlanPath, new FileInfo(path).Length, resource.PlanDigest));
+            var plan = plans.Read(RuntimePayloadStore.PlanReference(instance, resource.PlanPath, resource.PlanDigest));
             if (plan.EditPolicy is null) throw new IOException("configuration_editor_write_policy_required");
             if (resource == session.Resources[0]) Command = plan.Editor;
             else if ((Command is null) != (plan.Editor is null) || Command is not null && !EditorCommandPolicy.Equal(Command, plan.Editor!))

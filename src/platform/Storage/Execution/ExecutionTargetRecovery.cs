@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 [SupportedOSPlatform("windows")]
 internal static class ExecutionTargetRecovery
 {
-    internal static void Reconcile(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Reconcile(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, Guid journalId) => lease.PublishExecution(() =>
     {
         lease.VerifyHeld(instance);
@@ -33,10 +33,9 @@ internal static class ExecutionTargetRecovery
             _ = evidence.Require(current, state.Total, state.Latest.Root);
             var creator = TargetRootFacts.Creator(database, item.Binding);
             var root = TargetRootFacts.Read(database, item.Binding);
-            var frozen = state.Total.Steps.Single(step => step.StepId == item.Binding.StepId).Target!.Pc!.ReadyImage;
-            PcTargetImage? retainedImage = current.Stage == "retentionPrepared" ?
-                new(frozen.Path, frozen.SizeBytes, frozen.Sha256, new(frozen.Identity.VolumeSerial, frozen.Identity.FileId)) : null;
-            using var native = PreparedRecoveryObservation.Capture(item.Binding.JobName, item.Binding.SessionId, creator, root, retainedImage);
+            var retainedExecutable = current.Stage == "retentionPrepared"
+                ? state.Total.Steps.Single(step => step.StepId == item.Binding.StepId).Target!.Pc!.ReadyExecutable : null;
+            using var native = PreparedRecoveryObservation.CapturePc(item.Binding.JobName, item.Binding.SessionId, creator, root, retainedExecutable);
             native.Use(item.Binding.JobName, item.Binding.SessionId, creator, root, observation =>
             {
                 var retained = observation.Kind == "retained";

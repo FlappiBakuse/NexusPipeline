@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 
 internal static class NotificationWorkFanout
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts, NotificationWorkSnapshot source,
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, NotificationWorkSnapshot source,
         SqliteConnection connection, SqliteTransaction transaction)
     {
         var (table, subject, kind) = source.Document.Format switch
@@ -18,7 +18,7 @@ internal static class NotificationWorkFanout
         var targets = source.Document.Targets.Where(item => item.Disposition == "queued")
             .ToDictionary(item => item.TaskId.ToString("D"), StringComparer.Ordinal);
         using var command = NotificationDeliveryRows.Command(connection, transaction,
-            $"SELECT m.task_id,m.delivery_operation_id,d.relative_path,d.size_bytes,d.sha256 FROM {DatabaseTables.Name(table)} m JOIN notifications.notification_deliveries d ON d.operation_id=m.delivery_operation_id WHERE m.operation_id=$0 ORDER BY m.task_id;",
+            $"SELECT m.task_id,m.delivery_operation_id,d.relative_path,d.size_bytes,d.sha256 FROM {DatabaseTables.Name(table)} m JOIN main.notification_deliveries d ON d.operation_id=m.delivery_operation_id WHERE m.operation_id=$0 ORDER BY m.task_id;",
             source.Document.OperationId.ToString("D"));
         var deliveries = new List<(string TaskId, string OperationId, BlobReference Reference)>();
         using (var rows = command.ExecuteReader())

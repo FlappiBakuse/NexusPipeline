@@ -7,21 +7,19 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-internal sealed class AssetPreparationJournal(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+internal sealed class AssetPreparationJournal(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     FrozenAssetPreparation frozen, BlobReference reference)
 {
     private readonly AssetPreparationPlan _plan = frozen.ReadWire();
-    private readonly JournalStore _store = new(instance, contracts);
-    private readonly RecoveryJournalRegistry _registry = new(database);
+    private readonly OperationStateStore _store = new(instance, contracts);
+    private readonly OperationRecoveryStore _registry = new(database);
     internal Guid Id => Guid.Parse(_plan.JournalId);
 
     internal RegisteredJournal Registered() => _registry.ReadJournal(Id);
 
     internal JournalDocument? ReadOptional()
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", _plan.JournalId));
-        if (File.Exists(path)) throw new IOException("asset_journal_shape_invalid");
-        if (!Directory.Exists(path))
+        if (!_store.Exists(Id))
         {
             var registered = Registered();
             if (registered.Phase != JournalPhase.Prepared || registered.Revision != 1) throw new IOException("asset_journal_missing_after_prepared");
@@ -79,7 +77,7 @@ internal sealed class AssetPreparationJournal(RuntimeInstance instance, Contract
     internal void ProjectNonterminal()
     {
         var registered = Registered();
-        foreach (var document in _store.ReadAllRevisions(Id).Where(value => value.Revision > registered.Revision))
+        foreach (var document in _store.ReadAfter(Id, registered.Revision))
         {
             Verify(document);
             if (document.Phase == JournalPhase.Committed) break;

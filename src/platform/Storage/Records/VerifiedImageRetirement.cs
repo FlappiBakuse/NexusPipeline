@@ -9,15 +9,15 @@ internal sealed class VerifiedImageRetirement
 {
     private VerifiedImageRetirement() { }
 
-    internal static VerifiedImageRetirement? ForAsset(RuntimeInstance instance, StateDatabase database,
+    internal static VerifiedImageRetirement? ForAsset(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid runId, BlobReference png) =>
         Read(instance, database, contracts, runId, png, _ => true, null);
 
-    private static VerifiedImageRetirement? Read(RuntimeInstance instance, StateDatabase database,
+    private static VerifiedImageRetirement? Read(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid runId, BlobReference png, Func<RecordRetirementImage, bool> matches, ReadScope? scope)
     {
         IReadOnlyList<BlobReference> references;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             references = RecordRetirementRows.ProofsFor(connection, transaction, runId, [png]);
@@ -37,7 +37,7 @@ internal sealed class VerifiedImageRetirement
         return new();
     }
 
-    internal sealed class ReadScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid runId)
+    internal sealed class ReadScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid runId)
     {
         private RecordRetirementFamily? _family;
         private readonly Dictionary<BlobReference, RecordRetirementDocument> _proofs = [];

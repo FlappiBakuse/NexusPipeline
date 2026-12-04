@@ -10,6 +10,40 @@ internal static class InstallerRuntimeRemoval
     internal static string Runtime(string root) => Path.Combine(root, "runtime");
     internal static string Retired(string root) => Path.Combine(root, ".nexus-uninstall-data");
 
+    internal static void RemoveVolatile(RuntimeInstance instance, InstanceLease lease, InstallationIdentity identity)
+        => RemoveRuntimeDirectories(instance, lease, identity, removeState: false);
+
+    internal static void RemoveRetainedState(RuntimeInstance instance, InstanceLease lease, InstallationIdentity identity)
+    {
+        if (identity.State != "retained-data") throw InstallationIdentityCodec.Invalid();
+        RemoveRuntimeDirectories(instance, lease, identity, removeState: true);
+    }
+
+    private static void RemoveRuntimeDirectories(RuntimeInstance instance, InstanceLease lease, InstallationIdentity identity, bool removeState)
+    {
+        InstallerRuntimeGate.RequireHeld(identity.ApplicationRoot);
+        lease.VerifyHeld(instance);
+        if (instance.InstanceId != identity.RuntimeId || PhysicalObjectIdentity.Read(instance.RuntimeRoot) != identity.RuntimeIdentity)
+            throw InstallationIdentityCodec.Invalid();
+        var layout = new RuntimeLayout(instance);
+        if (removeState)
+        {
+            // The installer guard keeps Host admission closed while the database connections drain.
+            lease.Dispose();
+            lease.WhenExecutionPublicationsReleased.GetAwaiter().GetResult();
+        }
+        foreach (var path in removeState ? new[] { layout.State } : new[] { layout.Temp, layout.DesktopProfile })
+        {
+            if (!Exists(path)) continue;
+            var tree = new FileTreeScanner(Budget).Capture(path, default);
+            if (tree.Shape != FileObjectKind.Directory) throw InstallationIdentityCodec.Invalid();
+            PhysicalTreeIdentity.RequireSingleLinks(path, tree);
+            var objects = PhysicalTreeIdentity.Capture(path, tree)
+                .ToDictionary(item => item.RelativePath, item => item.Identity, StringComparer.Ordinal);
+            DeleteTree(path, identity.RuntimeIdentity, tree, objects);
+        }
+    }
+
     internal static (FileTreeSnapshot Tree, PhysicalTreeObject[] Objects) Freeze(InstallationIdentity identity)
     {
         var root = Runtime(identity.ApplicationRoot);
@@ -50,15 +84,21 @@ internal static class InstallerRuntimeRemoval
         if (!Exists(retired)) return;
         var remaining = RequireTree(retired, intent, complete: false);
         var objects = intent.Objects.ToDictionary(item => item.RelativePath, item => item.Identity, StringComparer.Ordinal);
-        foreach (var entry in remaining.Entries.OrderByDescending(entry => entry.RelativePath.Count(character => character == '/'))
+        DeleteTree(retired, identity.RootIdentity, remaining, objects);
+        Verify(intent, removed: true);
+    }
+
+    private static void DeleteTree(string root, PhysicalObjectIdentity parentIdentity, FileTreeSnapshot snapshot,
+        IReadOnlyDictionary<string, PhysicalObjectIdentity> objects)
+    {
+        foreach (var entry in snapshot.Entries.OrderByDescending(entry => entry.RelativePath.Count(character => character == '/'))
             .ThenByDescending(entry => entry.RelativePath.Length))
         {
-            var path = entry.RelativePath.Length == 0 ? retired : Path.Combine(retired, entry.RelativePath);
+            var path = entry.RelativePath.Length == 0 ? root : Path.Combine(root, entry.RelativePath);
             var separator = entry.RelativePath.LastIndexOf('/');
-            var parent = entry.RelativePath.Length == 0 ? identity.RootIdentity : objects[separator < 0 ? "" : entry.RelativePath[..separator]];
+            var parent = entry.RelativePath.Length == 0 ? parentIdentity : objects[separator < 0 ? "" : entry.RelativePath[..separator]];
             PhysicalObjectDeletion.DeleteVerified(new(path, parent, objects[entry.RelativePath], entry.Kind, entry.SizeBytes, entry.Sha256));
         }
-        Verify(intent, removed: true);
     }
 
     private static FileTreeSnapshot RequireTree(string root, InstallerDataIntent intent, bool complete)

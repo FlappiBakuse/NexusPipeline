@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Storage.Settings;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -9,14 +10,14 @@ using System.Security.Cryptography;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsStore
+public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettingsStore
 {
     public static OperationIdentity Identity(Guid operationId, string subjectId, HostSettingsChange change) =>
         new(operationId, subjectId, Digest(change), "settings.save");
 
     public HostSettingsSnapshot Read()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return HostSettingsRows.ReadCurrent(connection, transaction);
     }
@@ -24,8 +25,10 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
     internal HostSettingsSnapshot ReadRevision(long revision)
     {
         if (revision is < 0 or > 9007199254740991) throw new HostSettingsException("settings_revision_invalid");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
+        var current = HostSettingsRows.ReadCurrent(connection, transaction);
+        if (current.Revision == revision) return current;
         return HostSettingsRows.Read(connection, transaction, revision);
     }
 
@@ -41,19 +44,23 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
         {
             var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
             if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
-            var before = HostSettingsRows.ReadCurrent(connection, transaction);
+            var head = HostSettingsRows.ReadHead(connection, transaction);
+            var before = head.Settings;
             var next = HostSettingsPolicy.Next(before, change.ExpectedRevision, change.Values);
             if (before.Values.AutoStart != next.Values.AutoStart && startup is null)
                 throw new HostSettingsException("settings_startup_effect_required");
             if (StartupIntentRows.ReadAll(connection, transaction, database.InstanceId, pendingOnly: true).Count != 0)
                 throw new HostSettingsException("settings_startup_recovery_required");
-            HostSettingsRows.Insert(connection, transaction, next);
-            HostSettingsRows.Execute(connection, transaction, "UPDATE system.settings_current SET revision=$0 WHERE singleton=1;", next.Revision);
-            HostSettingsRows.Execute(connection, transaction, "INSERT INTO system.settings_mutations VALUES($0,$1);", operation.OperationId, next.Revision);
+            HostSettingsRows.Stage(connection, transaction, head.Configuration, before, next);
+            HostSettingsRows.Execute(connection, transaction, "INSERT INTO main.settings_mutations VALUES($0,$1);", operation.OperationId, next.Revision);
             if (startup is not null) StartupIntentRows.Register(connection, transaction, startup, database.InstanceId, operation.OperationId, before, next);
             else HostSettingsRows.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation.OperationId);
-            return ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
-        });
+            var result = ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
+            if (OperatingSystem.IsWindows() && !before.Values.Extensions.SequenceEqual(next.Values.Extensions))
+                new ExtensionInstallRegistry(new(database.InstanceId, database.RuntimeRoot, default))
+                    .RecordPreferences(before.Values.Extensions, next.Values.Extensions);
+            return result;
+        }, durable: true);
     }
 
     internal SettingsExtensionIntent ReadExtensionIntent(string extensionId, bool firstInstallation)
@@ -92,7 +99,8 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
             if ((long)command.ExecuteScalar()! != 1) throw new IOException("extension_settings_publication_unbound");
         }
         JournalEffectGate.Require(connection, transaction, journalId, NexusPipeline.Core.Configuration.EffectGateState.Entered);
-        var before = HostSettingsRows.ReadCurrent(connection, transaction);
+        var head = HostSettingsRows.ReadHead(connection, transaction);
+        var before = head.Settings;
         if (ExtensionIntent(before, extensionId, expected.InitializeEnabledPreference) != expected)
             throw new HostSettingsException("settings_revision_conflict");
         if (!expected.InitializeEnabledPreference) return before.Revision;
@@ -102,12 +110,7 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
                 .OrderBy(item => item.ExtensionId, StringComparer.Ordinal).ToImmutableArray()
         };
         var next = HostSettingsPolicy.Next(before, expected.SettingsRevision, values);
-        HostSettingsRows.Insert(connection, transaction, next);
-        using var advance = connection.CreateCommand(); advance.Transaction = transaction;
-        advance.CommandText = "UPDATE system.settings_current SET revision=$next WHERE singleton=1 AND revision=$expected;";
-        advance.Parameters.AddWithValue("$next", next.Revision);
-        advance.Parameters.AddWithValue("$expected", before.Revision);
-        if (advance.ExecuteNonQuery() != 1) throw new HostSettingsException("settings_revision_conflict");
+        HostSettingsRows.Stage(connection, transaction, head.Configuration, before, next);
         return next.Revision;
     }
 
@@ -128,7 +131,7 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
     internal SettingsSaveResult? Lookup(OperationIdentity operation, HostSettingsChange change)
     {
         VerifyIdentity(operation, change);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId);
     }
@@ -137,7 +140,7 @@ public sealed class HostSettingsStore(StateDatabase database) : IHostSettingsSto
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT result_revision FROM system.settings_mutations WHERE operation_id=$id;";
+        command.CommandText = "SELECT result_revision FROM main.settings_mutations WHERE operation_id=$id;";
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         var revision = command.ExecuteScalar() ?? throw new IOException("settings_operation_requires_reconciliation");
         return new(operationId, HostSettingsRows.Read(connection, transaction, Convert.ToInt64(revision)), false)
@@ -156,17 +159,54 @@ internal sealed record SettingsExtensionIntent(long SettingsRevision, bool Desir
 
 internal static class HostSettingsRows
 {
+    private const string Document = "settings.json";
+    private static readonly ulong DefaultFingerprint = ConfigFingerprint.Hash(RuntimeConfigStore.Encode(HostSettings.Default));
+    private static readonly HostSettings RepairSettings = HostSettings.Default with
+        { Updates = HostSettings.Default.Updates with { CheckEnabled = false } };
     private const string Columns = "revision,auto_start,desktop_mode,minimize_to_tray,open_desktop,web_port,remote_access," +
         "mcp_enabled,mcp_write,mcp_port,retention_days,log_level,locale,proxy_mode,proxy_url,proxy_user," +
         "update_check,update_auto,plugin_auto,update_channel,update_source,plugin_source,retry_enabled,retry_backoff_seconds";
 
-    internal static HostSettingsSnapshot ReadCurrent(SqliteConnection connection, SqliteTransaction transaction)
+    internal static HostSettingsSnapshot ReadCurrent(SqliteConnection connection, SqliteTransaction transaction) =>
+        ReadHead(connection, transaction).Settings;
+
+    internal static (RuntimeConfigSnapshot Configuration, HostSettingsSnapshot Settings) ReadHead(SqliteConnection connection,
+        SqliteTransaction transaction, RuntimeConfigStore? owner = null)
     {
+        var configuration = (owner ?? DatabaseConnections.Configuration(connection, transaction)).Read();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-        var value = command.ExecuteScalar() ?? throw new IOException("settings_current_missing");
-        return Read(connection, transaction, Convert.ToInt64(value, CultureInfo.InvariantCulture));
+        command.CommandText = "SELECT revision,config_fingerprint FROM main.settings_current WHERE singleton=1;";
+        using var row = command.ExecuteReader();
+        if (!row.Read()) throw new IOException("settings_current_missing");
+        var fingerprint = configuration.Hashes.GetValueOrDefault(Document);
+        var version = row.IsDBNull(1) ? 0UL : ulong.Parse(row.GetString(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        var revision = row.GetInt64(0);
+        if (configuration.SettingsInvalid || configuration.Settings is not { } settings)
+            return (configuration, new(revision, RepairSettings));
+        if (version != fingerprint && (revision != 0 || fingerprint != DefaultFingerprint))
+            revision = (1L << 51) | (long)(fingerprint & ((1UL << 51) - 1));
+        return (configuration, new(revision, settings));
+    }
+
+    internal static void Stage(SqliteConnection connection, SqliteTransaction transaction, RuntimeConfigSnapshot configuration,
+        HostSettingsSnapshot before, HostSettingsSnapshot next)
+    {
+        if (configuration.SettingsInvalid) throw new HostSettingsException("settings_revision_conflict");
+        EnsureFrozen(connection, transaction, before);
+        EnsureFrozen(connection, transaction, next);
+        var payload = RuntimeConfigStore.Encode(next.Values);
+        Execute(connection, transaction, "UPDATE main.settings_current SET revision=$0,config_fingerprint=$1 WHERE singleton=1;",
+            next.Revision, ConfigFingerprint.Hash(payload).ToString("x16", CultureInfo.InvariantCulture));
+        DatabaseConnections.Configuration(connection, transaction).PrepareInside(connection, transaction, configuration.Revision,
+            new() { [Document] = payload }, static () => new HostSettingsException("settings_revision_conflict"));
+    }
+
+    internal static void EnsureFrozen(SqliteConnection connection, SqliteTransaction transaction, HostSettingsSnapshot snapshot)
+    {
+        using var existing = DatabaseConnections.Command(connection, transaction,
+            "SELECT 1 FROM main.settings_snapshots WHERE revision=$0;", snapshot.Revision);
+        if (existing.ExecuteScalar() is null) Insert(connection, transaction, snapshot);
     }
 
     internal static HostSettingsSnapshot Read(SqliteConnection connection, SqliteTransaction transaction, long revision)
@@ -175,7 +215,7 @@ internal static class HostSettingsRows
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = $"SELECT {Columns} FROM system.settings_snapshots WHERE revision=$revision;";
+            command.CommandText = $"SELECT {Columns} FROM main.settings_snapshots WHERE revision=$revision;";
             command.Parameters.AddWithValue("$revision", revision);
             using var row = command.ExecuteReader();
             if (!row.Read()) throw new IOException("settings_snapshot_missing");
@@ -191,7 +231,7 @@ internal static class HostSettingsRows
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT extension_id,enabled FROM system.settings_extensions WHERE revision=$revision ORDER BY extension_id LIMIT 257;";
+            command.CommandText = "SELECT extension_id,enabled FROM main.settings_extensions WHERE revision=$revision ORDER BY extension_id LIMIT 257;";
             command.Parameters.AddWithValue("$revision", revision);
             using var rows = command.ExecuteReader();
             while (rows.Read()) extensions.Add(new(rows.GetString(0), rows.GetBoolean(1)));
@@ -211,10 +251,10 @@ internal static class HostSettingsRows
             v.Updates.CheckEnabled, v.Updates.AutoApplyEnabled, v.Updates.PluginAutoUpdateEnabled, v.Updates.Channel,
             v.Updates.SourceUrl, v.Updates.PluginSource, v.AutomaticRetry.Enabled, v.AutomaticRetry.BackoffSeconds];
         // The existing catalog requires this column. Configuration repair is always available subject to capability checks.
-        Execute(connection, transaction, $"INSERT INTO system.settings_snapshots({Columns},config_repair) VALUES(" +
+        Execute(connection, transaction, $"INSERT INTO main.settings_snapshots({Columns},config_repair) VALUES(" +
             string.Join(',', Enumerable.Range(0, values.Length).Select(index => "$" + index)) + ",1);", values);
         foreach (var item in v.Extensions)
-            Execute(connection, transaction, "INSERT INTO system.settings_extensions VALUES($0,$1,$2);", snapshot.Revision, item.ExtensionId, item.Enabled);
+            Execute(connection, transaction, "INSERT INTO main.settings_extensions VALUES($0,$1,$2);", snapshot.Revision, item.ExtensionId, item.Enabled);
     }
 
     internal static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params object?[] values)

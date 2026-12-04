@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Execution.Judgement;
@@ -47,8 +48,20 @@ internal static class MaaWorkerSource
             new { id = "one", name = "controlled", controllerName = "PC", resourceName = "Official", tasks = new[] {
                 new { id = "first", taskName = "Daily", enabled = true, enabledByController = new { PC = true }, optionValues = new { } },
                 new { id = "second", taskName = "Daily", enabled = true, enabledByController = new { PC = true }, optionValues = new { } } } } } }));
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(source.ConfigurationFile!, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(source.ConfigurationFile!, default).Snapshot;
         source.Save(new(source.Address, 1, 1, AdapterConfigurationPolicy.Contract(changed, changed.AdapterResources[0]), tree, ConfigurationUpdateKind.Manual));
+    }
+
+    internal static void RequireProtectedCoordinate(ProjectSourceFixture source)
+    {
+        var path = Path.Combine(source.Path, "assets/interface.json");
+        var declaration = JsonNode.Parse(File.ReadAllBytes(path))!.AsObject();
+        declaration["global_option"] = new JsonArray("Coordinate");
+        declaration["option"] = JsonNode.Parse("""
+            {"Coordinate":{"type":"input","inputs":[{"name":"Y","password":true,"pipeline_type":"int","verify":"^[1-9][0-9]$"}],
+            "pipeline_override":{"DailyEntry":{"target":[123,"{Y}",1,1]}}}}
+            """);
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(declaration));
     }
 
     internal const string Adapter = """

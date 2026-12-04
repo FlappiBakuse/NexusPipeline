@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Configuration;
 
-public sealed class ConfigurationTaskTransformation(ImmutableBlobStore blobs)
+public sealed class ConfigurationTaskTransformation(RuntimePayloadStore blobs)
 {
     internal Action? DocumentRead { get; init; }
     public ImmutableArray<ConfigurationCapturedTasks> Capture(Guid configurationOperationId, ConfigurationRevision source,

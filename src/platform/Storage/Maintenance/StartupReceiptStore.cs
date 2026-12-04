@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Maintenance;
 
 [SupportedOSPlatform("windows")]
-internal sealed class StartupReceiptStore(RuntimeInstance instance, StateDatabase database,
+internal sealed class StartupReceiptStore(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier)
 {
     internal BlobReference Prepare(InstanceLease lease, MaintenanceStartupChallenge challenge, string startupJobName,
@@ -27,7 +27,7 @@ internal sealed class StartupReceiptStore(RuntimeInstance instance, StateDatabas
         var bytes = BoundedJson.Serialize(document);
         using var shape = contracts.Read(bytes, "update-receipt.schema.json");
         inputs.RequireCurrent(database, challenge.Binding); lease.VerifyHeld(instance);
-        return new ImmutableBlobStore(instance, contracts).PersistPlan(bytes);
+        return new RuntimePayloadStore(instance, contracts).PersistPlan(bytes);
     }
 
     internal StartupReceiptLease ReadPrepared(MaintenanceStartupChallenge challenge, MaintenanceStartupReply reply,
@@ -36,11 +36,11 @@ internal sealed class StartupReceiptStore(RuntimeInstance instance, StateDatabas
         MaintenanceStartupFrames.Require(challenge);
         if (reply.Binding != challenge.Binding || reply.Nonce != challenge.Nonce) throw Invalid();
         var inputs = MaintenanceStartupInputs.Hold(instance, database, contracts, roots, verifier, challenge.Binding, cancellation);
-        FileStream? held = null;
+        Stream? held = null;
         try
         {
             RequireHost(inputs, actualHost);
-            held = new ImmutableBlobStore(instance, contracts).OpenVerified(reply.Receipt);
+            held = new RuntimePayloadStore(instance, contracts).OpenVerified(reply.Receipt);
             var bytes = new byte[checked((int)held.Length)]; held.ReadExactly(bytes);
             using var document = contracts.Read(bytes, "update-receipt.schema.json");
             var expected = Build(inputs, challenge, actualHost, reply.StartupGeneration, actualJobName);

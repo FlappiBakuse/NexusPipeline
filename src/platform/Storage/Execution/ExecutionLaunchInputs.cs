@@ -5,14 +5,29 @@ using NexusPipeline.Platform.Processes;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed record ExecutionFrozenLaunch(string LaunchKind, ExecutionPlanInterpreterImage Source,
-    ExecutionPlanInterpreterImage Command, IReadOnlyList<string> SourceArguments, IReadOnlyList<string> Arguments,
-    string WorkingDirectory, FileTreePhysicalIdentity WorkingDirectoryIdentity);
+internal sealed record ExecutionFrozenLaunch(string LaunchKind, ExecutionValuesInterpreterImage Source,
+    ExecutionValuesInterpreterImage Command, IReadOnlyList<string> SourceArguments, IReadOnlyList<string> Arguments,
+    string WorkingDirectory, ExecutionValuesPhysicalIdentity WorkingDirectoryIdentity);
 
 internal static class ExecutionLaunchInputs
 {
+    internal static ExecutionTargetLaunch PcLaunch(string source, IReadOnlyList<string> arguments)
+    {
+        var kind = Kind(source);
+        var command = kind == "native" ? source : CommandPath(kind);
+        var commandArguments = Arguments(kind, source, arguments);
+        var line = WindowsCommandLine.Build(command, commandArguments, kind == "command"
+            ? CommandLineSyntax.CommandInterpreter : CommandLineSyntax.ArgumentVector);
+        if (line.Length >= 32767) throw new IOException("execution_launch_command_line_limit");
+        return new()
+        {
+            LaunchKind = kind, SourcePath = source, CommandPath = command, SourceArguments = arguments.ToArray(),
+            Arguments = commandArguments, WorkingDirectory = Path.GetDirectoryName(source)!
+        };
+    }
+
     internal static ExecutionFrozenLaunch Capture(AutomationPath executable, IReadOnlyList<string> arguments,
-        string workingDirectory, FileTreePhysicalIdentity workingDirectoryIdentity, IReadOnlyDictionary<Guid, AutomationRoot> roots, PlanInputLease? inputs = null)
+        string workingDirectory, ExecutionValuesPhysicalIdentity workingDirectoryIdentity, IReadOnlyDictionary<Guid, AutomationRoot> roots, PlanInputLease? inputs = null)
     {
         var sourcePath = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(roots[executable.RootId].Path, executable.RelativePath));
         var kind = Kind(sourcePath);
@@ -25,7 +40,7 @@ internal static class ExecutionLaunchInputs
     }
 
     internal static void Require(ExecutionFrozenLaunch launch, string source, IReadOnlyList<string> arguments,
-        string workingDirectory, FileTreePhysicalIdentity workingDirectoryIdentity)
+        string workingDirectory, ExecutionValuesPhysicalIdentity workingDirectoryIdentity)
     {
         var kind = Kind(source);
         if (launch.SourceArguments.Any(argument => argument.Contains('\0')) || launch.Arguments.Any(argument => argument.Contains('\0')) ||
@@ -44,7 +59,7 @@ internal static class ExecutionLaunchInputs
         foreach (var image in new[] { launch.Source, launch.Command }) RequireImage(image);
     }
 
-    internal static void RequireImage(ExecutionPlanInterpreterImage image)
+    internal static void RequireImage(ExecutionValuesInterpreterImage image)
     {
         if (PhysicalPathPolicy.NormalizeSyntax(image.Path) != image.Path) throw new IOException("execution_launch_path_not_canonical");
         string? prior = null;

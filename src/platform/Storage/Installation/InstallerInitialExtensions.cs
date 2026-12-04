@@ -12,12 +12,11 @@ namespace NexusPipeline.Platform.Storage.Installation;
 [SupportedOSPlatform("windows")]
 internal static class InstallerInitialExtensions
 {
-    internal static async Task InstallAsync(RuntimeInstance instance, InstanceLease lease, string application, string source)
+    internal static async Task InstallAsync(RuntimeInstance instance, InstanceLease lease, NexusStateDatabase database,
+        string application, string source)
     {
         var contracts = new ContractReader();
         var roots = new PayloadApplyRoots(application, Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = File.Exists(Path.Combine(instance.RuntimeRoot, "state-initialization.guard"))
-            ? StateDatabase.OpenCurrent(instance, lease) : StateDatabase.CreateFresh(instance, lease);
         Directory.CreateDirectory(roots.ExtensionPayloadRoot);
         var recovery = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));

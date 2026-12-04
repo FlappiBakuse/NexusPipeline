@@ -45,11 +45,8 @@ internal sealed class InstallationPayload : IDisposable
             using var window = File.OpenRead(Path.Combine(root, ApplicationTree.MaintenanceEntry));
             var hostSha256 = manifest.Files.Single(file => file.RelativePath == ApplicationTree.HostEntry).Sha256;
             UpdateBuildProfile.RequireWindow(window, profile, hostSha256);
-            if (manifest.Files.Any(file => file.RelativePath == ApplicationTree.LauncherEntry))
-            {
-                using var launcher = new FileStream(Path.Combine(root, ApplicationTree.LauncherEntry), FileMode.Open, FileAccess.Read, FileShare.Read);
-                UpdateBuildProfile.RequireBundle(launcher, "NexusPipeline.Launcher.dll", profile);
-            }
+            using var launcher = File.OpenRead(Path.Combine(root, ApplicationTree.LauncherEntry));
+            UpdateBuildProfile.RequireBundle(launcher, "NexusPipeline.Launcher.dll", profile);
             return new(root, expectedManifestSha256, manifest, objects.Single(item => item.RelativePath.Length == 0).Identity,
                 snapshot, Array.AsReadOnly(objects.ToArray()), held);
         }

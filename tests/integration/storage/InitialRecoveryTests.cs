@@ -20,7 +20,7 @@ public sealed class InitialRecoveryTests
         var fixture = Create();
         var identity = PhysicalObjectIdentity.Read(fixture.Target);
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var evidence = new JournalRecoveryEvidence(fixture.Instance, fixture.Journals);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals);
         evidence.VerifyRecognizedAll([fixture.Registered]);
         var work = fixture.Handler.Prepare(fixture.Registered);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -95,14 +95,14 @@ public sealed class InitialRecoveryTests
         var directory = Path.Combine(fixture.Instance.RuntimeRoot, "journals", fixture.Registered.JournalId.ToString("D"));
         Directory.CreateDirectory(directory);
         var identity = PhysicalObjectIdentity.Read(directory);
-        var evidence = new JournalRecoveryEvidence(fixture.Instance, fixture.Journals);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals);
         Assert.Equal("journal_history_limit_or_missing", Assert.Throws<IOException>(() => evidence.VerifyRecognizedAll([fixture.Registered])).Message);
         Assert.Equal("journal_history_limit_or_missing", Assert.Throws<IOException>(() => fixture.Handler.Prepare(fixture.Registered)).Message);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(directory));
         Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
     }
 
-    internal static RegisteredJournal AssertRegistration(RecoveryJournalRegistry registry, RegisteredJournal expected, JournalPhase phase)
+    internal static RegisteredJournal AssertRegistration(OperationRecoveryStore registry, RegisteredJournal expected, JournalPhase phase)
     {
         var actual = registry.ReadOperationJournal(expected.OperationId);
         Assert.Equal(expected.ResourceKeys.Order(StringComparer.Ordinal), actual.ResourceKeys.Order(StringComparer.Ordinal));
@@ -115,14 +115,14 @@ public sealed class InitialRecoveryTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var database = NexusStateDatabase.CreateFresh(instance);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var target = Path.Combine(root, "target.config");
         var candidate = Path.Combine(root, "input.config");
         File.WriteAllBytes(target, [1, 2, 3]);
         File.WriteAllBytes(candidate, [4, 5]);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(root), archive.Capture(target, CancellationToken.None), archive.Capture(candidate, CancellationToken.None));
         using var preparedPlan = new ConfigurationPlanCodec(instance, contracts, blobs).Freeze(plan);
@@ -136,7 +136,7 @@ public sealed class InitialRecoveryTests
         }
         var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1,
             reference.RelativePath, reference.Sha256, ["configuration:fixture"]);
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         registry.AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), registered,
             [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, reference.Sha256, null)], DateTimeOffset.UtcNow);
         if (fault == "started-effect") new FileEffectOutbox(database).Record(plan.JournalId, "install-candidate", FileEffectState.Pending, FileEffectState.Started, new string('d', 64));
@@ -147,7 +147,7 @@ public sealed class InitialRecoveryTests
 
     private static string[] Fingerprints(string root)
     {
-        var database = Path.Combine(root, "state", "runtime.db");
+        var database = Path.Combine(root, "state", "nexus.db");
         // SQLite readers can maintain the shared-memory index and create an empty WAL without changing persistent pages.
         return Directory.GetFiles(root, "*", SearchOption.AllDirectories)
             .Where(path => !StringComparer.OrdinalIgnoreCase.Equals(path, database + "-shm") &&
@@ -155,6 +155,6 @@ public sealed class InitialRecoveryTests
             .Order(StringComparer.Ordinal)
             .Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
     }
-    private sealed record Fixture(RuntimeInstance Instance, RegisteredJournal Registered, RecoveryJournalRegistry Registry,
-        JournalStore Journals, FileEffectOutbox Outbox, ConfigurationRecoveryHandler Handler, string Target);
+    private sealed record Fixture(RuntimeInstance Instance, RegisteredJournal Registered, OperationRecoveryStore Registry,
+        OperationStateStore Journals, FileEffectOutbox Outbox, ConfigurationRecoveryHandler Handler, string Target);
 }

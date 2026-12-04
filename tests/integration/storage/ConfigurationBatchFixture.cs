@@ -11,7 +11,7 @@ internal sealed class ConfigurationBatchFixture
 {
     internal string Root { get; }
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal ConfigurationRevisionStore Revisions { get; }
     internal ConfigurationBatchStore Batches { get; }
     internal Guid Binding { get; }
@@ -21,7 +21,7 @@ internal sealed class ConfigurationBatchFixture
     {
         Root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "config-batch-" + Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(Root, "runtime"));
-        Database = StateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance);
         var changes = AutomationDefinitionSeed.Create(Root);
         var definitions = new AutomationDefinitionStore(Database);
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
@@ -39,7 +39,7 @@ internal sealed class ConfigurationBatchFixture
     internal ConfigurationRevisionChange CaptureTree(string resource, string path, long expectedRevision = 0)
     {
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var tree = new FileTreeArchive(scanner, new(Instance, new())).Capture(path, default);
+        var tree = new RuntimeTreeTransfer(scanner, new(Instance, new())).Capture(path, default);
         return new(new(Binding, resource), expectedRevision, 1, new(1, new('a', 64), null, false), tree.Snapshot, ConfigurationUpdateKind.Manual);
     }
 

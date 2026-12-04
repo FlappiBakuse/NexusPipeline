@@ -7,13 +7,13 @@ using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class WriterAdmissionStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal void RequireEditorAdmission(Guid operationId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_edit_sessions WHERE session_id=$operation AND phase IN (0,1) AND writer_gate=0);";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE session_id=$operation AND phase IN (0,1) AND writer_gate=0);";
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
         if ((long)command.ExecuteScalar()! != 1) throw new IOException("configuration_editor_start_closed");
     }
@@ -21,7 +21,7 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDataba
     internal void CloseEditorAdmission(Guid operationId) => database.Write((connection, transaction) =>
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE configuration.configuration_edit_sessions SET writer_gate=1 WHERE session_id=$operation AND phase IN (0,1);";
+        command.CommandText = "UPDATE main.configuration_edit_sessions SET writer_gate=1 WHERE session_id=$operation AND phase IN (0,1);";
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
         if (command.ExecuteNonQuery() != 1) throw new IOException("configuration_editor_close_unbound");
         return true;
@@ -29,9 +29,9 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDataba
 
     internal void RequireRunAdmission(Guid operationId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
             "WHERE s.session_id=$operation AND s.phase IN (0,1) AND s.writer_gate=0 AND s.closed_elapsed_milliseconds IS NULL AND o.operation_kind='configuration.run.begin');";
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
         if ((long)command.ExecuteScalar()! != 1) throw new IOException("configuration_writer_start_closed");
@@ -43,17 +43,17 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDataba
         database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "UPDATE configuration.configuration_run_sessions SET writer_gate=1,closed_elapsed_milliseconds=$elapsed WHERE session_id=$operation AND phase IN (0,1) " +
+            command.CommandText = "UPDATE main.configuration_run_sessions SET writer_gate=1,closed_elapsed_milliseconds=$elapsed WHERE session_id=$operation AND phase IN (0,1) " +
                 "AND (entered_running=1 OR $elapsed=0) AND ((writer_gate=0 AND closed_elapsed_milliseconds IS NULL) OR (writer_gate=1 AND closed_elapsed_milliseconds=$elapsed)) " +
-                "AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM configuration.configuration_run_syncs WHERE session_id=$operation),0) " +
+                "AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM main.configuration_run_syncs WHERE session_id=$operation),0) " +
                 (requireNoJobs ? "AND phase=0 AND entered_running=0 AND sync_ordinal=0 AND $elapsed=0 " +
-                    "AND EXISTS(SELECT 1 FROM configuration.configuration_run_resources WHERE session_id=$operation) " +
-                    "AND NOT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r LEFT JOIN main.operation_journals j ON j.journal_id=r.journal_id " +
+                    "AND EXISTS(SELECT 1 FROM main.configuration_run_resources WHERE session_id=$operation) " +
+                    "AND NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r LEFT JOIN main.operation_journals j ON j.journal_id=r.journal_id " +
                     "WHERE r.session_id=$operation AND (j.phase IS NULL OR j.phase<>'committed' OR j.operation_id<>r.operation_id OR j.operation_kind<>'configExchange')) " +
-                    "AND NOT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE r.session_id=$operation) " +
-                    "AND NOT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r JOIN main.journal_writer_job_roots b ON b.journal_id=r.journal_id WHERE r.session_id=$operation) " :
-                    "AND EXISTS(SELECT 1 FROM configuration.configuration_run_resources WHERE session_id=$operation) " +
-                    "AND NOT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r WHERE r.session_id=$operation AND " +
+                    "AND NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE r.session_id=$operation) " +
+                    "AND NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r JOIN main.journal_writer_job_roots b ON b.journal_id=r.journal_id WHERE r.session_id=$operation) " :
+                    "AND EXISTS(SELECT 1 FROM main.configuration_run_resources WHERE session_id=$operation) " +
+                    "AND NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r WHERE r.session_id=$operation AND " +
                     "(SELECT count(*) FROM main.journal_writer_jobs b WHERE b.journal_id=r.journal_id)<>1) ") +
                 "AND EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$operation AND operation_kind='configuration.run.begin');";
             command.Parameters.AddWithValue("$operation", operationId.ToString("D")); command.Parameters.AddWithValue("$elapsed", elapsedMilliseconds);
@@ -92,11 +92,11 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDataba
             ExecutionStepAdmission.RequireJobsInside(connection, transaction, state.Journal.JournalId, state.AllJobs);
             RequireGroupJobsInside(connection, transaction, session, configurationJobs, requireClosures: true);
             using var command = ConfigurationRunRows.Command(connection, transaction, session.SessionId);
-            command.CommandText = "UPDATE configuration.configuration_run_sessions SET writer_gate=1,closed_elapsed_milliseconds=$elapsed " +
+            command.CommandText = "UPDATE main.configuration_run_sessions SET writer_gate=1,closed_elapsed_milliseconds=$elapsed " +
                 "WHERE session_id=$session AND owner_operation_id=$owner AND parent_journal_id=$parent AND step_id=$step AND revision=$revision AND phase IN (0,1) " +
                 "AND ((writer_gate=0 AND closed_elapsed_milliseconds IS NULL) OR " +
                 "(writer_gate=1 AND closed_elapsed_milliseconds=$elapsed)) " +
-                "AND primary_job_name IS $primary AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM configuration.configuration_run_syncs WHERE session_id=$session),0);";
+                "AND primary_job_name IS $primary AND $elapsed>=COALESCE((SELECT MAX(elapsed_milliseconds) FROM main.configuration_run_syncs WHERE session_id=$session),0);";
             command.Parameters.AddWithValue("$primary", (object?)primaryName ?? DBNull.Value);
             command.Parameters.AddWithValue("$elapsed", elapsed);
             command.Parameters.AddWithValue("$owner", session.OwnerOperationId.ToString("D")); command.Parameters.AddWithValue("$parent", session.ParentJournalId.ToString("D"));
@@ -109,7 +109,7 @@ internal sealed class WriterAdmissionStore(RuntimeInstance instance, StateDataba
     private IReadOnlyList<StepWriterState> RegisteredGroupJobs(ConfigurationRunStatus session, AttemptWriterState state,
         IReadOnlyList<StepWriterState> jobs)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT job_name FROM main.journal_writer_jobs WHERE journal_id=$journal LIMIT 5;";
         command.Parameters.AddWithValue("$journal", session.Resources[0].JournalId.ToString("D"));

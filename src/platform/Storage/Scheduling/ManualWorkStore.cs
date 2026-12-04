@@ -13,21 +13,21 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 internal sealed class ManualWorkStore
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
     private readonly TimeProvider _clock;
     private readonly ManualWorkCodec _codec;
 
-    internal ManualWorkStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    internal ManualWorkStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         ContractReader contracts, TimeProvider clock)
         : this(instance, database, lease, resources, contracts, clock, new(instance, contracts))
     {
         ManualWorkInventory.Visit(instance, database, contracts, _ => { });
     }
 
-    private ManualWorkStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    private ManualWorkStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         ContractReader contracts, TimeProvider clock, ManualWorkCodec codec)
     {
         lease.VerifyHeld(instance);
@@ -37,7 +37,7 @@ internal sealed class ManualWorkStore
     }
 
     internal static (ManualWorkStore Store, IReadOnlyList<ManualWorkState> Pending) OpenWithStartupAudit(
-        RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+        RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, TimeProvider clock)
     {
         var store = new ManualWorkStore(instance, database, lease, resources, contracts, clock, new(instance, contracts));
@@ -50,7 +50,7 @@ internal sealed class ManualWorkStore
     {
         _lease.VerifyHeld(_instance);
         if (operationId == Guid.Empty || string.IsNullOrWhiteSpace(caller) || caller.Length > 256) throw new ArgumentException("manual_work_query_invalid");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (ManualWorkRows.Find(connection, transaction, operationId) is not { } reference)
         {
@@ -104,7 +104,7 @@ internal sealed class ManualWorkStore
     internal ManualWorkState Read(AcceptedManualWork work)
     {
         RequireOwner(work);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ManualWorkRows.Read(_instance, _contracts, connection, transaction, work.Source.Reference);
     }

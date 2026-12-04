@@ -24,7 +24,7 @@ internal sealed class PreparedWorkCleanup : IDisposable
         ExtensionWorkExecution execution, OperationIdentity identity)
     { _lease = lease; _borrow = borrow; _inventory = inventory; _plan = plan; Execution = execution; Identity = identity; }
 
-    internal static async ValueTask<PreparedWorkCleanup> PrepareAsync(RuntimeInstance instance, StateDatabase database,
+    internal static async ValueTask<PreparedWorkCleanup> PrepareAsync(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources,
         ExtensionActivator activator, ResourceOperationLease root, FrozenFileCleanup plan, string subject, bool isNew,
         CancellationToken acceptedCancellation)

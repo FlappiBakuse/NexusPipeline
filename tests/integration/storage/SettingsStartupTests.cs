@@ -97,7 +97,7 @@ public sealed class SettingsStartupTests
             using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = fixture.Database.DatabasePath, Pooling = false }.ToString());
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "CREATE TRIGGER system.fixture_reject_settings BEFORE INSERT ON settings_snapshots WHEN NEW.revision>0 BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;";
+            command.CommandText = "CREATE TRIGGER main.fixture_reject_settings BEFORE INSERT ON settings_snapshots WHEN NEW.revision>0 BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;";
             command.ExecuteNonQuery();
         }
         var change = new HostSettingsChange(0, initial.Values with { AutoStart = true });
@@ -137,10 +137,10 @@ public sealed class SettingsStartupTests
         var path = fixture.Database.DatabasePath;
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
         Assert.Contains(before, member => member.StartsWith("system.db:", StringComparison.Ordinal));
-        Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+        Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
             System.IO.Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System));
-        using var connection = DatabaseConnections.Open(path, readOnly: true, domains: DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(path, readOnly: true);
         Assert.Equal(result.StartupEffect, StartupIntentRows.Read(connection, null, operation.OperationId, fixture.Instance.InstanceId)!.Status);
         Assert.Equal(task, PhysicalObjectIdentity.Read(fixture.Effects.Path));
         Assert.Equal(taskBytes, File.ReadAllBytes(fixture.Effects.Path));
@@ -177,7 +177,7 @@ public sealed class SettingsStartupTests
     {
         internal string Root { get; }
         internal RuntimeInstance Instance { get; }
-        internal StateDatabase Database { get; }
+        internal NexusStateDatabase Database { get; }
         internal InstanceLease Lease { get; }
         internal RecoveryIndex Index { get; }
         internal HostLifecycle Lifecycle { get; }
@@ -190,7 +190,7 @@ public sealed class SettingsStartupTests
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             Root = System.IO.Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "startup-settings-" + Guid.NewGuid().ToString("N"));
             Instance = new InstanceRoot(new()).OpenOrCreate(System.IO.Path.Combine(Root, "runtime"));
-            Database = StateDatabase.CreateFresh(Instance);
+            Database = NexusStateDatabase.CreateFresh(Instance);
             Lease = InstanceLease.Acquire(Instance, new());
             Index = new StartupJournalRecovery(Instance, new(), Database, new(Root, System.IO.Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(Lease);
             Lifecycle = new(Index, TimeProvider.System);

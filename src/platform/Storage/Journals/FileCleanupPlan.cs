@@ -15,8 +15,8 @@ public sealed record FrozenFileCleanup(Guid InstanceId, Guid OperationId, Guid J
     internal BoundWorkPage? ExtensionWork { get; init; }
 }
 
-public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs,
-    StateDatabase? database = null, PayloadApplyRoots? payloadRoots = null)
+public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs,
+    NexusStateDatabase? database = null, PayloadApplyRoots? payloadRoots = null)
 {
     internal const int MaximumItems = 256;
 
@@ -28,8 +28,8 @@ public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader co
         foreach (var blob in candidates.OrderBy(item => item.Sha256, StringComparer.Ordinal))
         {
             CleanupCandidateFiles.Validate(blob);
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, blob.RelativePath));
-            using var input = CleanupCandidateFiles.OpenVerified(instance, blobs, blob);
+            var path = CleanupCandidateFiles.PathFor(instance, blob);
+            using var input = CleanupCandidateFiles.OpenVerified(instance, blob);
             items.Add(new($"remove-{items.Count:000}", blob, PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!),
                 PhysicalObjectIdentity.Read(input.SafeFileHandle)));
         }
@@ -116,7 +116,7 @@ internal static class CleanupCandidateFiles
     {
         const string prefix = "secrets/payloads/";
         if (!item.RelativePath.StartsWith(prefix, StringComparison.Ordinal)) return null;
-        var suffix = "-" + item.Sha256 + ".bin";
+        var suffix = "-" + item.Sha256 + ".dpapi";
         var name = item.RelativePath[prefix.Length..];
         if (name.Length != 36 + suffix.Length || !name.EndsWith(suffix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(name[..36], "D", out var id) || id == Guid.Empty || name[..36] != id.ToString("D"))
@@ -139,12 +139,16 @@ internal static class CleanupCandidateFiles
         return SecretId(item) is { } id ? "secret-payload:" + id.ToString("D") : "blob:" + item.Sha256;
     }
 
-    internal static FileStream OpenVerified(RuntimeInstance instance, ImmutableBlobStore blobs, BlobReference item)
+    internal static string PathFor(RuntimeInstance instance, BlobReference item)
     {
         Validate(item);
-        // The enclosing recovery may need DELETE access after this candidate inspection closes.
-        if (SecretId(item) is null) return blobs.OpenVerified(item, retainInScope: false);
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, item.RelativePath));
+        return SecretId(item) is null ? Automation.AutomationAttachmentFiles.PathFor(instance, item) :
+            PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, item.RelativePath));
+    }
+
+    internal static FileStream OpenVerified(RuntimeInstance instance, BlobReference item)
+    {
+        var path = PathFor(instance, item);
         var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {

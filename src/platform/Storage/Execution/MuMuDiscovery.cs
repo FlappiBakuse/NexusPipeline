@@ -19,7 +19,7 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
 {
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _instanceLease;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly ResourceOperationLease _resources;
     private readonly object _gate = new();
     private readonly List<IDisposable> _held;
@@ -30,7 +30,7 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
     private readonly ProcessOutputCapture _capture;
     private readonly Task _lines;
     private readonly Dictionary<(int Pid, DateTime Created), ProcessIdentity> _members = [];
-    private readonly ExecutionPlanInterpreterImage _manager;
+    private readonly ExecutionValuesInterpreterImage _manager;
     private readonly string _endpoint;
     private readonly Guid _discoveryId;
     private readonly ProcessIdentity _creator;
@@ -45,7 +45,7 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
 
     private PreparedMuMuDiscovery(RuntimeInstance instance, ContractReader contracts, InstanceLease instanceLease,
         ResourceOperationLease resources, List<IDisposable> held, OwnedWorkerJob job,
-        ExecutionPlanInterpreterImage manager, string endpoint, Guid discoveryId)
+        ExecutionValuesInterpreterImage manager, string endpoint, Guid discoveryId)
     {
         _instance = instance; _instanceLease = instanceLease; _blobs = new(instance, contracts);
         _resources = resources; _held = held; _job = job; _manager = manager; _endpoint = endpoint; _discoveryId = discoveryId;
@@ -80,7 +80,7 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
         var claims = PhysicalResourceAdmission.Merge(files.SelectMany(path => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference))
             .Concat(PhysicalResourceAdmission.Read(directory, ResourceClaimMode.Reference, includeDescendants: false))
             .Concat(TargetResourceKeys.Android(normalized, ResourceClaimMode.Reference))
-            .Append(new("blobs:content", ResourceClaimMode.Reference)));
+            .Append(new("runtime:payloads", ResourceClaimMode.Reference)));
         var id = Guid.NewGuid();
         var admission = resources.TryAcquire(id, claims);
         var resourceLease = admission.Lease ?? throw new IOException("execution_mumu_discovery_resources_unavailable");
@@ -99,8 +99,8 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
         }
     }
 
-    internal ExecutionPlanInterpreterImage ReadManager() =>
-        JsonSerializer.Deserialize<ExecutionPlanInterpreterImage>(BoundedJson.Serialize(_manager, MuMuDiscoveryEvidence.Options),
+    internal ExecutionValuesInterpreterImage ReadManager() =>
+        JsonSerializer.Deserialize<ExecutionValuesInterpreterImage>(BoundedJson.Serialize(_manager, MuMuDiscoveryEvidence.Options),
             MuMuDiscoveryEvidence.Options) ?? throw new IOException("execution_mumu_image_invalid");
 
     internal async Task DiscoverAsync(TimeSpan timeout, CancellationToken cancellation = default)
@@ -201,7 +201,7 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
         _nativeStopped = true;
     }
 
-    internal T Use<T>(string expectedEndpoint, ExecutionPlanInterpreterImage expectedManager, Func<MuMuDiscoveryMapping, T> callback)
+    internal T Use<T>(string expectedEndpoint, ExecutionValuesInterpreterImage expectedManager, Func<MuMuDiscoveryMapping, T> callback)
     {
         lock (_gate)
         {
@@ -246,10 +246,10 @@ internal sealed class PreparedMuMuDiscovery : IDisposable
 }
 
 internal sealed record MuMuDiscoveryStart(string Format, int Version, Guid InstanceId, Guid DiscoveryId,
-    string Endpoint, ExecutionPlanInterpreterImage Manager, ProcessIdentity Creator, string JobName, ProcessIdentity Root);
+    string Endpoint, ExecutionValuesInterpreterImage Manager, ProcessIdentity Creator, string JobName, ProcessIdentity Root);
 
 internal sealed record MuMuDiscoveryDocument(string Format, int Version, Guid InstanceId, Guid DiscoveryId,
-    string Endpoint, ExecutionPlanInterpreterImage Manager, BlobReference Start, ProcessIdentity Creator, string JobName,
+    string Endpoint, ExecutionValuesInterpreterImage Manager, BlobReference Start, ProcessIdentity Creator, string JobName,
     int SessionId, ProcessIdentity Root, ImmutableArray<ProcessIdentity> Family, WorkerJobAccounting Accounting,
     int? ExitCode, bool StartReturned, bool OutputComplete, long? MappingIndex, ImmutableArray<TargetCommandPart> Parts, long ElapsedMilliseconds);
 
@@ -258,20 +258,20 @@ internal static class MuMuDiscoveryEvidence
     internal const string Format = "nexus.execution.mumu-discovery";
     internal static readonly JsonSerializerOptions Options = StepResultCodec.Options;
 
-    internal static MuMuDiscoveryDocument Read(ImmutableBlobStore blobs, BlobReference artifact)
+    internal static MuMuDiscoveryDocument Read(RuntimePayloadStore blobs, BlobReference artifact)
         => VerifiedMuMuDiscovery.ReadSnapshot(blobs, artifact);
 
     internal sealed class VerifiedMuMuDiscovery : IDisposable
     {
-        private readonly ImmutableBlobStore _blobs;
+        private readonly RuntimePayloadStore _blobs;
         private readonly BlobReference _artifact;
-        private readonly FileStream _input;
-        private readonly FileStream _started;
+        private readonly Stream _input;
+        private readonly Stream _started;
         private MuMuDiscoveryDocument Document { get; }
         internal Guid InstanceId => Document.InstanceId;
 
-        private VerifiedMuMuDiscovery(ImmutableBlobStore blobs, BlobReference artifact, MuMuDiscoveryDocument document,
-            FileStream input, FileStream started)
+        private VerifiedMuMuDiscovery(RuntimePayloadStore blobs, BlobReference artifact, MuMuDiscoveryDocument document,
+            Stream input, Stream started)
         {
             _blobs = blobs;
             _artifact = artifact;
@@ -280,11 +280,11 @@ internal static class MuMuDiscoveryEvidence
             _started = started;
         }
 
-        internal static VerifiedMuMuDiscovery Open(ImmutableBlobStore blobs, BlobReference artifact)
+        internal static VerifiedMuMuDiscovery Open(RuntimePayloadStore blobs, BlobReference artifact)
         {
             StepEvidenceCodec.Plan(artifact);
             var input = blobs.OpenVerified(artifact);
-            FileStream? started = null;
+            Stream? started = null;
             try
             {
                 var document = ReadDocument(input);
@@ -300,19 +300,19 @@ internal static class MuMuDiscoveryEvidence
             }
         }
 
-        internal static MuMuDiscoveryDocument ReadSnapshot(ImmutableBlobStore blobs, BlobReference artifact)
+        internal static MuMuDiscoveryDocument ReadSnapshot(RuntimePayloadStore blobs, BlobReference artifact)
         {
             using var verified = Open(blobs, artifact);
             return verified.Document;
         }
 
-        internal bool BindsMapping(string endpoint, ExecutionPlanInterpreterImage manager, long index) =>
+        internal bool BindsMapping(string endpoint, ExecutionValuesInterpreterImage manager, long index) =>
             Document.Endpoint == endpoint && SameImage(Document.Manager, manager) &&
             Document.StartReturned && Document.OutputComplete && Document.ExitCode == 0 &&
             index >= 0 && Document.MappingIndex == index;
 
         [SupportedOSPlatform("windows")]
-        internal MuMuDiscoveryDocument ReadBoundMapping(string endpoint, ExecutionPlanInterpreterImage manager, long index)
+        internal MuMuDiscoveryDocument ReadBoundMapping(string endpoint, ExecutionValuesInterpreterImage manager, long index)
         {
             if (!BindsMapping(endpoint, manager, index)) throw new IOException("execution_mumu_mapping_unbound");
             RequireOutputMapping();
@@ -337,7 +337,7 @@ internal static class MuMuDiscoveryEvidence
         }
     }
 
-    private static MuMuDiscoveryDocument ReadDocument(FileStream input)
+    private static MuMuDiscoveryDocument ReadDocument(Stream input)
     {
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
@@ -364,7 +364,7 @@ internal static class MuMuDiscoveryEvidence
         return value;
     }
 
-    private static void RequireStart(MuMuDiscoveryDocument value, FileStream started)
+    private static void RequireStart(MuMuDiscoveryDocument value, Stream started)
     {
         var startBytes = new byte[checked((int)started.Length)]; started.ReadExactly(startBytes);
         using var startJson = StrictJson.Parse(startBytes);
@@ -374,14 +374,14 @@ internal static class MuMuDiscoveryEvidence
     }
 
     [SupportedOSPlatform("windows")]
-    internal static MuMuDiscoveryDocument RequireMapping(ImmutableBlobStore blobs, BlobReference artifact, string endpoint,
-        ExecutionPlanInterpreterImage manager, long index)
+    internal static MuMuDiscoveryDocument RequireMapping(RuntimePayloadStore blobs, BlobReference artifact, string endpoint,
+        ExecutionValuesInterpreterImage manager, long index)
     {
         using var verified = VerifiedMuMuDiscovery.Open(blobs, artifact);
         return verified.ReadBoundMapping(endpoint, manager, index);
     }
 
-    internal static string Stdout(ImmutableBlobStore blobs, MuMuDiscoveryDocument value)
+    internal static string Stdout(RuntimePayloadStore blobs, MuMuDiscoveryDocument value)
     {
         using var bytes = new MemoryStream();
         foreach (var part in value.Parts.Where(part => part.Source == ProcessOutputSource.StandardOutput))
@@ -389,7 +389,7 @@ internal static class MuMuDiscoveryEvidence
         return new UTF8Encoding(false, true).GetString(bytes.ToArray());
     }
 
-    internal static bool SameImage(ExecutionPlanInterpreterImage first, ExecutionPlanInterpreterImage second) =>
+    internal static bool SameImage(ExecutionValuesInterpreterImage first, ExecutionValuesInterpreterImage second) =>
         JsonElement.DeepEquals(JsonSerializer.SerializeToElement(first, Options), JsonSerializer.SerializeToElement(second, Options));
     private static void RequireIdentity(ProcessIdentity value)
     {

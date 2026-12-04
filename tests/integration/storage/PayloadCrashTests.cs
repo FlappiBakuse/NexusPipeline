@@ -55,7 +55,7 @@ public sealed class PayloadCrashTests(ITestOutputHelper output)
         var first = await Recover(fixture, inputPath, "first");
         var expected = revision == 3 ? JournalRecoveryResult.AlreadyCompleted : JournalRecoveryResult.NotExecuted;
         Assert.Equal(expected.ToString(), first.GetProperty("result").GetString());
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Equal(JournalPhase.Committed, Assert.Single(snapshot.Journals).Phase);
         Assert.Empty(snapshot.Isolations);
         Assert.All(snapshot.FileEffects, item => Assert.Equal(FileEffectState.NotExecuted, item.State));
@@ -67,7 +67,7 @@ public sealed class PayloadCrashTests(ITestOutputHelper output)
         var second = await Recover(fixture, inputPath, "second");
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted.ToString(), second.GetProperty("result").GetString());
         Assert.Equal(beforeRepeat, JournalBytes(fixture));
-        Assert.Equal(snapshot.Revision, new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Revision);
+        Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         output.WriteLine(JsonSerializer.Serialize(new { kind, point, revision, stopped, first, second, snapshot,
             scope = "Actual owned Job kills and new-process prepared payload cancellation; no payload execution, activation or applying-phase recovery approval" }));
     }
@@ -112,7 +112,5 @@ public sealed class PayloadCrashTests(ITestOutputHelper output)
         return path;
     }
 
-    private static string[] JournalBytes(PayloadTestFixture fixture) => Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "journals"), "*", SearchOption.AllDirectories)
-        .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(fixture.Instance.RuntimeRoot, path) + ":" +
-            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    private static string[] JournalBytes(PayloadTestFixture fixture) => OperationStateFixture.Fingerprints(fixture.Instance);
 }

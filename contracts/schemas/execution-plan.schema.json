@@ -61,7 +61,7 @@
         "properties": {
           "rootId": {"$ref": "common.schema.json#/$defs/uuid"},
           "path": {"type": "string", "minLength": 4, "maxLength": 32767},
-          "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+          "identity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
         }
       }
     },
@@ -126,7 +126,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["broker", "timeoutMilliseconds", "maximumPngBytes", "maximumFramesPerStep"],
       "properties": {
-        "broker": {"$ref": "#/$defs/interpreterImage"},
+        "broker": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
         "brokerDeployment": {"type": "string", "enum": ["singleFileHost"]},
         "timeoutMilliseconds": {"type": "integer", "minimum": 5000, "maximum": 30000},
         "maximumPngBytes": {"const": 8388608},
@@ -158,54 +158,29 @@
         "timeZoneId": {"type": "string", "minLength": 1, "maxLength": 256}
       }
     },
-    "runtimeFile": {
-      "type": "object", "additionalProperties": false,
-      "required": ["relativePath", "sizeBytes", "sha256", "identity", "parentIdentity"],
-      "properties": {
-        "relativePath": {"type": "string", "minLength": 1, "maxLength": 1024},
-        "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
-        "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
-        "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-        "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
-      }
-    },
-    "interpreterImage": {
-      "type": "object", "additionalProperties": false,
-      "required": ["path", "sizeBytes", "sha256", "identity", "parentIdentity", "runtimeFiles"],
-      "properties": {
-        "path": {"type": "string", "minLength": 4, "maxLength": 32767},
-        "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
-        "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
-        "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-        "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-        "runtimeFiles": {"type": "array", "maxItems": 512, "items": {"$ref": "#/$defs/runtimeFile"}}
-      }
-    },
     "hook": {
       "type": "object", "additionalProperties": false,
       "required": ["role", "launchKind", "source", "command", "sourceArguments", "arguments", "workingDirectory", "workingDirectoryIdentity", "onceAfterSuccess", "finalOnly"],
       "properties": {
         "role": {"enum": ["preHook", "postHook"]},
         "launchKind": {"enum": ["native", "command", "powershell"]},
-        "source": {"$ref": "#/$defs/interpreterImage"},
-        "command": {"$ref": "#/$defs/interpreterImage"},
+        "source": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
+        "command": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
         "sourceArguments": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
         "arguments": {"type": "array", "maxItems": 133, "items": {"type": "string", "maxLength": 32767}},
         "workingDirectory": {"type": "string", "minLength": 4, "maxLength": 32767},
-        "workingDirectoryIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
+        "workingDirectoryIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
         "onceAfterSuccess": {"type": "boolean"},
         "finalOnly": {"type": "boolean"}
       }
     },
     "judgementWorker": {
       "type": "object", "additionalProperties": false,
-      "required": ["broker", "scriptSha256", "maximumInvocations", "maximumEvidenceBytes"],
+      "required": ["scriptSha256", "maximumInvocations"],
       "properties": {
-        "broker": {"$ref": "#/$defs/interpreterImage"},
-        "python": {"$ref": "#/$defs/interpreterImage"},
+        "pythonExecutable": {"type": "string", "minLength": 4, "maxLength": 32767},
         "scriptSha256": {"$ref": "common.schema.json#/$defs/sha256"},
-        "maximumInvocations": {"type": "integer", "minimum": 1, "maximum": 4095},
-        "maximumEvidenceBytes": {"type": "integer", "minimum": 33554432, "maximum": 67108864}
+        "maximumInvocations": {"type": "integer", "minimum": 1, "maximum": 4095}
       }
     },
     "contentReference": {
@@ -216,17 +191,9 @@
         "sha256": {"$ref": "common.schema.json#/$defs/sha256"}
       }
     },
-    "planReference": {
-      "type": "object", "additionalProperties": false, "required": ["relativePath", "sizeBytes", "sha256"],
-      "properties": {
-        "relativePath": {"type": "string", "pattern": "^blobs/plans/[0-9a-f]{64}\\.json$"},
-        "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 2097152},
-        "sha256": {"$ref": "common.schema.json#/$defs/sha256"}
-      }
-    },
     "step": {
       "type": "object", "additionalProperties": false,
-      "required": ["stepId", "scriptId", "engineKind", "dependsOn", "executablePath", "imageSizeBytes", "imageSha256", "imageIdentity", "parentIdentity", "arguments", "workingDirectory", "workingDirectoryIdentity", "tasks", "selectedTaskIds", "configurationTargets", "logTargets", "updateConfigurationAtFinish"],
+      "required": ["stepId", "scriptId", "engineKind", "dependsOn", "executablePath", "arguments", "workingDirectory", "workingDirectoryIdentity", "tasks", "selectedTaskIds", "configurationTargets", "logTargets", "updateConfigurationAtFinish"],
       "properties": {
         "stepId": {"type": "string", "minLength": 1, "maxLength": 120},
         "scriptId": {"$ref": "common.schema.json#/$defs/uuid"},
@@ -252,11 +219,11 @@
         "executablePath": {"type": "string", "minLength": 4, "maxLength": 32767},
         "imageSizeBytes": {"type": "integer", "minimum": 1, "maximum": 1073741824},
         "imageSha256": {"$ref": "common.schema.json#/$defs/sha256"},
-        "imageIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-        "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
+        "imageIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
+        "parentIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
         "arguments": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
         "workingDirectory": {"type": "string", "minLength": 4, "maxLength": 32767},
-        "workingDirectoryIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
+        "workingDirectoryIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
         "tasks": {"type": "array", "maxItems": 4096, "items": {"$ref": "task-definitions.schema.json#/$defs/task"}},
         "selectedTaskIds": {"type": "array", "maxItems": 4096, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 120}},
         "updateConfigurationAtFinish": {"type": "boolean"},

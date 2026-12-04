@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AutomationDefinitionService(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class AutomationDefinitionService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index, NexusPipeline.Platform.Storage.Journals.PayloadApplyRoots? payloadRoots = null)
 {
     public AutomationCatalog Read() => new AutomationDefinitionStore(database).Read();
@@ -68,8 +68,8 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
                     : store.CommitDrafts(operation, changes, acceptedAt, ids, drafts!);
             if (!result.CleanupJournalIds.IsEmpty)
             {
-                var evidence = new JournalRecoveryEvidence(instance, new(instance, contracts), database);
-                new RecoveryCoordinator(new RecoveryJournalRegistry(database), evidence, index).VerifyAndPublish();
+                var evidence = new OperationStateRecoveryEvidence(instance, new(instance, contracts), database);
+                new RecoveryCoordinator(new OperationRecoveryStore(database), evidence, index).VerifyAndPublish();
             }
             return result;
         }
@@ -77,7 +77,7 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
         {
             try
             {
-                if (new RecoveryJournalRegistry(database).ReadHistory().Any(value => value.OperationId == operation.OperationId))
+                if (new OperationRecoveryStore(database).ReadHistory().Any(value => value.OperationId == operation.OperationId))
                     index.BlockUnknown("automation_cleanup_reconciliation_required");
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)

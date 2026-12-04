@@ -46,7 +46,7 @@ public sealed class EmulatorRuntimeTests
         _ = fixture.Admission.Start(operation, "emulator-shared-manifest", request, DateTimeOffset.UtcNow);
         using var accepted = fixture.Runtime.Base.Take(operation);
         var contracts = new ContractReader();
-        var blobs = new ImmutableBlobStore(source.Instance, contracts);
+        var blobs = new RuntimePayloadStore(source.Instance, contracts);
         var codec = new ExecutionPlanCodec(source.Instance, contracts, blobs);
         var actual = codec.Read(accepted.Prepared.Total.Reference).ReadWire();
         Assert.Equal(preview.Steps.Select(step => step.BindingId), actual.Steps.Select(step => step.BindingId));

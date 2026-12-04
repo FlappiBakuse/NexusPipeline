@@ -122,7 +122,7 @@ internal sealed class InstallationCrashFixture : IAsyncDisposable
         var actual = await _owner.StopAsync(); _stopped = true; _ = await _owner.AwaitExitAsync(); return actual;
     }
 
-    internal byte[][] History() => new JournalStore(Instance, Package.Catalog.Contracts)
+    internal byte[][] History() => new OperationStateStore(Instance, Package.Catalog.Contracts)
         .ReadAllRevisions(JournalId).Select(item => item.Export()).ToArray();
 
     public async ValueTask DisposeAsync()

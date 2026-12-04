@@ -32,20 +32,7 @@ public static class ScheduleMinutePolicy
         {
             var zone = TryTimeZone(schedule.TimeZoneId);
             if (zone is null) continue;
-            var today = TimeZoneInfo.ConvertTime(now, zone).Date;
-            DateTimeOffset? next = null;
-            for (var day = 0; day <= 7; day++)
-            {
-                var local = DateTime.SpecifyKind(today.AddDays(day).AddMinutes(schedule.LocalMinute), DateTimeKind.Unspecified);
-                if (!schedule.Weekdays.Contains((int)local.DayOfWeek) || zone.IsInvalidTime(local)) continue;
-                var offsets = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local) : new[] { zone.GetUtcOffset(local) };
-                foreach (var offset in offsets)
-                {
-                    var candidate = new DateTimeOffset(local, offset).ToUniversalTime();
-                    if (candidate > now && (next is null || candidate < next)) next = candidate;
-                }
-                if (next is not null) break;
-            }
+            var next = NextLocalMinute(now, zone, schedule.LocalMinute, schedule.Weekdays);
             if (next is null) continue;
             foreach (var user in queueUsers[schedule.QueueId])
                 if (!result.TryGetValue(user, out var prior) || next < prior.NextRunAt || next == prior.NextRunAt &&
@@ -55,6 +42,39 @@ public static class ScheduleMinutePolicy
         return result.Values.OrderBy(item => item.UserId).ToArray();
     }
 
+    public static DateTimeOffset? NextOccurrence(AutomationCatalog catalog, DateTimeOffset after)
+    {
+        AutomationCatalogPolicy.Validate(catalog); RequireNow(after);
+        var queues = catalog.Queues.Where(queue => queue.ScheduleEnabled && !queue.ScriptIds.IsEmpty).Select(queue => queue.Id).ToHashSet();
+        return catalog.Schedules.Where(schedule => schedule.IsEnabled && queues.Contains(schedule.QueueId))
+            .Select(schedule => NextLocalMinute(after, TryTimeZone(schedule.TimeZoneId), schedule.LocalMinute, schedule.Weekdays)).Min();
+    }
+
+    public static DateTimeOffset? NextLocalMinute(DateTimeOffset after, TimeZoneInfo? zone,
+        int minute, IReadOnlyCollection<int> weekdays)
+    {
+        if (zone is null || weekdays.Count == 0) return null;
+        var date = TimeZoneInfo.ConvertTime(after, zone).Date;
+        // A weekly slot can be skipped by a spring-forward transition.
+        for (var day = 0; day <= 14; day++)
+        {
+            var local = DateTime.SpecifyKind(date.AddDays(day).AddMinutes(minute), DateTimeKind.Unspecified);
+            if (!weekdays.Contains((int)local.DayOfWeek) || zone.IsInvalidTime(local)) continue;
+            var offsets = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local) : [zone.GetUtcOffset(local)];
+            var candidate = offsets.Select(offset => new DateTimeOffset(local, offset).ToUniversalTime())
+                .Where(value => value > after).Select(value => (DateTimeOffset?)value).Min();
+            if (candidate is not null) return candidate;
+        }
+        return null;
+    }
+
+    public static DateTimeOffset LocalDayStart(DateOnly date, TimeZoneInfo zone)
+    {
+        var local = date.ToDateTime(TimeOnly.MinValue);
+        while (zone.IsInvalidTime(local)) local = local.AddMinutes(1);
+        var offset = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local);
+        return new DateTimeOffset(local, offset).ToUniversalTime();
+    }
     public static ScheduleMinuteScan Scan(Guid instanceId, AutomationCatalog catalog, ScheduleMinuteWatermark watermark, DateTimeOffset now,
         Action<ScheduleDiagnostic>? report = null)
     {

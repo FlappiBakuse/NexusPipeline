@@ -18,10 +18,10 @@ internal sealed record ProviderControlArchive(string Format, int Version, StepEv
 internal sealed record ProviderControlReplay(ProviderControlArchive Archive,
     ExecutionProviderDecision? Terminal, long EventCount);
 
-internal sealed class ProviderControlReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ProviderControlReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal const string Format = "nexus.execution.provider-control";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     internal ExecutionProviderBootstrap Bootstrap(StepEvidenceBinding binding, BlobReference artifact) => Metadata(binding, artifact).Bootstrap;
 
     internal ProviderControlReplay Read(StepEvidenceBinding binding, BlobReference artifact)

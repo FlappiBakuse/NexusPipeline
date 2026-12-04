@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -34,12 +33,13 @@ public sealed class MuMuInputsTests
         var wire = AutomationTargetCodec.ToWire(saved)!;
         using var valid = new ContractReader().Read(JsonSerializer.SerializeToUtf8Bytes(wire), "automation-target.schema.json");
         Assert.Equal(saved.Android.ScreenshotTool, AutomationTargetCodec.FromWire(wire)!.Android!.ScreenshotTool);
-        var persisted = AutomationTargetCodec.Encode(saved)!;
-        Assert.Equal(persisted, AutomationTargetCodec.Encode(AutomationTargetCodec.Decode(persisted)));
-        var expected = JsonSerializer.SerializeToNode(saved)!;
-        expected["Android"]!.AsObject().Remove("Emulator");
-        if (!configured) expected["Android"]!.AsObject().Remove("ScreenshotTool");
-        Assert.Equal(expected.ToJsonString(), persisted);
+        using var scripts = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(new RuntimeLayout(source.Instance).Config, "scripts.json")));
+        var persisted = scripts.RootElement.EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == source.ScriptId)
+            .GetProperty("target").GetProperty("android").GetProperty("screenshotTool");
+        if (configured)
+            Assert.Equal(saved.Android.ScreenshotTool!.RelativePath, persisted.GetProperty("relativePath").GetString());
+        else
+            Assert.Equal(JsonValueKind.Null, persisted.ValueKind);
         Assert.False(File.Exists(fixture.Marker + ".started"));
         var before = fixture.Base.Counts();
         Assert.Throws<IOException>(() => ExecutionTargetInputs.Capture(target,
@@ -61,7 +61,7 @@ public sealed class MuMuInputsTests
         var source = fixture.Base.Source;
         var frozen = ExecutionTargetInputs.Capture(definition, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
             new(source.Instance, new()), source.Instance.InstanceId, discovery)!;
-        var paired = Assert.IsType<ExecutionPlanInterpreterImage>(frozen.Android!.ScreenshotTool);
+        var paired = Assert.IsType<ExecutionValuesInterpreterImage>(frozen.Android!.ScreenshotTool);
         Assert.NotEqual(fixture.Manager, paired.Path); Assert.NotEmpty(paired.RuntimeFiles);
         Assert.NotEqual(PhysicalObjectIdentity.Read(fixture.Manager), PhysicalObjectIdentity.Read(paired.Path));
         Assert.Equal(frozen.Android.Tool.Sha256, paired.Sha256);

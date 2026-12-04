@@ -30,10 +30,10 @@ internal static class ProviderControlInputs
     }
 
     internal static long Ordinal(NexusPipeline.Platform.Storage.RuntimeInstance instance,
-        NexusPipeline.Platform.Storage.Sqlite.StateDatabase database, NexusPipeline.Platform.Serialization.ContractReader contracts,
+        NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase database, NexusPipeline.Platform.Serialization.ContractReader contracts,
         StepEvidenceBinding binding)
     {
-        var parent = new NexusPipeline.Platform.Storage.Sqlite.RecoveryJournalRegistry(database).ReadJournal(binding.ParentJournalId);
+        var parent = new NexusPipeline.Platform.Storage.Sqlite.OperationRecoveryStore(database).ReadJournal(binding.ParentJournalId);
         var attempt = AttemptPreparedBinding.ReadPlan(instance, contracts, parent);
         if (attempt.AttemptId != binding.AttemptId.ToString("D") || attempt.RunId != binding.RunId.ToString("D") ||
             attempt.OperationId != binding.ParentOperationId.ToString("D")) throw Invalid();

@@ -19,7 +19,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
 {
     internal string Root { get; }
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal FrozenPayloadApply Plan { get; private set; }
     internal string HostPath { get; }
     internal Uri Address { get; }
@@ -43,7 +43,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
         var target = Path.Combine(Root, "installed");
         Directory.CreateDirectory(target);
         Instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(target, "runtime"));
-        Database = StateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance);
         if (published is null)
         {
             CopyBuild(target, desktop, bundled: true);
@@ -61,8 +61,8 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
             File.WriteAllText(Path.Combine(candidate, "README.md"), "candidate");
         }
         else published.ExtractCandidate(candidate);
-        var blobs = new ImmutableBlobStore(Instance, contracts);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+        var blobs = new RuntimePayloadStore(Instance, contracts);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var plan = new FrozenPayloadApply(Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.UpdateApply,
             PayloadAction.Upgrade, null, target, PhysicalObjectIdentity.Read(Root), archive.CaptureApplication(target, default),
             archive.CaptureApplication(candidate, default), ["maintenance:host-payload"]);
@@ -82,7 +82,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
             {
                 _ = service.PrepareAsync(new(Plan.OperationId, Subject, source.Feed.Identity, source.HostVersion,
                     source.Timing, source.Window), CancellationToken.None).GetAwaiter().GetResult();
-                using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+                using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
                 using var transaction = connection.BeginTransaction(deferred: true);
                 var row = MaintenanceOperationRows.ReadOwned(connection, transaction, Plan.OperationId, Subject)!;
                 Plan = new PayloadPlanCodec(Instance, contracts, blobs, roots).Read(row.Plan);
@@ -111,7 +111,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
 
     internal void UseOperation(Guid operationId, string subject)
     {
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var row = MaintenanceOperationRows.ReadOwned(connection, transaction, operationId, subject) ?? throw new IOException("fixture_pending_missing");
         Plan = new PayloadPlanCodec(Instance, new(), new(Instance, new()),
@@ -119,7 +119,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
         Subject = subject;
     }
 
-    private sealed class ArtifactHandler(ImmutableBlobStore blobs, HostUpdateSource source) : HttpMessageHandler
+    private sealed class ArtifactHandler(RuntimePayloadStore blobs, HostUpdateSource source) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -179,7 +179,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
-            using (var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true))
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_kind='schedule.startup' AND status='completed');";
@@ -228,6 +228,12 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
             : Path.Combine(bundle, "maintenance");
         Directory.CreateDirectory(target);
         Copy(host); Copy(maintenance);
+        if (bundle is not null)
+        {
+            var launcher = Path.Combine(target, ApplicationTree.LauncherEntry);
+            Directory.CreateDirectory(Path.GetDirectoryName(launcher)!);
+            File.Copy(Path.Combine(bundle, "launcher", "NexusPipeline.Launcher.exe"), launcher, overwrite: true);
+        }
         void Copy(string source)
         {
             foreach (var path in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))

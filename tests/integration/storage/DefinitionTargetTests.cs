@@ -30,13 +30,13 @@ public sealed class DefinitionTargetTests
         var catalog = fixture.Store.Read();
         var target = fixture.Target;
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(catalog.Scripts).Target));
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new()));
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(new AutomationDefinitionStore(reopened).Read().Scripts).Target));
         var codec = new AutomationBundleCodec(new());
         var bytes = codec.Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id);
         var destination = Path.Combine(fixture.Root, "destination");
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(destination, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var roots = catalog.Roots.ToDictionary(value => value.Id, value =>
         {
             var selected = Path.Combine(destination, "sources", value.Id.ToString("N"));
@@ -92,7 +92,7 @@ public sealed class DefinitionTargetTests
         if (actual.Android is { } android)
         {
             var knownRoots = saved.Roots.ToDictionary(root => root.Id);
-            var blobs = new ImmutableBlobStore(instance, new());
+            var blobs = new RuntimePayloadStore(instance, new());
             var tool = Path.Combine(knownRoots[android.Tool.RootId].Path, android.Tool.RelativePath);
             using var discovery = android.Driver == AutomationAndroidDriver.Mumu
                 ? PreparedMuMuDiscovery.Prepare(instance, new(), lease, resources, tool, android.Endpoint)
@@ -177,37 +177,30 @@ public sealed class DefinitionTargetTests
         Assert.Equal("unresolved_definition_reference", rejected.Message);
     }
 
-    [Theory(DisplayName = "Unknown Persisted Target Facts Reject Copied Startup Without Rewriting Original Bytes")]
+    [Theory(DisplayName = "Invalid Target Definitions Preserve External File Bytes")]
     [InlineData("unknown")]
     [InlineData("mixed")]
     [InlineData("missing")]
     public void PreservesUnknownTargets(string damage)
     {
         var fixture = Create("pc");
-        var target = Assert.Single(fixture.Store.Read().Scripts).Target;
-        var document = JsonSerializer.SerializeToNode(target)!.AsObject();
-        if (damage == "unknown") document["unexpectedAuthority"] = true;
-        if (damage == "mixed") document["Android"] = JsonSerializer.SerializeToNode(new AutomationAndroidTarget(AutomationAndroidDriver.GenericAdb,
-            fixture.Store.Read().Scripts[0].Executable, "127.0.0.1:5555", "test.game", []));
-        if (damage == "missing") document.Remove("WaitSeconds");
-        using (var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={fixture.Database.DatabasePath};Pooling=False"))
-        {
-            connection.Open(); using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE automation.automations SET target_json=$target;";
-            command.Parameters.AddWithValue("$target", document.ToJsonString()); command.ExecuteNonQuery();
-        }
-        var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var error = Record.Exception(() => StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "invalid-inspection"),
-            new JournalStartupAdmission(fixture.Instance, new())));
-        Assert.True(error is IOException or AutomationDefinitionException, error?.ToString() ?? "Invalid target was accepted");
-        Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
+        var path = Path.Combine(new RuntimeLayout(fixture.Instance).Config, "scripts.json");
+        var scripts = JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        var target = Assert.Single(scripts)!["target"]!.AsObject();
+        if (damage == "unknown") target["unexpectedAuthority"] = true;
+        if (damage == "mixed") target["android"] = new JsonObject();
+        if (damage == "missing") Assert.True(target.Remove("waitSeconds"));
+        File.WriteAllText(path, scripts.ToJsonString());
+        var before = File.ReadAllBytes(path);
+        Assert.Throws<IOException>(() => fixture.Store.Read());
+        Assert.Equal(before, File.ReadAllBytes(path));
     }
 
     private static Fixture Create(string kind)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-target-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var store = new AutomationDefinitionStore(database);
         var definitions = AutomationDefinitionSeed.Create(root);
         var path = Path.Combine(root, "game"); Directory.CreateDirectory(path);
@@ -259,5 +252,5 @@ public sealed class DefinitionTargetTests
 
     private static string[] Fingerprints(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
         .Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, AutomationDefinitionStore Store, AutomationTarget Target);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, AutomationDefinitionStore Store, AutomationTarget Target);
 }

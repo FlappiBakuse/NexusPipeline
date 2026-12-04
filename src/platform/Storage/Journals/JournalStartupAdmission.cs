@@ -13,7 +13,8 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
 
     public void Verify(DatabaseInspection inspection)
     {
-        var database = StateDatabase.Inspected(inspection, instance);
+        var database = NexusStateDatabase.Inspected(inspection, instance);
+        using var reads = new HistoryReadScope(instance, database, contracts);
         var snapshot = VerifyContents(inspection, database);
         new JournalRecoveryOwnership(database).VerifyRecoverable(snapshot.Journals);
         using (StartupProfile.Measure("inventory.ManualWorkInventory"))
@@ -21,13 +22,14 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
     }
 
     internal RecoveryRegistrySnapshot VerifyContents(DatabaseInspection inspection)
-        => VerifyContents(inspection, StateDatabase.Inspected(inspection, instance));
+        => VerifyContents(inspection, NexusStateDatabase.Inspected(inspection, instance));
 
-    private RecoveryRegistrySnapshot VerifyContents(DatabaseInspection inspection, StateDatabase database)
+    private RecoveryRegistrySnapshot VerifyContents(DatabaseInspection inspection, NexusStateDatabase database)
     {
         using var timing = StartupProfile.Measure("database.contents");
         if (inspection.InstanceId != instance.InstanceId) throw new IOException("startup_database_instance_unbound");
         var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
+        using var reads = new HistoryReadScope(instance, database, contracts);
         var journals = new StartupJournalRecovery(instance, contracts, database, roots, maintenanceTrust);
         ExceptionDispatchInfo? inventoryFailure = null, historyFailure = null;
         // Both branches are read-only. Join them before active recovery or releasing the inspected copy.
@@ -39,21 +41,25 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
             },
             () =>
             {
-                try { journals.InspectCompletedHistory(verifyExecution: true); }
+                try
+                {
+                    using var history = new HistoryReadScope(instance, database, contracts);
+                    journals.InspectCompletedHistory(verifyExecution: true);
+                }
                 catch (Exception error) { historyFailure = ExceptionDispatchInfo.Capture(error); }
             });
         inventoryFailure?.Throw();
         historyFailure?.Throw();
-        var snapshot = RecoveryJournalRegistry.ReadInspectedSnapshot(inspection);
-        new JournalRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedAll(snapshot.Journals);
+        var snapshot = OperationRecoveryStore.ReadInspectedSnapshot(inspection);
+        new OperationStateRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedAll(snapshot.Journals);
         journals.InspectBindings(snapshot, verifyExecution: true);
         return snapshot;
     }
 
-    private void VerifyInventories(StateDatabase database, PayloadApplyRoots roots)
+    private void VerifyInventories(NexusStateDatabase database, PayloadApplyRoots roots)
     {
         using var reads = new HistoryReadScope(instance, database, contracts);
-        using var parents = JournalReadScope.HoldParents(instance, contracts);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
         using (StartupProfile.Measure("inventory.AutomationDefinitionStore"))
             _ = new AutomationDefinitionStore(database).Read();
         using (StartupProfile.Measure("inventory.HostSettingsStore"))
@@ -82,10 +88,7 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
             JournalResourceClaims.VerifyInventory(instance, database, contracts, payloadRoots);
         using (StartupProfile.Measure("inventory.JobClosureStore"))
             JobClosureStore.VerifyConfigurations(instance, database, contracts);
-        using (StartupProfile.Measure("inventory.RecoveryCapacityInventory"))
-            RecoveryCapacityInventory.Verify(instance, database, contracts);
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        using var notificationPlans = Notifications.NotificationPlanAccess.Open(instance, contracts, database.DatabasePath);
         using (StartupProfile.Measure("inventory.ExecutionCancellationStore"))
             Execution.ExecutionCancellationStore.VerifyTargets(database);
         using (StartupProfile.Measure("inventory.RecordRetirementInventory"))
@@ -96,8 +99,6 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
             Execution.ImageCatalogInventory.VerifyCatalog(database);
         using (StartupProfile.Measure("inventory.StartupRegistrationCoordinator"))
             Settings.StartupRegistrationCoordinator.VerifyReadOnly(database);
-        using (StartupProfile.Measure("inventory.Notifications"))
-            new Notifications.NotificationPublicationInventory(instance, database, contracts).VerifyReadOnly();
         using (StartupProfile.Measure("inventory.Secrets"))
             new Secrets.SecretDocumentInventory(instance, database, contracts).Verify();
         using (StartupProfile.Measure("inventory.WorkEffectInventory"))
@@ -113,8 +114,6 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
         }
         using (StartupProfile.Measure("inventory.SecretFieldStore"))
             SecretFieldStore.VerifyInventory(database);
-        using (StartupProfile.Measure("inventory.PreparationEvidenceStore"))
-            Secrets.PreparationEvidenceStore.VerifyInventory(instance, database);
         using (StartupProfile.Measure("inventory.MaintenancePendingInventory"))
             Maintenance.MaintenancePendingInventory.VerifyReadOnly(instance, database, contracts, roots);
     }

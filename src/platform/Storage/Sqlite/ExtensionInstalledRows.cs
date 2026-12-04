@@ -8,29 +8,29 @@ internal sealed record ExtensionInstalledMetadata(string ExtensionId, long Revis
 
 internal static class ExtensionInstalledRows
 {
-    internal static string[] ReadIds(StateDatabase database, bool installedOnly = false)
+    internal static string[] ReadIds(NexusStateDatabase database, bool installedOnly = false)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = installedOnly
-            ? "SELECT h.extension_id FROM extensions.extension_installations h JOIN extensions.extension_installation_revisions r " +
+            ? "SELECT h.extension_id FROM main.extension_installations h JOIN main.extension_installation_revisions r " +
                 "ON r.extension_id=h.extension_id AND r.revision=h.revision WHERE r.is_installed=1 ORDER BY h.extension_id LIMIT 257;"
-            : "SELECT extension_id FROM extensions.extension_installations ORDER BY extension_id LIMIT 257;";
+            : "SELECT extension_id FROM main.extension_installations ORDER BY extension_id LIMIT 257;";
         using var rows = command.ExecuteReader(); var result = new List<string>();
         while (rows.Read()) result.Add(rows.GetString(0));
         if (result.Count > 256) throw new IOException("extension_runtime_installation_capacity");
         return result.ToArray();
     }
 
-    internal static HashSet<string> ReadContentDigests(StateDatabase database)
+    internal static HashSet<string> ReadContentDigests(NexusStateDatabase database)
         => ReadDigests(database, includeManifest: true);
 
-    private static HashSet<string> ReadDigests(StateDatabase database, bool includeManifest)
+    private static HashSet<string> ReadDigests(NexusStateDatabase database, bool includeManifest)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT extension_id FROM extensions.extension_installations UNION SELECT extension_id FROM extensions.extension_installation_revisions;";
+        command.CommandText = "SELECT extension_id FROM main.extension_installations UNION SELECT extension_id FROM main.extension_installation_revisions;";
         var extensions = new List<string>();
         using (var rows = command.ExecuteReader())
             while (rows.Read()) extensions.Add(rows.GetString(0));
@@ -49,13 +49,13 @@ internal static class ExtensionInstalledRows
         SqliteTransaction transaction, string extensionId)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = Select + " FROM extensions.extension_installations h LEFT JOIN extensions.extension_installation_revisions r " +
+        command.CommandText = Select + " FROM main.extension_installations h LEFT JOIN main.extension_installation_revisions r " +
             "ON r.extension_id=h.extension_id AND r.revision=h.revision " + Joins +
             " WHERE h.extension_id=$id;";
         command.Parameters.AddWithValue("$id", extensionId);
         ExtensionInstalledMetadata? result;
         using (var row = command.ExecuteReader()) result = row.Read() ? Read(row, extensionId) : null;
-        command.CommandText = "SELECT revision FROM extensions.extension_installation_revisions WHERE extension_id=$id ORDER BY revision DESC LIMIT 1;";
+        command.CommandText = "SELECT revision FROM main.extension_installation_revisions WHERE extension_id=$id ORDER BY revision DESC LIMIT 1;";
         using var latest = command.ExecuteReader();
         if (latest.Read())
         {
@@ -69,7 +69,7 @@ internal static class ExtensionInstalledRows
         string extensionId, long revision)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = Select + " FROM extensions.extension_installation_revisions r " + Joins +
+        command.CommandText = Select + " FROM main.extension_installation_revisions r " + Joins +
             " WHERE r.extension_id=$id AND r.revision=$revision;";
         command.Parameters.AddWithValue("$id", extensionId); command.Parameters.AddWithValue("$revision", revision);
         using var row = command.ExecuteReader();
@@ -108,7 +108,7 @@ internal static class ExtensionInstalledRows
                 (installed.Package.ArchiveSha256 != footprint.Package.ArchiveSha256 ||
                     installed.Package.ManifestSha256 != footprint.Package.ManifestSha256)) throw Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO extensions.extension_installation_revisions(extension_id,revision,is_installed," +
+        command.CommandText = "INSERT INTO main.extension_installation_revisions(extension_id,revision,is_installed," +
             "package_version,package_kind,archive_sha256,manifest_sha256,journal_id,footprint_sha256,footprint_size) " +
             "VALUES($id,$revision,$installed,$version,$kind,$archive,$manifest,$journal,$footprint,$size);";
         command.Parameters.AddWithValue("$id", footprint.ExtensionId);
@@ -123,10 +123,10 @@ internal static class ExtensionInstalledRows
         command.Parameters.AddWithValue("$size", reference.SizeBytes);
         if (command.ExecuteNonQuery() != 1) throw Invalid();
         if (source.ExpectedInstalledRevision == 0)
-            command.CommandText = "INSERT INTO extensions.extension_installations(extension_id,revision) VALUES($id,$revision);";
+            command.CommandText = "INSERT INTO main.extension_installations(extension_id,revision) VALUES($id,$revision);";
         else
         {
-            command.CommandText = "UPDATE extensions.extension_installations SET revision=$revision WHERE extension_id=$id AND revision=$expected;";
+            command.CommandText = "UPDATE main.extension_installations SET revision=$revision WHERE extension_id=$id AND revision=$expected;";
             command.Parameters.AddWithValue("$expected", source.ExpectedInstalledRevision);
         }
         if (command.ExecuteNonQuery() != 1) throw Invalid();

@@ -13,12 +13,12 @@ using NexusPipeline.Platform.Storage.Records;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class StepEvidenceReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     internal ExecutionStepEvidence Read(StepEvidenceBinding binding, BlobReference artifact, bool collected)
     {
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
         var context = Context(binding);
         return ReadFromValidatedContext(binding, artifact, collected, context);
     }
@@ -26,15 +26,14 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
     internal ExecutionStepEvidence ReadFromValidatedContext(StepEvidenceBinding binding, BlobReference artifact, bool collected,
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context)
     {
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
-        var retirement = VerifiedRecordRetirement.ForArtifact(instance, database, contracts, binding, "process", artifact);
-        var (document, _) = ReadDocument(binding, artifact, collected, context, verifyContents: true, 0, retirement: retirement);
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
+        var (document, _) = ReadDocument(binding, artifact, collected, context, verifyContents: true, 0);
         return new(artifact, document.Engine, document.Business, document.Generation, document.ReasonCode);
     }
 
     internal IReadOnlyList<BlobReference> ReadReferences(StepEvidenceBinding binding, BlobReference artifact)
     {
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId);
         return ReadValidatedReferences(binding, artifact, Context(binding));
     }
 
@@ -47,7 +46,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         return references.Distinct().ToArray();
     }
 
-    internal (StepEvidenceDocument Document, (BlobReference Reference, RawOutputManifest Raw)? Output) ReadValidatedEvidence(
+    internal (StepEvidenceDocument Document, (RawOutputReference Reference, RawOutputManifest Raw)? Output) ReadValidatedEvidence(
         StepEvidenceBinding binding, BlobReference artifact, (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context,
         Func<JournalDocument?>? terminal) =>
         ReadDocument(binding, artifact, null, context, verifyContents: false, 0, references: [], terminal: terminal);
@@ -55,13 +54,13 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
     internal (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) Context(StepEvidenceBinding binding, string role = "process")
     {
         RequireContextBinding(binding);
-        var journal = new RecoveryJournalRegistry(database).ReadJournal(binding.ParentJournalId);
+        var journal = new OperationRecoveryStore(database).ReadJournal(binding.ParentJournalId);
         if (journal.Kind != JournalKind.RunAttempt || journal.OperationId != binding.ParentOperationId || journal.PlanDigest != binding.PlanDigest) throw Invalid();
         if (database.AttemptReads?.Find(binding.ParentJournalId)?.ReadContext(this, journal, binding, role) is { } current)
             return current;
         var attempt = ReadPlan<RunAttemptPlan>(AttemptPreparedBinding.Reference(instance, journal), "run-attempt-plan.schema.json");
         var total = ReadPlan<ExecutionPlan>(AttemptPlanCodec.Reference(attempt.ExecutionPlan), "execution-plan.schema.json");
-        var latest = new JournalStore(instance, contracts).Read(binding.ParentJournalId);
+        var latest = new OperationStateStore(instance, contracts).Read(binding.ParentJournalId);
         return ContextFromValidatedRead(binding, journal, attempt, total, latest, role);
     }
 
@@ -81,7 +80,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         if (total.InstanceId != attempt.InstanceId || total.RunId != attempt.RunId || !total.ResourceKeys.SequenceEqual(attempt.ResourceKeys)) throw Invalid();
         var job = WriterIntentCodec.ReadAllJobs(latest.Root, total).SingleOrDefault(item => item.StepId == binding.StepId && item.Role == role && item.JobName == binding.JobName) ?? throw Invalid();
         if (StepResultCodec.Binding(latest.Root, job) != binding) throw Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT r.process_id,r.created_file_time,r.image_path,r.image_sha256,r.user_sid,r.elevated " +
             "FROM main.journal_writer_job_roots r WHERE r.journal_id=$journal AND r.writer_id=$writer AND r.job_name=$job;";
@@ -103,7 +102,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
 
     internal BlobReference ClosureReference(StepEvidenceBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT plan_path,plan_digest,plan_size FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
         command.Parameters.AddWithValue("$journal", binding.ParentJournalId.ToString("D"));
@@ -115,10 +114,10 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
     internal ExecutionCancellationIntent? AcceptedClose(StepEvidenceBinding binding)
     {
         _ = Context(binding);
-        var parent = new RecoveryJournalRegistry(database).ReadJournal(binding.ParentJournalId);
+        var parent = new OperationRecoveryStore(database).ReadJournal(binding.ParentJournalId);
         if (database.AttemptReads?.Find(binding.ParentJournalId) is { } owner) return owner.ReadClose(parent);
         var attempt = ReadPlan<RunAttemptPlan>(AttemptPreparedBinding.Reference(instance, parent), "run-attempt-plan.schema.json");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ExecutionCancellationRows.Read(connection, transaction, parent, attempt);
         transaction.Commit(); return result;
@@ -148,10 +147,10 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         return bundle.Scripts.Single(item => item.Id == scriptId);
     }
 
-    private (StepEvidenceDocument Document, (BlobReference Reference, RawOutputManifest Raw)? Output) ReadDocument(
+    private (StepEvidenceDocument Document, (RawOutputReference Reference, RawOutputManifest Raw)? Output) ReadDocument(
         StepEvidenceBinding binding, BlobReference artifact, bool? expectedCollected,
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context, bool verifyContents, int depth,
-        List<BlobReference>? references = null, VerifiedRecordRetirement? retirement = null, Func<JournalDocument?>? terminal = null)
+        List<BlobReference>? references = null, Func<JournalDocument?>? terminal = null)
     {
         if (depth > 2) throw Invalid();
         var document = StepEvidenceCodec.Read(_blobs, binding, artifact);
@@ -161,17 +160,18 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
             throw Invalid();
         if (collected)
         {
+            var expected = document.Closure ?? throw Invalid();
             var closure = new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
-                binding.WriterId, binding.JobName, binding.SessionId) ?? throw Invalid();
-            if (document.Closure != ClosureReference(binding) || closure.InstanceId != binding.InstanceId || closure.OperationId != binding.ParentOperationId ||
+                binding.WriterId, binding.JobName, binding.SessionId, expected) ?? throw Invalid();
+            if (closure.InstanceId != binding.InstanceId || closure.OperationId != binding.ParentOperationId ||
                 closure.Root != context.Root || closure.RunElapsedMilliseconds != context.Job.ClosedElapsedMilliseconds ||
                 context.Job.ClosedElapsedMilliseconds is null || (document.Engine == EngineOutcome.NotStarted) != !closure.WasExecuted) throw Invalid();
         }
         StepEvidenceDocument? prior = null;
-        (BlobReference Reference, RawOutputManifest Raw)? outputEvidence = null;
+        (RawOutputReference Reference, RawOutputManifest Raw)? outputEvidence = null;
         if (document.PreviousObservation is { } previous)
         {
-            (prior, outputEvidence) = ReadDocument(binding, previous, false, context, verifyContents, depth + 1, references, retirement, terminal);
+            (prior, outputEvidence) = ReadDocument(binding, previous, false, context, verifyContents, depth + 1, references, terminal);
             if (document.Engine != prior.Engine && prior.Engine is not (EngineOutcome.Running or EngineOutcome.Unknown) ||
                 document.Business != prior.Business && prior.Business != BusinessOutcome.Unverified) throw Invalid();
         }
@@ -180,14 +180,9 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         {
             raw = RawOutputCodec.Read(_blobs, binding, output);
             outputEvidence = (output, raw);
-            var baseline = verifyContents ? FileLogEvidence.Require(instance, contracts, _blobs, context.Total, binding, context.Job.FileLogBaseline, raw) :
-                raw.FileLogBaseline is { } baselineReference && baselineReference == context.Job.FileLogBaseline
-                    ? LogBaselineCodec.Read(_blobs, baselineReference, binding.ParentJournalId, binding.StepId, binding.JobName,
-                        context.Total.Steps.Single(step => step.StepId == binding.StepId).LogTargets) : null;
+            if (verifyContents) _ = FileLogEvidence.Require(instance, contracts, context.Total, binding, context.Job.FileLogBaseline, raw);
             if (raw.FileLogBaseline != context.Job.FileLogBaseline) throw Invalid();
             if (collected && !raw.IsFinal) throw Invalid();
-            references?.AddRange(FileLogEvidence.References(_blobs, raw));
-            if (baseline is not null) references?.AddRange(baseline.Candidates.Select(candidate => candidate.Checkpoint).OfType<BlobReference>());
         }
         if (document.Stop is { } stop)
         {
@@ -204,7 +199,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         else if (context.Total.Steps.Single(step => step.StepId == binding.StepId).Provider is not null &&
             document.Root is not null && document.Stage == "collected")
         {
-            var published = ProviderTerminalCodec.Read(new JournalStore(instance, contracts).Read(binding.ParentJournalId).Root, context.Total)
+            var published = ProviderTerminalCodec.Read(new OperationStateStore(instance, contracts).Read(binding.ParentJournalId).Root, context.Total)
                 .SingleOrDefault(item => item.Binding == binding);
             if (published is not null) throw Invalid();
         }
@@ -224,17 +219,12 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
                 document.ProviderControl ?? throw Invalid(), document.Closure ?? throw Invalid(), verifyContents);
             references?.AddRange(outputReferences);
         }
-        ExecutionJudgementEvidence? scriptEvidence = null;
-        if (document.Judgement is { } judgementReference)
-        {
-            scriptEvidence = new JudgementEvidenceReader(instance, database, contracts).Read(context.Total, binding, judgementReference, collected);
-            if (document.Generation != scriptEvidence.Exchanges.Length) throw Invalid();
-            references?.Add(judgementReference);
-            references?.AddRange(JudgementEvidenceCodec.References(_blobs, scriptEvidence));
-        }
         var evidence = (document, outputEvidence);
         if (!verifyContents) return evidence;
         var definition = Judgement(context.Total, binding.StepId);
+        var scriptEvidence = collected && definition.Language != AutomationJudgementLanguage.Keywords && raw is not null
+            ? RunJudgementStore.Read(instance, binding) : null;
+        if (document.Generation != (scriptEvidence?.Generation ?? 0)) throw Invalid();
         if (document.ReasonCode == "execution_completion_missing")
         {
             var step = context.Total.Steps.Single(item => item.StepId == binding.StepId);
@@ -247,8 +237,7 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         if (definition.Language != AutomationJudgementLanguage.Keywords)
         {
             if (document.Business == BusinessOutcome.NotApplicable) throw Invalid();
-            var decision = scriptEvidence is null ? null : new JudgementEvidenceReader(instance, database, contracts)
-                .Replay(context.Total, scriptEvidence, definition, retirement, document.Judgement);
+            var decision = scriptEvidence?.Decision;
             if (document.ReasonCode == "execution_completion_missing")
             {
                 if (decision is { Outcome: not BusinessOutcome.Unverified }) throw Invalid();
@@ -261,14 +250,13 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
         }
         if (scriptEvidence is not null || document.Generation != 0) throw Invalid();
         var judgement = new AttemptBusinessJudgement(binding.AttemptId, definition);
-        var retiredRaw = raw is not null && document.RawOutput is { } outputReference &&
-            retirement?.ReplacesRawReplay(binding, outputReference) == true;
+        var retiredRaw = raw is not null && RunMediaRetention.IsRetired(instance, binding.RunId, RetirementContentKind.Logs);
         var continuous = false;
         RawReplayResult? replay = null;
         if (raw is not null && !retiredRaw)
         {
             if (judgement.Mode == ExecutionJudgementMode.None)
-                foreach (var part in raw.Parts) _blobs.Verify(part.Content);
+                RunLogFile.RequireAvailable(instance, document.RawOutput!);
             else if (database.AttemptReads?.Find(binding.ParentJournalId) is { } owner && document.RawOutput is { } rawReference)
             {
                 replay = owner.Replay(binding, rawReference, raw, definition);
@@ -316,11 +304,10 @@ internal sealed class StepEvidenceReader(RuntimeInstance instance, StateDatabase
 
     private bool IsPublishedResult(StepEvidenceBinding binding, BlobReference artifact)
     {
-        var parent = new RecoveryJournalRegistry(database).ReadJournal(binding.ParentJournalId);
+        var parent = new OperationRecoveryStore(database).ReadJournal(binding.ParentJournalId);
         if (parent.Kind != JournalKind.RunAttempt || parent.OperationId != binding.ParentOperationId || parent.PlanDigest != binding.PlanDigest)
             throw Invalid();
-        var projected = new JournalStore(instance, contracts).ReadAllRevisions(parent.JournalId)
-            .SingleOrDefault(item => item.Revision == parent.Revision) ?? throw Invalid();
+        var projected = new OperationStateStore(instance, contracts).ReadAt(parent.JournalId, parent.Revision) ?? throw Invalid();
         if (projected.Phase != parent.Phase || projected.PlanDigest != parent.PlanDigest || projected.PlanPath != parent.PlanPath)
             throw Invalid();
         // Admission freezes business changes after close; only the exact already indexed artifact can survive that boundary.

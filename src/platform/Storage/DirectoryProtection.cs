@@ -21,9 +21,8 @@ internal sealed class DirectoryAttributeProtection : IDisposable
         try
         {
             using var scope = DirectoryAttributeScope.Enter(result);
-            var selected = new[] { instance.RuntimeRoot, Path.Combine(instance.RuntimeRoot, "blobs", "plans"),
-                Path.Combine(instance.RuntimeRoot, "blobs", "content"), Path.Combine(instance.RuntimeRoot, "journals"),
-                Path.Combine(instance.RuntimeRoot, "state"), Path.Combine(instance.RuntimeRoot, "secrets") };
+            var selected = new[] { instance.RuntimeRoot, RuntimeFilePayloads.DirectoryFor(instance),
+                new RuntimeLayout(instance).State, Path.Combine(instance.RuntimeRoot, "secrets") };
             var ancestors = new HashSet<string>(StringComparer.Ordinal);
             foreach (var directory in selected)
                 for (var path = PhysicalPathPolicy.NormalizeWithoutLinks(directory); path is not null; path = Path.GetDirectoryName(path))

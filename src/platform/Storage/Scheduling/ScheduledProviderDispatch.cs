@@ -15,7 +15,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private const int MaximumConcurrent = 4;
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -25,12 +25,35 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private readonly Dictionary<Guid, Task<ScheduledBusinessResult?>> _tasks = [];
     private readonly CancellationTokenSource _stopping = new();
     private long? _scanned;
+    private long _planRevision = -1;
+    private long _planGeneration;
+    private long _observedGeneration;
+    private DateTimeOffset? _nextPlanned;
+    private bool _waitingForPlanning;
+    internal ChangeSignal Changed { get; } = new();
+    internal void InvalidatePlans()
+    {
+        Interlocked.Increment(ref _planGeneration);
+        Changed.Pulse();
+    }
+
+    internal DateTimeOffset? NextDue(bool canCommit)
+    {
+        lock (_gate)
+        {
+            var now = _clock.GetUtcNow();
+            return _held.Values.Where(work => !_tasks.ContainsKey(work.Source.Document.OperationId))
+                .Select(work => work.Budget.Read().Remaining).Where(remaining => remaining > TimeSpan.Zero)
+                .Select(remaining => (DateTimeOffset?)(now + remaining)).Append(canCommit ? _nextPlanned : null).Min();
+        }
+    }
+
     private Task? _stopTask;
     private Exception? _cancellationFailure;
     private ManualWorkRuntime? _manual;
     internal ScheduledWorkRegistry Registry { get; }
 
-    internal ScheduledProviderDispatch(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal ScheduledProviderDispatch(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, TimeProvider clock)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources; _clock = clock;
@@ -47,7 +70,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         }
     }
 
-    internal async Task TickAsync(bool canCommit)
+    internal async Task TickAsync(bool canCommit, List<Task>? conflicts = null)
     {
         _lease.VerifyHeld(_instance);
         if (_manual?.FailureCode is { } failure) throw new IOException(failure);
@@ -57,39 +80,52 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
             if (work.Budget.Read().IsExhausted) Close(work, "scheduled_provider_deadline");
         await CollectReturnedAsync().ConfigureAwait(false);
         if (_stopping.IsCancellationRequested) return;
-        var currentMinute = _clock.GetUtcNow().ToUnixTimeSeconds() / 60;
-        if (canCommit && (_scanned is null || currentMinute > _scanned))
+        var now = _clock.GetUtcNow();
+        var currentMinute = now.ToUnixTimeSeconds() / 60;
+        var planRevision = _database.SchedulePlanRevision;
+        var generation = Interlocked.Read(ref _planGeneration);
+        var plansChanged = planRevision != _planRevision || generation != _observedGeneration;
+        if (canCommit && (plansChanged || _waitingForPlanning || _nextPlanned <= now || _scanned is null))
         {
             ScheduleMinuteDocument? minute;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 var current = _clock.GetUtcNow().ToUnixTimeSeconds() / 60;
                 minute = ScheduleMinuteRows.ReadMinute(connection, transaction, ScheduleMinuteCodec.OperationId(_instance.InstanceId, current), _instance.InstanceId);
             }
-            if (_scanned is null || currentMinute > _scanned)
+            if (plansChanged || _waitingForPlanning || _scanned is null || currentMinute > _scanned)
             {
                 var scanningMinute = minute?.Scan.HighestUtcMinute ?? currentMinute;
                 var observedAt = minute?.ObservedAtUtc ?? _clock.GetUtcNow();
                 var retryMinute = false;
+                DateTimeOffset? nextPlanned = null;
                 foreach (var entry in Registry.PublishedPlanningEntries())
                 {
                     if (_stopping.IsCancellationRequested || _clock.GetUtcNow().ToUnixTimeSeconds() / 60 != scanningMinute) break;
                     var started = _clock.GetTimestamp();
-                    using var reading = _resources.TryAcquire(Guid.NewGuid(),
-                        [new("extension:" + entry.ExtensionId, ResourceClaimMode.Reference)]).Lease;
-                    if (reading is null) { retryMinute = true; continue; }
+                    var admission = _resources.TryAcquire(Guid.NewGuid(),
+                        [new("extension:" + entry.ExtensionId, ResourceClaimMode.Reference)]);
+                    using var reading = admission.Lease;
+                    if (reading is null) { ObserveConflict(admission.ConflictReleased); continue; }
                     using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
                     readDeadline.CancelAfter(TimeSpan.FromSeconds(30));
                     ObservedWorkPlans plans;
                     try { plans = await entry.ReadPlansAsync(readDeadline.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (readDeadline.IsCancellationRequested) { continue; }
                     catch (InvalidOperationException error) when (error.Message is "scheduled_provider_revoked" or "scheduled_plans_unavailable") { continue; }
+                    foreach (var plan in plans.Plans.Tasks.Where(plan => plan.IsEnabled))
+                    {
+                        var next = ScheduleMinutePolicy.NextLocalMinute(now, TimeZoneInfo.FindSystemTimeZoneById(plan.TimeZoneId),
+                            plan.LocalMinute, plan.Weekdays);
+                        if (nextPlanned is null || next < nextPlanned) nextPlanned = next;
+                    }
                     if (_clock.GetUtcNow().ToUnixTimeSeconds() / 60 != scanningMinute) break;
                     var occurrences = ScheduleMinutePolicy.ProviderOccurrences(_instance.InstanceId, plans, observedAt);
                     if (occurrences.Count > 0 && minute is null)
                     {
-                        minute = new ScheduleOccurrenceStore(_instance, _database, _lease, _resources, _clock).CommitProviderMinute(scanningMinute);
+                        try { minute = new ScheduleOccurrenceStore(_instance, _database, _lease, _resources, _clock).CommitProviderMinute(scanningMinute); }
+                        catch (ScheduleResourceUnavailable error) { ObserveConflict(error.Released); continue; }
                         if (minute is null) break;
                         observedAt = minute.ObservedAtUtc;
                         occurrences = ScheduleMinutePolicy.ProviderOccurrences(_instance.InstanceId, plans, observedAt);
@@ -102,12 +138,22 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                             await entry.ReadManualAsync(ownerId, readDeadline.Token).ConfigureAwait(false) ?? throw ScheduledProviderCodec.Invalid();
                         AcceptedProviderInvocation? accepted;
                         try { accepted = _publication.Accept(plans, occurrence, budget, observedAt, _stopping.Token, manual); }
-                        catch (IOException error) when (error.Message is "scheduled_provider_minute_elapsed" or "schedule_admission_blocked")
-                        { retryMinute |= error.Message == "schedule_admission_blocked"; continue; }
+                        catch (IOException error) when (error.Message == "scheduled_provider_minute_elapsed") { continue; }
+                        catch (ScheduleResourceUnavailable error) { ObserveConflict(error.Released); continue; }
                         if (accepted is not null) lock (_gate) _held.Add(occurrence.Invocation.OccurrenceId, accepted);
                     }
                 }
                 if (!retryMinute) _scanned = scanningMinute;
+                _waitingForPlanning = retryMinute;
+                _nextPlanned = nextPlanned;
+                _planRevision = planRevision;
+                _observedGeneration = generation;
+
+                void ObserveConflict(Task? released)
+                {
+                    retryMinute = true;
+                    if (released is not null) conflicts?.Add(released);
+                }
             }
         }
         AcceptedProviderInvocation[] pending;
@@ -124,6 +170,8 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                 _publication.Begin(work);
                 var task = Task.Run(() => ExecuteAsync(work));
                 lock (_gate) _tasks.Add(work.Source.Document.OperationId, task);
+                _ = task.ContinueWith(_ => Changed.Pulse(), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
             catch (IOException error) when (error.Message == "scheduled_provider_clock_regressed")
             { Close(work, "scheduled_provider_clock_regressed"); Finish(work, null); }
@@ -151,7 +199,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         _lease.PublishExecution(() =>
         {
             work.Use(_publication, () => true);
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var verified = new ScheduledProviderEvidence(_instance, _contracts).Read(work.Source.Reference, connection, transaction);
             if (verified.Source.Reference != work.Source.Reference || verified.Source.Document.Creator != JournalWriterStore.CurrentWriter ||

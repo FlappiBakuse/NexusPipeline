@@ -56,14 +56,14 @@ public sealed class ConfigurationRestorationQueryTests
             "CREATE TABLE main.operation_journals(journal_id TEXT PRIMARY KEY,operation_id TEXT,operation_kind TEXT,phase TEXT,plan_path TEXT,plan_digest TEXT,created_at TEXT);" +
             "CREATE INDEX main.operation_journals_phase ON operation_journals(phase,created_at);" +
             "CREATE INDEX main.journals_plan_read ON operation_journals(plan_path,plan_digest);" +
-            "CREATE TABLE configuration.configuration_run_sessions(session_id TEXT PRIMARY KEY,owner_operation_id TEXT,parent_journal_id TEXT,step_id TEXT,phase INTEGER,writer_gate INTEGER,closed_elapsed_milliseconds INTEGER,completion_operation_id TEXT);" +
-            "CREATE INDEX configuration.configuration_runs_owner_read ON configuration_run_sessions(owner_operation_id,parent_journal_id,step_id);" +
-            "CREATE TABLE configuration.configuration_run_resources(session_id TEXT,resource_id TEXT,operation_id TEXT UNIQUE,journal_id TEXT UNIQUE,plan_path TEXT,plan_digest TEXT,PRIMARY KEY(session_id,resource_id));" +
+            "CREATE TABLE main.configuration_run_sessions(session_id TEXT PRIMARY KEY,owner_operation_id TEXT,parent_journal_id TEXT,step_id TEXT,phase INTEGER,writer_gate INTEGER,closed_elapsed_milliseconds INTEGER,completion_operation_id TEXT);" +
+            "CREATE INDEX main.configuration_runs_owner_read ON configuration_run_sessions(owner_operation_id,parent_journal_id,step_id);" +
+            "CREATE TABLE main.configuration_run_resources(session_id TEXT,resource_id TEXT,operation_id TEXT UNIQUE,journal_id TEXT UNIQUE,plan_path TEXT,plan_digest TEXT,PRIMARY KEY(session_id,resource_id));" +
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<$history) " +
             "INSERT INTO main.operation_journals SELECT printf('10000000-0000-0000-0000-%012x',x),'history','configExchange','committed','history/'||x,$digest,'0' FROM n;" +
             "INSERT INTO main.operation_journals VALUES('20000000-0000-0000-0000-000000000001','child','configExchange','committed',$path,$digest,'1');" +
-            "INSERT INTO configuration.configuration_run_sessions VALUES('session',$owner,$parent,'step',2,1,1,'completion');" +
-            "INSERT INTO configuration.configuration_run_resources VALUES('session','resource','child','20000000-0000-0000-0000-000000000001',$path,$digest);";
+            "INSERT INTO main.configuration_run_sessions VALUES('session',$owner,$parent,'step',2,1,1,'completion');" +
+            "INSERT INTO main.configuration_run_resources VALUES('session','resource','child','20000000-0000-0000-0000-000000000001',$path,$digest);";
         command.Parameters.AddWithValue("$history", history); command.Parameters.AddWithValue("$path", Plan.RelativePath);
         command.Parameters.AddWithValue("$digest", Plan.Sha256); command.Parameters.AddWithValue("$owner", ParentOperation.ToString("D"));
         command.Parameters.AddWithValue("$parent", ParentJournal.ToString("D")); command.ExecuteNonQuery();

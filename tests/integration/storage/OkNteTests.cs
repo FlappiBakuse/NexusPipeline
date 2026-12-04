@@ -33,7 +33,7 @@ public sealed class OkNteTests
         Assert.Equal(new[] { "oknte:daily_claim" }, retry.Selection.Targets);
         Assert.Equal(new[] { "oknte:daily_claim" }, retry.Selection.SelectedIds);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var step = Assert.Single(state.Total.Steps);
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, step, evidence.TaskAdapter!);

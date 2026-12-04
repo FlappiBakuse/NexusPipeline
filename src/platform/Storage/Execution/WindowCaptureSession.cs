@@ -17,7 +17,6 @@ internal sealed class WindowCaptureSession : IDisposable
     private readonly PreparedCaptureContext? _android;
     private readonly ConfigurationWriterProcess? _writer;
     private readonly ConfigurationRunController? _controller;
-    private readonly ImmutableBlobStore _blobs;
     private readonly StepEvidenceBinding _primary;
     private readonly TimeSpan _stopTimeout;
     private readonly ExecutionCaptureBinding _binding;
@@ -25,7 +24,7 @@ internal sealed class WindowCaptureSession : IDisposable
     private OwnedWorkerIdentity? _actualPrimary;
     private bool _attempted, _published, _disposed;
 
-    internal WindowCaptureSession(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal WindowCaptureSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, PreparedPcWindow window, ExecutionPlanCaptureRuntime runtime,
         StepEvidenceBinding primary, string totalSha256, ConfigurationWriterProcess? writer,
         ConfigurationRunController? controller, TimeSpan stopTimeout, ExecutionTimeBudget budget,
@@ -36,7 +35,6 @@ internal sealed class WindowCaptureSession : IDisposable
         WindowCaptureProcess? process = null;
         try
         {
-            _blobs = new(instance, contracts);
             _process = process = new(instance, id, window, runtime, budget);
             _binding = new(primary, id, totalSha256, _process.JobName);
             _observer = observer;
@@ -50,7 +48,7 @@ internal sealed class WindowCaptureSession : IDisposable
         }
     }
 
-    internal WindowCaptureSession(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal WindowCaptureSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, PreparedCaptureContext android, StepEvidenceBinding primary,
         string totalSha256, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
         TimeSpan stopTimeout, ExecutionTimeBudget budget, ITargetPersistenceObserver? observer = null)
@@ -59,10 +57,10 @@ internal sealed class WindowCaptureSession : IDisposable
         var id = Guid.NewGuid(); IExecutionCaptureProcess? process = null;
         try
         {
-            _blobs = new(instance, contracts); _observer = observer;
+            _observer = observer;
             _process = process = android.ReadFrozen().Facts.MuMu is null
                 ? new AndroidCaptureProcess(instance, id, android, budget)
-                : new MuMuCaptureProcess(instance, id, android, budget, _blobs);
+                : new MuMuCaptureProcess(instance, id, android, budget);
             _binding = new(primary, id, totalSha256, _process.JobName);
             _store = new(instance, database, contracts, lease, _binding, budget, observer);
             if (process is MuMuCaptureProcess mumu) mumu.Bind(_store, _binding);
@@ -94,8 +92,7 @@ internal sealed class WindowCaptureSession : IDisposable
         if (_store.HasSource)
         {
             _observer?.Reached(TargetPersistencePoint.CaptureParentStopped, _binding);
-            _process.UseStopped(_blobs, (root, inventory, png, reason, image) => _store.Collected(root, inventory, png,
-                reason, _process, image, (_process as WindowCaptureProcess)?.PublishedFrames));
+            _process.UseStopped((root, inventory, frames, reason) => _store.Collected(root, inventory, frames, reason, _process));
         }
         _published = true;
     }

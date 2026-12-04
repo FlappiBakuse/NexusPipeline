@@ -43,7 +43,7 @@ internal sealed class VerifiedUpdateCandidate : IDisposable
         cancellation.ThrowIfCancellationRequested();
         if (root.OperationId == Guid.Empty || instance != feeds.Instance) throw Invalid();
         var accepted = feeds.RequireRelease(root, feed, hostVersion);
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "staging",
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(new RuntimeLayout(instance).Downloads,
             "host-update-" + root.OperationId.ToString("N"), "payload.zip"));
         var parent = StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!);
         FileStream? input = null; PayloadArchive? archive = null;
@@ -65,7 +65,7 @@ internal sealed class VerifiedUpdateCandidate : IDisposable
         catch { archive?.Dispose(); input?.Dispose(); parent.Dispose(); throw; }
     }
 
-    internal T Capture<T>(ResourceOperationLease root, ImmutableBlobStore blobs, ArchivedFileTree before, CancellationToken cancellation,
+    internal T Capture<T>(ResourceOperationLease root, RuntimePayloadStore blobs, ArchivedFileTree before, CancellationToken cancellation,
         Func<SavedUpdateFeed, HostUpdateRelease, BlobReference, BlobReference, ArchivedFileTree, T> consume)
     {
         lock (_gate)

@@ -26,7 +26,7 @@ internal sealed class MaintenanceRegisteredActor
         if (writerId == Guid.Empty || !RecognizedJobName(jobName)) throw Invalid();
         var current = ProcessIdentityReader.Read(Environment.ProcessId); bootstrap.RequireHelper(current);
         var writer = new JournalWriter(writerId, current);
-        using (var connection = DatabaseConnections.Open(bootstrap.Inputs.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(bootstrap.Inputs.Database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         { RequireRegistered(connection, transaction, bootstrap.Inputs.Plan.JournalId, writer, jobName); transaction.Commit(); }
         var job = JobNative.OpenJobObjectW(4, false, jobName);
@@ -57,7 +57,7 @@ internal sealed class MaintenanceRegisteredActor
         {
             actualJob.RequirePersistingRoot(actualRoot);
             bootstrap.Inputs.RequireInside(connection, transaction);
-            var registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, handoff.Plan.JournalId);
+            var registered = OperationRecoveryStore.ReadJournalInside(connection, transaction, handoff.Plan.JournalId);
             if (registered.Phase != JournalPhase.Prepared || registered.OperationId != handoff.Plan.OperationId ||
                 registered.PlanDigest != handoff.PlanReference.Sha256 || registered.PlanPath != handoff.PlanReference.RelativePath) throw Invalid();
             using (var existing = connection.CreateCommand())
@@ -97,7 +97,7 @@ internal sealed class MaintenanceRegisteredActor
         inputs.Database.Write((connection, transaction) =>
         {
             actualJob.RequirePersistingRoot(actualRoot); RequireRegisteredInside(connection, transaction, inputs.Plan.JournalId);
-            var journal = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, inputs.Plan.JournalId);
+            var journal = OperationRecoveryStore.ReadJournalInside(connection, transaction, inputs.Plan.JournalId);
             if (journal.Phase != JournalPhase.Applied) throw Invalid();
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = "SELECT COUNT(*) FROM main.journal_writers WHERE journal_id=$journal;";
@@ -113,7 +113,7 @@ internal sealed class MaintenanceRegisteredActor
         return writer.WriterId;
     }
 
-    internal Guid RegisterRestoredSuspended(MaintenanceStartupInputs inputs, StateDatabase database, InstanceLease lease,
+    internal Guid RegisterRestoredSuspended(MaintenanceStartupInputs inputs, NexusStateDatabase database, InstanceLease lease,
         MaintenanceStartupJob actualJob, OwnedWorkerIdentity actualRoot)
     {
         lease.VerifyHeld(_bootstrap.Inputs.Instance); RequireRestoredBound(inputs);
@@ -181,7 +181,7 @@ internal sealed class MaintenanceRegisteredActor
     {
         _bootstrap.RequireCurrent();
         RequireNativeBound();
-        using var connection = DatabaseConnections.Open(_bootstrap.Inputs.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_bootstrap.Inputs.Database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireRegistered(connection, transaction, _bootstrap.Inputs.Plan.JournalId, Writer, JobName); transaction.Commit();
     }
@@ -208,7 +208,7 @@ internal sealed class MaintenanceRegisteredActor
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers w JOIN main.journal_writer_jobs b USING(journal_id,writer_id) " +
-            "JOIN main.operation_journals j USING(journal_id) JOIN system.maintenance_operations m ON m.operation_id=j.operation_id " +
+            "JOIN main.operation_journals j USING(journal_id) JOIN main.maintenance_operations m ON m.operation_id=j.operation_id " +
             "WHERE w.journal_id=$journal AND w.writer_id=$writer AND b.job_name=$job AND m.state=1 AND m.handoff_id IS NOT NULL " +
             "AND j.operation_kind='updateApply' AND w.process_id=$pid AND w.created_file_time=$created " +
             "AND w.image_path=$path AND w.image_sha256=$hash AND w.user_sid=$sid AND w.elevated=$elevated);";

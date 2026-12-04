@@ -9,14 +9,7 @@
       "type": "object", "additionalProperties": false, "required": ["relativePath", "identity"],
       "properties": {
         "relativePath": {"type": "string", "maxLength": 1024},
-        "identity": {"$ref": "#/$defs/physicalIdentity"}
-      }
-    },
-    "physicalIdentity": {
-      "type": "object", "additionalProperties": false, "required": ["volumeSerial", "fileId"],
-      "properties": {
-        "volumeSerial": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
-        "fileId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+        "identity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
       }
     }
   },

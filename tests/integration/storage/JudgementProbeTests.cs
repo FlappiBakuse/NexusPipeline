@@ -11,6 +11,41 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class JudgementProbeTests
 {
+    [Fact(DisplayName = "A Late Probe Reply Cannot Authorize A Judgement")]
+    public async Task DiscardsLateProbeReply()
+    {
+        var pending = new TaskCompletionSource<JudgementProbeReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        JudgementProbeRequest? request = null;
+        using var requested = new SemaphoreSlim(0);
+        await using var fixture = new JudgementWorkerFixture("javascript", """
+            function nexusJudge() {
+                nexus.probes.processes({});
+                return {outcome:'succeeded',reason:'late'};
+            }
+            """, timeoutSeconds: 10, observeProbe: (actual, _) =>
+            {
+                request = actual;
+                requested.Release();
+                return pending.Task;
+            });
+        await fixture.StartAsync();
+        var invocation = fixture.InvokeAsync(1, final: true);
+        try
+        {
+            Assert.True(await requested.WaitAsync(TimeSpan.FromSeconds(5)));
+            var exchange = await invocation.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(exchange.Response.Result);
+            Assert.Equal("judgement_probe_unavailable", Assert.Single(exchange.Probes).Reply.FaultCode);
+        }
+        finally
+        {
+            if (request is { } observed)
+                pending.TrySetResult(JudgementProbeProtocol.Success(observed, JsonSerializer.SerializeToElement(new { processes = Array.Empty<object>(), truncated = false })));
+            else pending.TrySetCanceled();
+        }
+        await fixture.AssertExitedAsync();
+    }
+
     [Theory(DisplayName = "A Hung Native Window Cannot Block The Parent Probe Or Invent A Window Observation")]
     [InlineData("javascript")]
     [InlineData("python")]
@@ -41,7 +76,7 @@ public sealed class JudgementProbeTests
 function nexusJudge(input) {
   const p = nexus.probes.processes({pid:input.pid});
   const w = nexus.probes.windows({pid:input.pid,titleContains:input.title});
-  if (!p.processes.some(value=>value.pid===input.pid) || !w.windows.some(value=>value.title===input.title))
+  if (!p.processes.some(value=>value.pid===input.pid) || !w.windows.some(value=>value.title.includes(input.title)))
     throw new Error('actual observation missing');
   if (typeof nexus.probes.processes.GetType !== 'undefined') throw new Error('CLR wrapper exposed');
   return {outcome:'succeeded',reason:'actual process and window'};
@@ -51,22 +86,24 @@ def nexus_judge(input):
     p = nexus.probes.processes({'pid':input['pid']})
     w = nexus.probes.windows({'pid':input['pid'],'titleContains':input['title']})
     assert any(value['pid'] == input['pid'] for value in p['processes'])
-    assert any(value['title'] == input['title'] for value in w['windows'])
+    assert any(input['title'] in value['title'] for value in w['windows'])
     return {'outcome':'succeeded','reason':'actual process and window'}
 """;
         await using var fixture = new JudgementWorkerFixture(language, source, timeoutSeconds: 10);
         await fixture.StartAsync();
         var exchange = await fixture.InvokeAsync(1, true, JsonSerializer.Serialize(new { pid = Environment.ProcessId, title = window.Title }));
         await fixture.AssertExitedAsync();
-        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(exchange.Response.Result).Outcome);
-        Assert.Equal(2, exchange.Probes.Count);
+        Assert.True(exchange.Probes.Count == 2 && exchange.Probes.All(probe => probe.Reply.Result is not null),
+            JsonSerializer.Serialize(new { exchange.Response.FaultCode, exchange.Response.Diagnostics, exchange.Probes }));
         var observed = Assert.Single(exchange.Probes[0].Reply.Result!.Value.GetProperty("processes").EnumerateArray());
         Assert.Equal(Environment.ProcessId, observed.GetProperty("pid").GetInt32());
         Assert.True(observed.EnumerateObject().Select(value => value.Name).ToHashSet(StringComparer.Ordinal)
             .SetEquals(["pid", "ppid", "name", "startTimeUtc"]));
         var visible = Assert.Single(exchange.Probes[1].Reply.Result!.Value.GetProperty("windows").EnumerateArray());
-        Assert.Equal(window.Title, visible.GetProperty("title").GetString());
+        // Desktop software can decorate the displayed caption. The fixture's nonce and HWND identify the same native window.
+        Assert.Contains(window.Title, visible.GetProperty("title").GetString(), StringComparison.Ordinal);
         Assert.Equal(window.Handle.ToInt64().ToString(CultureInfo.InvariantCulture), visible.GetProperty("hwnd").GetString());
+        Assert.Equal(BusinessOutcome.Succeeded, Assert.IsType<BusinessJudgementResult>(exchange.Response.Result).Outcome);
     }
 
     [Fact(DisplayName = "Probe Requests And Replies Cannot Cross Their Invocation Or Ordinal")]
@@ -74,7 +111,7 @@ def nexus_judge(input):
     {
         var binding = new StepEvidenceBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             "binding", "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(), 1, new string('a', 64));
-        var identity = new JudgementWorkerIdentity(binding, "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid());
+        var identity = new JudgementWorkerIdentity(binding, Guid.NewGuid());
         var request = new JudgementProbeRequest(JudgementProbeProtocol.RequestFormat, 1, identity, 1, new string('a', 64), 1,
             "processes", JsonSerializer.SerializeToElement(new { }));
         JudgementProbeProtocol.Require(request, identity, 1, request.InputSha256, 1);

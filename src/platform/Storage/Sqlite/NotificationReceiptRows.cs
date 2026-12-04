@@ -10,13 +10,13 @@ internal static class NotificationReceiptRows
     internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid attemptId)
     {
         using var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM notifications.notification_receipt_sources WHERE attempt_id=$0;", attemptId.ToString("D"));
+            "SELECT relative_path,size_bytes,sha256 FROM main.notification_receipt_sources WHERE attempt_id=$0;", attemptId.ToString("D"));
         using var row = command.ExecuteReader();
         return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : null;
     }
 
     internal static BlobReference AcceptInside(SqliteConnection connection, SqliteTransaction transaction,
-        NotificationReceiptSnapshot snapshot, System.Collections.Immutable.ImmutableArray<NotificationCatalogEntry> catalogTasks,
+        NotificationReceiptSnapshot snapshot,
         DateTimeOffset acceptedAt)
     {
         var document = snapshot.Document;
@@ -26,7 +26,6 @@ internal static class NotificationReceiptRows
         var cursor = NotificationCatalogRows.ReadCurrent(connection, transaction);
         if (cursor is null ? document.CatalogRevision != 0 : cursor.Revision != document.CatalogRevision || cursor.Reference != document.Catalog)
             throw new InvalidOperationException("notification_revision_conflict");
-        NotificationCatalogRows.RequireTaskEntries(connection, transaction, catalogTasks);
         foreach (var task in document.Tasks)
             foreach (var field in task.Secrets)
             {
@@ -39,14 +38,14 @@ internal static class NotificationReceiptRows
         if (document.Screenshot is { } screenshot) NotificationDeliveryRows.RequireAsset(connection, transaction, screenshot);
         _ = OperationRows.Accept(connection, transaction, Identity(snapshot), acceptedAt);
         var reference = snapshot.Reference;
-        Execute(connection, transaction, "INSERT INTO notifications.notification_receipt_sources VALUES($0,$1,$2,$3,$4,$5,$6);",
+        Execute(connection, transaction, "INSERT INTO main.notification_receipt_sources VALUES($0,$1,$2,$3,$4,$5,$6);",
             document.OperationId.ToString("D"), document.Receipt.Facts.RunId.ToString("D"),
             document.Receipt.Facts.AttemptId.ToString("D"), document.RouteCount,
             reference.RelativePath, reference.SizeBytes, reference.Sha256);
         ReceiptProgressRows.RegisterInside(connection, transaction, document.OperationId, document.RouteCount);
         foreach (var task in document.Tasks)
             foreach (var field in task.Secrets)
-                Execute(connection, transaction, "INSERT INTO notifications.notification_receipt_secrets VALUES($0,$1,$2,$3,$4);",
+                Execute(connection, transaction, "INSERT INTO main.notification_receipt_secrets VALUES($0,$1,$2,$3,$4);",
                     document.OperationId.ToString("D"), task.TaskId.ToString("D"), NotificationSecretFields.Name(field.Field),
                     field.Reference.Revision, field.Reference.SecretId is { } secret ? secret.ToString("D") : DBNull.Value);
         Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0 AND status='accepted';",
@@ -59,8 +58,8 @@ internal static class NotificationReceiptRows
         var document = snapshot.Document;
         using var command = NotificationDeliveryRows.Command(connection, transaction,
             "SELECT s.run_id,s.attempt_id,s.route_count,s.relative_path,s.size_bytes,s.sha256,o.subject_id,o.request_digest,o.operation_kind,o.status " +
-            "FROM notifications.notification_receipt_sources s JOIN main.operations o ON o.operation_id=s.operation_id " +
-            "JOIN records.attempt_receipts a ON a.attempt_id=s.attempt_id JOIN main.operations e ON e.operation_id=a.operation_id " +
+            "FROM main.notification_receipt_sources s JOIN main.operations o ON o.operation_id=s.operation_id " +
+            "JOIN main.attempt_receipts a ON a.attempt_id=s.attempt_id JOIN main.operations e ON e.operation_id=a.operation_id " +
             "WHERE s.operation_id=$0 AND e.subject_id=o.subject_id AND e.operation_kind=\'execution.start\' AND e.status=\'completed\';",
             document.OperationId.ToString("D"));
         using var row = command.ExecuteReader();
@@ -78,7 +77,7 @@ internal static class NotificationReceiptRows
         var expected = snapshot.Document.Tasks.SelectMany(task => task.Secrets.Select(field =>
             (TaskId: task.TaskId, Field: NotificationSecretFields.Name(field.Field), field.Reference, Secret: field))).ToArray();
         using var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT task_id,field,revision,secret_id FROM notifications.notification_receipt_secrets WHERE operation_id=$0;",
+            "SELECT task_id,field,revision,secret_id FROM main.notification_receipt_secrets WHERE operation_id=$0;",
             snapshot.Document.OperationId.ToString("D"));
         using var rows = command.ExecuteReader(); var seen = new HashSet<(Guid, string)>();
         while (rows.Read())

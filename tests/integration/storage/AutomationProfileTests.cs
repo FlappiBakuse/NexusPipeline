@@ -26,7 +26,7 @@ public sealed class AutomationProfileTests
             Users = [seed.Users[0] with { Notes = "Fixture notes\n第二行", Avatar = Avatar }, seed.Users[1]],
             Queues = [seed.Queues[0] with { ScheduleEnabled = false }] };
         fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopened"));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopened"));
         var catalog = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(new[] { second.Id, first.Id }, catalog.Scripts.Select(item => item.Id));
         Assert.Equal(new[] { other.Id, original.Id }, catalog.Schedules.Select(item => item.Id));
@@ -83,7 +83,7 @@ public sealed class AutomationProfileTests
         var parsed = codec.Decode(Encoding.UTF8.GetBytes(incoming), new Dictionary<Guid, string> { [importedRoot] = chosenRoot }, 0);
         var import = AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture-import", parsed.Definitions);
         Assert.True(target.Store.Commit(import, parsed.Definitions, DateTimeOffset.UtcNow).IsNew);
-        var importedDatabase = StateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"));
+        var importedDatabase = NexusStateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"));
         var imported = new AutomationDefinitionStore(importedDatabase).Read();
         Assert.Equal(new[]
         {
@@ -112,7 +112,7 @@ public sealed class AutomationProfileTests
         fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", seed), seed, DateTimeOffset.UtcNow);
         var before = fixture.Store.Read();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "owned"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "owned"),
             new JournalStartupAdmission(fixture.Instance, new()), lease);
         var migrated = new AutomationDefinitionStore(database).Read();
         Assert.Equal(before.Revision, migrated.Revision);
@@ -143,10 +143,10 @@ public sealed class AutomationProfileTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "profile-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         return new(root, instance, database, new(database));
     }
 
     private const string Avatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQSjvzHwAEVgJUNpk8fQAAAABJRU5ErkJggg==";
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, AutomationDefinitionStore Store);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, AutomationDefinitionStore Store);
 }

@@ -1,28 +1,34 @@
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-public sealed class LogCatalogReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts) : IRunLogCatalog
+public sealed class LogCatalogReader(RuntimeInstance instance, NexusStateDatabase database) : IRunLogCatalog
 {
     public LogCatalogPage ReadPage(LogCatalogQuery query)
     {
         LogCatalogPolicy.Validate(query);
-        var receipt = new AttemptReceiptStore(database).Read(query.AttemptId) ?? throw LogCatalogRows.Invalid();
-        if (receipt.Facts.RunId != query.RunId) throw LogCatalogRows.Invalid();
-        var original = new ExecutionLogReader(instance, database, contracts);
-        var expected = original.CaptureCatalog(receipt, page: query);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
+        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
+            throw LogCatalogRows.Invalid();
+        using var lease = RunMediaRetention.Hold(instance, query.RunId);
+        var rows = RunLogIndex.ReadAttempt(instance, query.RunId, query.AttemptId);
+        if (rows.Count == 0 && new AttemptReceiptStore(database).Read(query.AttemptId)?.Facts.RunId != query.RunId)
+            throw LogCatalogRows.Invalid();
+        var availability = RunMediaRetention.IsRetired(instance, query.RunId, RetirementContentKind.Logs)
+            ? RecordContentAvailability.Retired : RecordContentAvailability.Available;
+        var groups = rows.GroupBy(item => item.Position).OrderBy(group => group.Key).ToArray();
+        if (groups.Where((group, index) => group.Key != index).Any()) throw LogCatalogRows.Invalid();
+        var selected = groups.Skip(query.AfterPosition + 1).Take(query.Limit).Select(group =>
         {
-            LogCatalogRows.RequireSaved(connection, transaction, expected);
-            transaction.Commit();
-        }
-        var start = query.AfterPosition + 1;
-        var items = expected.Entries.Skip(start).Take(query.Limit)
-            .Select(entry => entry.Item with { ContentAvailability = expected.ContentAvailability[entry.Item.Position] }).ToArray();
-        return new(items, expected.Entries.Count > start + query.Limit ? items[^1].Position : null);
+            var key = group.First().Key;
+            if (group.Any(item => item.Key != key)) throw LogCatalogRows.Invalid();
+            var output = ExecutionLogAggregation.Create(key, group.OrderBy(item => item.Ordinal).Select(item =>
+                (item.Ordinal, item.Output, RawOutputCodec.ReadDirect(instance, item.Binding, item.Output))).ToArray());
+            return new LogCatalogItem(group.Key, key, output.Reference.Sha256, output.ObservedBytes,
+                output.ObservedBytes - output.DiscardedBytes, output.DiscardedBytes, output.IsComplete, output.Parts.Length)
+                { ContentAvailability = availability };
+        }).ToArray();
+        return new(selected, groups.Length > query.AfterPosition + 1 + query.Limit ? selected[^1].Position : null);
     }
-
 }

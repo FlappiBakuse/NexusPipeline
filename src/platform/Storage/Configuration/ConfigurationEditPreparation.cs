@@ -5,7 +5,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Configuration;
 
-internal sealed class ConfigurationEditPreparation(RuntimeInstance instance, StateDatabase database, ContractReader contracts, AdapterEditHook? adapter = null)
+internal sealed class ConfigurationEditPreparation(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, AdapterEditHook? adapter = null)
 {
     internal PreparedConfigurationEdit Prepare(Guid sessionId, ConfigurationEditRequest request,
         Func<ConfigurationTarget, FileTreeSnapshot, FileTreeSnapshot>? initialize = null)
@@ -15,8 +15,8 @@ internal sealed class ConfigurationEditPreparation(RuntimeInstance instance, Sta
         ValidateTargets(instance, request);
         var plans = new List<PreparedConfigurationPlan>();
         var revisions = new ConfigurationRevisionStore(instance, database, contracts);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         try
         {
             foreach (var target in request.Targets)
@@ -24,7 +24,11 @@ internal sealed class ConfigurationEditPreparation(RuntimeInstance instance, Sta
                 var targetPath = ConfigurationTargetPaths.Canonical(target.TargetPath);
                 var saved = request.DraftBinding is null ? revisions.Read(target.Address) : null;
                 if ((saved?.Revision ?? 0) != target.ExpectedRevision) throw new ConfigurationException("configuration_revision_conflict");
-                if (saved is not null) ConfigurationRevisionPolicy.RequireCurrentContract(saved, target.Contract);
+                if (saved is not null)
+                {
+                    ConfigurationRevisionPolicy.RequireCurrentContract(saved, target.Contract);
+                    revisions.FreezeProfileContent(saved);
+                }
                 var before = archive.Capture(targetPath, default);
                 var tree = initialize is null ? saved?.Tree ?? before.Snapshot : initialize(target, before.Snapshot);
                 if (target.WritePolicy?.Adapter is { } rule)

@@ -18,9 +18,9 @@ internal sealed class RecordRetirementFixture : IDisposable
     internal ExecutionHooksFixture Hooks { get; } = new(false);
     internal PlanBuilderFixture Source => Hooks.Source;
     internal AttemptReceipt Receipt { get; private set; } = null!;
-    internal ContentRetirementService Retirement => new(Source.Instance, Source.Database, new(), Source.Lease, Hooks.Base.Resources, Hooks.Base.Index, Source.PayloadRoots);
+    internal RunRetentionService Retirement => new(Source.Instance, Source.Database, new(), Source.Lease, Hooks.Base.Resources, Hooks.Base.Index);
     internal ExecutionLogReader Logs => new(Source.Instance, Source.Database, new());
-    internal LogCatalogReader Catalog => new(Source.Instance, Source.Database, new());
+    internal LogCatalogReader Catalog => new(Source.Instance, Source.Database);
     internal IReadOnlyList<LogCatalogItem> Items => Catalog.ReadPage(new(Receipt.Facts.RunId, Receipt.Facts.AttemptId)).Items;
 
     internal static async Task<RecordRetirementFixture> CreateAsync(bool publishRecord = true)
@@ -39,7 +39,7 @@ internal sealed class RecordRetirementFixture : IDisposable
 
     internal FrozenFileCleanup Plan(ContentRetirementPage page)
     {
-        var registered = new RecoveryJournalRegistry(Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == page.CleanupJournalId);
+        var registered = new OperationRecoveryStore(Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == page.CleanupJournalId);
         return new CleanupPlanCodec(Source.Instance, new(), new(Source.Instance, new()))
             .Read(new(registered.PlanPath, new FileInfo(Path.Combine(Source.Instance.RuntimeRoot, registered.PlanPath)).Length, registered.PlanDigest));
     }
@@ -62,7 +62,7 @@ internal sealed class RecordRetirementFixture : IDisposable
 
     internal void RequireOriginalMetadata(byte[] journal)
     {
-        Assert.Equal(journal, new JournalStore(Source.Instance, new()).Read(Receipt.JournalId).Export());
+        Assert.Equal(journal, new OperationStateStore(Source.Instance, new()).Read(Receipt.JournalId).Export());
         Assert.Equal(Receipt, new AttemptReceiptStore(Source.Database).Read(Receipt.Facts.AttemptId));
         Assert.Equal(1, Hooks.Base.Count("run_records"));
     }

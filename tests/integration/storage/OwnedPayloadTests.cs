@@ -37,11 +37,11 @@ public sealed class OwnedPayloadTests
             Assert.Equal(PhysicalObjectIdentity.Read(target), member.Identity);
             if (File.Exists(source)) Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(target));
         }
-        Assert.Equal(JournalPhase.Applied, new RecoveryJournalRegistry(fixture.Package.Catalog.Database)
+        Assert.Equal(JournalPhase.Applied, new OperationRecoveryStore(fixture.Package.Catalog.Database)
             .ReadJournal(accepted.JournalId).Phase);
         var effect = Assert.Single(new FileEffectOutbox(fixture.Package.Catalog.Database).Read(accepted.JournalId));
         Assert.Equal(("install-candidate", FileEffectState.Completed), (effect.StepId, effect.State));
-        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
         Assert.False(new HostSettingsStore(fixture.Package.Catalog.Database).Read().Values.Extensions.Single().Enabled);
@@ -62,7 +62,7 @@ public sealed class OwnedPayloadTests
         using var scope = await Inventory(fixture).ReserveForApplyAsync(fixture.Package.OperationId, "fixture-plugin", default);
         Assert.Throws<IOException>(() => Journal(fixture, observer).Apply(fixture.Prepared!, scope, default));
         Assert.Equal(new byte[] { 19, 73, 14 }, File.ReadAllBytes(extra)); Assert.False(Directory.Exists(fixture.Target));
-        var journal = new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId);
+        var journal = new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId);
         Assert.Equal(JournalPhase.Applying, journal.Phase);
         Assert.Equal(FileEffectState.Started, Assert.Single(new FileEffectOutbox(fixture.Package.Catalog.Database).Read(accepted.JournalId)).State);
     }
@@ -78,14 +78,14 @@ public sealed class OwnedPayloadTests
         try { Assert.Throws<SqliteException>(() => Journal(fixture).Apply(fixture.Prepared!, scope, default)); }
         finally { fixture.Package.Catalog.Sql("DROP TRIGGER main.fixture_fail_extension_applied;"); }
         var identity = PhysicalObjectIdentity.Read(fixture.Target);
-        var current = new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId);
+        var current = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId);
         Assert.Equal(JournalPhase.Applied, current.Phase);
-        Assert.Equal(JournalPhase.Applying, new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId).Phase);
+        Assert.Equal(JournalPhase.Applying, new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId).Phase);
         var result = Journal(fixture).Apply(fixture.Prepared!, scope, default);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Target));
-        Assert.Equal(current.Export(), new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId).Export());
+        Assert.Equal(current.Export(), new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId).Export());
         Assert.Equal(identity, Assert.Single(result.CandidateObjects, item => item.RelativePath.Length == 0).Identity);
-        Assert.Equal(JournalPhase.Applied, new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId).Phase);
+        Assert.Equal(JournalPhase.Applied, new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(accepted.JournalId).Phase);
     }
 
     [Theory(DisplayName = "Changed Immutable Source Or Physical Fact Cannot Authorize Another Effect")]
@@ -98,7 +98,7 @@ public sealed class OwnedPayloadTests
         using var scope = await Inventory(fixture).ReserveForApplyAsync(fixture.Package.OperationId, "fixture-plugin", default);
         _ = Journal(fixture).Apply(fixture.Prepared!, scope, default);
         var bytes = File.ReadAllBytes(Path.Combine(fixture.Target, "manifest.json"));
-        var current = new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId);
+        var current = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(accepted.JournalId);
         var plan = new PayloadPlanCodec(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts,
             fixture.Package.Blobs, fixture.Roots).Read(accepted.Plan);
         var reference = changed == "source" ? plan.ExtensionSource! :

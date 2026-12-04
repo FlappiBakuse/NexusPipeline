@@ -26,7 +26,7 @@ internal sealed class TreeReadLease : IDisposable
     }
 
     internal static TreeReadLease Capture(string target, PhysicalObjectIdentity parentIdentity, FileTreeScanner scanner,
-        CancellationToken cancellationToken, string hashMeasurement, out CapturedTree captured, ImmutableBlobStore? blobs = null)
+        CancellationToken cancellationToken, string hashMeasurement, out CapturedTree captured, RuntimePayloadStore? blobs = null)
     {
         var held = new List<IDisposable>();
         try
@@ -46,10 +46,10 @@ internal sealed class TreeReadLease : IDisposable
 
     internal sealed record CapturedTree(FileTreeSnapshot Snapshot, IReadOnlyList<PhysicalTreeObject> Objects);
 
-    internal sealed class CaptureSources(List<IDisposable> held, string hashMeasurement, ImmutableBlobStore? blobs)
+    internal sealed class CaptureSources(List<IDisposable> held, string hashMeasurement, RuntimePayloadStore? blobs)
     {
         internal string HashMeasurement { get; } = hashMeasurement;
-        internal ImmutableBlobStore? Blobs { get; } = blobs;
+        internal RuntimePayloadStore? Blobs { get; } = blobs;
         internal Dictionary<string, PhysicalObjectIdentity> Identities { get; } = new(StringComparer.Ordinal);
 
         internal void HoldDirectory(string path, string relative)
@@ -73,7 +73,7 @@ internal sealed class TreeReadLease : IDisposable
 
     internal static TreeReadLease AcquireMetadata(string target, PhysicalObjectIdentity parentIdentity, ArchivedFileTree before)
     {
-        FileTreeArchive.ValidateArchive(before);
+        RuntimeTreeTransfer.ValidateArchive(before);
         return AcquireSnapshot(target, parentIdentity, before.Snapshot, before.OriginalObjects, application: false, verifyContents: false);
     }
 
@@ -89,7 +89,7 @@ internal sealed class TreeReadLease : IDisposable
 
     private static TreeReadLease AcquireCore(string target, PhysicalObjectIdentity parentIdentity, ArchivedFileTree before, bool application)
     {
-        FileTreeArchive.ValidateArchive(before);
+        RuntimeTreeTransfer.ValidateArchive(before);
         if (application) ApplicationTree.Validate(before.Snapshot, complete: false);
         return AcquireSnapshot(target, parentIdentity, before.Snapshot, before.OriginalObjects, application);
     }

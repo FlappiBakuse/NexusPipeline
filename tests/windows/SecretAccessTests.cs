@@ -7,23 +7,15 @@ namespace NexusPipeline.WindowsTests;
 
 public sealed class SecretAccessTests
 {
-    [Fact(DisplayName = "A Prepared Secret Candidate Retains Its Verified Replay Key Until Publication Ownership Is Released")]
-    public void HoldsReplayKey()
+    [Fact(DisplayName = "Credential identity uses the protected state database key")]
+    public void ProtectsCredentialIdentity()
     {
         using var fixture = SecretTestRuntime.Create();
-        using var value = new SecretValue("held-replay-key-fixture");
-        var keyPath = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/keys")));
-        var original = File.ReadAllBytes(keyPath);
-        using (var draft = new NexusPipeline.Platform.Storage.Secrets.PreparationPlanCodec(fixture.Instance, new(), fixture.Database)
-            .Freeze(NexusPipeline.Platform.Storage.Sqlite.SecretFieldStore.Identity(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set),
-                Guid.NewGuid(), fixture.Key, 0, value))
-        {
-            Assert.Throws<IOException>(() => File.WriteAllBytes(keyPath, [18, 0]));
-            Assert.Throws<IOException>(() => File.Delete(keyPath));
-            Assert.Equal(original, File.ReadAllBytes(keyPath));
-        }
-        using var writable = new FileStream(keyPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Assert.Equal(original.Length, writable.Length);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var query = connection.CreateCommand();
+        query.CommandText = "SELECT ciphertext FROM main.secret_credential_key WHERE singleton=1;";
+        Assert.InRange(Assert.IsType<byte[]>(query.ExecuteScalar()).Length, 33, 4096);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/keys")));
     }
 
     [Fact(DisplayName = "Fresh Secret Directories And Ciphertext Only Grant The Current User And System Through The Private Acl")]

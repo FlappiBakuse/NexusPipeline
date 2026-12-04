@@ -25,7 +25,7 @@ public sealed class InstallationRecoveryTests
         File.WriteAllBytes(file, bytes); var identity = PhysicalObjectIdentity.Read(file);
         var history = fixture.History();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         Assert.ThrowsAny<IOException>(() =>
             new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease));
@@ -45,7 +45,7 @@ public sealed class InstallationRecoveryTests
         var stopped = await fixture.StopAsync(); Assert.True(stopped.CompleteJobStopped);
         Assert.All(stopped.Family, item => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(item)));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var settings = new HostSettingsStore(database).Read();
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
@@ -73,7 +73,7 @@ public sealed class InstallationRecoveryTests
         await fixture.StartAsync();
         Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
         Assert.True(index.Current.IsReady);
@@ -103,7 +103,7 @@ public sealed class InstallationRecoveryTests
         Assert.Contains(stopped.Family, item => item.ProcessId == fixture.Native.ProcessId && item.CreatedAtUtc == fixture.Native.CreatedAtUtc);
         Assert.All(stopped.Family, item => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(item)));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots);
         if (point == "committed")
@@ -120,10 +120,10 @@ public sealed class InstallationRecoveryTests
         {
             var error = Assert.Throws<IOException>(() => recovery.Recover(lease));
             Assert.Equal("extension_payload_entered_recovery_pending", error.Message);
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = connection.BeginTransaction(deferred: true);
             Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
-            Assert.NotEmpty(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations);
+            Assert.NotEmpty(new OperationRecoveryStore(database).ReadSnapshot().Isolations);
             if (point == "callback") Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "activated.json")));
         }
         var after = fixture.History(); Assert.Equal(physical.Length, after.Length);
@@ -137,9 +137,9 @@ public sealed class InstallationRecoveryTests
         await using var fixture = new InstallationCrashFixture("committed"); await fixture.StartAsync();
         _ = await fixture.StopAsync();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-        var registry = new RecoveryJournalRegistry(database); var before = registry.ReadSnapshot();
+        var registry = new OperationRecoveryStore(database); var before = registry.ReadSnapshot();
         new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).InspectBindings(before);
         var ownership = new JournalRecoveryOwnership(database);
         using (ownership.Begin(before.Journals))
@@ -152,7 +152,7 @@ public sealed class InstallationRecoveryTests
             finally { Sql(database, "DROP TRIGGER main.fixture_install_recovery_failure;"); }
             Assert.Equal(settings.Revision, new HostSettingsStore(database).Read().Revision);
             Assert.Equal(JournalPhase.Applied, registry.ReadJournal(fixture.JournalId).Phase);
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = connection.BeginTransaction(deferred: true))
                 Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
             Assert.Equal(JournalRecoveryResult.Completed, reconciler.Reconcile(fixture.JournalId));
@@ -165,9 +165,9 @@ public sealed class InstallationRecoveryTests
         Assert.Single(new HostSettingsStore(database).Read().Values.Extensions);
     }
 
-    private static void Sql(StateDatabase database, string statement)
+    private static void Sql(NexusStateDatabase database, string statement)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = statement; command.ExecuteNonQuery();
     }
 }

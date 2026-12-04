@@ -29,7 +29,7 @@ public sealed class ConfigurationCursorsTests
         var state = new RunStateCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new())).ReadStructure(child.RunState!);
         Assert.Equal(fixture.Saved.Address, state.Source.Address); Assert.Equal(fixture.Saved.Revision, state.Source.Revision);
         Assert.Equal(fixture.State.SnapshotReference, state.SnapshotReference);
-        var journal = new RecoveryJournalRegistry(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == accepted.JournalId);
+        var journal = new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == accepted.JournalId);
         Assert.Contains(ConfigurationRevisionService.ResourceKey(fixture.Saved.Address), journal.ResourceKeys);
         Assert.Equal("{\"fixture\":true}", File.ReadAllText(fixture.Source.Configuration));
     }
@@ -49,7 +49,7 @@ public sealed class ConfigurationCursorsTests
     public void KeepsFrozenSources()
     {
         using var fixture = new ConfigurationCursorsFixture();
-        fixture.Execute($"DELETE FROM configuration.configuration_current WHERE binding_id='{fixture.Saved.Address.BindingId:D}' " +
+        fixture.Execute($"DELETE FROM main.configuration_current WHERE binding_id='{fixture.Saved.Address.BindingId:D}' " +
             $"AND resource_id='{fixture.Saved.Address.ResourceId}';");
         var before = fixture.Source.Snapshot();
         Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() => fixture.Accept()).Message);
@@ -93,11 +93,18 @@ public sealed class ConfigurationCursorsTests
     public void RechecksBindingHeaders(bool owner)
     {
         using var fixture = new ConfigurationCursorsFixture();
-        var assignment = owner ? $"user_id='{fixture.Source.UserA:D}',automation_id='{fixture.Source.OtherScriptId:D}'" : "revision=revision+1";
-        fixture.Execute($"UPDATE automation.bindings SET {assignment} WHERE binding_id='{fixture.Source.BindingB:D}';");
+        var path = Path.Combine(new RuntimeLayout(fixture.Source.Instance).Config, "bindings.json");
+        var bindings = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        var binding = bindings.Single(item => item!["id"]!.GetValue<Guid>() == fixture.Source.BindingB)!;
+        if (owner)
+        {
+            binding["userId"] = fixture.Source.UserA;
+            binding["scriptId"] = fixture.Source.OtherScriptId;
+        }
+        else binding["revision"] = binding["revision"]!.GetValue<long>() + 1;
+        File.WriteAllText(path, bindings.ToJsonString());
         var before = fixture.Source.Snapshot();
-        if (owner) Assert.Equal("configuration_binding_owner_changed", Assert.Throws<IOException>(() => fixture.Accept()).Message);
-        else Assert.Equal("configuration_binding_revision_conflict", Assert.Throws<ConfigurationException>(() => fixture.Accept()).Message);
+        Assert.Equal("execution_catalog_revision_conflict", Assert.Throws<ExecutionSelectionException>(() => fixture.Accept()).Message);
         Assert.Null(fixture.Acceptance.LookupStart(fixture.Identity)); AssertUnchanged(fixture, before);
     }
 
@@ -105,7 +112,7 @@ public sealed class ConfigurationCursorsTests
     public void RechecksAssetRelations()
     {
         using var fixture = new ConfigurationCursorsFixture();
-        fixture.Execute($"DELETE FROM configuration.configuration_revision_assets WHERE binding_id='{fixture.Saved.Address.BindingId:D}' " +
+        fixture.Execute($"DELETE FROM main.configuration_revision_assets WHERE binding_id='{fixture.Saved.Address.BindingId:D}' " +
             $"AND resource_id='{fixture.Saved.Address.ResourceId}' AND revision={fixture.Saved.Revision};");
         var before = fixture.Source.Snapshot();
         Assert.Equal("configuration_reference_closure_invalid", Assert.Throws<IOException>(() => fixture.Accept()).Message);
@@ -212,9 +219,9 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
     {
         var attemptId = Guid.NewGuid().ToString("D");
         var journalId = Guid.NewGuid();
-        var start = new ImmutableBlobStore(Source.Instance, new()).PersistPlan(StartRequestCodec.Encode(
+        var start = new RuntimePayloadStore(Source.Instance, new()).PersistPlan(StartRequestCodec.Encode(
             Identity, Source.Request(new BindingTarget(Source.BindingB)), Guid.Parse(total.RunId), journalId));
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(Source.Instance, new()));
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new()));
         return new()
         {
             Format = "nexus.execution.run-attempt-plan", Version = 1, InstanceId = total.InstanceId, RunId = total.RunId,
@@ -239,7 +246,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
 
     internal ConfigurationSaveResult SaveNext()
     {
-        var blobs = new ImmutableBlobStore(Source.Instance, new());
+        var blobs = new RuntimePayloadStore(Source.Instance, new());
         var content = blobs.PersistContent(Encoding.UTF8.GetBytes("{\"fixture\":false}"), default);
         var tree = new FileTreeSnapshot(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]);
         var change = new ConfigurationRevisionChange(Saved.Address, Saved.Revision, State.BindingRevision, Saved.Contract, tree, ConfigurationUpdateKind.Manual);
@@ -253,7 +260,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
         connection.Open(); using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 
-    internal void ChangeSavedHeader(string assignment) => Execute("UPDATE configuration.configuration_revisions SET " + assignment +
+    internal void ChangeSavedHeader(string assignment) => Execute("UPDATE main.configuration_revisions SET " + assignment +
         $" WHERE binding_id='{Saved.Address.BindingId:D}' AND resource_id='{Saved.Address.ResourceId}' AND revision={Saved.Revision};");
 
     internal void ReleasePreparation()

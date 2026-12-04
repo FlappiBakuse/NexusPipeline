@@ -6,6 +6,7 @@
   "required": [
     "format",
     "version",
+    "dataFormatVersion",
     "instanceId",
     "createdAt",
     "runtimeRoot"
@@ -15,6 +16,9 @@
       "const": "nexus.instance"
     },
     "version": {
+      "const": 1
+    },
+    "dataFormatVersion": {
       "const": 1
     },
     "instanceId": {

@@ -22,7 +22,11 @@ public sealed class SecretServiceTests
         using var recovered = await fixture.Service.ReadAsync(fixture.Key, default);
         recovered.Use(chars => Assert.True(chars.SequenceEqual(plaintext)));
         Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
-        Assert.Equal(JournalPhase.Committed, Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals).Phase);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
+        using var connection = fixture.Lease.OpenState().Open();
+        using var receipt = DatabaseConnections.Command(connection, null,
+            "SELECT count(*) FROM operation_deduplication WHERE operation_id=$0;", operation.ToString("D"));
+        Assert.Equal(1L, receipt.ExecuteScalar());
         Assert.True(fixture.Index.Current.IsReady);
         Assert.Empty(fixture.Index.Current.Isolations);
     }
@@ -38,7 +42,7 @@ public sealed class SecretServiceTests
         var cleared = await fixture.Service.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         Assert.False(cleared.IsConfigured);
         Assert.False(File.Exists(oldPath));
-        Assert.Equal(JournalPhase.Committed, Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup).Phase);
+        Assert.Equal(JournalPhase.Committed, Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup).Phase);
         Assert.Equal(first, await fixture.Service.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
         Assert.False((await fixture.Service.GetStateAsync(fixture.Key, default)).IsConfigured);
         Assert.True(fixture.Index.Current.IsReady);

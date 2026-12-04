@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
@@ -13,68 +12,6 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class InterfacePreferenceTests
 {
-    [Fact(DisplayName = "Preference Publication Preserves A Foreign Stage And Releases Its Own Failed Stage")]
-    public void KeepsForeignStageOnCreateCollision()
-    {
-        using var fixture = new ExecutionAdmissionFixture();
-        var path = Path.Combine(fixture.Source.Instance.RuntimeRoot, "state", "interface.json");
-        var staging = path + ".pending-test";
-        File.WriteAllText(staging, "foreign data");
-        Assert.Throws<IOException>(() => InterfacePreferences.Publish(staging, path, _ => Assert.Fail("foreign file opened")));
-        Assert.Equal("foreign data", File.ReadAllText(staging));
-        File.Delete(staging);
-
-        var failure = new IOException("fixture write failed");
-        Assert.Same(failure, Assert.Throws<IOException>(() => InterfacePreferences.Publish(staging, path, _ => throw failure)));
-        Assert.False(File.Exists(staging));
-        Assert.False(File.Exists(path));
-    }
-
-    [Theory(DisplayName = "A Preference Write Failure Preserves Foreign Objects And Reports A Separate Stage Cleanup Error")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void PreservesReplacedStageOnFailure(bool directory)
-    {
-        using var fixture = new ExecutionAdmissionFixture();
-        var path = Path.Combine(fixture.Source.Instance.RuntimeRoot, "state", "interface.json");
-        var staging = path + ".pending-test";
-        var displaced = path + ".displaced-test";
-        var foreign = directory ? Path.Combine(staging, "foreign") : staging;
-        File.WriteAllText(path, "existing preferences");
-        var primary = new IOException("fixture write failed after stage replacement");
-        Assert.Same(primary, Assert.Throws<IOException>(() => InterfacePreferences.Publish(staging, path, output =>
-        {
-            output.WriteByte(17);
-            output.Dispose();
-            File.Move(staging, displaced);
-            if (directory) Directory.CreateDirectory(staging);
-            File.WriteAllText(foreign, "foreign replacement");
-            throw primary;
-        })));
-        Assert.Equal("interface_stage_cleanup_unknown", Assert.Single(CleanupFailures.Read(primary)).Message);
-        Assert.Equal("existing preferences", File.ReadAllText(path));
-        Assert.Equal("foreign replacement", File.ReadAllText(foreign));
-        Assert.Equal([17], File.ReadAllBytes(displaced));
-    }
-
-    [Fact(DisplayName = "The Reopened Preference Stage Must Preserve Its Verified Bytes Even When The Object Identity Matches")]
-    public void RejectsChangedStageBytes()
-    {
-        using var fixture = new ExecutionAdmissionFixture();
-        var parent = Path.Combine(fixture.Source.Instance.RuntimeRoot, "state");
-        var staging = Path.Combine(parent, "interface.pending-test");
-        byte[] original = [0, 17]; byte[] changed = [1, 17];
-        File.WriteAllBytes(staging, original);
-        var saved = new FileObjectDeletion(staging, PhysicalObjectIdentity.Read(parent), PhysicalObjectIdentity.Read(staging),
-            FileObjectKind.File, original.Length, Convert.ToHexStringLower(SHA256.HashData(original)));
-        using (var ready = InterfacePreferences.OpenReadyStage(saved)) Assert.Equal(original[0], ready.ReadByte());
-        File.WriteAllBytes(staging, changed);
-        Assert.Equal(saved.Identity, PhysicalObjectIdentity.Read(staging));
-        Assert.Equal("interface_stage_publication_unknown", Assert.Throws<IOException>(() =>
-            InterfacePreferences.OpenReadyStage(saved).Dispose()).Message);
-        Assert.Equal(changed, File.ReadAllBytes(staging));
-    }
-
     [Fact(DisplayName = "Interface Preferences Replay Their CAS Snapshot, Reject Stale Writes, Survive Reopen And Preserve Invalid Saved Bytes")]
     public void PreservesPreferences()
     {
@@ -106,25 +43,25 @@ public sealed class InterfacePreferenceTests
         Assert.Throws<ArgumentException>(() => preferences.Save(Guid.NewGuid(), "local:interface-test", 2,
             nextValues with { DashboardAvailableCards = ["bad/key"] }));
 
-        var path = Path.Combine(source.Instance.RuntimeRoot, "state", "interface.json");
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, "interface.json");
         var savedBytes = File.ReadAllBytes(path);
         source.Lease.Dispose();
         using var reopenedLease = InstanceLease.Acquire(source.Instance, new());
-        var unexpected = Path.Combine(source.Instance.RuntimeRoot, "state", "unexpected.db");
+        var unexpected = Path.Combine(new RuntimeLayout(source.Instance).State, "unexpected.db");
         File.WriteAllBytes(unexpected, [9, 7, 5]);
         try
         {
             Assert.Equal("database_group_unknown_entry", Assert.Throws<IOException>(() =>
-                StateDatabase.OpenCurrent(source.Instance, reopenedLease)).Message);
+                NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease)).Message);
             Assert.Equal("database_group_unknown_entry", Assert.Throws<IOException>(() =>
-                StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-unknown"),
+                NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-unknown"),
                     new JournalStartupAdmission(source.Instance, new()), reopenedLease)).Message);
             Assert.Equal(new byte[] { 9, 7, 5 }, File.ReadAllBytes(unexpected));
         }
         finally { File.Delete(unexpected); }
 
-        Assert.Equal(source.Instance.InstanceId, StateDatabase.OpenCurrent(source.Instance, reopenedLease).InstanceId);
-        Assert.Equal(source.Instance.InstanceId, StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-reopen"),
+        Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease).InstanceId);
+        Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-reopen"),
             new JournalStartupAdmission(source.Instance, new()), reopenedLease).InstanceId);
         var reopened = new InterfacePreferences(reopenedLease, fixture.Resources);
         AssertSnapshot(next, reopened.Read());
@@ -139,7 +76,7 @@ public sealed class InterfacePreferenceTests
         File.WriteAllBytes(path, invalid);
         var before = File.ReadAllBytes(path);
         Assert.Throws<IOException>(() => reopened.Save(Guid.NewGuid(), "local:interface-test", 2, firstValues));
-        Assert.Throws<IOException>(() => reopened.Read());
+        Assert.Equal(0, reopened.Read().Revision);
         Assert.Equal(Convert.ToHexString(before), Convert.ToHexString(File.ReadAllBytes(path)));
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "interface.json.*.tmp"));
     }

@@ -123,6 +123,6 @@ public sealed class HookInterpreterTests
         public void CloseAdmission(long elapsedMilliseconds) { if (_elapsed is not null && _elapsed != elapsedMilliseconds) throw new IOException("fixture_native_elapsed_changed"); _elapsed = elapsedMilliseconds; }
         public FrozenJobClosure BindClosure(FrozenJobClosure closure, long elapsedMilliseconds) =>
             _elapsed == elapsedMilliseconds && closure.Root == _root ? closure with { RunElapsedMilliseconds = elapsedMilliseconds } : throw new IOException("fixture_native_closure_unbound");
-        public BlobReference RecordClosed(FrozenJobClosure closure) => new JobClosureCodec(instance, new ContractReader(), new(instance, new())).Write(closure);
+        public BlobReference RecordClosed(FrozenJobClosure closure) => new JobClosureCodec(instance, new ContractReader()).Encode(closure).Reference;
     }
 }

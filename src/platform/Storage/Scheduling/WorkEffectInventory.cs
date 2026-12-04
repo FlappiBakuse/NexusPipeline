@@ -10,10 +10,10 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 [SupportedOSPlatform("windows")]
 internal static class WorkEffectInventory
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         bool rotations = true, List<ManualWorkState>? pendingManual = null)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var origins = new Dictionary<Guid, WorkEffectOrigin>();
         using (StartupProfile.Measure("inventory.ManualWorkInventory"))

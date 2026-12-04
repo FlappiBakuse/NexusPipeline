@@ -39,7 +39,7 @@ public sealed class OperationBoundaryTests
         await using var fixture = new InstallationCrashFixture(point);
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var before = fixture.History(); var effects = new FileEffectOutbox(database).Read(fixture.JournalId).ToArray();
         var queries = new ExtensionQueryService(fixture.Instance, lease, database, new(), fixture.Roots);

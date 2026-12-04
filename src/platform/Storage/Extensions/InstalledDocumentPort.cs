@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledDocumentPort(StateDatabase database, ResourceLeaseManager resources,
+internal sealed class InstalledDocumentPort(NexusStateDatabase database, ResourceLeaseManager resources,
     InstalledExtensionConsumption consumption, string extensionId, bool allowed) : IExtensionDocuments
 {
     private void RequireName(string name)
@@ -21,8 +21,8 @@ internal sealed class InstalledDocumentPort(StateDatabase database, ResourceLeas
     {
         RequireName(name); cancellationToken.ThrowIfCancellationRequested();
         using var use = await consumption.BeginAsync(cancellationToken).ConfigureAwait(false);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
-        var result = ExtensionDocumentRows.Read(connection, null, extensionId, name);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        var result = ExtensionDocumentRows.Read(connection, null, extensionId, name, database.ExtensionAssets);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
@@ -47,8 +47,8 @@ internal sealed class InstalledDocumentPort(StateDatabase database, ResourceLeas
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
-                    expectedRevision, bytes, ExtensionDocumentRows.Digest(bytes));
-            });
+                    expectedRevision, bytes, ExtensionDocumentRows.Digest(bytes), database.ExtensionAssets);
+            }, durable: true);
             return ValueTask.FromResult(result);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
@@ -60,7 +60,7 @@ internal sealed class InstalledDocumentPort(StateDatabase database, ResourceLeas
         if (operationId == Guid.Empty) throw new ArgumentException("extension_document_operation_invalid");
         cancellationToken.ThrowIfCancellationRequested();
         using var use = consumption.Begin();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         var result = ExtensionDocumentRows.ReadCommit(connection, null, operationId, extensionId, consumption.SubjectId);
         use.RequireCurrent(); return ValueTask.FromResult(result);
     }

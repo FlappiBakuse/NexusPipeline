@@ -26,7 +26,7 @@ public sealed class EditCompletionTests
     {
         var edit = new ConfigurationEditFixture(shape); edit.InstallAll(); edit.RestoreAll();
         using var lease = InstanceLease.Acquire(edit.Base.Instance, new());
-        var reopened = StateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new()));
         var (index, lifecycle, resources, service) = Ready(edit, lease, reopened);
         AssertSessionHolds(index, edit.Session);
         Assert.Equal(ResourceLeaseDenial.HostUnavailable, resources.TryAcquire(Guid.NewGuid(),
@@ -113,9 +113,9 @@ public sealed class EditCompletionTests
         var completion = edit.Completion(); var operation = ConfigurationEditStore.SaveIdentity(Guid.NewGuid(), "fixture", completion);
         AssertSessionHolds(index, edit.Session);
         var before = index.Current.ResourceHolds.OrderBy(hold => hold.ResourceKey, StringComparer.Ordinal).ToArray();
-        edit.Base.Execute("CREATE TRIGGER configuration.fixture_fail_completion BEFORE UPDATE ON configuration_edit_sessions WHEN NEW.phase=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        edit.Base.Execute("CREATE TRIGGER main.fixture_fail_completion BEFORE UPDATE ON configuration_edit_sessions WHEN NEW.phase=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         try { Assert.Throws<SqliteException>(() => service.Save(operation, completion, DateTimeOffset.UtcNow)); }
-        finally { edit.Base.Execute("DROP TRIGGER configuration.fixture_fail_completion;"); }
+        finally { edit.Base.Execute("DROP TRIGGER main.fixture_fail_completion;"); }
         Assert.Null(edit.Store.LookupSave(operation, completion));
         Assert.Equal(before, index.Current.ResourceHolds.OrderBy(hold => hold.ResourceKey, StringComparer.Ordinal));
         AssertOriginalSnapshots(edit, edit.Initial.Changes);
@@ -172,13 +172,13 @@ public sealed class EditCompletionTests
         await fixture.WriteAsync(edit.Request.Targets.Select(target => (object)new { target = target.TargetPath, kind = "file", value = "continued-" + target.Address.ResourceId }).ToArray());
         var stopped = await fixture.Editor.StopAsync(TimeSpan.FromSeconds(5)); fixture.Editor.Dispose();
         var completion = fixture.Seal(stopped); edit.RestoreAll(); edit.VerifyOriginals();
-        var reopened = StateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(edit.Base.Instance, Path.Combine(edit.Base.Root, "reopen"), new JournalStartupAdmission(edit.Base.Instance, new()));
         var (index, _, _, service) = Ready(edit, fixture.Lease, reopened);
         var operation = ConfigurationEditStore.SaveIdentity(Guid.NewGuid(), "fixture", completion);
         var saved = service.Save(operation, completion, DateTimeOffset.UtcNow);
         Assert.True(saved.IsNew);
         AssertSavedBatch(edit, operation.OperationId, completion.Batch, saved);
-        var blobs = new ImmutableBlobStore(edit.Base.Instance, new());
+        var blobs = new RuntimePayloadStore(edit.Base.Instance, new());
         foreach (var item in saved.Items)
         {
             var entry = Assert.Single(item.Saved.Tree.Entries);
@@ -222,7 +222,7 @@ public sealed class EditCompletionTests
     }
 
     private static (RecoveryIndex Index, HostLifecycle Lifecycle, ResourceLeaseManager Resources, EditCompletionService Service)
-        Ready(ConfigurationEditFixture edit, InstanceLease lease, StateDatabase? database = null)
+        Ready(ConfigurationEditFixture edit, InstanceLease lease, NexusStateDatabase? database = null)
     {
         database ??= edit.Base.Database;
         var index = new StartupJournalRecovery(edit.Base.Instance, new(), database,

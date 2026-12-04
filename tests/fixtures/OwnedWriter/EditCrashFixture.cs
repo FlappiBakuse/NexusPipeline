@@ -25,7 +25,7 @@ internal static class EditCrashFixture
             var ordinal = root.GetProperty("ordinal").GetInt32();
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new JournalStartupAdmission(instance, new()));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new JournalStartupAdmission(instance, new()));
             var store = new ConfigurationEditStore(instance, database, new());
             using var prepared = store.Prepare(operation.OperationId, request);
             var session = store.Begin(operation, prepared, DateTimeOffset.UtcNow);

@@ -255,7 +255,7 @@ public sealed class TaskTransformationTests
     {
         internal Guid Operation { get; } = Guid.NewGuid();
         internal RuntimeInstance Instance { get; }
-        internal ImmutableBlobStore Blobs { get; }
+        internal RuntimePayloadStore Blobs { get; }
         internal ConfigurationTaskTransformation Transform { get; }
         internal ConfigurationRevision Source { get; }
         internal string ExternalPath { get; }

@@ -239,7 +239,7 @@ public sealed class BindingEditorTests
             Assert.Equal("Daily", File.ReadAllText(marker));
             var state = AttemptWriterState.Read(source.Instance, source.Database, contracts, accepted.JournalId);
             var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-            var blobs = new ImmutableBlobStore(source.Instance, contracts);
+            var blobs = new RuntimePayloadStore(source.Instance, contracts);
             var document = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
             Assert.NotNull(document.TaskAdapter);
             var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter);

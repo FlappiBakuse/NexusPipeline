@@ -178,7 +178,7 @@ public sealed class InstallerOwnedTests
             Runtime = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
             if (!initialized) return;
             using var lease = InstanceLease.Acquire(Runtime, new());
-            var database = StateDatabase.CreateFresh(Runtime);
+            var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
             _ = new StartupJournalRecovery(Runtime, new(), database,
                 new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions"))).Recover(lease);
             File.WriteAllBytes(Path.Combine(Runtime.RuntimeRoot, "user-data.bin"), "Keep owned accounts and configuration"u8.ToArray());

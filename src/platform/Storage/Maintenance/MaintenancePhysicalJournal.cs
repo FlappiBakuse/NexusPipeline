@@ -13,8 +13,8 @@ internal sealed class MaintenancePhysicalJournal(MaintenanceHandoffInputs inputs
     MaintenanceRegisteredActor actor, InstanceLease lease, Action requireOtherWritersStopped,
     IPayloadPersistenceObserver? observer)
 {
-    private readonly JournalStore _store = new(inputs.Instance, inputs.Contracts);
-    private readonly RecoveryJournalRegistry _registry = new(inputs.Database);
+    private readonly OperationStateStore _store = new(inputs.Instance, inputs.Contracts);
+    private readonly OperationRecoveryStore _registry = new(inputs.Database);
     private readonly MaintenancePhysicalCodec _codec = new(inputs.Instance, inputs.Contracts);
     private readonly ApplicationTreeEffects _trees = new(new(new(4096, 1073741824)),
         new(new(new(4096, 1073741824)), new(inputs.Instance, inputs.Contracts)));
@@ -133,7 +133,7 @@ internal sealed class MaintenancePhysicalJournal(MaintenanceHandoffInputs inputs
             });
             registered = registered with { Revision = document.Revision, Phase = document.Phase };
         }
-        using var connection = DatabaseConnections.Open(inputs.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(inputs.Database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         MaintenanceEffectCursor.RequireEffectsInside(connection, transaction, registered, plan, history, entries);
         transaction.Commit();

@@ -23,7 +23,7 @@ internal sealed class MaintenanceBootstrapPayload : IDisposable
     { _inputs = inputs; Root = root; _tree = tree; _objects = archive.OriginalObjects; _snapshot = archive.Snapshot; }
 
     internal static MaintenanceBootstrapPayload Prepare(PreparedUpdateHandoff handoff, InstanceLease lease,
-        StateDatabase database, ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier,
+        NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier,
         CancellationToken cancellation)
     {
         lease.VerifyHeld(lease.Instance);
@@ -38,7 +38,7 @@ internal sealed class MaintenanceBootstrapPayload : IDisposable
             if (!Directory.Exists(path))
             {
                 if (File.Exists(path)) throw Invalid();
-                _ = new FileTreeArchive(new(SnapshotBudget.Default), new(inputs.Instance, contracts))
+                _ = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(inputs.Instance, contracts))
                     .MaterializeNew(BootstrapArchive.Select(inputs.Plan.Candidate, inputs.Manifest.HostEntry), path, cancellation);
             }
             var result = HoldTree(inputs, path, cancellation); lease.VerifyHeld(lease.Instance); return result;
@@ -46,7 +46,7 @@ internal sealed class MaintenanceBootstrapPayload : IDisposable
         catch { inputs.Dispose(); throw; }
     }
 
-    internal static MaintenanceBootstrapPayload OpenExisting(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static MaintenanceBootstrapPayload OpenExisting(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, UpdateFeedVerifier verifier, Guid operationId, Guid handoffId, CancellationToken cancellation)
     {
         var inputs = MaintenanceHandoffInputs.Hold(instance, database, contracts, roots, verifier, operationId, handoffId, cancellation);
@@ -90,13 +90,12 @@ internal sealed class MaintenanceBootstrapPayload : IDisposable
     }
 
     private static string BootstrapPath(MaintenanceHandoffInputs inputs) => PhysicalPathPolicy.NormalizeSyntax(Path.Combine(
-        inputs.Instance.RuntimeRoot, "staging", "host-update-" + inputs.Plan.OperationId.ToString("N"), "bootstrap"));
+        new RuntimeLayout(inputs.Instance).Downloads, "host-update-" + inputs.Plan.OperationId.ToString("N"), "bootstrap"));
 
     private static void EnsureStagingParent(MaintenanceHandoffInputs inputs, string target)
     {
-        var staging = Path.Combine(inputs.Instance.RuntimeRoot, "staging");
-        if (!Directory.Exists(staging)) ExclusiveDirectory.Create(staging);
-        PhysicalPathPolicy.NormalizeWithoutLinks(staging);
+        var staging = PhysicalPathPolicy.NormalizeWithoutLinks(new RuntimeLayout(inputs.Instance).Downloads);
+        Directory.CreateDirectory(staging);
         var parent = Path.GetDirectoryName(target)!;
         if (!Directory.Exists(parent)) ExclusiveDirectory.Create(parent);
         PhysicalPathPolicy.NormalizeWithoutLinks(parent);

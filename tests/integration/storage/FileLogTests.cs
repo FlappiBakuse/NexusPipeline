@@ -29,7 +29,7 @@ public sealed class FileLogTests
         Assert.Equal(selector, Assert.Single(Assert.Single(fixture.Total.Steps).LogTargets).Selector);
         fixture.Prepare(); await fixture.Start(); await fixture.WaitExit(); var document = await fixture.Collect();
         Assert.Equal(BusinessOutcome.Failed, document.Business); Assert.Equal(EngineOutcome.Failed, document.Engine); Assert.Equal(37, document.ExitCode);
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
         Assert.True(raw.IsComplete); Assert.NotEmpty(raw.FileSources); Assert.NotNull(raw.FileLogBaseline);
         var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add));
@@ -48,7 +48,7 @@ public sealed class FileLogTests
         var pipe = raw.Parts.Where(part => part.FileSourceId is null).SelectMany(part => Read(blobs, part.Content)).ToArray();
         Assert.Contains("pipe-success", System.Text.Encoding.UTF8.GetString(pipe));
         await fixture.Complete();
-        var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Binding.ParentJournalId);
+        var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Binding.ParentJournalId);
         var capacity = JournalCapacityPolicy.Measure(fixture.Total);
         Assert.True(history.Count <= capacity.Revisions); Assert.True(history.Sum(item => (long)item.Export().Length) <= capacity.HistoryBytes);
         Assert.All(history, item => Assert.True(item.Export().LongLength <= capacity.MaximumDocumentBytes));
@@ -71,18 +71,40 @@ public sealed class FileLogTests
         await fixture.Complete();
     }
 
-    [Fact(DisplayName = "Rotation Keeps The Actual Retired Handle Until Its Final Native Drain")]
+    [Fact(DisplayName = "Rotation Drains Late Bytes From The Original Renamed File")]
     public async Task DrainsRetiredHandles()
     {
         await using var fixture = new FileLogFixture("rotate"); fixture.Prepare(); await fixture.Start();
         await fixture.Ready(".first"); await fixture.WaitLine("first"); File.WriteAllText(fixture.Marker + ".ack-first", "go");
         await fixture.Ready(".second"); await fixture.WaitLine("second"); File.WriteAllText(fixture.Marker + ".ack-second", "go");
         await fixture.WaitExit(); var document = await fixture.Collect();
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new()); var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new()); var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
         var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add));
         Assert.Equal(new[] { "first", "second", "file-failure" }, lines);
         Assert.Equal(2, raw.FileSources.Select(epoch => epoch.Identity).Distinct().Count());
         Assert.All(raw.FileSources, epoch => Assert.NotNull(epoch.EndOffset)); await fixture.Complete();
+    }
+
+    [Fact(DisplayName = "The File Watcher Overflow Fallback Rescans A Same Length And Timestamp Rewrite")]
+    public async Task RescansAfterWatcherOverflow()
+    {
+        await using var fixture = new FileLogFixture("rotate"); fixture.Prepare(); await fixture.Start();
+        await fixture.Ready(".first"); await fixture.WaitLine("first");
+        var original = File.ReadAllBytes(fixture.LogPath);
+        var originalWrite = File.GetLastWriteTimeUtc(fixture.LogPath);
+        var start = original.AsSpan().LastIndexOf("first\n"u8);
+        Assert.True(start >= 0);
+        "novel"u8.CopyTo(original.AsSpan(start));
+        File.WriteAllBytes(fixture.LogPath, original);
+        File.SetLastWriteTimeUtc(fixture.LogPath, originalWrite);
+
+        fixture.Collector.RequestFileLogRescan();
+        await fixture.WaitLine("novel");
+        Assert.Contains((await fixture.Snapshot()).Raw.FileSources, epoch => epoch.Reason == "rewritten");
+        File.WriteAllText(fixture.Marker + ".ack-first", "go");
+        await fixture.Ready(".second"); await fixture.WaitLine("second");
+        File.WriteAllText(fixture.Marker + ".ack-second", "go");
+        await fixture.WaitExit(); _ = await fixture.Collect(); await fixture.Complete();
     }
 
     [Fact(DisplayName = "An Absent Declared File Never Falls Back To The Successful Pipe Marker")]
@@ -93,6 +115,27 @@ public sealed class FileLogTests
         Assert.Equal(BusinessOutcome.Unverified, document.Business); Assert.Equal(EngineOutcome.Failed, document.Engine);
         var raw = RawOutputCodec.Read(new(fixture.Source.Instance, new()), fixture.Binding, document.RawOutput!);
         Assert.True(raw.IsComplete); Assert.Empty(raw.FileSources); Assert.True(raw.ObservedBytes > 0); await fixture.Complete();
+    }
+
+    [Fact(DisplayName = "Run Diagnostics Append To The Original Run Directory")]
+    public void AppendsRunDiagnostics()
+    {
+        using var fixture = new ExecutionAdmissionFixture();
+        var source = fixture.Source;
+        var receipt = fixture.Service.Start(Guid.NewGuid(), "diagnostic-fixture",
+            source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
+        using var accepted = fixture.Take(receipt.Acceptance.OperationId);
+        var plan = accepted.Prepared.Total.Plan.ReadWire();
+        var step = Assert.Single(plan.Steps).StepId;
+        var store = new NexusPipeline.Platform.Storage.Records.RunDiagnosticStore(source.Instance, source.Database);
+        var journal = receipt.JournalId;
+        store.Record(journal, step, null, "configuration", "sync_failed", new IOException());
+        store.Record(journal, step, null, "configuration", "restore_failed", new IOException());
+        var root = Path.Combine(source.Instance.RuntimeRoot, "data", "logs", "runs");
+        var path = Assert.Single(Directory.EnumerateFiles(root, "diagnostics.jsonl", SearchOption.AllDirectories));
+        Assert.EndsWith(Guid.Parse(plan.RunId).ToString("N")[..8], Path.GetFileName(Path.GetDirectoryName(path)));
+        Assert.Equal(2, File.ReadAllLines(path).Length);
+        Assert.Equal(new[] { "sync_failed", "restore_failed" }, store.Read([journal]).Select(item => item.ReasonCode));
     }
 
     [Theory(DisplayName = "Actual Invalid Or Excessive File Bytes Remain Bounded And Cannot Create A Business Decision")]
@@ -141,31 +184,25 @@ public sealed class FileLogTests
         Assert.Equal(BusinessOutcome.Unverified, document.Business); await fixture.Complete();
     }
 
-    [Fact(DisplayName = "File Log Finalization Reuses Its Protected Attempt History While Independent Reads Still Recheck Bytes")]
-    public async Task ReusesProtectedHistoryAtFinish()
+    [Fact(DisplayName = "File Log Finalization Uses The SQLite Attempt State")]
+    public async Task FinalizesWithSqliteAttemptState()
     {
         await using var fixture = new FileLogFixture("append"); fixture.Prepare();
         var source = fixture.Source;
         using var owner = source.Lease.BindAttemptReads(source.Database)
             .Start(source.Instance, source.Database, new(), fixture.Binding.ParentJournalId)!;
         await fixture.Start(); await fixture.WaitExit();
-        var path = Path.Combine(source.Instance.RuntimeRoot, "journals", fixture.Binding.ParentJournalId.ToString("D"), "0000000001.json");
-        using (var blocked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
-            blocked.Lock(0, blocked.Length);
-            try
-            {
-                Assert.Throws<IOException>(() => new JournalStore(source.Instance, new()).Read(fixture.Binding.ParentJournalId));
-                var document = await fixture.Collect();
-                Assert.Equal(BusinessOutcome.Failed, document.Business);
-                var raw = RawOutputCodec.Read(new(source.Instance, new()), fixture.Binding, document.RawOutput!);
-                var lines = new List<string>(); Assert.True(RawOutputReplay.Read(new(source.Instance, new()), raw, lines.Add));
-                Assert.Contains("file-failure", lines); Assert.DoesNotContain("old-file-success", lines);
-                Assert.DoesNotContain("pipe-success", lines);
-            }
-            finally { blocked.Unlock(0, blocked.Length); }
-        }
+        Assert.True(new OperationStateStore(source.Instance, new()).Exists(fixture.Binding.ParentJournalId));
+        var document = await fixture.Collect();
+        Assert.Equal(BusinessOutcome.Failed, document.Business);
+        var raw = RawOutputCodec.Read(new(source.Instance, new()), fixture.Binding, document.RawOutput!);
+        var lines = new List<string>();
+        Assert.True(RawOutputReplay.Read(new(source.Instance, new()), raw, lines.Add));
+        Assert.Contains("file-failure", lines);
+        Assert.DoesNotContain("old-file-success", lines);
+        Assert.DoesNotContain("pipe-success", lines);
         owner.Dispose(); await fixture.Complete();
+        Assert.False(Directory.Exists(Path.Combine(source.Instance.RuntimeRoot, "journals")));
     }
 
     [Fact(DisplayName = "Owned Log Selectors Reuse Frozen Definitions And Still Reject Changed Declarations References And Instances")]
@@ -183,7 +220,7 @@ public sealed class FileLogTests
             try
             {
                 Assert.Throws<IOException>(() => new ExecutionJudgementInputs(source.Instance, new()).ReadBundle(fixture.Total));
-                using (JournalReadScope.HoldAttempt(source.Instance, new(), source.Database, fixture.Binding.ParentJournalId))
+                using (AttemptPlanReadScope.HoldAttempt(source.Instance, new(), source.Database, fixture.Binding.ParentJournalId))
                 {
                     Assert.Equal(fixture.LogPath, Assert.Single(ExecutionLogSelectors.Read(source.Instance, new(), fixture.Total, fixture.Binding.StepId)).Declaration);
                     var changed = JsonSerializer.SerializeToNode(fixture.Total, StepResultCodec.Options)!;
@@ -197,7 +234,7 @@ public sealed class FileLogTests
                     Assert.Throws<IOException>(() => new ExecutionJudgementInputs(source.Instance with { InstanceId = Guid.NewGuid() }, new()).ReadBundle(fixture.Total));
                 }
                 owner.Dispose();
-                using (JournalReadScope.HoldParents(source.Instance, new(), source.Database.AttemptReads))
+                using (AttemptPlanReadScope.HoldParents(source.Instance, new(), source.Database.AttemptReads))
                     Assert.Throws<IOException>(() => new ExecutionJudgementInputs(source.Instance, new()).ReadBundle(fixture.Total));
             }
             finally { blocked.Unlock(0, blocked.Length); }
@@ -205,8 +242,5 @@ public sealed class FileLogTests
         await fixture.Start(); await fixture.WaitExit(); await fixture.Collect(); await fixture.Complete();
     }
 
-    private static byte[] Read(ImmutableBlobStore blobs, BlobReference content)
-    {
-        using var stream = blobs.OpenVerified(content); var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes); return bytes;
-    }
+    private static byte[] Read(RuntimePayloadStore blobs, RunLogSliceFile content) => RunLogFile.Read(blobs.Instance, content);
 }

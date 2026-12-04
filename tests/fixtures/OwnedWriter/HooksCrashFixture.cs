@@ -24,7 +24,7 @@ internal static class HooksCrashFixture
             if (point is not ("collected" or "hook-result-ahead")) throw new IOException("fixture_hook_crash_point_invalid");
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
                 new JournalStartupAdmission(instance, new()));
             var index = new StartupJournalRecovery(instance, new(), database,
                 new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"))).Recover(lease);

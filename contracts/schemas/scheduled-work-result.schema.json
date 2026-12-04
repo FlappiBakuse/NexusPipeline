@@ -7,7 +7,7 @@
     "format": {"const": "nexus.schedule.work-result"},
     "version": {"const": 1},
     "invocation": {"$ref": "scheduled-invocation.schema.json"},
-    "businessOutcome": {"$ref": "execution-outcomes.schema.json#/properties/businessOutcome"},
+    "businessOutcome": {"$ref": "execution-values.schema.json#/$defs/businessOutcome"},
     "reasonCode": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,79}$"}
   }
 }

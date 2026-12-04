@@ -9,7 +9,7 @@ public sealed class DatabaseCopyTests
 {
     [Theory]
     [InlineData("admission", "fixture_admission_failed")]
-    [InlineData("source", "database_group_changed_after_inspection")]
+    [InlineData("source", "database_changed_after_inspection")]
     [InlineData("unknown", "inspection_copy_unknown_entry")]
     [InlineData("replacement", "inspection_copy_changed")]
     [InlineData("bytes", "inspection_copy_changed")]
@@ -17,7 +17,7 @@ public sealed class DatabaseCopyTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "copy-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var original = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.command");
         var late = new OperationIdentity(Guid.NewGuid(), "fixture", new string('b', 64), "fixture.command");
         database.Accept(original, DateTimeOffset.UtcNow);
@@ -29,7 +29,7 @@ public sealed class DatabaseCopyTests
         byte[]? copyBytes = null;
         var admission = new Admission(inspection =>
         {
-            var path = Path.Combine(inspection.DiagnosticCopyRoot, "runtime.db");
+            var path = Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db");
             var inspected = PhysicalObjectIdentity.Read(path);
             if (fault == "source")
             {
@@ -58,7 +58,7 @@ public sealed class DatabaseCopyTests
             copyBytes = File.ReadAllBytes(path);
             if (fault == "admission") throw new IOException("fixture_admission_failed");
         });
-        Assert.Equal(expected, Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance, diagnostic, admission)).Message);
+        Assert.Equal(expected, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance, diagnostic, admission)).Message);
         Assert.NotNull(copyPath);
         Assert.Equal(copyIdentity, PhysicalObjectIdentity.Read(copyPath));
         Assert.Equal(copyBytes, File.ReadAllBytes(copyPath));
@@ -78,12 +78,12 @@ public sealed class DatabaseCopyTests
         }
     }
 
-    private static Dictionary<string, byte[]> ReadGroup(string path) => new[] { "", "-wal", "-shm", "-journal" }
+    private static Dictionary<string, byte[]> ReadGroup(string path) => new[] { "" }
         .Where(suffix => File.Exists(path + suffix)).ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(path + suffix), StringComparer.Ordinal);
 
     private static OperationSnapshot? ReadOperation(string path, OperationIdentity operation)
     {
-        using var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: false, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: false);
         using var transaction = connection.BeginTransaction(deferred: true);
         return OperationRows.ReadOwned(connection, transaction, operation.OperationId, operation.SubjectId);
     }

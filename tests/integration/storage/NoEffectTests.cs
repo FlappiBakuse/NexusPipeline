@@ -26,7 +26,7 @@ public sealed class NoEffectTests
         var error = Record.Exception(() => fixture.Recover());
         if (ignore) Assert.Equal("extension_no_effect_operation_unbound", Assert.IsType<IOException>(error).Message);
         else Assert.IsType<SqliteException>(error);
-        var registry = new RecoveryJournalRegistry(fixture.Database);
+        var registry = new OperationRecoveryStore(fixture.Database);
         var pending = registry.ReadJournal(fixture.Plan.JournalId);
         Assert.Equal(JournalPhase.Prepared, pending.Phase); Assert.Equal(2, pending.Revision);
         Assert.Equal("accepted", Status());
@@ -39,7 +39,7 @@ public sealed class NoEffectTests
         ReadUnexecutedEffect();
         Assert.Contains(registry.ReadSnapshot().Isolations, item => item.JournalId == pending.JournalId);
         Assert.Equal(EffectGateState.Sealed, new JournalEffectGate(fixture.Database).Read(pending.JournalId).State);
-        var history = new JournalStore(fixture.Instance, new ContractReader()).ReadAllRevisions(pending.JournalId);
+        var history = new OperationStateStore(fixture.Instance, new ContractReader()).ReadAllRevisions(pending.JournalId);
         Assert.Equal(JournalPhase.Committed, history[^1].Phase); Assert.Equal(3, history[^1].Revision);
         var bytes = history.Select(item => Convert.ToHexStringLower(SHA256.HashData(item.Export()))).ToArray();
         Sql("DROP TRIGGER main.reject_no_effect_operation;");
@@ -47,7 +47,7 @@ public sealed class NoEffectTests
         ReadUnexecutedEffect();
         Assert.Equal("completed", Status());
         Assert.Equal(JournalPhase.Committed, registry.ReadJournal(pending.JournalId).Phase);
-        Assert.Equal(bytes, new JournalStore(fixture.Instance, new ContractReader()).ReadAllRevisions(pending.JournalId)
+        Assert.Equal(bytes, new OperationStateStore(fixture.Instance, new ContractReader()).ReadAllRevisions(pending.JournalId)
             .Select(item => Convert.ToHexStringLower(SHA256.HashData(item.Export()))).ToArray());
         Assert.Equal(JournalRecoveryResult.AlreadyCompleted, fixture.Recover());
 
@@ -56,7 +56,7 @@ public sealed class NoEffectTests
             command.CommandText = sql; command.ExecuteNonQuery(); return true; });
         string Status()
         {
-            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$id", id); return (string)command.ExecuteScalar()!;

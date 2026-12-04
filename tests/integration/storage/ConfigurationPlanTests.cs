@@ -114,9 +114,9 @@ public sealed class ConfigurationPlanTests
         var candidatePath = Path.Combine(root, "input-candidate");
         Prepare(target, before);
         Prepare(candidatePath, candidate);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(root), archive.Capture(target, CancellationToken.None), archive.Capture(candidatePath, CancellationToken.None));
         return new(root, instance.RuntimeRoot, plan, new(instance, contracts, blobs), blobs, scanner);
@@ -131,5 +131,5 @@ public sealed class ConfigurationPlanTests
     }
 
     private sealed record Fixture(string Root, string RuntimeRoot, FrozenConfigurationExchange Plan,
-        ConfigurationPlanCodec Codec, ImmutableBlobStore Blobs, FileTreeScanner Scanner);
+        ConfigurationPlanCodec Codec, RuntimePayloadStore Blobs, FileTreeScanner Scanner);
 }

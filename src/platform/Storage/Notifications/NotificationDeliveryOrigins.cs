@@ -24,18 +24,14 @@ internal static class NotificationDeliveryOrigins
         else throw new IOException("notification_delivery_source_invalid");
     }
 
-    internal static Guid ReadOperation(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static Guid ReadOperation(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         BlobReference reference, SqliteConnection connection, SqliteTransaction transaction)
     {
-        using var held = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
-        if (held.Length is < 1 or > StrictJson.MaximumBytes) throw new IOException("notification_delivery_source_invalid");
-        var bytes = new byte[checked((int)held.Length)]; held.ReadExactly(bytes);
-        using var document = StrictJson.Parse(bytes);
-        var format = document.RootElement.GetProperty("format").GetString();
+        var format = new NotificationCatalogCodec(instance).ReadFormat(reference);
         return format switch {
             "nexus.notification.receipt-source" => new NotificationReceiptCodec(instance, database, contracts)
                 .ReadContext(reference, connection, transaction).Snapshot.Document.OperationId,
-            TaskTestCodec.Format => new TaskTestCodec(instance, database, contracts)
+            TaskTestCodec.Format => new TaskTestCodec(instance, database)
                 .Read(reference, connection, transaction).Document.OperationId,
             NotificationScheduledCodec.Format => new NotificationScheduledCodec(instance, contracts)
                 .Read(reference, connection, transaction).Document.OperationId,

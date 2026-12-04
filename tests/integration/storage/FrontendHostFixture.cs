@@ -8,6 +8,7 @@ using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -53,7 +54,11 @@ internal sealed class FrontendHostFixture : IAsyncDisposable
                 { Service = before.Values.Service with { AllowRemoteAccess = remoteAccess },
                     Updates = before.Values.Updates with { CheckEnabled = false },
                     Proxy = deniedProxy is null ? before.Values.Proxy : new(ProxyMode.Http, deniedProxy.AbsoluteUri, "") });
-            _ = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
+            var saved = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
+            _ = RuntimeStorage.Initialize(instance, catalog.Lease);
+            using (var files = new RuntimeConfigStore(instance, watch: false))
+                files.Save(files.Read().Revision, new Dictionary<string, JsonElement>
+                    { ["settings.json"] = JsonSerializer.SerializeToElement(saved.Saved.Values, RuntimeConfigStore.Json) });
             var secrets = new SecretFieldService(instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new());
             using var token = new SecretValue(Token);
             await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostControlBearer(instance.InstanceId), 0, SecretDisposition.Set, token, default);

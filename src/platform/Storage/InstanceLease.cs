@@ -15,14 +15,14 @@ public sealed class InstanceLease : IDisposable
     private readonly object _executorGate = new();
     private Processes.ProcessIdentityLease? _executor;
     private readonly object _databaseGate = new();
+    internal object ConfigurationBackupGate { get; } = new();
     private Sqlite.DatabaseConnectionPool? _databaseReads;
     private DirectoryAttributeProtection? _directories;
     public RuntimeInstance Instance { get; }
-    internal Sqlite.StateDatabase? Database { get; private set; }
+    internal Sqlite.NexusStateDatabase? Database { get; private set; }
     internal Guid StartupGeneration { get; private set; } = Guid.NewGuid();
     internal Execution.RunBudgetOwner RunBudgets { get; }
     internal Execution.LiveLogHub LiveLogs { get; }
-    internal Notifications.NotificationPublicationProof NotificationPublications { get; } = new();
 
     private InstanceLease(RuntimeInstance instance, FileStream instanceLock, FileStream identity, StableDirectoryLease? identityDirectory)
     {
@@ -79,20 +79,16 @@ public sealed class InstanceLease : IDisposable
         {
             _attemptReads.Dispose(); RunBudgets.Close(); LiveLogs.Close();
             lock (_executorGate) if (OperatingSystem.IsWindows()) _executor?.Dispose();
-            try { NotificationPublications.Dispose(); }
+            try { lock (_databaseGate) _databaseReads?.Dispose(); }
             finally
             {
-                try { lock (_databaseGate) _databaseReads?.Dispose(); }
-                finally
-                {
-                    try { _directories?.Dispose(); _lock.Dispose(); _identity.Dispose(); }
-                    finally { _identityDirectory?.Dispose(); }
-                }
+                try { _directories?.Dispose(); _lock.Dispose(); _identity.Dispose(); }
+                finally { _identityDirectory?.Dispose(); }
             }
         });
     }
 
-    internal void BindDatabase(Sqlite.StateDatabase database)
+    internal void BindDatabase(Sqlite.NexusStateDatabase database)
     {
         lock (_databaseGate)
         {
@@ -100,12 +96,24 @@ public sealed class InstanceLease : IDisposable
             Sqlite.DatabaseLayout.RequireInstance(database, Instance);
             if (Database is not null && !ReferenceEquals(Database, database))
                 throw new IOException("database_instance_already_bound");
-            _databaseReads ??= new(Path.Combine(Instance.RuntimeRoot, "state", "runtime.db"));
+            _databaseReads ??= new(Sqlite.DatabaseLayout.RuntimePath(Instance));
             Database = database;
         }
     }
 
-    internal Execution.AttemptReadRegistry BindAttemptReads(Sqlite.StateDatabase database)
+    internal Sqlite.NexusStateDatabase OpenState()
+    {
+        lock (_databaseGate)
+        {
+            VerifyHeld(Instance);
+            if (Database is not null) return Database;
+            var state = Sqlite.NexusStateDatabase.OpenOrCreate(Instance, this);
+            BindDatabase(state);
+            return state;
+        }
+    }
+
+    internal Execution.AttemptReadRegistry BindAttemptReads(Sqlite.NexusStateDatabase database)
     {
         VerifyHeld(Instance);
         if (database.InstanceId != Instance.InstanceId || database.RuntimeRoot != Instance.RuntimeRoot)
@@ -196,9 +204,9 @@ public sealed class InstanceLease : IDisposable
                 ? DirectoryAttributeScope.Enter(_directories ??= DirectoryAttributeProtection.Acquire(Instance)) : null;
             using var instance = OperatingSystem.IsWindows() ? InstanceReadScope.Hold(Instance, this) : null;
             using var identity = OperatingSystem.IsWindows() ? new Processes.ProcessIdentityScope(ExecutorIdentity) : null;
-            using var reads = OperatingSystem.IsWindows() ? Sqlite.DatabaseReadScope.Hold(Path.Combine(Instance.RuntimeRoot, "state", "runtime.db")) : null;
-            using var journals = OperatingSystem.IsWindows() ? Journals.JournalReadScope.HoldParents(Instance, new(), _attemptReads) : null;
-            using var writes = OperatingSystem.IsWindows() ? new Sqlite.DatabaseWriteScope(Path.Combine(Instance.RuntimeRoot, "state", "runtime.db")) : null;
+            using var reads = OperatingSystem.IsWindows() ? Sqlite.DatabaseReadScope.Hold(Sqlite.DatabaseLayout.RuntimePath(Instance)) : null;
+            using var journals = OperatingSystem.IsWindows() ? Journals.AttemptPlanReadScope.HoldParents(Instance, new(), _attemptReads) : null;
+            using var writes = OperatingSystem.IsWindows() ? new Sqlite.DatabaseWriteScope(Sqlite.DatabaseLayout.RuntimePath(Instance)) : null;
             return callback();
         });
     }

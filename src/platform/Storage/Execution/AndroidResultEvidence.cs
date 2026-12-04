@@ -8,7 +8,7 @@ using System.Text.Json.Nodes;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class AndroidResultEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class AndroidResultEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     AndroidControlEvidence? reader = null)
 {
     private readonly AndroidControlEvidence _reader = reader ?? new(instance, database, contracts);

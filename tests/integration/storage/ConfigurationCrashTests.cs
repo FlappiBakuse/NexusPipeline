@@ -351,7 +351,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), "crash-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var targetParent = Path.Combine(root, "configuration");
         Directory.CreateDirectory(targetParent);
         var target = Path.Combine(targetParent, "target");
@@ -364,14 +364,14 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         var candidate = Path.Combine(root, "candidate-input");
         File.WriteAllText(candidate, "candidate\n字节");
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var archive = new FileTreeArchive(scanner, blobs);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var archive = new RuntimeTreeTransfer(scanner, blobs);
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture-subject", new string('a', 64), "configuration.exchange");
         var plan = new FrozenConfigurationExchange(instance.InstanceId, operation.OperationId, Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(targetParent), archive.Capture(target, CancellationToken.None), archive.Capture(candidate, CancellationToken.None));
         using var preparedPlan = new ConfigurationPlanCodec(instance, contracts, blobs).Freeze(plan);
         var reference = preparedPlan.Reference;
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var actions = new Dictionary<string, FileEffectAction>
         {
             ["preserve-original"] = FileEffectAction.PreserveOriginal, ["install-candidate"] = FileEffectAction.InstallCandidate,
@@ -386,7 +386,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
             operationKind = "configExchange", phase = "prepared", revision = 1, updatedAt = "2026-10-19T00:00:00Z",
             planPath = reference.RelativePath, planDigest = reference.Sha256, resourceKeys = new[] { "configuration:fixture" }, participants = Array.Empty<object>(), receipts = Array.Empty<object>()
         };
-        var journals = new JournalStore(instance, contracts);
+        var journals = new OperationStateStore(instance, contracts);
         if (initializeJournal) journals.Create(JsonSerializer.SerializeToUtf8Bytes(journal));
         var input = new JsonObject { ["runtimeRoot"] = instance.RuntimeRoot, ["plan"] = JsonSerializer.SerializeToNode(reference) };
         var inputPath = Path.Combine(root, "execute-input.json");
@@ -395,5 +395,5 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
     }
 
     private sealed record Fixture(string Root, string InputPath, JsonObject Input, FrozenConfigurationExchange Plan,
-        BlobReference PlanReference, FileTreeScanner Scanner, RecoveryJournalRegistry Registry, FileEffectOutbox Outbox, JournalStore Journals);
+        BlobReference PlanReference, FileTreeScanner Scanner, OperationRecoveryStore Registry, FileEffectOutbox Outbox, OperationStateStore Journals);
 }

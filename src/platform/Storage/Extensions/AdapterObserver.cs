@@ -23,7 +23,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class AdapterObserver
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
@@ -31,7 +31,7 @@ internal sealed class AdapterObserver
     private readonly ExtensionActivator _activator;
     private readonly SecretAccessPolicy _secrets;
 
-    internal AdapterObserver(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal AdapterObserver(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots,
         ExtensionActivator activator, SecretAccessPolicy secrets)
     {
@@ -54,7 +54,15 @@ internal sealed class AdapterObserver
         else
         {
             TaskAdapter response;
-            try { response = Replay(current, cancellationToken); }
+            try
+            {
+                response = Replay(current.Blobs, current.Output, (events, final, checkpoint) =>
+                {
+                    current.Events = events; current.LogComplete = final; current.Checkpoint = checkpoint;
+                    if (!RequestFits(current, "observe")) throw new JsonException("adapter_observation_request_limit");
+                    return ExecuteAttemptAsync(current, "observe", cancellationToken).GetAwaiter().GetResult();
+                });
+            }
             catch (Exception error) when (IsAdapterFailure(error))
             { current.ObservationUnavailable = true; result = Unknown(current, "adapter_observation_unavailable"); current.Require(attempt); current.Observed = result; return ValueTask.FromResult(result); }
             var observed = (response.Observations ?? []).ToDictionary(item => item.TaskId, StringComparer.Ordinal);
@@ -69,16 +77,14 @@ internal sealed class AdapterObserver
         current.Require(attempt); current.Observed = result; return ValueTask.FromResult(result);
     }
 
-    private TaskAdapter Replay(AttemptInvocation current, CancellationToken cancellation)
+    internal static TaskAdapter Replay(RuntimePayloadStore blobs, RawOutputManifest output,
+        Func<IReadOnlyList<TaskLogEvent>, bool, string?, TaskAdapter> observe)
     {
         TaskAdapter? last = null;
-        var complete = AdapterLogReader.Read(current.Blobs, current.Raw, (events, final) =>
+        var complete = AdapterLogReader.Read(blobs, output, (events, final) =>
         {
-            current.Events = events; current.LogComplete = final;
-            if (!RequestFits(current, "observe")) throw new JsonException("adapter_observation_request_limit");
-            last = ExecuteAttemptAsync(current, "observe", cancellation).GetAwaiter().GetResult();
-            current.Checkpoint = last.ObservationCheckpoint;
-            if (!final && current.Checkpoint is null) throw new JsonException("adapter_observation_checkpoint_required");
+            last = observe(events, final, last?.ObservationCheckpoint);
+            if (!final && last.ObservationCheckpoint is null) throw new JsonException("adapter_observation_checkpoint_required");
         });
         if (!complete || last is null) throw new JsonException("adapter_output_incomplete");
         return last;
@@ -107,7 +113,7 @@ internal sealed class AdapterObserver
     }
 
     internal async ValueTask<(BlobReference Reference, ImmutableArray<AdapterTaskObservation> Observations)?> ObserveOwnedAsync(AcceptedExecutionAdmission accepted, StepEvidenceBinding binding,
-        BlobReference rawOutput, Action requireActualStep)
+        RawOutputReference rawOutput, Action requireActualStep)
     {
         accepted.Prepared.RequireLive(); _lease.VerifyHeld(_instance);
         var total = accepted.Prepared.Total.Plan.ReadWire();
@@ -123,8 +129,7 @@ internal sealed class AdapterObserver
         var context = new StepEvidenceReader(_instance, _database, _contracts).Context(binding);
         if (context.Job.JobName != binding.JobName || context.Job.WriterId != binding.WriterId || context.Job.SessionId != binding.SessionId)
             throw new UnauthorizedAccessException("adapter_step_writer_unbound");
-        var blobs = new ImmutableBlobStore(_instance, _contracts);
-        var raw = RawOutputCodec.Read(blobs, binding, rawOutput);
+        var blobs = new RuntimePayloadStore(_instance, _contracts);
         var resources = ReadOriginalResources(accepted, step);
         var compiled = step.Adapter.Compiled is { } compilation ? CompiledProjectCodec.Read(_instance, blobs,
             new(compilation.RelativePath, compilation.SizeBytes, compilation.Sha256), verifyContents: false) : null;
@@ -149,11 +154,11 @@ internal sealed class AdapterObserver
         }
         ExecutionTaskRetry? retry;
         using (var history = _database.AttemptReads?.Find(binding.ParentJournalId) is null
-            ? null : JournalReadScope.HoldAttempt(_instance, _contracts, _database, binding.ParentJournalId))
+            ? null : AttemptPlanReadScope.HoldAttempt(_instance, _contracts, _database, binding.ParentJournalId))
         {
             retry = TaskRetryEvidence.ForJob(_instance, _contracts, total, binding);
         }
-        using var invocation = new AttemptInvocation(identity, step, accepted.Root, resources, blobs, raw,
+        using var invocation = new AttemptInvocation(identity, step, accepted.Root, resources, blobs, RawOutputCodec.Read(blobs, binding, rawOutput),
             context.Root?.ProcessId, total.RetryPolicy.IdempotencyKey, Check, Live, compiled);
         invocation.SelectedIds = TaskRetryEvidence.InvocationIds(step, retry);
         invocation.RepetitionOffsets = TaskRetryEvidence.RepetitionOffsets(blobs, step, retry);
@@ -229,7 +234,7 @@ internal sealed class AdapterObserver
     private IReadOnlyList<TaskDefinitionsResource> ReadOriginalResources(AcceptedExecutionAdmission accepted, ExecutionPlanStep step)
     {
         var total = accepted.Prepared.Total.Plan.ReadWire(); var attempt = accepted.Prepared.Attempt.Plan.ReadWire();
-        var blobs = new ImmutableBlobStore(_instance, _contracts);
+        var blobs = new RuntimePayloadStore(_instance, _contracts);
         var plans = new ConfigurationPlanCodec(_instance, _contracts, blobs);
         var states = new RunStateCodec(_instance, _contracts, blobs);
         var definition = total.DefinitionBundle;
@@ -274,7 +279,7 @@ internal sealed class AdapterObserver
     }
 
     private sealed class AttemptInvocation(FrozenAdapterAttempt identity, ExecutionPlanStep step, ResourceOperationLease root,
-        IReadOnlyList<TaskDefinitionsResource> resources, ImmutableBlobStore blobs, RawOutputManifest raw,
+        IReadOnlyList<TaskDefinitionsResource> resources, RuntimePayloadStore blobs, RawOutputManifest output,
         int? upstreamProcessId, string retryKey, Action check, Action requireLive, CompiledProjectSnapshot? compiled) : IDisposable
     {
         private int _expired;
@@ -282,16 +287,16 @@ internal sealed class AdapterObserver
         internal ExecutionPlanStep Step => step;
         internal ResourceOperationLease Root => root;
         internal IReadOnlyList<TaskDefinitionsResource> Resources => resources;
-        internal ImmutableBlobStore Blobs => blobs;
+        internal RuntimePayloadStore Blobs => blobs;
         internal CompiledProjectSnapshot? Compiled => compiled;
-        internal RawOutputManifest Raw => raw;
+        internal RawOutputManifest Output => output;
         internal int? UpstreamProcessId => upstreamProcessId;
         internal IReadOnlyList<TaskLogEvent> Events = [];
         internal IReadOnlyList<string> SelectedIds = [];
         internal IReadOnlyList<TaskDefinitionsRepetitionOffset>? RepetitionOffsets;
         internal string? Checkpoint;
         internal bool LogComplete;
-        internal bool HasCompleteOutput => raw.IsComplete;
+        internal bool HasCompleteOutput => output.IsComplete;
         internal string RetryKey => retryKey;
         internal ImmutableArray<AdapterTaskObservation> Observed;
         internal bool ObservationUnavailable;

@@ -131,12 +131,12 @@ public sealed class RetryConfigurationTests
         var accepted = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
         _ = await fixture.Consumer.RunNextAsync();
         fixture.Base.Execute(damage == "previous-publication"
-            ? "UPDATE configuration.configuration_run_resources SET current_revision=1 WHERE session_id IN (SELECT session_id FROM configuration.configuration_run_sessions WHERE parent_journal_id='" + first.JournalId.ToString("D") + "');"
-            : "UPDATE configuration.configuration_run_resources SET expected_revision=1 WHERE session_id IN (SELECT session_id FROM configuration.configuration_run_sessions WHERE parent_journal_id='" + accepted.JournalId.ToString("D") + "');");
+            ? "UPDATE main.configuration_run_resources SET current_revision=1 WHERE session_id IN (SELECT session_id FROM main.configuration_run_sessions WHERE parent_journal_id='" + first.JournalId.ToString("D") + "');"
+            : "UPDATE main.configuration_run_resources SET expected_revision=1 WHERE session_id IN (SELECT session_id FROM main.configuration_run_sessions WHERE parent_journal_id='" + accepted.JournalId.ToString("D") + "');");
         var path = fixture.Source.Database.DatabasePath;
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration);
         Assert.Contains(before, member => member.StartsWith("configuration.db:", StringComparison.Ordinal));
-        var error = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Source.Instance,
+        var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
             Path.Combine(fixture.Source.Root, "retry-configuration-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new())));
         Assert.Equal(damage == "previous-publication" ? "configuration_run_resource_cursor_unbound" : "configuration_run_baseline_unbound", error.Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
@@ -163,7 +163,7 @@ public sealed class RetryConfigurationTests
         try
         {
             File.WriteAllText(fixture.Source.Configuration, content);
-            tree = new FileTreeArchive(new(SnapshotBudget.Default), new(fixture.Source.Instance, new()))
+            tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(fixture.Source.Instance, new()))
                 .Capture(fixture.Source.Configuration, default).Snapshot;
         }
         finally { File.WriteAllBytes(fixture.Source.Configuration, original); }

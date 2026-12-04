@@ -16,19 +16,19 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class TargetJobStore : IDisposable
 {
     private readonly RuntimeInstance instance;
-    private readonly StateDatabase database;
+    private readonly NexusStateDatabase database;
     private readonly ContractReader contracts;
     private readonly InstanceLease lease;
     private readonly ResourceOperationBorrow root;
     private readonly ITargetPersistenceObserver? observer;
     private readonly Guid journalId, operationId;
 
-    private TargetJobStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    private TargetJobStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceOperationBorrow root, Guid journalId, Guid operationId, ITargetPersistenceObserver? observer)
     { this.instance = instance; this.database = database; this.contracts = contracts; this.lease = lease;
         this.root = root; this.journalId = journalId; this.operationId = operationId; this.observer = observer; }
 
-    internal static TargetJobStore ForAccepted(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static TargetJobStore ForAccepted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, ITargetPersistenceObserver? observer = null)
     {
         lease.VerifyHeld(instance); accepted.Prepared.RequireLive();
@@ -80,13 +80,15 @@ internal sealed class TargetJobStore : IDisposable
             }
             var admitted = TargetRootFacts.Read(database, facts.Binding);
             if (current.Stage != "registered" || state.IsDispatchClosed && admitted is null || root.InstanceId != instance.InstanceId ||
-                root.AttemptId != facts.Binding.AttemptId || root.ImageSha256 != facts.Launch.ExecutableSha256 ||
+                root.AttemptId != facts.Binding.AttemptId || root.ImageSha256 != string.Empty ||
                 !StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, facts.Launch.ExecutablePath))
                 throw new IOException("execution_target_start_closed");
             RequireBeforeMain(state, facts.Binding.StepId);
             var identity = new ProcessIdentity(root.ProcessId, root.CreatedAtUtc, root.ImagePath, root.ImageSha256, root.UserSid, root.IsElevated);
             using var process = System.Diagnostics.Process.GetProcessById(root.ProcessId);
-            if (!actualJob.ContainsProcessHandle(process.SafeHandle) || ProcessIdentityReader.Read(root.ProcessId) != identity ||
+            using var native = JobNative.OpenProcess(0x1000, false, root.ProcessId);
+            if (native.IsInvalid || !actualJob.ContainsProcessHandle(process.SafeHandle) ||
+                ProcessIdentityReader.ReadKernel(native, root.ProcessId) != KernelProcessIdentity.From(identity) ||
                 actualJob.GetAccounting() is not { ActiveProcesses: 1, TotalProcesses: 1 } ||
                 !actualJob.ActiveProcessIds().SequenceEqual([root.ProcessId])) throw new IOException("execution_target_native_root_unbound");
             var document = new TargetRootDocument("nexus.execution.target-root", 1, facts.Binding, identity);
@@ -133,9 +135,9 @@ internal sealed class TargetJobStore : IDisposable
         var target = state.Total.Steps.Single(step => step.StepId == binding.StepId).Target;
         if (target is not { Kind: "pc", LaunchByHost: true, Pc: not null } || target.Android is not null) throw new IOException("execution_host_game_role_unbound");
         var pc = target.Pc;
-        return new(binding, EditorCommandPolicy.Freeze(new(pc.Launch.Command.Path, pc.Launch.Command.Sha256,
-            System.Collections.Immutable.ImmutableArray.CreateRange(pc.Launch.Arguments), pc.Launch.WorkingDirectory)),
-            new(pc.ReadyImage.Path, pc.ReadyImage.SizeBytes, pc.ReadyImage.Sha256, new(pc.ReadyImage.Identity.VolumeSerial, pc.ReadyImage.Identity.FileId)),
+        return new(binding, EditorCommandPolicy.Freeze(new(pc.Launch.CommandPath, string.Empty,
+            System.Collections.Immutable.ImmutableArray.CreateRange(pc.Launch.Arguments), pc.Launch.WorkingDirectory), requireImageDigest: false),
+            pc.ReadyExecutable,
             pc.ReadinessMode == "process" ? PcReadinessMode.Process : PcReadinessMode.VisibleWindow,
             new(NexusPipeline.Core.Execution.ExecutionTargetKind.Pc, true, target.ForceCloseAtEnd), target.WaitSeconds,
             pc.Launch.LaunchKind == "command" ? CommandLineSyntax.CommandInterpreter : CommandLineSyntax.ArgumentVector);
@@ -247,11 +249,11 @@ internal sealed class TargetJobStore : IDisposable
 
     private static void RequireRetainInventory(GameRoleFacts facts, OwnedTargetInventory inventory)
     {
-        TargetJobEvidence.RequireInventory(inventory);
+        TargetJobEvidence.RequireInventory(inventory, kernelOnly: true);
         if (inventory.LimitFlags != 0x00002000 || inventory.ActiveProcesses == 0 ||
             inventory.ActiveProcesses != inventory.LivingFamily.Length || inventory.TotalProcesses != inventory.RetainedKernelObjects ||
-            inventory.LivingFamily.Any(member => !StringComparer.OrdinalIgnoreCase.Equals(member.ImagePath, facts.ReadyImage.Path) ||
-                member.ImageSha256 != facts.ReadyImage.Sha256)) throw new IOException("execution_target_retained_role_unproven");
+            inventory.LivingFamily.Any(member => !StringComparer.OrdinalIgnoreCase.Equals(member.ImagePath, facts.ReadyExecutable)))
+            throw new IOException("execution_target_retained_role_unproven");
     }
 
     private void RequireRetainDecision(AttemptWriterState state, GameRoleFacts facts)
@@ -384,11 +386,11 @@ internal sealed class TargetJobStore : IDisposable
 }
 
 internal sealed record TargetRootDocument(string Format, int Version, ExecutionTargetBinding Binding, ProcessIdentity Root);
-internal sealed record TargetReadyDocument(string Format, int Version, ExecutionTargetBinding Binding, string Mode, ImmutableArray<ProcessIdentity> Members);
+internal sealed record TargetReadyDocument(string Format, int Version, ExecutionTargetBinding Binding, string Mode, ImmutableArray<KernelProcessIdentity> Members);
 internal sealed record TargetRetainedDocument(string Format, int Version, ExecutionTargetBinding Binding, BlobReference Intent, OwnedTargetHandoff Native);
 
 internal sealed record GameRoleFacts(ExecutionTargetBinding Binding, ConfigurationEditorCommand Launch,
-    PcTargetImage ReadyImage, PcReadinessMode ReadinessMode, ExecutionTargetPolicy Policy, long WaitSeconds,
+    string ReadyExecutable, PcReadinessMode ReadinessMode, ExecutionTargetPolicy Policy, long WaitSeconds,
     CommandLineSyntax CommandLineSyntax);
 
 [SupportedOSPlatform("windows")]
@@ -412,7 +414,7 @@ internal sealed class PreparedGameRole
     {
         if (!ReferenceEquals(actualJob, _job) || expected != _facts.Binding) throw new IOException("execution_host_game_role_unbound");
         var current = _owner.RoleFacts(expected);
-        if (!EditorCommandPolicy.Equal(current.Launch, _facts.Launch) || current.ReadyImage != _facts.ReadyImage ||
+        if (!EditorCommandPolicy.Equal(current.Launch, _facts.Launch) || current.ReadyExecutable != _facts.ReadyExecutable ||
             current.Policy != _facts.Policy || current.ReadinessMode != _facts.ReadinessMode || current.WaitSeconds != _facts.WaitSeconds ||
             current.CommandLineSyntax != _facts.CommandLineSyntax) throw new IOException("execution_host_game_role_changed");
         return callback(_facts);

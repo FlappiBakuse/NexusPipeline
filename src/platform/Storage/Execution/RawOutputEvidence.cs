@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed record RawOutputPart(long Offset, ProcessOutputSource Source, BlobReference Content)
+internal sealed record RawOutputPart(long Offset, ProcessOutputSource Source, RunLogSliceFile Content)
 {
     public int? FileSourceId { get; init; }
     public long? FileOffset { get; init; }
@@ -19,7 +19,7 @@ internal sealed record RawOutputManifest(string Format, int Version, StepEvidenc
     bool IsFinal, long ObservedBytes, long DiscardedBytes, long? StandardOutputEofOffset, long? StandardOutputEndOrder,
     long? StandardErrorEofOffset, long? StandardErrorEndOrder, string? FailureCode, ImmutableArray<RawOutputPart> Parts)
 {
-    public BlobReference? FileLogBaseline { get; init; }
+    public FileLogBaselineReference? FileLogBaseline { get; init; }
     public ImmutableArray<FileLogEpoch> FileSources { get; init; } = [];
     public bool FilesComplete { get; init; } = true;
     internal bool IsComplete => IsFinal && StandardOutputEofOffset is not null && StandardErrorEofOffset is not null &&
@@ -33,32 +33,72 @@ internal static class RawOutputCodec
     internal const int MaximumFileEpochs = 256;
     internal const int MaximumRecordedBytes = 64 * 1024 * 1024;
     internal const long MaximumObservedBytes = 1_099_511_627_776;
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter<ProcessOutputSource>(JsonNamingPolicy.CamelCase, false) }
-    };
+    internal static RawOutputManifest Read(RuntimePayloadStore blobs, StepEvidenceBinding expected, RawOutputReference reference)
+        => ReadDirect(blobs.Instance, expected, reference);
 
-    internal static BlobReference Write(ImmutableBlobStore blobs, RawOutputManifest value)
+    internal static RawOutputManifest ReadDirect(RuntimeInstance instance, StepEvidenceBinding expected, RawOutputReference reference)
     {
-        Validate(value, value.Binding);
-        return blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(value, Options));
-    }
+        _ = RunLogFile.PathFor(instance, reference.RelativePath);
+        if (reference.LogStart < 0 || reference.LogEnd < reference.LogStart ||
+            reference.LogEnd - reference.LogStart > MaximumRecordedBytes || reference.ObservedBytes < reference.LogEnd - reference.LogStart ||
+            reference.FileLogBaseline is { } baseline && (baseline.RelativePath != reference.RelativePath || baseline.End > reference.MetadataStart))
+            throw Invalid();
 
-    internal static RawOutputManifest Read(ImmutableBlobStore blobs, StepEvidenceBinding expected, BlobReference artifact)
-    {
-        if (artifact.RelativePath != $"blobs/plans/{artifact.Sha256}.json" || artifact.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw Invalid();
-        using var stream = blobs.OpenVerified(artifact);
-        var value = BlobReadStream.ReadEvidence(stream, () =>
+        var parts = ImmutableArray.CreateBuilder<RawOutputPart>();
+        var epochs = new SortedDictionary<int, FileLogEpoch>();
+        RunLogBoundary? current = null;
+        var lastOffset = reference.LogStart;
+        var started = false;
+        var sealedLog = false;
+        foreach (var boundary in RunLogFile.ReadMetadata(instance, reference))
         {
-            var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
-            using var document = StrictJson.Parse(bytes);
-            var result = document.RootElement.Deserialize<RawOutputManifest>(Options) ?? throw Invalid();
-            if (!JsonElement.DeepEquals(document.RootElement, JsonSerializer.SerializeToElement(result, Options))) throw Invalid();
-            Validate(result, expected); return result;
-        });
-        if (value.Binding != expected) throw Invalid();
+            if (sealedLog || boundary.Offset < lastOffset || boundary.Offset > reference.LogEnd) throw Invalid();
+            switch (boundary.Kind)
+            {
+                case "start" when !started && boundary.Offset == reference.LogStart && boundary.Binding == expected && boundary.Segment == reference.SegmentId:
+                    started = true;
+                    break;
+                case "source" when started && boundary.Source is not null:
+                    AddParts(boundary.Offset);
+                    current = boundary;
+                    break;
+                case "file" when started && boundary.File is { } file && boundary.Epoch == file.Id:
+                    epochs[file.Id] = file;
+                    break;
+                case "end" when started && reference.IsFinal && boundary.Offset == reference.LogEnd && boundary.Observed == reference.ObservedBytes:
+                    sealedLog = true;
+                    break;
+                default:
+                    throw Invalid();
+            }
+            lastOffset = boundary.Offset;
+        }
+        if (!started || sealedLog != reference.IsFinal) throw Invalid();
+        AddParts(reference.LogEnd);
+        var value = new RawOutputManifest(Format, 1, expected, reference.SegmentId, reference.IsFinal, reference.ObservedBytes,
+            reference.ObservedBytes - (reference.LogEnd - reference.LogStart), reference.StandardOutputEofOffset, reference.StandardOutputEndOrder,
+            reference.StandardErrorEofOffset, reference.StandardErrorEndOrder, reference.FailureCode, parts.ToImmutable())
+        { FileLogBaseline = reference.FileLogBaseline, FileSources = epochs.Values.ToImmutableArray(), FilesComplete = reference.FilesComplete };
+        Validate(value, expected);
         return value;
+
+        void AddParts(long end)
+        {
+            if (current is not { } source)
+            {
+                if (end != reference.LogStart) throw Invalid();
+                return;
+            }
+            for (var offset = source.Offset; offset < end;)
+            {
+                if (parts.Count == MaximumParts) throw Invalid();
+                var size = Math.Min(65536, end - offset);
+                var delta = offset - source.Offset;
+                parts.Add(new(source.Observed + delta, source.Source!.Value, new(reference.RelativePath, offset, size))
+                    { FileSourceId = source.Epoch, FileOffset = source.FileOffset + delta });
+                offset += size;
+            }
+        }
     }
 
     private static void Validate(RawOutputManifest value, StepEvidenceBinding expected)
@@ -73,7 +113,7 @@ internal static class RawOutputCodec
             (value.DiscardedBytes > 0 || value.IsFinal && (value.StandardOutputEofOffset is null || value.StandardErrorEofOffset is null)) && value.FailureCode is null ||
             value.FailureCode is not null && (value.FailureCode.Length is < 1 or > 80 || value.FailureCode.Any(character =>
                 character is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '_')))) throw Invalid();
-        if (value.FileLogBaseline is { } baseline) StepEvidenceCodec.Plan(baseline);
+        if (value.FileLogBaseline is { } baseline) LogBaselineCodec.RequireReference(baseline);
         var fileEnds = new Dictionary<int, long>();
         var endOrders = new HashSet<long>();
         if (value.StandardOutputEndOrder is { } outOrder) endOrders.Add(outOrder);
@@ -93,8 +133,7 @@ internal static class RawOutputCodec
         foreach (var part in value.Parts)
         {
             if (part is null || !Enum.IsDefined(part.Source) || part.Content is null || part.Offset < end ||
-                part.Content.SizeBytes is < 1 or > 65536 || !Digest(part.Content.Sha256) ||
-                part.Content.RelativePath != $"blobs/content/{part.Content.Sha256}.bin" ||
+                part.Content.SizeBytes is < 1 or > 65536 || part.Content.Offset < 0 ||
                 part.Offset > value.ObservedBytes - part.Content.SizeBytes || (part.FileSourceId is null) != (part.FileOffset is null)) throw Invalid();
             var eof = part.Source == ProcessOutputSource.StandardOutput ? value.StandardOutputEofOffset : value.StandardErrorEofOffset;
             if (part.FileSourceId is { } id)
@@ -114,31 +153,34 @@ internal static class RawOutputCodec
             (offset is null || offset >= 0 && offset <= value.ObservedBytes && order >= 1 && order <= value.ObservedBytes + 2 + MaximumFileEpochs * 2);
     }
 
-    private static bool Digest(string? value) => value is { Length: 64 } && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static JsonException Invalid() => new("execution_raw_output_manifest_unrecognized");
 }
 
 internal static class RawOutputReplay
 {
-    internal static bool Read(ImmutableBlobStore blobs, RawOutputManifest manifest, Action<string> observe, bool includePartial = false,
+    internal static bool Read(RuntimePayloadStore blobs, RawOutputManifest manifest, Action<string> observe, bool includePartial = false,
         Action<int, string?>? observeSource = null)
     {
         var continuous = manifest.DiscardedBytes == 0 && manifest.FailureCode is null;
         var decoder = new ExecutionOutputDecoder(manifest.FileLogBaseline is not null, observe, _ => continuous = false, observeSource);
         var ends = Ends(manifest);
         var nextEnd = 0;
+        using var input = manifest.Parts.IsEmpty ? null : RunLogFile.Open(blobs.Instance, manifest.Parts[0].Content.RelativePath);
+        var buffer = manifest.Parts.IsEmpty ? [] : new byte[65536];
         foreach (var part in manifest.Parts)
         {
-            using var input = blobs.OpenVerified(part.Content); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
+            var bytes = buffer.AsSpan(0, checked((int)part.Content.SizeBytes));
+            input!.Position = part.Content.Offset;
+            input.ReadExactly(bytes);
             var position = 0; var source = part.FileSourceId ?? (part.Source == Processes.ProcessOutputSource.StandardOutput ? -2 : -1);
             while (nextEnd < ends.Count && ends[nextEnd].Offset <= part.Offset + bytes.Length)
             {
                 var end = ends[nextEnd++];
                 var length = checked((int)Math.Clamp(end.Offset - part.Offset - position, 0, bytes.Length - position));
-                if (continuous) decoder.Write(source, bytes.AsSpan(position, length)); position += length;
+                if (continuous) decoder.Write(source, bytes.Slice(position, length)); position += length;
                 if (continuous) decoder.Write(end.Source, [], true, end.Flush);
             }
-            if (continuous) decoder.Write(source, bytes.AsSpan(position));
+            if (continuous) decoder.Write(source, bytes[position..]);
         }
         while (nextEnd < ends.Count)
         {

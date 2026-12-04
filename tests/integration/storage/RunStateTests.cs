@@ -206,14 +206,12 @@ public sealed class RunStateTests
             using var prepared = new ConfigurationPlanCodec(fixture.Instance, new(), fixture.Blobs).Freeze(Exchange(fixture, state.Reference, selected));
             reference = prepared.Reference; plan = prepared.Plan;
             var journal = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1, reference.RelativePath, reference.Sha256, ["fixture:run-config"]);
-            new RecoveryJournalRegistry(fixture.Database).AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), journal, [], DateTimeOffset.UtcNow);
+            new OperationRecoveryStore(fixture.Database).AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), journal, [], DateTimeOffset.UtcNow);
         }
         var entry = fixture.State.Source.Tree.Entries.Single();
         var content = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         Assert.DoesNotContain(plan.Before.Contents.Concat(plan.Candidate.Contents), item => item.Sha256 == content.Sha256);
-        var cleanup = new BlobCleanup(fixture.Instance, fixture.Blobs, new(fixture.Instance, new(), fixture.Database, fixture.Blobs));
         var candidates = new CleanupPlanCodec(fixture.Instance, new(), fixture.Blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(Assert.Single(candidates.Items)));
         fixture.Blobs.Verify(content);
         Assert.Equal("external original", File.ReadAllText(fixture.Target));
     }
@@ -244,7 +242,7 @@ public sealed class RunStateTests
 
     private static FrozenConfigurationExchange Exchange(Fixture fixture, BlobReference state, FileTreeSnapshot candidate) => new(
         fixture.Instance.InstanceId, fixture.State.ConfigurationOperationId, Guid.NewGuid(), JournalKind.ConfigExchange, fixture.Target,
-        PhysicalObjectIdentity.Read(fixture.Root), new FileTreeArchive(new(SnapshotBudget.Default), fixture.Blobs).Capture(fixture.Target, default), Archive(candidate)) { RunState = state };
+        PhysicalObjectIdentity.Read(fixture.Root), new RuntimeTreeTransfer(new(SnapshotBudget.Default), fixture.Blobs).Capture(fixture.Target, default), Archive(candidate)) { RunState = state };
 
     private static ArchivedFileTree Archive(FileTreeSnapshot tree) => new(tree, [], tree.Entries.Where(item => item.Kind == FileObjectKind.File)
         .Select(item => new BlobReference($"blobs/content/{item.Sha256}.bin", item.SizeBytes, item.Sha256!)).Distinct().ToArray());
@@ -253,11 +251,11 @@ public sealed class RunStateTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "run-state-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance); var blobs = new ImmutableBlobStore(instance, new());
+        var database = NexusStateDatabase.CreateFresh(instance); var blobs = new RuntimePayloadStore(instance, new());
         var taskIds = Enumerable.Range(0, taskCount).Select(index => taskCount == 1 ? "daily" : $"daily{index:000}").ToImmutableArray();
         var sourcePath = Path.Combine(root, "source.json");
         File.WriteAllBytes(sourcePath, JsonSerializer.SerializeToUtf8Bytes(new { tasks = taskIds.ToDictionary(id => id, _ => true), count = 7 }));
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), blobs).Capture(sourcePath, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(sourcePath, default).Snapshot;
         var source = new ConfigurationRevision(new(Guid.NewGuid(), "main"), 3, Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), Guid.NewGuid(), new(1, new('a', 64), null, false), tree);
         var selector = new ConfigurationSelector([new ConfigurationProperty("tasks")]);
         var access = new ConfigurationDocumentAccess([new(selector, true)], [new(selector, true)], []);
@@ -272,6 +270,6 @@ public sealed class RunStateTests
     private static string[] Fingerprints(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)
         .Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(root, path) + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
 
-    private sealed record Fixture(string Root, string SourcePath, string Target, RuntimeInstance Instance, StateDatabase Database,
-        ImmutableBlobStore Blobs, FrozenRunState State, RunStateCodec Codec);
+    private sealed record Fixture(string Root, string SourcePath, string Target, RuntimeInstance Instance, NexusStateDatabase Database,
+        RuntimePayloadStore Blobs, FrozenRunState State, RunStateCodec Codec);
 }

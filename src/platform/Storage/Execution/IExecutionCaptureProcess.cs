@@ -8,6 +8,5 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal interface IExecutionCaptureProcess : ILiveCaptureProcess
 {
     string JobName { get; }
-    T UseStopped<T>(ImmutableBlobStore blobs,
-        Func<OwnedWorkerIdentity?, OwnedTargetInventory, BlobReference?, string, CapturePngInfo?, T> publish);
+    T UseStopped<T>(Func<OwnedWorkerIdentity?, OwnedTargetInventory, IReadOnlyList<CapturePngSpool>, string, T> publish);
 }

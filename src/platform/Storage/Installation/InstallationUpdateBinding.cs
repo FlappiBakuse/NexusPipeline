@@ -21,7 +21,7 @@ internal sealed class InstallationUpdateBinding(RuntimeInstance instance, Contra
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, NumberHandling = JsonNumberHandling.Strict,
         RespectRequiredConstructorParameters = true
     };
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal BlobReference? Capture(string root, ArchivedFileTree before, string profile)
     {

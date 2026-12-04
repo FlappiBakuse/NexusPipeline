@@ -62,7 +62,7 @@ internal static class UnknownBrowserFixture
             {
                 var path = script.ConfigurationPaths[resource.DeclarationIndex];
                 var file = Path.Combine(saved.Roots.Single(root => root.Id == path.RootId).Path, path.RelativePath);
-                var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(file, default).Snapshot;
+                var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(file, default).Snapshot;
                 var change = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                     AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
                 revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "unknown-browser", change), change, DateTimeOffset.UtcNow);

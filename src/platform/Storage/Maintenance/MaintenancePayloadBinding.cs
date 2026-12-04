@@ -18,7 +18,7 @@ internal sealed record BoundMaintenancePayload(FrozenPayloadApply Plan, BlobRefe
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, StateDatabase database,
+internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier)
 {
     internal BoundMaintenancePayload Read(Guid journalId, BlobReference? expectedPlan = null,
@@ -26,15 +26,13 @@ internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, StateD
     {
         if (database.InstanceId != instance.InstanceId ||
             !StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, instance.RuntimeRoot)) throw Invalid();
-        var registered = new RecoveryJournalRegistry(database).ReadJournal(journalId);
+        var registered = new OperationRecoveryStore(database).ReadJournal(journalId);
         if (registered.Kind != JournalKind.UpdateApply || registered.Phase is not
             (JournalPhase.Prepared or JournalPhase.Applying or JournalPhase.Applied or JournalPhase.Reverting or
              JournalPhase.Reverted or JournalPhase.Committed)) throw Invalid();
         if (expectedPlan is not null && (registered.PlanPath != expectedPlan.RelativePath ||
             registered.PlanDigest != expectedPlan.Sha256)) throw Invalid();
-        var reference = expectedPlan ?? new(registered.PlanPath,
-            new FileInfo(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath))).Length,
-            registered.PlanDigest);
+        var reference = expectedPlan ?? RuntimePayloadStore.PlanReference(instance, registered.PlanPath, registered.PlanDigest);
         contents?.Require(instance, reference, verifier);
         var codec = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots);
         var plan = contents is null ? codec.Read(reference) : codec.ReadStructure(reference);
@@ -47,7 +45,7 @@ internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, StateD
         _ = contents is null
             ? sourceCodec.RequireTrustedContents(source, plan, database, verifier, CancellationToken.None)
             : sourceCodec.RequireTrustedFeed(source, plan, database, verifier, CancellationToken.None);
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journalId).ToImmutableArray();
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journalId).ToImmutableArray();
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw Invalid();
         if (projected.Phase != registered.Phase) throw Invalid();
         foreach (var document in history)
@@ -78,7 +76,7 @@ internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, StateD
                 document.Root.GetProperty("participants").GetArrayLength() != MaintenancePhysicalCodec.ReadReferences(document.Root, plan).Length)
                 throw Invalid();
         }
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var operation = RequireOperationInside(connection, transaction, registered, source);
         var result = new BoundMaintenancePayload(plan, reference, source, registered, operation, history, physical, restoration, commit);
@@ -89,7 +87,7 @@ internal sealed class MaintenancePayloadBinding(RuntimeInstance instance, StateD
 
     internal void RequireInside(SqliteConnection connection, SqliteTransaction transaction, BoundMaintenancePayload bound)
     {
-        var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
+        var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
         if (current.OperationId != bound.Registered.OperationId || current.Kind != bound.Registered.Kind ||
             current.Phase != bound.Registered.Phase || current.Revision != bound.Registered.Revision ||
             current.PlanPath != bound.PlanReference.RelativePath || current.PlanDigest != bound.PlanReference.Sha256 ||

@@ -11,10 +11,10 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class AndroidControlEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class AndroidControlEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     AndroidEvidenceScope? readScope = null)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal AndroidCommandRequest Request(AttemptWriterState state, AndroidCommandRegistration registration)
     {
@@ -236,7 +236,7 @@ internal sealed class AndroidControlEvidence(RuntimeInstance instance, StateData
     private string Subject(Guid journalId, Guid operationId)
     {
         if (readScope is not null) return readScope.ReadSql(database, connection => SubjectInside(connection, journalId, operationId));
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         return SubjectInside(connection, journalId, operationId);
     }
 

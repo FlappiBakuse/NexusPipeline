@@ -67,7 +67,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         using (measured)
             Assert.NotNull(fixture.Store.Complete(measured, null, "fixture_completed").Result);
 
-        using (var external = DatabaseConnections.Open(path, allowPooling: false, domains: DatabaseDomain.Runtime))
+        using (var external = DatabaseConnections.Open(path, allowPooling: false))
         using (var delete = DatabaseConnections.Command(external, null,
             "DELETE FROM main.manual_work_result WHERE operation_id BETWEEN $0 AND $1;",
             "9c8483bc-98b1-41cb-abd5-000000000001", "9c8483bc-98b1-41cb-abd5-000000004095"))
@@ -118,7 +118,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.NotNull(pending.Begin);
         Assert.Null(pending.Result);
 
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath))
         using (var transaction = connection.BeginTransaction())
         {
             using var digest = DatabaseConnections.Command(connection, transaction,
@@ -146,8 +146,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
 
         List<string> Inspect(string status, ManualWorkState expected)
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false,
-                domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var contracts = new ContractReader();
             ManualWorkState Read() => ManualWorkRows.Read(instance, contracts, connection, transaction, work.Source.Reference);
@@ -209,7 +208,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.Throws<OperationConflictException>(() => fixture.Store.Lookup(operation, "fixture:caller", "fixture", "tasks", fixture.TaskId, 8));
         Assert.False(fixture.Store.ReconcilePriorOwners());
         var before = File.ReadAllBytes(fixture.Catalog.Database.DatabasePath);
-        Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Catalog.Instance,
+        Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Catalog.Instance,
             Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "live-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new()))).Message);
         Assert.Equal(before, File.ReadAllBytes(fixture.Catalog.Database.DatabasePath));
         if (begin)
@@ -224,7 +223,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.Equal(result.Result, replay.Result); Assert.Equal(result.ResultReference, replay.ResultReference);
         Assert.True(fixture.Store.ReconcilePriorOwners());
         ManualWorkInventory.Visit(fixture.Catalog.Instance, fixture.Catalog.Database, new(), saved => Assert.Equal(result.ResultReference, saved.ResultReference));
-        _ = StateDatabase.OpenExisting(fixture.Catalog.Instance, Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "completed-inspection"),
+        _ = NexusStateDatabase.OpenExisting(fixture.Catalog.Instance, Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "completed-inspection"),
             new JournalStartupAdmission(fixture.Catalog.Instance, new()));
         Assert.Equal(0, fixture.Source.Calls);
     }
@@ -286,7 +285,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         });
         var before = File.ReadAllBytes(fixture.Catalog.Database.DatabasePath);
         Assert.Throws<OperationConflictException>(() => fixture.Store.Lookup(operation, "fixture:caller", "fixture", "tasks", fixture.TaskId, 7));
-        Assert.Throws<OperationConflictException>(() => StateDatabase.OpenExisting(fixture.Catalog.Instance,
+        Assert.Throws<OperationConflictException>(() => NexusStateDatabase.OpenExisting(fixture.Catalog.Instance,
             Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "rebound-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new())));
         var catalog = fixture.Catalog;
         var execution = new ExecutionAdmissionService(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources,

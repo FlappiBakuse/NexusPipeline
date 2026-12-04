@@ -18,7 +18,7 @@ internal sealed record PcStageBinding(Guid InstanceId, Guid ParentJournalId, Gui
 internal sealed record PcStageIntent(string Format, int Version, PcStageBinding Binding,
     TargetExecutionOutcome Outcome, string ReasonCode, BlobReference Artifact);
 internal sealed record PcStageDocument(string Format, int Version, PcStageBinding Binding,
-    TargetExecutionOutcome Outcome, string ReasonCode, string ReadinessMode, ImmutableArray<ProcessIdentity> ReadyMembers,
+    TargetExecutionOutcome Outcome, string ReasonCode, string ReadinessMode, ImmutableArray<KernelProcessIdentity> ReadyMembers,
     ExecutionTargetBinding? TargetJob, BlobReference? TargetEvidence, long ElapsedMilliseconds);
 
 internal static class PcStageCodec
@@ -94,7 +94,7 @@ internal static class PcStageCodec
     private static IOException Invalid() => new("execution_target_stage_unrecognized");
 }
 
-internal sealed class PcStageEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class PcStageEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     ExecutionSqlScope? readScope = null)
 {
     private readonly TargetJobEvidence _targets = new(instance, database, contracts, readScope);
@@ -113,10 +113,8 @@ internal sealed class PcStageEvidence(RuntimeInstance instance, StateDatabase da
             if (value.Format != PcStageCodec.Format + "-evidence" || value.Version != 1 || value.Binding != item.Binding ||
                 value.Outcome != item.Outcome || value.ReasonCode != item.ReasonCode || value.ReadinessMode != pc.ReadinessMode ||
                 value.ElapsedMilliseconds is < 0 or > 604800000 || value.ReadyMembers.IsDefault || value.ReadyMembers.Length > 4096 ||
-                value.ReadyMembers.Any(member => member is null) ||
                 value.ReadyMembers.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count() != value.ReadyMembers.Length ||
-                value.ReadyMembers.Any(member => !StringComparer.OrdinalIgnoreCase.Equals(member.ImagePath, pc.ReadyImage.Path) ||
-                    member.ImageSha256 != pc.ReadyImage.Sha256)) throw Invalid();
+                value.ReadyMembers.Any(member => !StringComparer.OrdinalIgnoreCase.Equals(member.ImagePath, pc.ReadyExecutable))) throw Invalid();
             foreach (var member in value.ReadyMembers) TargetJobEvidence.RequireIdentity(member);
             if ((value.TargetJob is null) != (value.TargetEvidence is null)) throw Invalid();
             references.Add(item.Artifact);
@@ -211,7 +209,7 @@ internal static class PcStageProjection
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT s.session_id,o.subject_id FROM configuration.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
+            command.CommandText = "SELECT s.session_id,o.subject_id FROM main.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id " +
                 "JOIN main.operations parent ON parent.operation_id=s.owner_operation_id AND parent.subject_id=o.subject_id " +
                 "WHERE s.parent_journal_id=$journal AND s.step_id=$step AND s.invocation_ordinal=$invocation ORDER BY s.session_id LIMIT 2;";
             command.Parameters.AddWithValue("$journal", state.Journal.JournalId.ToString("D")); command.Parameters.AddWithValue("$step", stepId);

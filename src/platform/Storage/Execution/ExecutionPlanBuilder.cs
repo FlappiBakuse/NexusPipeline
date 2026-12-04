@@ -22,7 +22,7 @@ public sealed class ExecutionPlanBuilder
 {
     private readonly object _owner = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _instanceLease;
     private readonly ExecutionPreparationLimits _limits;
@@ -41,11 +41,11 @@ public sealed class ExecutionPlanBuilder
         if (Interlocked.CompareExchange(ref _adapters, adapters, null) is not null) throw new IOException("execution_adapter_already_configured");
     }
 
-    public ExecutionPlanBuilder(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ExecutionPlanBuilder(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ExecutionPreparationLimits limits, ExecutionJudgementRuntime? judgementRuntime = null)
         : this(instance, database, contracts, instanceLease, limits, judgementRuntime, null) { }
 
-    internal ExecutionPlanBuilder(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal ExecutionPlanBuilder(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ExecutionPreparationLimits limits, ExecutionJudgementRuntime? judgementRuntime, ExecutionProviderRegistry? providers)
     {
         instanceLease.VerifyHeld(instance);
@@ -221,7 +221,7 @@ public sealed class ExecutionPlanBuilder
         {
             using var providers = ExecutionProviderPreparation.Acquire(_providers, wire);
             var manifests = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            var blobs = new ImmutableBlobStore(_instance, _contracts);
+            var blobs = new RuntimePayloadStore(_instance, _contracts);
             foreach (var item in wire.Steps.Where(step => step.Provider is not null).Select(step => step.Provider!).DistinctBy(provider => provider.Manifest.Sha256))
             {
                 var reference = new BlobReference(item.Manifest.RelativePath, item.Manifest.SizeBytes, item.Manifest.Sha256);
@@ -303,7 +303,7 @@ public sealed class ExecutionPlanBuilder
     private PreparedExecutionPlan PersistPlan(ExecutionPlan wire, byte[] definitions, IReadOnlyDictionary<string, byte[]> manifests,
         ExecutionProviderPreparation providers, PlanInputLease inputs)
     {
-        var blobs = new ImmutableBlobStore(_instance, _contracts);
+        var blobs = new RuntimePayloadStore(_instance, _contracts);
         var codec = new ExecutionPlanCodec(_instance, _contracts, blobs);
         try
         {

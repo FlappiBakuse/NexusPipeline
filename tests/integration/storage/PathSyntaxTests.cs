@@ -1,10 +1,30 @@
 using NexusPipeline.Platform.Storage;
+using System.Runtime.Versioning;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
 
 public sealed class PathSyntaxTests
 {
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ExplorerRejectsAReparsePointToAnOutsideScript()
+    {
+        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
+        var selected = Path.Combine(root, "data");
+        var outside = Path.Combine(root, "outside");
+        Directory.CreateDirectory(selected);
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "judge.py"), "fixture");
+        var link = Path.Combine(selected, "judgements");
+        ControlledJunction.Create(link, outside);
+        try
+        {
+            var denied = Assert.Throws<IOException>(() => LocalExplorer.StartInfo(selected, Path.Combine(link, "judge.py"), selectFile: true));
+            Assert.Equal("filesystem_reparse_point_rejected", denied.Message);
+        }
+        finally { Directory.Delete(link); }
+    }
     [Theory(DisplayName = "Reusing The Same Path Text Cannot Hide A New Actual Live Or Broken Junction")]
     [InlineData(false)]
     [InlineData(true)]

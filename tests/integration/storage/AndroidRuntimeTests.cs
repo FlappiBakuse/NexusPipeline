@@ -135,7 +135,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
                 Assert.Equal(closure.Inventory.AllFamily.Length, closure.Inventory.AllFamily.Select(member => (member.ProcessId, member.CreatedAtUtc)).Distinct().Count());
                 Assert.All(closure.Inventory.AllFamily, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             });
-            var actual = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
+            var actual = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
             var measured = JournalCapacityPolicy.Measure(state.Total);
             Assert.True(actual.Sum(item => item.Export().LongLength) <= measured.HistoryBytes);
         });

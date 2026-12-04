@@ -18,7 +18,7 @@ public sealed class DatabaseScopeTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "pooled-readers-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(root);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.CreateFresh(instance, lease);
+        var database = NexusStateDatabase.CreateFresh(instance, lease);
         var readers = new List<SqliteConnection>();
         try
         {
@@ -33,7 +33,7 @@ public sealed class DatabaseScopeTests
                 DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content,
                 DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content
             })
-                readers.Add(DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: domain));
+                readers.Add(DatabaseConnections.Open(database.DatabasePath, readOnly: true));
             var readerBudget = readers.Sum(connection =>
             {
                 var budget = CacheBudget(connection);
@@ -50,7 +50,7 @@ public sealed class DatabaseScopeTests
             });
             Assert.InRange(writerBudget, 1, 8192);
             Assert.InRange(readerBudget + writerBudget, 1, 32768);
-            using (var overflow = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var overflow = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             {
                 Assert.InRange(CacheBudget(overflow), 1, 8192);
                 Assert.Equal(0L, DatabaseConnections.Scalar(overflow, "SELECT count(*) FROM main.operations;"));
@@ -74,20 +74,20 @@ public sealed class DatabaseScopeTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "history-snapshots-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "first"));
         var other = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "other"));
-        var database = StateDatabase.CreateFresh(instance); var foreign = StateDatabase.CreateFresh(other);
-        var registry = new RecoveryJournalRegistry(database);
+        var database = NexusStateDatabase.CreateFresh(instance); var foreign = NexusStateDatabase.CreateFresh(other);
+        var registry = new OperationRecoveryStore(database);
         var original = registry.ReadActiveSnapshot();
         using (new HistoryReadScope(instance, database, new()))
         {
             Assert.Equal(original.Revision, registry.ReadActiveSnapshot().Revision);
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath))
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = "UPDATE main.recovery_index_state SET revision=revision+1 WHERE singleton=1;";
                 command.ExecuteNonQuery();
             }
             Assert.Equal(original.Revision + 1, registry.ReadActiveSnapshot().Revision);
-            Assert.Equal(original.Revision, new RecoveryJournalRegistry(foreign).ReadActiveSnapshot().Revision);
+            Assert.Equal(original.Revision, new OperationRecoveryStore(foreign).ReadActiveSnapshot().Revision);
             Assert.Equal(original.Revision + 1, registry.ReadActiveSnapshot().Revision);
         }
         Directory.Move(instance.RuntimeRoot, instance.RuntimeRoot + "-released");
@@ -98,7 +98,7 @@ public sealed class DatabaseScopeTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "publication-sql-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var accepted = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.command");
         var rejected = new OperationIdentity(Guid.NewGuid(), "fixture", new string('b', 64), "fixture.command");
         var following = new OperationIdentity(Guid.NewGuid(), "fixture", new string('c', 64), "fixture.command");
@@ -113,7 +113,7 @@ public sealed class DatabaseScopeTests
                 }));
                 Assert.True(database.Accept(following, DateTimeOffset.UtcNow).IsNew);
             });
-        var reopened = StateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics", "reopen"));
+        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics", "reopen"));
         Assert.False(reopened.Accept(accepted, DateTimeOffset.UtcNow).IsNew);
         Assert.False(reopened.Accept(following, DateTimeOffset.UtcNow).IsNew);
         Assert.True(reopened.Accept(rejected, DateTimeOffset.UtcNow).IsNew);
@@ -128,11 +128,11 @@ public sealed class DatabaseScopeTests
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
         var first = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "first"));
         var second = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "second"));
-        var a = StateDatabase.CreateFresh(first); var b = StateDatabase.CreateFresh(second);
+        var a = NexusStateDatabase.CreateFresh(first); var b = NexusStateDatabase.CreateFresh(second);
         var firstOperation = new OperationIdentity(Guid.NewGuid(), "first-reader", new string('a', 64), "fixture.history");
         var secondOperation = new OperationIdentity(Guid.NewGuid(), "second-reader", new string('b', 64), "fixture.history");
         b.Accept(secondOperation, DateTimeOffset.UtcNow);
-        OperationSnapshot? Find(StateDatabase database, OperationIdentity operation) => HistoryReadScope.ReadDatabase(database,
+        OperationSnapshot? Find(NexusStateDatabase database, OperationIdentity operation) => HistoryReadScope.ReadDatabase(database,
             (connection, transaction) => OperationRows.ReadOwned(connection, transaction, operation.OperationId, operation.SubjectId));
         var expectedFirst = new OperationSnapshot(firstOperation.OperationId, firstOperation.Kind, "accepted", null);
         var expectedSecond = new OperationSnapshot(secondOperation.OperationId, secondOperation.Kind, "accepted", null);
@@ -162,7 +162,7 @@ public sealed class DatabaseScopeTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "database-validation-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var path = database.DatabasePath;
         void Validate(SqliteConnection connection, SqliteTransaction transaction)
         {
@@ -170,13 +170,13 @@ public sealed class DatabaseScopeTests
         }
         void Write(long value)
         {
-            using var connection = DatabaseConnections.Open(path, domains: DatabaseDomain.System);
+            using var connection = DatabaseConnections.Open(path);
             using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE system.settings_snapshots SET retention_days=$number WHERE revision=0;";
+            command.CommandText = "UPDATE main.settings_snapshots SET retention_days=$number WHERE revision=0;";
             command.Parameters.AddWithValue("$number", value); command.ExecuteNonQuery();
         }
         Write(1);
-        using (var held = new DatabaseValidationLease(database, domains: DatabaseDomain.System))
+        using (var held = new DatabaseValidationLease(database))
         {
             long Observe() => held.Read((connection, transaction) => ReadValue(connection, transaction));
             Assert.Equal(1, Observe());
@@ -191,14 +191,14 @@ public sealed class DatabaseScopeTests
             Assert.Throws<SqliteException>(() => held.Read((connection, transaction) =>
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "UPDATE system.settings_snapshots SET retention_days=9 WHERE revision=0;";
+                command.CommandText = "UPDATE main.settings_snapshots SET retention_days=9 WHERE revision=0;";
                 return command.ExecuteNonQuery();
             }));
             Assert.Equal(1, Observe());
         }
         var moved = root + "-moved";
         Directory.Move(root, moved);
-        using var final = DatabaseConnections.Open(Path.Combine(moved, "state", "runtime.db"), readOnly: true, domains: DatabaseDomain.System);
+        using var final = DatabaseConnections.Open(Path.Combine(moved, "state", "nexus.db"), readOnly: true);
         Assert.Equal(1, ReadValue(final, null));
     }
 
@@ -262,7 +262,7 @@ public sealed class DatabaseScopeTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "database-reads-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         database.Accept(Operation(), DateTimeOffset.UtcNow);
         var path = database.DatabasePath;
         var replacement = Path.Combine(root, "replacement.db");
@@ -288,7 +288,7 @@ public sealed class DatabaseScopeTests
                 Assert.Equal(candidate, PhysicalObjectIdentity.Read(replacement));
                 Assert.Equal(1L, Read(path));
             }
-            using (var writer = DatabaseConnections.Open(path, domains: DatabaseDomain.Runtime))
+            using (var writer = DatabaseConnections.Open(path))
             using (var command = writer.CreateCommand())
             {
                 Assert.Equal(2L, DatabaseConnections.Scalar(writer, "PRAGMA synchronous;"));
@@ -298,7 +298,7 @@ public sealed class DatabaseScopeTests
                 OperationRows.Accept(writer, saved, Operation(), DateTimeOffset.UtcNow);
                 OperationRows.Accept(writer, saved, Operation(), DateTimeOffset.UtcNow); saved.Commit();
             }
-            using (var reader = DatabaseConnections.Open(path, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var reader = DatabaseConnections.Open(path, readOnly: true))
             using (var command = reader.CreateCommand())
             {
                 command.CommandText = "DELETE FROM main.operations;";
@@ -334,13 +334,13 @@ public sealed class DatabaseScopeTests
 
     private static long Read(string path)
     {
-        using var connection = DatabaseConnections.Open(path, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(path, readOnly: true);
         return (long)DatabaseConnections.Scalar(connection, "SELECT count(*) FROM main.operations;");
     }
 
     private static long ReadValue(SqliteConnection connection, SqliteTransaction? transaction)
     {
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT retention_days FROM system.settings_snapshots WHERE revision=0;";
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT retention_days FROM main.settings_snapshots WHERE revision=0;";
         command.Transaction = transaction;
         return (long)command.ExecuteScalar()!;
     }

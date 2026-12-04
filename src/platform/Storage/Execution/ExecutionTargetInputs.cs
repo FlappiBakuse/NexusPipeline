@@ -7,7 +7,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal static class ExecutionTargetInputs
 {
     internal static WireTarget? Capture(NexusPipeline.Core.Automation.AutomationTarget? target, IReadOnlyDictionary<Guid, AutomationRoot> roots,
-        ImmutableBlobStore blobs, Guid instanceId, PreparedMuMuDiscovery? discovery = null,
+        RuntimePayloadStore blobs, Guid instanceId, PreparedMuMuDiscovery? discovery = null,
         NexusPipeline.Platform.Serialization.Protocol.EmulatorTargetFrozen? emulator = null, PlanInputLease? inputs = null)
     {
         if (target is null) return null;
@@ -17,20 +17,15 @@ internal static class ExecutionTargetInputs
         string Resolve(AutomationPath path) => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(roots[path.RootId].Path, path.RelativePath));
         if (target.Pc is { } pc)
         {
-            var directory = Path.GetDirectoryName(Resolve(pc.LaunchExecutable))!;
-            var launch = ExecutionLaunchInputs.Capture(pc.LaunchExecutable, pc.Arguments, directory, lease.HoldDirectory(directory), roots, lease);
+            var launch = ExecutionLaunchInputs.PcLaunch(Resolve(pc.LaunchExecutable), pc.Arguments);
+            var ready = Resolve(pc.ReadyExecutable);
+            if (!File.Exists(launch.SourcePath) || !File.Exists(launch.CommandPath) || !File.Exists(ready)) throw Invalid();
             return new()
             {
                 Kind = "pc", LaunchByHost = target.LaunchByHost, WaitSeconds = target.WaitSeconds, ForceCloseAtEnd = target.ForceCloseAtEnd,
                 Pc = new()
                 {
-                    Launch = new()
-                    {
-                        LaunchKind = launch.LaunchKind, Source = launch.Source, Command = launch.Command,
-                        SourceArguments = launch.SourceArguments, Arguments = launch.Arguments,
-                        WorkingDirectory = launch.WorkingDirectory, WorkingDirectoryIdentity = launch.WorkingDirectoryIdentity
-                    },
-                    ReadyImage = ExecutionHookImages.Capture(Resolve(pc.ReadyExecutable), runtime: false, lease),
+                    Launch = launch, ReadyExecutable = ready,
                     ReadinessMode = pc.ReadinessMode == AutomationPcReadiness.Process ? "process" : "visibleWindow"
                 }
             };
@@ -87,11 +82,12 @@ internal static class ExecutionTargetInputs
         {
             if (target.Pc is not { } frozen || target.Android is not null || frozen.ReadinessMode != pc.ReadinessMode) throw Invalid();
             var source = ExecutionLaunchInputs.Resolve(pc.LaunchExecutable, roots);
-            ExecutionLaunchInputs.Require(new(frozen.Launch.LaunchKind, frozen.Launch.Source, frozen.Launch.Command,
-                frozen.Launch.SourceArguments, frozen.Launch.Arguments, frozen.Launch.WorkingDirectory, frozen.Launch.WorkingDirectoryIdentity),
-                source, pc.Arguments, Path.GetDirectoryName(source)!, frozen.Launch.Source.ParentIdentity);
-            if (frozen.ReadyImage.Path != ExecutionLaunchInputs.Resolve(pc.ReadyExecutable, roots) || frozen.ReadyImage.RuntimeFiles.Count != 0) throw Invalid();
-            ExecutionLaunchInputs.RequireImage(frozen.ReadyImage);
+            var expected = ExecutionLaunchInputs.PcLaunch(source, pc.Arguments);
+            var launch = frozen.Launch;
+            if (launch.LaunchKind != expected.LaunchKind || launch.SourcePath != expected.SourcePath ||
+                launch.CommandPath != expected.CommandPath || launch.WorkingDirectory != expected.WorkingDirectory ||
+                !launch.Arguments.SequenceEqual(expected.Arguments) || !launch.SourceArguments.SequenceEqual(expected.SourceArguments) ||
+                frozen.ReadyExecutable != ExecutionLaunchInputs.Resolve(pc.ReadyExecutable, roots)) throw Invalid();
         }
         else if (definition.Android is { } android)
         {
@@ -118,14 +114,13 @@ internal static class ExecutionTargetInputs
         else throw Invalid();
     }
 
-    internal static IEnumerable<ExecutionPlanInterpreterImage> Images(ExecutionPlanStep step)
+    internal static IEnumerable<ExecutionValuesInterpreterImage> Images(ExecutionPlanStep step)
     {
-        if (step.Target?.Pc is { } pc) return [pc.Launch.Source, pc.Launch.Command, pc.ReadyImage];
-        if (step.Target?.Android is { } android) return new[] { android.Tool, android.ScreenshotTool, android.Emulator?.Control }.OfType<ExecutionPlanInterpreterImage>();
+        if (step.Target?.Android is { } android) return new[] { android.Tool, android.ScreenshotTool, android.Emulator?.Control }.OfType<ExecutionValuesInterpreterImage>();
         return [];
     }
 
-    internal static IEnumerable<(string Path, long Size, string Sha256, FileTreePhysicalIdentity Identity, FileTreePhysicalIdentity Parent)> Files(ExecutionPlanStep step)
+    internal static IEnumerable<(string Path, long Size, string Sha256, ExecutionValuesPhysicalIdentity Identity, ExecutionValuesPhysicalIdentity Parent)> Files(ExecutionPlanStep step)
     {
         foreach (var image in Images(step))
         {
@@ -136,7 +131,7 @@ internal static class ExecutionTargetInputs
         }
     }
 
-    internal static IReadOnlyList<BlobReference> MappingReferences(ExecutionPlan plan, ImmutableBlobStore blobs, bool verifyContent)
+    internal static IReadOnlyList<BlobReference> MappingReferences(ExecutionPlan plan, RuntimePayloadStore blobs, bool verifyContent)
     {
         var result = new List<BlobReference>();
         foreach (var android in plan.Steps.Select(step => step.Target?.Android).OfType<ExecutionTargetAndroid>())

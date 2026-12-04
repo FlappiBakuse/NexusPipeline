@@ -41,9 +41,7 @@ internal static class BearerSeedFixture
             var instance = new InstanceRoot(contracts).OpenOrCreate(root);
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(AppContext.BaseDirectory, Path.Combine(root, "extensions"));
-            var database = File.Exists(Path.Combine(root, "state-initialization.guard"))
-                ? StateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics", "controlled-bearer-seed"), new JournalStartupAdmission(instance, contracts, roots))
-                : StateDatabase.CreateFresh(instance);
+            var database = RuntimeStorage.Initialize(instance, lease);
             var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             var secrets = new SecretFieldService(instance, database, lease, resources, index, contracts);

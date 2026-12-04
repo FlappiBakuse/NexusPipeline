@@ -1,6 +1,5 @@
-using System.Globalization;
-using System.Security.Cryptography;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage.Extensions;
 
@@ -16,17 +15,10 @@ internal static class ExtensionRestorationInputs
                 .Concat(bound.Restoration.Select(item => item.Intent.Artifact))
                 .Prepend(bound.PlanReference).Prepend(bound.Plan.ExtensionSource!).Distinct().ToArray();
             if (references.Length > checked(2 * 4096 + 32)) throw new IOException("extension_restoration_content_limit");
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             foreach (var reference in references) held.Add(blobs.OpenVerified(reference));
-            foreach (var document in bound.History)
-            {
-                var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals",
-                    document.JournalId.ToString("D"), document.Revision.ToString("D10", CultureInfo.InvariantCulture) + ".json"));
-                var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                held.Add(input); var expected = document.Export();
-                if (input.Length != expected.Length || !SHA256.HashData(input).AsSpan().SequenceEqual(SHA256.HashData(expected)))
-                    throw new IOException("extension_restoration_history_changed");
-            }
+            if (!new OperationStateStore(instance, contracts).Read(bound.Latest.JournalId).HasSameBytes(bound.Latest))
+                throw new IOException("extension_restoration_history_changed");
             return new Held(held);
         }
         catch { for (var i = held.Count - 1; i >= 0; i--) held[i].Dispose(); throw; }

@@ -14,7 +14,7 @@ public sealed class MaintenanceContentTests
     {
         using var fixture = new MaintenanceBinaryFixture();
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
-        var blobs = new ImmutableBlobStore(fixture.Instance, contracts);
+        var blobs = new RuntimePayloadStore(fixture.Instance, contracts);
         var roots = new PayloadApplyRoots(fixture.Plan.TargetPath, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"));
         BlobReference reference;
         using (var prepared = new PayloadPlanCodec(fixture.Instance, contracts, blobs, roots).Freeze(fixture.Plan))

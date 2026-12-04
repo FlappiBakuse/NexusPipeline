@@ -25,17 +25,16 @@ internal static class TargetCrashFixture
             using var input = StrictJson.Parse(File.ReadAllBytes(inputPath)); var value = input.RootElement;
             var runtime = value.GetProperty("runtimeRoot").GetString()!; OwnedFixtureEvidence.RequirePath(runtime);
             var point = value.GetProperty("point").GetString()!;
-            if (point is not ("LivePreviewOpen" or "RootAdmitted" or "RetentionPrepared" or "HandoffApplied" or "retained" or "stage-ahead" or "AndroidCollectedPublished" or "CaptureSourcePublished" or "CaptureRootPublished" or "CaptureParentStopped" or "CaptureCollectedAppended" or "CaptureCommandRootPublished" or "CaptureCommandObservedPublished" or "ImageRetirementAccepted" or "ImageRetirementMaterialized"))
+            if (point is not ("LivePreviewOpen" or "RootAdmitted" or "RetentionPrepared" or "HandoffApplied" or "retained" or "stage-ahead" or "AndroidCollectedPublished" or "CaptureSourcePublished" or "CaptureRootPublished" or "CaptureParentStopped" or "CaptureCollectedAppended" or "CaptureCommandRootPublished" or "CaptureCommandObservedPublished"))
                 throw new IOException("fixture_target_crash_point_invalid");
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
                 new JournalStartupAdmission(instance, new()));
             var payloadRoots = new PayloadApplyRoots(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"));
             var index = new StartupJournalRecovery(instance, new(), database, payloadRoots).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
-            var imageRetirement = point.StartsWith("ImageRetirement", StringComparison.Ordinal);
-            var capture = point == "LivePreviewOpen" || imageRetirement || point.StartsWith("Capture", StringComparison.Ordinal) ||
+            var capture = point == "LivePreviewOpen" || point.StartsWith("Capture", StringComparison.Ordinal) ||
                 value.TryGetProperty("capture", out var captureValue) && captureValue.ValueKind == JsonValueKind.True;
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7),
                 judgementRuntime: capture ? new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null) : null);
@@ -103,23 +102,6 @@ internal static class TargetCrashFixture
             }
             catch (SqliteException error) when (point == "stage-ahead" && error.Message.Contains("fixture_target_ahead", StringComparison.Ordinal)) { }
             finally { if (point == "stage-ahead") Execute(database, "DROP TRIGGER main.fixture_target_ahead;"); }
-            if (imageRetirement)
-            {
-                await session.RestoreStepAsync(stepId);
-                session.FreezeDispatch(ExecutionStopReason.Completed);
-                await session.CollectRemainingAsync(); session.CloseUndispatched(); session.MarkApplied();
-                await session.RestoreRemainingAsync(ExecutionStopReason.Completed);
-                var committed = session.Commit(ExecutionStopReason.Completed); session.Dispose();
-                new ExecutionRecordProjection(instance, database, new(), lease, new(instance, database, new())).OnCommitted(committed);
-                var completed = AttemptWriterState.Read(instance, database, new(), parent);
-                var binding = TargetJobCodec.Read(completed.Latest.Root, completed.Total,
-                    completed.Attempt.ExecutionPlan.Sha256).Single().Binding;
-                var retirement = new ContentRetirementService(instance, database, new(), lease, resources, index, payloadRoots,
-                    new ImageRetirementBarrier(() => observer.Publish(binding), point));
-                _ = retirement.RetireImagesPage(Guid.NewGuid(), "image-retirement-crash", committed.Facts.RunId)
-                    ?? throw new IOException("fixture_image_retirement_content_missing");
-                throw new IOException("fixture_image_retirement_boundary_not_reached");
-            }
             var state = AttemptWriterState.Read(instance, database, new(), parent);
             var target = TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).Single();
             observer.Publish(target.Binding);
@@ -132,7 +114,7 @@ internal static class TargetCrashFixture
         }
     }
 
-    private sealed class Barrier(RuntimeInstance instance, StateDatabase database, string expected, string report) : ITargetPersistenceObserver
+    private sealed class Barrier(RuntimeInstance instance, NexusStateDatabase database, string expected, string report) : ITargetPersistenceObserver
     {
         public void Reached(TargetPersistencePoint point, ExecutionTargetBinding binding)
         {
@@ -167,23 +149,14 @@ internal static class TargetCrashFixture
         }
     }
 
-    private sealed class ImageRetirementBarrier(Action publish, string expected) : ICleanupPersistenceObserver
-    {
-        public void Reached(CleanupPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
-        {
-            var wanted = expected == "ImageRetirementAccepted" ? CleanupPersistencePoint.AcceptanceCommitted :
-                CleanupPersistencePoint.JournalFlushed;
-            if (point != wanted || revision != 1 || phase != JournalPhase.Prepared) return;
-            publish(); using var wait = new ManualResetEventSlim(); wait.Wait();
-        }
-    }
+
 
     private static void Publish(string report, object value)
     {
         OwnedFixtureEvidence.WriteReport(report + ".prepared", value); File.Move(report + ".prepared", report);
     }
 
-    private static void Execute(StateDatabase database, string sql)
+    private static void Execute(NexusStateDatabase database, string sql)
     {
         using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Pooling = false }.ToString());
         connection.Open(); using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();

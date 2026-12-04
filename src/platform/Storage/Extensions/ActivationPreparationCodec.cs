@@ -16,7 +16,7 @@ internal sealed record ActivationPreparationIntent(string Format, int Version,
 internal sealed class ActivationPreparationCodec(RuntimeInstance instance, ContractReader contracts)
 {
     internal const string Format = "nexus.extension.activation-preparation";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

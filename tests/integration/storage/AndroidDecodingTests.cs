@@ -23,7 +23,7 @@ public sealed class AndroidDecodingTests
         var digest = AndroidCommandIdentity.Digest(decoded);
         Assert.NotEmpty(decoded.Tool.RuntimeFiles);
         callerFiles.Clear();
-        if (decoded.Tool.RuntimeFiles is IList<ExecutionPlanRuntimeFile> exposed)
+        if (decoded.Tool.RuntimeFiles is IList<ExecutionValuesRuntimeFile> exposed)
         {
             try { exposed[0] = original[0] with { RelativePath = "changed-by-caller" }; }
             catch (NotSupportedException) { }

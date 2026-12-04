@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionWorkSweep(StateDatabase database, PayloadApplyRoots roots, RecoveryIndex recovery,
+internal sealed class ExtensionWorkSweep(NexusStateDatabase database, PayloadApplyRoots roots, RecoveryIndex recovery,
     ExtensionActivator activator, WorkCleanupService cleanup) : IDisposable
 {
     private readonly HashSet<Guid> _blocked = [];
@@ -20,6 +20,9 @@ internal sealed class ExtensionWorkSweep(StateDatabase database, PayloadApplyRoo
     private bool _unresolved;
     private bool _inventoryUnavailable;
     private DateTimeOffset _retryAt;
+    internal DateTimeOffset? NextDue => !recovery.Current.IsReady ? null :
+        _entries is not null ? DateTimeOffset.UtcNow :
+        _retryAt > DateTimeOffset.UtcNow && _completedRevision is null ? _retryAt : null;
 
     internal async Task SweepAsync(int pageLimit, CancellationToken cancellation)
     {
@@ -76,7 +79,7 @@ internal sealed class ExtensionWorkSweep(StateDatabase database, PayloadApplyRoo
             _entries = new DirectoryInfo(root).EnumerateDirectories(ExtensionWorkspacePath.Prefix + "*",
                 new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }).GetEnumerator();
         }
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT j.journal_id,EXISTS(SELECT 1 FROM main.journal_writers w " +
             "WHERE w.journal_id=j.journal_id AND w.writer_id=$writer) FROM main.operations o JOIN main.operation_journals j " +

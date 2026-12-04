@@ -95,7 +95,7 @@ public sealed class DeferredRegistrationTests
         foreach (var id in fixture.Sessions.Values)
             foreach (var resource in runs.Read(id, ExecutionSequentialFixture.Subject)!.Resources)
                 Assert.NotEqual(ConfigurationRecoveryResult.Quarantined, exchange.Restore(resource.JournalId));
-        new RecoveryCoordinator(new RecoveryJournalRegistry(source.Database),
+        new RecoveryCoordinator(new OperationRecoveryStore(source.Database),
             new SnapshotCompletionEvidence(source.Instance, source.Database, new()), fixture.Base.Index).VerifyAndPublish();
         foreach (var (id, runSession) in fixture.Sessions)
         {

@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class LocalExtensionInstaller(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class LocalExtensionInstaller(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
     ExtensionRuntimeLifecycle runtime)
 {

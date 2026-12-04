@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Control;
+using NexusPipeline.Core.Records;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Storage.Automation;
@@ -22,9 +22,8 @@ public sealed class AccountSummaryTests
         var bindings = Specialized(fixture);
         var older = RecordStoreFixture.Record(101, source.QueueId);
         var newer = RecordStoreFixture.Record(201, source.QueueId);
-        new RunRecordStore(source.Database).AppendCompleted([older, newer]);
-        AddBinding(source.Database, older.FinalAttempt.RunId, bindings[0].Id, source.UserB, bindings[0].ScriptId, "bad", "latest");
-        AddBinding(source.Database, newer.FinalAttempt.RunId, bindings[1].Id, source.UserB, bindings[1].ScriptId, "ok", "latest");
+        AddBinding(source.Lease.OpenState(), older, bindings[0], "bad");
+        AddBinding(source.Lease.OpenState(), newer, bindings[1], "ok");
         var result = Read(fixture).GetProperty("items").EnumerateArray().Single(item => item.GetProperty("userId").GetGuid() == source.UserB);
         Assert.Equal("bad", result.GetProperty("summaryTone").GetString());
         Assert.Equal(older.FinalAttempt.RunId, result.GetProperty("runId").GetGuid());
@@ -122,14 +121,19 @@ public sealed class AccountSummaryTests
     }
     private static JsonElement Read(ExecutionAdmissionFixture fixture, ExecutionRuntimeConsumer? active = null) => JsonSerializer.SerializeToElement(
         Service(fixture, active).Read(new(ControlOrigin.Local, "summary-reader", null, () => new(true, true))), JsonSerializerOptions.Web);
-    private static void AddBinding(StateDatabase database, Guid run, Guid binding, Guid user, Guid script, string tone, string reason)
+    private static void AddBinding(NexusStateDatabase state, CompletedRunRecord record, AutomationBinding binding, string tone)
     {
-        using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={database.DatabasePath};Pooling=False"); connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO records.binding_task_records VALUES($run,$binding,$user,$script,$tone,$reason)";
-        foreach (var (key, value) in new[] { ("$run", run.ToString("D")), ("$binding", binding.ToString("D")),
-            ("$user", user.ToString("D")), ("$script", script.ToString("D")), ("$tone", tone), ("$reason", reason) })
-            command.Parameters.AddWithValue(key, value);
-        command.ExecuteNonQuery();
+        state.Write((connection, transaction) =>
+        {
+            var run = record.FinalAttempt.RunId.ToString("D");
+            RunRecordStore.PublishInside(connection, transaction, record);
+            using (var history = DatabaseConnections.Command(connection, transaction,
+                "INSERT INTO history_runs VALUES($0,$1,$2,$3,$4);", run, record.EndedAt.ToString("O"), run + "/run.json",
+                record.FinalAttempt.Business.ToString(), JsonSerializer.Serialize(record))) history.ExecuteNonQuery();
+            using var latest = DatabaseConnections.Command(connection, transaction,
+                "INSERT INTO binding_latest_results VALUES($0,$1,$2,$3,$4,$5,'latest');",
+                binding.Id.ToString("D"), binding.UserId.ToString("D"), binding.ScriptId.ToString("D"), run, record.EndedAt.UtcTicks, tone);
+            return latest.ExecuteNonQuery();
+        });
     }
 }

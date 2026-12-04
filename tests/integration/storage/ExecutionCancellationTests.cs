@@ -234,7 +234,7 @@ public sealed class ExecutionCancellationTests
         using var fixture = new StepWriterFixture(); Store(fixture).Cancel(Identity(fixture), fixture.JournalId, PlanBuilderFixture.CreatedAt);
         fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), executed: false);
         VerifyReadOnly(fixture);
-        var revisions = new JournalStore(fixture.Base.Source.Instance, new()).ReadAllRevisions(fixture.JournalId)
+        var revisions = new OperationStateStore(fixture.Base.Source.Instance, new()).ReadAllRevisions(fixture.JournalId)
             .Where(item => item.Root.GetProperty("participants").EnumerateArray().Any(DispatchIntentCodec.IsParticipant))
             .ToDictionary(item => JournalPath(fixture, item.Revision), item => item.Export());
         var foreignParent = Guid.NewGuid().ToString("D");
@@ -297,7 +297,7 @@ public sealed class ExecutionCancellationTests
     {
         var source = fixture.Base.Source;
         new StartupJournalRecovery(source.Instance, new(), source.Database, new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")))
-            .InspectBindings(new RecoveryJournalRegistry(source.Database).ReadSnapshot());
+            .InspectBindings(new OperationRecoveryStore(source.Database).ReadSnapshot());
     }
 
     private static void AssertSame((string[] Rows, string[] Files) before, StepWriterFixture fixture)

@@ -35,7 +35,7 @@ public sealed class InstalledCompilerTests
                 Assert.True(discovered.GetProperty("Exists").GetBoolean());
                 var result = await provider.CompileAsync(source, JsonSerializer.SerializeToElement(new { wait = cancel }), default);
                 var graph = CompilationGraph.Freeze(result); _ = selected.Freeze(default);
-                var blobs = new ImmutableBlobStore(sourceFixture.Catalog.Instance, new()); var contents = graph.Persist(blobs, default);
+                var blobs = new RuntimePayloadStore(sourceFixture.Catalog.Instance, new()); var contents = graph.Persist(blobs, default);
                 foreach (var item in contents) { using var file = blobs.OpenVerified(item.Content); Assert.Equal(item.Content.SizeBytes, file.Length); }
                 Assert.Equal(3 * 1024 * 1024, contents.Single(item => item.Name == "artifact").Content.SizeBytes);
                 return graph;

@@ -57,13 +57,14 @@ internal sealed class ConfigurationWriterProcess : IDisposable
         if (!Enum.IsDefined(_commandLineSyntax)) throw new IOException("configuration_writer_command_syntax_invalid");
         var journalIds = scope.JournalIds;
         _journals = journalIds.IsDefault ? [] : journalIds.ToImmutableArray();
-        _command = scope.Command is { } command ? EditorCommandPolicy.Freeze(command) : null;
+        var kernelIdentityOnly = scope.Command?.ExecutableSha256 == string.Empty;
+        _command = scope.Command is { } command ? EditorCommandPolicy.Freeze(command, requireImageDigest: !kernelIdentityOnly) : null;
         if (_operationId == Guid.Empty || _processScopeId == Guid.Empty || _journals.Length is < 1 or > 32 ||
             _journals.Any(id => id == Guid.Empty) || _journals.Distinct().Count() != _journals.Length ||
             !_journals.SequenceEqual(_journals.OrderBy(id => id.ToString("D"), StringComparer.Ordinal)))
             throw new IOException("configuration_writer_scope_invalid");
         scope.RequirePrepared();
-        _job = new();
+        _job = new(kernelIdentityOnly);
         ProcessStartObserver? observer = null;
         try
         {
@@ -135,22 +136,6 @@ internal sealed class ConfigurationWriterProcess : IDisposable
                 if (_members.Count != 0) throw new IOException("execution_unregistered_job_release_unverified");
             _lease.PublishExecution(() => scope.RequireUnregisteredJob(_job.Name));
             _closed = true; _observer.Dispose(); _job.Dispose();
-        }
-    }
-
-    internal void RequireInterpreterChild(ProcessIdentity child)
-    {
-        lock (_gate)
-        {
-            _lease.VerifyHeld(_instance);
-            if (_closed || !_registrationCompleted || _startedTimestamp is null || !_observer.Drain(TimeSpan.FromSeconds(5)))
-                throw new IOException("judgement_python_child_admission_closed");
-            using var process = Process.GetProcessById(child.ProcessId);
-            if (!_job.ContainsProcessHandle(process.SafeHandle) || process.StartTime.ToUniversalTime() != child.CreatedAtUtc)
-                throw new IOException("judgement_python_child_not_owned");
-            lock (_members)
-                if (!_members.TryGetValue((child.ProcessId, child.CreatedAtUtc), out var observed) || observed != child)
-                    throw new IOException("judgement_python_child_not_observed");
         }
     }
 
@@ -237,7 +222,7 @@ internal sealed class ConfigurationWriterProcess : IDisposable
         }
     }
 
-    internal T UseTargetReadiness<T>(PcTargetReadiness readiness, Func<ImmutableArray<ProcessIdentity>, T> callback)
+    internal T UseTargetReadiness<T>(PcTargetReadiness readiness, Func<ImmutableArray<KernelProcessIdentity>, T> callback)
     {
         lock (_gate)
         {
@@ -295,9 +280,10 @@ internal sealed class ConfigurationWriterProcess : IDisposable
     private OwnedWorkerIdentity StartOwned(string executable, string expectedSha256, IReadOnlyList<string> arguments, string workingDirectory,
         OwnedProcessOutput? output)
     {
-        if (!FileTreePolicy.Digest(expectedSha256)) throw new IOException("configuration_editor_image_invalid");
-        using var image = ProcessIdentityLease.HoldImage(executable);
-        if (image.Sha256 != expectedSha256) throw new IOException("configuration_editor_image_changed");
+        var kernelIdentityOnly = _command?.ExecutableSha256 == string.Empty;
+        if (!kernelIdentityOnly && !FileTreePolicy.Digest(expectedSha256)) throw new IOException("configuration_editor_image_invalid");
+        using var image = kernelIdentityOnly ? null : ProcessIdentityLease.HoldImage(executable);
+        if (image is not null && image.Sha256 != expectedSha256) throw new IOException("configuration_editor_image_changed");
         return _job.StartFrozen(executable, arguments, workingDirectory, _instance.InstanceId, _processScopeId, identity =>
         {
             _root = identity;
@@ -307,7 +293,7 @@ internal sealed class ConfigurationWriterProcess : IDisposable
             _lease.VerifyHeld(_instance);
             _rootPublished = true;
             _persistenceObserver?.Reached(WriterPersistencePoint.RootPublished, process);
-        }, output, _commandLineSyntax, image, newConsole: output is null && _scope is EditWriterScope && image.HasConsoleSubsystem());
+        }, output, _commandLineSyntax, image, newConsole: output is null && _scope is EditWriterScope && image!.HasConsoleSubsystem());
     }
 
     internal Task<int?> AwaitRootAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -334,13 +320,14 @@ internal sealed class ConfigurationWriterProcess : IDisposable
         var elapsed = Stopwatch.StartNew();
         var code = await AwaitRootAsync(timeout, cancellationToken).ConfigureAwait(false);
         if (code is null) return null;
-        while (_job.GetAccounting().ActiveProcesses != 0)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (elapsed.Elapsed >= timeout) return null;
-            await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken).ConfigureAwait(false);
-        }
-        return code;
+        var left = timeout == Timeout.InfiniteTimeSpan ? timeout : timeout - elapsed.Elapsed;
+        if (left != Timeout.InfiniteTimeSpan && left <= TimeSpan.Zero)
+            return _job.GetAccounting().ActiveProcesses == 0 ? code : null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(left);
+        try { await _job.AwaitEmptyFamilyAsync(deadline.Token).ConfigureAwait(false); return code; }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        { return _job.GetAccounting().ActiveProcesses == 0 ? code : null; }
     }
 
     internal T UsePrimaryParent<T>(StepEvidenceBinding binding, Func<OwnedWorkerJob, OwnedWorkerIdentity, T> start)

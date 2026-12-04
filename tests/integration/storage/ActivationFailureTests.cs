@@ -62,7 +62,7 @@ public sealed class ActivationFailureTests
         var actual = fixture.Scan(fixture.Original.Target);
         Assert.Equal(bound.Plan.Before.Snapshot.Entries, actual.Entries);
         Assert.Equal(bound.Plan.Before.OriginalObjects, PhysicalTreeIdentity.Capture(fixture.Original.Target, actual));
-        using (var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Equal(original.Commit!.InstalledRevision,
                 ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
@@ -177,7 +177,7 @@ public sealed class ActivationFailureTests
 
         void Sql(string sql)
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath);
             using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
         }
     }

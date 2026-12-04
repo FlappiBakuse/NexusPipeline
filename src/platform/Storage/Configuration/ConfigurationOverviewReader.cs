@@ -14,7 +14,7 @@ public sealed record ConfigurationOverview(Guid BindingId, long BindingRevision,
     AutomationKind Kind, string? ExtensionId, IReadOnlyList<ConfigurationResourceView> Resources);
 
 [SupportedOSPlatform("windows")]
-public sealed class ConfigurationOverviewReader(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+public sealed class ConfigurationOverviewReader(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, ExecutionProviderRegistry? providers = null)
 {
     public ConfigurationOverview Read(Guid bindingId) => lease.PublishExecution(() =>

@@ -41,7 +41,7 @@ public sealed class GenericProgressTests
         var path = source.Definitions.Read().Scripts.Single(item => item.Id == source.ScriptId).ConfigurationPaths.Single();
         var saved = new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(new(source.BindingA, GenericConfigurationPolicy.ResourceId(path)))!;
         var entry = Assert.Single(saved.Tree.Entries);
-        using var content = new ImmutableBlobStore(source.Instance, new()).OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
+        using var content = new RuntimePayloadStore(source.Instance, new()).OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
         using var document = JsonDocument.Parse(content);
         Assert.Equal(saveAtFinish ? 2 : 0, document.RootElement.TryGetProperty("checkpoint", out var checkpoint) ? checkpoint.GetInt32() : 0);
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));

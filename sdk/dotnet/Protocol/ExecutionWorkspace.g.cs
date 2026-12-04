@@ -14,11 +14,11 @@ public sealed record ExecutionWorkspace
     public required string Path { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by execution-workspace.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
     /// <summary>Schema field <c>inputIdentity</c>; constraints are owned by execution-workspace.schema.json.</summary>
     [JsonPropertyName("inputIdentity")]
-    public required FileTreePhysicalIdentity InputIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity InputIdentity { get; init; }
     /// <summary>Schema field <c>outputIdentity</c>; constraints are owned by execution-workspace.schema.json.</summary>
     [JsonPropertyName("outputIdentity")]
-    public required FileTreePhysicalIdentity OutputIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity OutputIdentity { get; init; }
 }

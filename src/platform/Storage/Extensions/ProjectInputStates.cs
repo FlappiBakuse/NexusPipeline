@@ -9,11 +9,11 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 [SupportedOSPlatform("windows")]
 internal static class ProjectInputStates
 {
-    internal static ProjectInputState[] Read(RuntimeInstance instance, StateDatabase database, ContractReader contracts, string provider, Guid binding)
+    internal static ProjectInputState[] Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, string provider, Guid binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT operation_id FROM extensions.extension_documents WHERE extension_id=$provider AND name=$name;";
+        command.CommandText = "SELECT operation_id FROM main.extension_documents WHERE extension_id=$provider AND name=$name;";
         command.Parameters.AddWithValue("$provider", provider);
         command.Parameters.AddWithValue("$name", ProjectChoicePublication.Name(binding));
         var store = new SecretFieldStore(instance, database);
@@ -21,7 +21,7 @@ internal static class ProjectInputStates
         {
             using var published = connection.CreateCommand();
             published.CommandText = """
-                SELECT f.field FROM system.secret_fields f WHERE f.owner_kind='extension' AND f.owner_id=$provider AND f.subject_id=$binding
+                SELECT f.field FROM main.secret_fields f WHERE f.owner_kind='extension' AND f.owner_id=$provider AND f.subject_id=$binding
                 AND EXISTS (SELECT 1 FROM main.operations o WHERE o.operation_kind=$kind AND o.status='completed'
                 AND o.subject_id='extension/' || f.owner_id || '/' || f.subject_id || '/' || f.field) ORDER BY f.field;
                 """;

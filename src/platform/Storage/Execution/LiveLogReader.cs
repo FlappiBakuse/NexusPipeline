@@ -21,7 +21,7 @@ internal sealed class LiveLogHub(InstanceLease lease)
     private int _subscribers;
     private bool _closed;
 
-    internal LiveLogWriter Register(RuntimeInstance instance, StateDatabase database,
+    internal LiveLogWriter Register(RuntimeInstance instance, NexusStateDatabase database,
         Serialization.ContractReader contracts, StepEvidenceBinding binding, string role = "process")
     {
         lease.VerifyHeld(instance);

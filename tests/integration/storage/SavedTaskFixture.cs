@@ -51,7 +51,7 @@ internal sealed class SavedTaskFixture : IAsyncDisposable
 
     internal async Task<NotificationDeliveryState> Send(TaskTestAcceptance saved)
     {
-        var snapshot = new NotificationDeliveryCodec(Base.Source.Instance, new()).Read(saved.Delivery);
+        var snapshot = new NotificationDeliveryCodec(Base.Source.Instance).Read(saved.Delivery);
         using var root = Base.Resources.TryContinueQueue(Queue, snapshot.Document.OperationId).Lease;
         Assert.NotNull(root);
         return await Sender.SendOwnedAsync(root, Base.Resources, saved.Delivery);

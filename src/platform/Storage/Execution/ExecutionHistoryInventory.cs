@@ -9,13 +9,12 @@ namespace NexusPipeline.Platform.Storage.Execution;
 [SupportedOSPlatform("windows")]
 internal static class ExecutionHistoryInventory
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts, RegisteredJournal expected)
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RegisteredJournal expected)
     {
         using var timing = StartupProfile.Measure("inventory.execution-history");
         using var paths = DirectoryAttributeScope.Hold(instance);
-        using var blobs = BlobReadScope.Hold(instance);
-        using var parents = JournalReadScope.HoldParents(instance, contracts);
-        JournalReadScope.SelectParent(instance, contracts, expected.JournalId);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
+        AttemptPlanReadScope.SelectParent(instance, contracts, expected.JournalId);
         var state = AttemptWriterState.Read(instance, database, contracts, expected.JournalId);
         var actual = state.Journal;
         if (actual.OperationId != expected.OperationId || actual.Kind != expected.Kind || actual.Phase != expected.Phase ||

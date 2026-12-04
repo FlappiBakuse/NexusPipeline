@@ -101,14 +101,14 @@ internal sealed class InstallRuntimeFixture : IDisposable
                     before.Values with { Extensions = [new(extensionId, enabled)] });
                 _ = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
             }
-            var registry = new RecoveryJournalRegistry(Package.Catalog.Database);
+            var registry = new OperationRecoveryStore(Package.Catalog.Database);
             var state = registry.ReadSnapshot(); _ = registry.PublishVerified(state.Revision);
             var parent = payloadRoots?.ExtensionPayloadRoot ?? Path.Combine(Package.Root, "installed"); Directory.CreateDirectory(parent);
             Roots = payloadRoots ?? new(Path.Combine(Package.Root, "host-payload"), parent); Target = Path.Combine(parent, extensionId);
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
             {
                 new("extension:" + extensionId, ResourceClaimMode.Mutation),
-                new("extensions:catalog", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+                new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new("settings:host", savedEnabled.HasValue ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation)
             }.Concat(PhysicalResourceAdmission.Read(Target)).Concat(PhysicalResourceAdmission.Read(
                 ExtensionWorkspacePath.For(Target, Package.OperationId))));

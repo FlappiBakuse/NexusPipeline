@@ -1,11 +1,12 @@
 using Microsoft.Data.Sqlite;
+using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AutomationExportService(RuntimeInstance instance, ContractReader contracts, StateDatabase database)
+public sealed class AutomationExportService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     public PreparedAutomationExport Prepare(DateTimeOffset createdAt, Guid? templateScriptId = null)
     {
@@ -13,12 +14,12 @@ public sealed class AutomationExportService(RuntimeInstance instance, ContractRe
             throw new IOException("automation_export_instance_unbound");
         AutomationCatalog catalog;
         IReadOnlyList<ExportSource> sources;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
-            catalog = AutomationRows.Read(connection, transaction);
-            // Verify stored binding sources in this snapshot; only portable definitions belong in the exported bundle.
-            _ = new AutomationDefinitionStore(database).VerifySnapshot(connection, transaction, catalog);
+            catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
+            new AutomationDefinitionStore(database).VerifyRoots(catalog.Roots);
+            catalog = catalog with { Bindings = catalog.Bindings.Select(item => item with { Source = null }).ToImmutableArray() };
             var scripts = templateScriptId is { } selected ? catalog.Scripts.Where(value => value.Id == selected) : catalog.Scripts;
             sources = ReadSources(connection, transaction, scripts.Select(value => value.Id).ToArray());
             transaction.Commit();
@@ -26,11 +27,10 @@ public sealed class AutomationExportService(RuntimeInstance instance, ContractRe
         var files = new Dictionary<Guid, FileStream>();
         try
         {
-            var blobs = new ImmutableBlobStore(instance, contracts);
             var attachments = sources.Select(value => value.Attachment).ToArray();
             var bundle = new AutomationBundleCodec(contracts).Encode(catalog, createdAt, templateScriptId,
                 attachments.Select(value => new AutomationImportAttachment(value.Id, value.PackagePath, value.SizeBytes, value.Sha256)).ToArray());
-            foreach (var source in sources) files.Add(source.Attachment.Id, blobs.OpenVerified(source.Reference));
+            foreach (var source in sources) files.Add(source.Attachment.Id, AutomationAttachmentFiles.Open(instance, source.Reference));
             return new(bundle, attachments, files);
         }
         catch { foreach (var file in files.Values) file.Dispose(); throw; }
@@ -47,8 +47,8 @@ public sealed class AutomationExportService(RuntimeInstance instance, ContractRe
             command.Parameters.AddWithValue(name, script.ToString("D"));
             return name;
         });
-        command.CommandText = "SELECT DISTINCT a.asset_id,a.package_path,a.digest,b.size_bytes,b.relative_path FROM automation.automation_assets a " +
-            "JOIN automation.automation_asset_owners o USING(asset_id) JOIN content.blobs b USING(digest) WHERE o.automation_id IN (" + string.Join(',', names) + ") ORDER BY a.asset_id LIMIT 257;";
+        command.CommandText = "SELECT DISTINCT a.asset_id,a.package_path,a.digest,b.size_bytes,b.relative_path FROM main.automation_assets a " +
+            "JOIN main.automation_asset_owners o USING(asset_id) JOIN main.file_payload_catalog b USING(digest) WHERE o.automation_id IN (" + string.Join(',', names) + ") ORDER BY a.asset_id LIMIT 257;";
         using var reader = command.ExecuteReader();
         var result = new List<ExportSource>();
         while (reader.Read())

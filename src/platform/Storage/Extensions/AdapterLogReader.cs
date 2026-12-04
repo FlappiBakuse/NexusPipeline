@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal static class AdapterLogReader
 {
-    internal static bool Read(ImmutableBlobStore blobs, RawOutputManifest raw,
+    internal static bool Read(RuntimePayloadStore blobs, RawOutputManifest raw,
         Action<IReadOnlyList<TaskLogEvent>, bool> consume)
     {
         var events = new List<TaskLogEvent>();

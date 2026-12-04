@@ -15,7 +15,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class InstalledActivationOrigin : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -34,7 +34,7 @@ internal sealed class InstalledActivationOrigin : IDisposable
     private int _disposed;
     internal long InstalledRevision => _installed.Revision;
 
-    private InstalledActivationOrigin(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    private InstalledActivationOrigin(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceOperationLease root,
         ResourceOperationBorrow borrow, ExtensionActivator.ApplyReservation inventory, BoundExtensionInstallation installed,
         RecoveryIndex recovery, IReadOnlyList<ResourceClaim> claims, long settingsRevision)
@@ -45,7 +45,7 @@ internal sealed class InstalledActivationOrigin : IDisposable
         _recovery = recovery; _claims = Array.AsReadOnly(claims.ToArray()); _settingsRevision = settingsRevision;
     }
 
-    internal static InstalledActivationOrigin Prepare(RuntimeInstance instance, StateDatabase database,
+    internal static InstalledActivationOrigin Prepare(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots, ExtensionCatalogStore? catalog,
         ResourceLeaseManager resources, RecoveryIndex recovery, ResourceOperationLease root, ExtensionActivator.ApplyReservation inventory,
         string extensionId, ProcessIdentityLease? executor = null)
@@ -77,7 +77,7 @@ internal sealed class InstalledActivationOrigin : IDisposable
                     result._catalogEvidence = (catalog ?? throw new IOException("extension_release_trust_unprovisioned"))
                         .ProtectInstalledHistory(root, saved, package.Entry);
                 else
-                    using (new ImmutableBlobStore(instance, contracts).OpenVerified(package.Archive)) { }
+                    using (new RuntimePayloadStore(instance, contracts).OpenVerified(package.Archive)) { }
                 result._sql = new(database, "activation.sql.validate",
                     DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
                 _ = result.RequireCurrent(); return result;
@@ -90,17 +90,17 @@ internal sealed class InstalledActivationOrigin : IDisposable
     internal static IReadOnlyList<ResourceClaim> Claims(RuntimeInstance instance, BoundExtensionInstallation installed)
     {
         if (!installed.Metadata.IsInstalled || installed.Operation.Source.Package is not { } package) throw Invalid();
-        var archive = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, package.Archive.RelativePath));
+        var archive = ExtensionReceiptFiles.PackagePath(instance, package.Archive);
         return PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:" + installed.Metadata.ExtensionId, ResourceClaimMode.Mutation),
             new("extensions:catalog", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)
+            new("runtime:payloads", ResourceClaimMode.Reference)
         }.Concat(PhysicalResourceAdmission.Read(installed.Footprint.TargetPath, ResourceClaimMode.Reference))
             .Concat(PhysicalResourceAdmission.Read(archive, ResourceClaimMode.Reference, includeDescendants: false)));
     }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceOperationLease root, ExtensionActivator.ApplyReservation inventory)
     {
         if (!ReferenceEquals(instance, _instance) || !ReferenceEquals(database, _database) ||
@@ -132,7 +132,7 @@ internal sealed class InstalledActivationOrigin : IDisposable
                 throw new IOException("extension_original_writer_stop_unconfirmed");
             _sql!.RequireCurrent((connection, transaction) =>
             {
-                var saved = RecoveryJournalRegistry.ReadValidatedSnapshotInside(connection, transaction);
+                var saved = OperationRecoveryStore.ReadValidatedSnapshotInside(connection, transaction);
                 var settings = HostSettingsRows.ReadCurrent(connection, transaction);
                 var projection = _recovery.Current;
                 var isolations = projection.RegistryRevision == saved.Revision ? projection.Isolations : saved.Isolations;

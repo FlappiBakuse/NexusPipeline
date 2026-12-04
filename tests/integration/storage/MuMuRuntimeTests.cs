@@ -69,7 +69,7 @@ public sealed class MuMuRuntimeTests
             {
                 using var bytes = new MemoryStream(); input.CopyTo(bytes); Assert.Equal(original, bytes.ToArray());
             }
-            var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(receipt.JournalId);
+            var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(receipt.JournalId);
             var capacity = JournalCapacityPolicy.Measure(state.Total);
             Assert.True(history.Count <= capacity.Revisions);
             Assert.True(history.Sum(document => document.Export().LongLength) <= capacity.HistoryBytes);
@@ -93,7 +93,7 @@ public sealed class MuMuRuntimeTests
             Assert.Equal(0u, saved.Result.HelperStopped!.TotalProcesses); Assert.Empty(saved.Result.HelperStopped.AllFamily);
             Assert.NotNull(saved.Parent); fixture.VerifyOriginal();
             new ImageCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
-            var image = Assert.Single(new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database, new())
+            var image = Assert.Single(new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             Assert.Equal(RunImageOutcome.Unavailable, image.Outcome); Assert.Null(image.Width); Assert.Null(image.Height);
         });
@@ -131,7 +131,7 @@ public sealed class MuMuRuntimeTests
                 var expected = "error: device offline"u8.ToArray();
                 Assert.Equal((long)expected.Length, error.SizeBytes);
                 Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(expected)), error.Sha256);
-                using var input = new ImmutableBlobStore(fixture.Source.Instance, new()).OpenVerified(Assert.Single(error.Parts));
+                using var input = new RuntimePayloadStore(fixture.Source.Instance, new()).OpenVerified(Assert.Single(error.Parts));
                 using var captured = new MemoryStream();
                 input.CopyTo(captured);
                 Assert.Equal(expected, captured.ToArray());

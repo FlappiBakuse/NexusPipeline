@@ -38,7 +38,7 @@ internal sealed class AdapterEditHook(ExtensionActivator activator, ResourceLeas
     internal FileTreeSnapshot Apply(Guid operationId, ConfigurationAddress address, long revision,
         FileTreeSnapshot tree, ConfigurationEditAdapter rule, string purpose)
     {
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var prepared = Transform(blobs, operationId, address, revision, tree, rule, purpose);
         try
         {
@@ -64,8 +64,12 @@ internal sealed class AdapterEditHook(ExtensionActivator activator, ResourceLeas
                     var response = executor.Execute(JsonSerializer.SerializeToUtf8Bytes(request), identity, default);
                     if (response.Diagnostics?.Any(item => item.Severity == "blocking") == true || response.ConfigPatches is not { Count: 1 })
                         throw new ConfigurationException("configuration_edit_adapter_patch_required");
-                    var actual = new ConfigurationPatchReader(contracts).Read(JsonSerializer.SerializeToUtf8Bytes(response.ConfigPatches[0]));
-                    if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(actual), JsonSerializer.SerializeToElement(prepared.Patch)))
+                    var actual = ConfigurationPatchReader.Decode(response.ConfigPatches[0]);
+                    var expected = prepared.Patch.Edits[0];
+                    if (actual.Binding != prepared.Patch.Binding || actual.Edits is not [var edit] ||
+                        !edit.Selector.Steps.SequenceEqual(expected.Selector.Steps) ||
+                        edit.ExpectedExists != expected.ExpectedExists ||
+                        !JsonElement.DeepEquals(edit.Expected, expected.Expected) || !JsonElement.DeepEquals(edit.Value, expected.Value))
                         throw new ConfigurationException("configuration_edit_adapter_patch_exceeds_declaration");
                     current(); return ValueTask.FromResult(true);
                 }
@@ -77,7 +81,7 @@ internal sealed class AdapterEditHook(ExtensionActivator activator, ResourceLeas
         finally { CryptographicOperations.ZeroMemory(prepared.Content); }
     }
 
-    internal static (FileTreeSnapshot Tree, byte[] Content, ConfigurationPatchRequest Patch) Transform(ImmutableBlobStore blobs,
+    internal static (FileTreeSnapshot Tree, byte[] Content, ConfigurationPatchRequest Patch) Transform(RuntimePayloadStore blobs,
         Guid operationId, ConfigurationAddress address, long revision, FileTreeSnapshot tree, ConfigurationEditAdapter rule, string purpose)
     {
         if (purpose is not ("editPrepare" or "editCommit") || address.ResourceId != rule.ResourceId || revision is < 0 or >= 9007199254740991)
@@ -107,7 +111,7 @@ internal sealed class AdapterEditHook(ExtensionActivator activator, ResourceLeas
     }
 
     private ResourceOperationLease Acquire(string extensionId) => resources.TryAcquire(Guid.NewGuid(),
-        [new("extension:" + extensionId, ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)]).Lease
+        [new("extension:" + extensionId, ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
         ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 }

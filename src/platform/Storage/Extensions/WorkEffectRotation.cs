@@ -13,7 +13,7 @@ internal sealed record PreparedEffectRotation(SecretFieldKey Key, Guid BeforeId,
 internal sealed record CompletedEffectRotation(PreparedEffectRotation Before, Guid AfterId, long AfterRevision);
 
 [SupportedOSPlatform("windows")]
-internal sealed class WorkEffectRotation(RuntimeInstance instance, StateDatabase database, SecretFieldService secrets, ContractReader contracts)
+internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDatabase database, SecretFieldService secrets, ContractReader contracts)
 {
     internal async ValueTask<IReadOnlyList<PreparedEffectRotation>> PrepareAsync(IInstalledWork work, IReadOnlyList<WorkEffectBinding> bindings,
         IReadOnlyList<SecretDocumentEdit> edits, CancellationToken cancellation)
@@ -32,7 +32,7 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, StateDatabase
             work.RequireCurrent();
             if (!work.CanRotateIdentity(group.Key.Field, before, edit.Value)) throw new UnauthorizedAccessException("work_effect_rotation_forbidden");
             var family = Family(work, group.Key, before);
-            if (!SecretReplayProof.Matches(family, Family(work, group.Key, edit.Value)) || group.Any(binding => binding.Claim.Key.Family != family))
+            if (!CredentialIdentity.Matches(family, Family(work, group.Key, edit.Value)) || group.Any(binding => binding.Claim.Key.Family != family))
                 throw new UnauthorizedAccessException("work_effect_rotation_identity_changed");
             cancellation.ThrowIfCancellationRequested(); work.RequireCurrent();
             result.Add(new(group.Key, id, current.Revision, family, group.Select(binding => binding.Claim.Id).Distinct().ToArray()));
@@ -45,7 +45,7 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, StateDatabase
     {
         if (prepared.Count == 0) return [];
         BoundSecretDocument source;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         {
             var reference = SecretDocumentRows.Find(connection, null, operationId) ?? throw WorkEffectRows.Invalid();
             source = new SecretDocumentFormat(instance, contracts).Read(reference);
@@ -64,7 +64,7 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, StateDatabase
             if (current.SecretId != afterId || current.Revision != change.After.Revision || !current.IsReadable)
                 throw new IOException("work_effect_secret_changed");
             using var material = await secrets.ReadAsync(item.Key, cancellation).ConfigureAwait(false);
-            if (!SecretReplayProof.Matches(item.Family, Family(work, item.Key, material))) throw WorkEffectRows.Invalid();
+            if (!CredentialIdentity.Matches(item.Family, Family(work, item.Key, material))) throw WorkEffectRows.Invalid();
             results.Add(new(item, afterId, current.Revision));
         }
         database.Write((connection, transaction) =>
@@ -91,7 +91,7 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, StateDatabase
     private string Family(IInstalledWork work, SecretFieldKey key, SecretValue material)
     {
         using var projected = work.ProjectIdentity(key.Field, material);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
-        return SecretReplayProof.Identity(instance, connection, key, work.RequireIdentity(), projected);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        return CredentialIdentity.Identity(instance, connection, key, work.RequireIdentity(), projected);
     }
 }

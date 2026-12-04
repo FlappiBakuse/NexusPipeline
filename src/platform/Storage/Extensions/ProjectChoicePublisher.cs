@@ -17,25 +17,25 @@ internal sealed record ProjectChoicePublication(ConfigurationRevisionChange Chan
 [SupportedOSPlatform("windows")]
 internal static class ProjectChoicePublisher
 {
-    internal static void Before(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Before(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         SqliteConnection connection, SqliteTransaction transaction, ProjectChoicePublication publication)
     {
         var change = publication.Change;
-        var binding = ConfigurationRevisionRows.Binding(connection, transaction, change.Address.BindingId);
+        var binding = ConfigurationRevisionRows.Binding(database, transaction, change.Address.BindingId);
         if (binding.Revision != change.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
         var before = ConfigurationRevisionRows.Current(connection, transaction, change.Address,
             new ConfigurationSnapshotCodec(new(instance, contracts)))?.Revision;
         _ = ConfigurationRevisionPolicy.Next(before, change, binding.UserId, binding.ScriptId);
     }
 
-    internal static void RequireCompleted(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireCompleted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
     {
         var child = ProjectChoicePublication.Child(operation); var change = publication.Change;
         if (OperationRows.ReadExisting(connection, transaction, ConfigurationRevisionStore.Identity(child, subject, change))?.Status != "completed")
             throw new IOException("project_secret_result_unbound");
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT binding_id,resource_id,revision,has_changes,source_request_digest FROM configuration.configuration_mutations WHERE operation_id=$id;";
+        command.CommandText = "SELECT binding_id,resource_id,revision,has_changes,source_request_digest FROM main.configuration_mutations WHERE operation_id=$id;";
         command.Parameters.AddWithValue("$id", child.ToString("D"));
         using (var row = command.ExecuteReader())
             if (!row.Read() || row.GetString(0) != change.Address.BindingId.ToString("D") || row.GetString(1) != change.Address.ResourceId ||
@@ -56,7 +56,7 @@ internal static class ProjectChoicePublisher
             throw new IOException("project_secret_publication_invalid");
     }
 
-    internal static ConfigurationSaveResult Commit(RuntimeInstance instance, Sqlite.StateDatabase database, ContractReader contracts,
+    internal static ConfigurationSaveResult Commit(RuntimeInstance instance, Sqlite.NexusStateDatabase database, ContractReader contracts,
         SqliteConnection connection, SqliteTransaction transaction, Guid operation, string subject, ProjectChoicePublication publication)
     {
         var store = new ConfigurationRevisionStore(instance, database, contracts);

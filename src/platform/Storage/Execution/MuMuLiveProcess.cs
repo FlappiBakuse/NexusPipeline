@@ -17,8 +17,8 @@ internal sealed class MuMuLiveProcess : ILiveCaptureProcess
     private readonly CapturePngSpool _png;
     private readonly PreparedCaptureContext _source;
     private readonly ExecutionTimeBudget _budget;
-    private readonly ExecutionPlanInterpreterImage _broker, _manager;
-    private readonly ExecutionPlanInterpreterImage? _tool;
+    private readonly ExecutionValuesInterpreterImage _broker, _manager;
+    private readonly ExecutionValuesInterpreterImage? _tool;
     private readonly AndroidCaptureFacts _facts;
     private readonly ExecutionCaptureBinding _binding;
     private MuMuLiveClient? _client;

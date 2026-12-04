@@ -4,6 +4,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Storage.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -35,7 +36,7 @@ public sealed class InstallerUninstallTests
         var state = Path.Combine(runtime, "state");
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
-            string[] main = ["automation.db", "configuration.db", "content.db", "extensions.db", "notifications.db", "records.db", "runtime.db", "system.db"];
+            string[] main = ["nexus.db"];
             var before = Directory.EnumerateFiles(state).Order(StringComparer.Ordinal).ToArray();
             Assert.Equal(main, before.Select(Path.GetFileName).Where(name => name!.EndsWith(".db", StringComparison.Ordinal)));
             var evidence = RuntimeFingerprint.CaptureFileEvidence(before);
@@ -51,14 +52,19 @@ public sealed class InstallerUninstallTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(work));
     }
 
-    [Theory(DisplayName = "Default Uninstall Retains Exact Runtime Bytes And Physical Objects While Publishing The Retained Ownership State")]
+    [Theory(DisplayName = "Default Uninstall Preserves User Data And Removes Volatile Runtime Directories")]
     [InlineData(false)]
     [InlineData(true)]
     public void KeepsRuntimeData(bool initialized)
     {
         using var fixture = new InstallerUninstallFixture();
         if (initialized) { fixture.Initialize(); File.WriteAllText(Path.Combine(fixture.Instance.RuntimeRoot, "user-preservation.txt"), "Retained user bytes"); }
-        var before = Snapshot(fixture.Instance.RuntimeRoot);
+        var layout = new RuntimeLayout(fixture.Instance);
+        File.WriteAllText(Path.Combine(layout.Temp, "pending.txt"), "Temporary");
+        File.WriteAllText(Path.Combine(layout.DesktopProfile, "cache.txt"), "Cache");
+        var identityBytes = File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, "instance.json"));
+        var savedData = Snapshot(layout.Data);
+        var savedSecrets = Snapshot(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"));
         var log = Path.Combine(fixture.Product.Application, "uninstall/unins000.dat");
         var nativeBytes = File.ReadAllBytes(log);
         using var nativeLog = new FileStream(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -66,13 +72,24 @@ public sealed class InstallerUninstallTests
         var retained = fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot);
         Assert.Equal(fixture.Identity with { State = "retained-data" }, retained);
         Assert.Equal(retained, new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(fixture.Product.Application));
-        Assert.Equal(before, Snapshot(fixture.Instance.RuntimeRoot));
+        AssertRetained();
         nativeLog.Position = 0;
         var retainedBytes = new byte[nativeBytes.Length]; nativeLog.ReadExactly(retainedBytes);
         Assert.Equal(nativeBytes, retainedBytes);
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));
         Assert.Equal(retained, fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
-        Assert.Equal(before, Snapshot(fixture.Instance.RuntimeRoot));
+        AssertRetained();
+
+        void AssertRetained()
+        {
+            Assert.Equal(identityBytes, File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, "instance.json")));
+            Assert.Equal(savedData, Snapshot(layout.Data));
+            Assert.Equal(savedSecrets, Snapshot(Path.Combine(fixture.Instance.RuntimeRoot, "secrets")));
+            Assert.False(Directory.Exists(layout.State));
+            Assert.False(Directory.Exists(layout.Temp));
+            Assert.False(Directory.Exists(layout.DesktopProfile));
+        }
+
     }
 
     [Theory(DisplayName = "Uninstall Requires The Sealed Actual Native Parent Private Worker And Held Installer Guard Before Effects")]
@@ -114,7 +131,7 @@ public sealed class InstallerUninstallTests
     {
         using var fixture = new InstallerUninstallFixture();
         var file = Path.Combine(fixture.Instance.RuntimeRoot, "foreign.json");
-        if (fault == "database") { fixture.Initialize(); file = Path.Combine(fixture.Instance.RuntimeRoot, "state/runtime.db"); }
+        if (fault == "database") { fixture.Initialize(); file = Path.Combine(fixture.Instance.RuntimeRoot, "state/nexus.db"); }
         if (fault == "payload") file = Path.Combine(fixture.Product.Application, "README.md");
         if (fault == "manager") file = Path.Combine(fixture.Product.Paths.ManagerRoot, "foreign.txt");
         if (fault == "uninstall") file = Path.Combine(fixture.Product.Application, "uninstall/foreign.txt");
@@ -135,9 +152,9 @@ public sealed class InstallerUninstallTests
         fixture.Startup.BeforeMutation = () => Assert.False(new HostSettingsStore(database).Read().Values.AutoStart);
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot);
-        var after = new HostSettingsStore(database).Read();
-        Assert.Equal(saved.Values with { AutoStart = false }, after.Values);
-        Assert.Equal(saved.Revision + 1, after.Revision);
+        using var config = new RuntimeConfigStore(fixture.Instance, watch: false);
+        Assert.Equal(saved.Values with { AutoStart = false }, config.Read().Settings);
+        Assert.False(Directory.Exists(new RuntimeLayout(fixture.Instance).State));
         Assert.Equal(1, fixture.Startup.Deletes); Assert.False(File.Exists(fixture.Startup.Path));
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));
     }

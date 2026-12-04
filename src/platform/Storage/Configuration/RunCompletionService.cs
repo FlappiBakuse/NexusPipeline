@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 public sealed class RunCompletionService
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -21,7 +21,7 @@ public sealed class RunCompletionService
     private readonly RunProgressStore _progress;
     private readonly PayloadApplyRoots? _payloadRoots;
 
-    public RunCompletionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public RunCompletionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index, PayloadApplyRoots? payloadRoots = null)
     {
         lease.VerifyHeld(instance);
@@ -56,7 +56,7 @@ public sealed class RunCompletionService
                     !new RunStopEvidence(_instance, _database, _contracts).HasNoJobs(session))
                     throw new IOException("configuration_run_stop_duration_missing");
                 foreach (var resource in session.Resources)
-                    RunStopEvidence.RequireNoEffect(new JournalStore(_instance, _contracts).Read(resource.JournalId));
+                    RunStopEvidence.RequireNoEffect(new OperationStateStore(_instance, _contracts).Read(resource.JournalId));
                 new WriterAdmissionStore(_instance, _database, _contracts).CloseRunAdmission(sessionId, 0, requireNoJobs: true);
                 session = _runs.Read(sessionId, subject)!;
             }
@@ -90,13 +90,13 @@ public sealed class RunCompletionService
         ConfigurationRecoveryHolds.Publish(_database, _index, _payloadRoots); PublishVerified(owned); return result;
     }
 
-    private void PublishVerified(bool owned = false) => _lease.PublishExecution(() => new RecoveryCoordinator(new RecoveryJournalRegistry(_database),
+    private void PublishVerified(bool owned = false) => _lease.PublishExecution(() => new RecoveryCoordinator(new OperationRecoveryStore(_database),
         new SnapshotCompletionEvidence(_instance, _database, _contracts, _payloadRoots ?? (owned ?
             new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(_instance.RuntimeRoot, "extensions")) : null)), _index).VerifyAndPublish());
 
     private IReadOnlyList<ResourceClaim> Claims(ConfigurationRunStatus session)
     {
-        var registry = new RecoveryJournalRegistry(_database).ReadSnapshot(session.ParentJournalId).Journals.ToDictionary(item => item.JournalId);
+        var registry = new OperationRecoveryStore(_database).ReadSnapshot(session.ParentJournalId).Journals.ToDictionary(item => item.JournalId);
         var claims = new List<ResourceClaim>();
         foreach (var resource in session.Resources)
         {

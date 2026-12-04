@@ -55,7 +55,7 @@ public sealed class EditControllerTests
         Assert.True(process.HasExited); fixture.VerifyOriginals(); Assert.Empty(fixture.Index.Current.ResourceHolds);
         Assert.NotNull(fixture.Lifecycle.RequestClose(closing, Guid.NewGuid()).Permit);
         Assert.All(fixture.Request.Targets, target => Assert.Equal(save ? 2 : 1, fixture.Base.Revisions.Read(target.Address)!.Revision));
-        var reopened = StateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "inspect"), new JournalStartupAdmission(fixture.Base.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "inspect"), new JournalStartupAdmission(fixture.Base.Instance, new()));
         ConfigurationEditInventory.VerifyReadOnly(reopened);
     }
 
@@ -184,12 +184,12 @@ public sealed class EditControllerTests
         using var process = Process.GetProcessById(pid);
         var session = fixture.Controller.Read(fixture.SessionId, "fixture")!;
         var operations = new OperationQueryService(fixture.Base.Instance, fixture.Lease, fixture.Base.Database);
-        fixture.Base.Execute("CREATE TRIGGER configuration.fixture_fail_controller BEFORE UPDATE ON configuration_edit_sessions WHEN NEW.phase=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_controller BEFORE UPDATE ON configuration_edit_sessions WHEN NEW.phase=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         try
         {
             await Assert.ThrowsAsync<SqliteException>(() => fixture.Controller.SaveAsync(operation, "fixture", fixture.SessionId, 2, DateTimeOffset.UtcNow));
         }
-        finally { fixture.Base.Execute("DROP TRIGGER configuration.fixture_fail_controller;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fixture_fail_controller;"); }
         Assert.True(process.HasExited);
         Assert.Null(operations.Read(operation, "fixture"));
         fixture.VerifyOriginals();
@@ -198,7 +198,7 @@ public sealed class EditControllerTests
         foreach (var target in fixture.Request.Targets)
             Assert.Contains(holds, hold => hold.ResourceKey == ConfigurationRevisionService.ResourceKey(target.Address));
         Assert.All(fixture.Request.Targets, target => Assert.Equal(1, fixture.Base.Revisions.Read(target.Address)!.Revision));
-        var journals = new JournalStore(fixture.Base.Instance, new());
+        var journals = new OperationStateStore(fixture.Base.Instance, new());
         var restored = session.Resources.Select(resource => journals.Read(resource.JournalId)).ToArray();
         Assert.All(restored, journal => Assert.Equal(JournalPhase.Committed, journal.Phase));
         var saved = await fixture.Controller.SaveAsync(operation, "fixture", fixture.SessionId, 2, DateTimeOffset.UtcNow);
@@ -285,7 +285,7 @@ public sealed class EditControllerTests
         var path = fixture.Base.Database.DatabasePath;
         var evidence = new[] { "", "-wal", "-shm", "-journal" }.Where(suffix => File.Exists(path + suffix))
             .ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(path + suffix));
-        Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Base.Instance,
+        Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance,
             Path.Combine(fixture.Base.Root, "unknown-claims"), new JournalStartupAdmission(fixture.Base.Instance, new()))).Message);
         Assert.Equal(evidence.Keys.Order(), new[] { "", "-wal", "-shm", "-journal" }.Where(suffix => File.Exists(path + suffix)).Order());
         foreach (var pair in evidence) Assert.Equal(pair.Value, File.ReadAllBytes(path + pair.Key));

@@ -26,7 +26,7 @@ public sealed class PlanAnchorTests
         var original = codec.Read(accepted.Plan);
         var source = new PayloadSourceCodec(instance, contracts).ReadMetadata(original.ExtensionSource!);
         var database = fixture.Package.Catalog.Database;
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var outbox = new FileEffectOutbox(database);
         var directory = Path.Combine(instance.RuntimeRoot, "journals", accepted.JournalId.ToString("D"));
         string[] ReadHistoryFiles() => Directory.EnumerateFiles(directory).Order(StringComparer.Ordinal)
@@ -58,7 +58,7 @@ public sealed class PlanAnchorTests
             using var frozen = codec.Freeze(alternative);
             Assert.NotEqual(accepted.Plan, frozen.Reference);
             Assert.Equal(original.ExtensionSource, frozen.Plan.ExtensionSource);
-            var journals = new JournalStore(instance, contracts);
+            var journals = new OperationStateStore(instance, contracts);
             var history = journals.ReadAllRevisions(journalId);
             var physical = new ExtensionPhysicalCodec(instance, contracts);
             var first = Assert.Single(physical.ReadHistory(history, original, accepted.Plan.Sha256));
@@ -95,7 +95,7 @@ public sealed class PlanAnchorTests
                 command.Parameters.AddWithValue("$receipt", receipt); Assert.Equal(1, command.ExecuteNonQuery());
                 return true;
             });
-            var rebound = new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadJournal(journalId);
+            var rebound = new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(journalId);
             var coherent = journals.ReadAllRevisions(journalId);
             Assert.Equal(frozen.Reference.Sha256, Assert.Single(
                 physical.ReadHistory(coherent, frozen.Plan, frozen.Reference.Sha256)).Record.PlanDigest);

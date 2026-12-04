@@ -5,7 +5,7 @@ namespace NexusPipeline.Platform.Storage.Sqlite;
 internal sealed class DatabaseValidationLease : IDisposable
 {
     private readonly object _gate = new();
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly DatabaseDomain _domains;
     private readonly StableDirectoryLease _directory;
     private readonly FileStream _file;
@@ -14,7 +14,7 @@ internal sealed class DatabaseValidationLease : IDisposable
     private DatabaseVersion? _validated;
     private bool _disposed;
 
-    internal DatabaseValidationLease(StateDatabase database, string measurement = "installation.sql.validate",
+    internal DatabaseValidationLease(NexusStateDatabase database, string measurement = "installation.sql.validate",
         DatabaseDomain domains = DatabaseDomain.Extensions | DatabaseDomain.System)
     {
         _database = database; _measurement = measurement; _domains = domains;
@@ -32,7 +32,7 @@ internal sealed class DatabaseValidationLease : IDisposable
     private SqliteConnection? Continuous()
     {
         if (_database.RuntimeLease is not null) return null;
-        return _continuous ??= DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: false, domains: _domains);
+        return _continuous ??= DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: false);
     }
 
     internal void RequireCurrent(Action<SqliteConnection, SqliteTransaction> validate)
@@ -45,7 +45,7 @@ internal sealed class DatabaseValidationLease : IDisposable
             if (_validated == version) return;
             _validated = null;
             using var timing = StartupProfile.Measure(_measurement);
-            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: _domains) : null;
+            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true) : null;
             var connection = continuous ?? opened!;
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { validate(connection, transaction); transaction.Commit(); }
@@ -78,7 +78,7 @@ internal sealed class DatabaseValidationLease : IDisposable
     private void ValidateInstallation(Action<SqliteConnection, SqliteTransaction> validate, DatabaseDomain domains)
     {
         using var timing = StartupProfile.Measure(_measurement);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: domains);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         validate(connection, transaction);
         transaction.Commit();
@@ -90,7 +90,7 @@ internal sealed class DatabaseValidationLease : IDisposable
         {
             RequireIdentity();
             var continuous = Continuous();
-            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: _domains) : null;
+            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true) : null;
             var connection = continuous ?? opened!;
             using var transaction = DatabaseConnections.BeginRead(connection);
             var value = read(connection, transaction); transaction.Commit(); return value;

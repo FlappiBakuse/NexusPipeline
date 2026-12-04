@@ -49,14 +49,14 @@ public sealed class RunRecoveryTests
         File.WriteAllBytes(Path.Combine(fixture.Source.Root, "run-recovery-owner-stopped.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var store = new ConfigurationRunStore(instance, database, new()); var pending = store.Read(sessionId, ConfigurationRunFixture.Subject)!;
         AssertExactChildren(parent, fault, pending, instance);
         var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity, point);
         VerifyOriginals(originals, fixture, pending, backup: point == "sealed"); AssertSaved(fixture, 1, Initial);
         var index = new StartupJournalRecovery(instance, new(), database, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         fixture.VerifyOriginal();
-        var journals = new RecoveryJournalRegistry(database).ReadSnapshot().Journals;
+        var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.All(pending.Resources, resource => Assert.Equal(JournalPhase.Committed, Assert.Single(journals, item => item.JournalId == resource.JournalId).Phase));
         Assert.Equal(JournalPhase.Prepared, Assert.Single(journals, item => item.JournalId == Guid.Parse(parent.JournalId)).Phase);
         var isolation = index.Current.Isolations.ToArray(); Assert.NotEmpty(isolation);
@@ -74,7 +74,7 @@ public sealed class RunRecoveryTests
         Assert.All(result.Items, item => Assert.Equal(point == "no-job" ? "configuration_sync_not_due" : "configuration_sync_allowed", item.ReasonCode));
         fixture.VerifyOriginal(); Assert.Empty(index.Current.ResourceHolds); Assert.Equal(isolation, index.Current.Isolations.ToArray());
         Assert.Empty(index.Current.SnapshotCompletions);
-        var intent = Assert.Single(SnapshotIntentCodec.Read(new JournalStore(instance, new()).Read(Guid.Parse(parent.JournalId)).Root));
+        var intent = Assert.Single(SnapshotIntentCodec.Read(new OperationStateStore(instance, new()).Read(Guid.Parse(parent.JournalId)).Root));
         Assert.Equal(operation, intent.CompletionOperationId); Assert.Equal(sessionId, intent.SessionId);
         var counts = new[] { fixture.Count("operations"), fixture.Count("journal_writer_jobs"), fixture.Count("journal_writer_job_roots"), fixture.Count("journal_writer_job_closures") };
         Assert.False(completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, sessionId).IsNew);
@@ -104,7 +104,7 @@ public sealed class RunRecoveryTests
         Assert.Equal(expected, actual);
     }
 
-    private static BlobReference? AssertNativeEvidence(ConfigurationRunFixture fixture, RuntimeInstance instance, StateDatabase database,
+    private static BlobReference? AssertNativeEvidence(ConfigurationRunFixture fixture, RuntimeInstance instance, NexusStateDatabase database,
         ConfigurationRunStatus session, JsonElement report, OwnedWorkerIdentity owner, string point)
     {
         var jobs = Jobs(database, session.SessionId);
@@ -136,7 +136,7 @@ public sealed class RunRecoveryTests
                 Assert.Equal(common.ClosedAt, closure.ClosedAt); Assert.Equal(common.JournalIds.ToArray(), closure.JournalIds.ToArray());
             }
             common = closure;
-            var physical = new JournalStore(instance, new()).Read(job.Journal);
+            var physical = new OperationStateStore(instance, new()).Read(job.Journal);
             Assert.Equal(point == "sealed" ? JournalPhase.Applied : JournalPhase.Committed, physical.Phase);
             var binding = ConfigurationJournalBinding.Read(instance, physical, new(), database);
             var output = binding.Prepared!.Plan.Candidate.Snapshot; Assert.Equal(Raw, fixture.Read(output));
@@ -147,11 +147,11 @@ public sealed class RunRecoveryTests
         return raw;
     }
 
-    private static (Guid Journal, Guid Writer, string Name, int DesktopSession)[] Jobs(StateDatabase database, Guid session)
+    private static (Guid Journal, Guid Writer, string Name, int DesktopSession)[] Jobs(NexusStateDatabase database, Guid session)
     {
         using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         connection.Open(); using var command = connection.CreateCommand();
-        command.CommandText = "SELECT b.journal_id,b.writer_id,b.job_name,b.session_id FROM main.journal_writer_jobs b JOIN configuration.configuration_run_resources r " +
+        command.CommandText = "SELECT b.journal_id,b.writer_id,b.job_name,b.session_id FROM main.journal_writer_jobs b JOIN main.configuration_run_resources r " +
             "ON r.journal_id=b.journal_id WHERE r.session_id=$session ORDER BY b.journal_id;";
         command.Parameters.AddWithValue("$session", session.ToString("D"));
         var result = new List<(Guid, Guid, string, int)>(); using var rows = command.ExecuteReader();
@@ -183,13 +183,10 @@ public sealed class RunRecoveryTests
         var store = new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new());
         Assert.All(fixture.Request.Resources, item => { var saved = store.Read(item.Target.Address)!; Assert.Equal(revision, saved.Revision); Assert.Equal(expected, fixture.Read(saved.Tree)); });
     }
-    private static void AssertRawRetained(RuntimeInstance instance, StateDatabase database, BlobReference raw)
+    private static void AssertRawRetained(RuntimeInstance instance, NexusStateDatabase database, BlobReference raw)
     {
-        var blobs = new ImmutableBlobStore(instance, new());
-        var plan = new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [raw]);
-        var cleanup = new BlobCleanup(instance, blobs, new(instance, new(), database, blobs));
-        Assert.Equal(CleanupItemState.Referenced, cleanup.Inspect(Assert.Single(plan.Items)));
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(Assert.Single(plan.Items))); blobs.Verify(raw);
+        var blobs = new RuntimePayloadStore(instance, new());
+        blobs.Verify(raw);
     }
     private static async Task<JsonElement> WaitBoundaryAsync(string report)
     {

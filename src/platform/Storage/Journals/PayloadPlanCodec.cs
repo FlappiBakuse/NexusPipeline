@@ -41,14 +41,14 @@ public sealed record FrozenPayloadApply(Guid InstanceId, Guid OperationId, Guid 
     public BlobReference? MaintenanceSource { get; init; }
 }
 
-public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs, PayloadApplyRoots roots)
+public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs, PayloadApplyRoots roots)
 {
     private sealed record VerifiedSource(BlobReference Reference, ExtensionPayloadSource? Extension, HostUpdateSource? Maintenance);
 
     public PreparedPayloadPlan Freeze(FrozenPayloadApply plan)
     {
-        var held = new List<FileStream>();
-        var sourceFiles = new List<FileStream>();
+        var held = new List<Stream>();
+        var sourceFiles = new List<Stream>();
         try
         {
             var source = Validate(plan, sourceFiles);
@@ -79,7 +79,7 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
 
     internal FrozenPayloadApply Read(BlobReference reference, RegisteredJournal? journal)
     {
-        var sourceFiles = new List<FileStream>();
+        var sourceFiles = new List<Stream>();
         try
         {
             var plan = ReadStructure(reference, sourceFiles, out var source, journal);
@@ -115,7 +115,7 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         return plan;
     }
 
-    private FrozenPayloadApply ReadStructure(BlobReference reference, List<FileStream>? sourceFiles, out VerifiedSource verified,
+    private FrozenPayloadApply ReadStructure(BlobReference reference, List<Stream>? sourceFiles, out VerifiedSource verified,
         RegisteredJournal? journal = null)
     {
         if (reference.SizeBytes > StrictJson.MaximumBytes || reference.RelativePath != $"blobs/plans/{reference.Sha256}.json")
@@ -129,7 +129,7 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
     }
 
     private FrozenPayloadApply Decode(ReadOnlyMemory<byte> bytes, out VerifiedSource source,
-        List<FileStream>? sourceFiles = null, VerifiedSource? previouslyRead = null, RegisteredJournal? journal = null)
+        List<Stream>? sourceFiles = null, VerifiedSource? previouslyRead = null, RegisteredJournal? journal = null)
     {
         var wire = contracts.Read<PayloadApplyPlan>(bytes, "payload-apply-plan.schema.json");
         var identities = Array.AsReadOnly(wire.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
@@ -150,13 +150,13 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         return plan;
     }
 
-    private VerifiedSource Validate(FrozenPayloadApply plan, List<FileStream>? sourceFiles, VerifiedSource? previouslyRead = null)
+    private VerifiedSource Validate(FrozenPayloadApply plan, List<Stream>? sourceFiles, VerifiedSource? previouslyRead = null)
     {
         if (plan.InstanceId != instance.InstanceId || blobs.Instance.InstanceId != instance.InstanceId ||
             plan.OperationId == Guid.Empty || plan.JournalId == Guid.Empty || !Enum.IsDefined(plan.Action) ||
             plan.Kind is not (JournalKind.UpdateApply or JournalKind.ExtensionApply)) throw new IOException("payload_plan_identity_invalid");
-        FileTreeArchive.ValidateArchive(plan.Before);
-        FileTreeArchive.ValidateArchive(plan.Candidate);
+        RuntimeTreeTransfer.ValidateArchive(plan.Before);
+        RuntimeTreeTransfer.ValidateArchive(plan.Candidate);
         var target = PhysicalPathPolicy.NormalizeWithoutLinks(plan.TargetPath);
         var expected = plan.Kind == JournalKind.UpdateApply ? roots.HostPayloadRoot : Path.Combine(roots.ExtensionPayloadRoot, plan.ExtensionId ?? "");
         if (target != plan.TargetPath || target != PhysicalPathPolicy.NormalizeWithoutLinks(expected) || target == Path.GetPathRoot(target) ||
@@ -223,11 +223,11 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
 
 public sealed class PreparedPayloadPlan : IDisposable
 {
-    private List<FileStream>? _held;
+    private List<Stream>? _held;
     private readonly FrozenPayloadApply _plan;
     private readonly BlobReference _reference;
 
-    internal PreparedPayloadPlan(FrozenPayloadApply plan, BlobReference reference, List<FileStream> held)
+    internal PreparedPayloadPlan(FrozenPayloadApply plan, BlobReference reference, List<Stream> held)
         { _plan = plan; _reference = reference; _held = held; }
 
     public FrozenPayloadApply Plan

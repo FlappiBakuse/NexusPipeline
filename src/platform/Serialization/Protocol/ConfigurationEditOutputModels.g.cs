@@ -30,7 +30,7 @@ public sealed record ConfigurationEditOutput
     public required string SourcePlanDigest { get; init; }
     /// <summary>Schema field <c>workIdentity</c>; constraints are owned by configuration-edit-output.schema.json.</summary>
     [JsonPropertyName("workIdentity")]
-    public required FileTreePhysicalIdentity WorkIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity WorkIdentity { get; init; }
     /// <summary>Schema field <c>output</c>; constraints are owned by configuration-edit-output.schema.json.</summary>
     [JsonPropertyName("output")]
     public required FileTree Output { get; init; }

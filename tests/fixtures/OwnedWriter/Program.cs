@@ -15,7 +15,6 @@ if (args is ["startOneDragon", var profile] && File.Exists("nexus-editor-fixture
     return 0;
 }
 if (args is ["initial-extensions-recovery", .. var initialExtensionArgs]) return await InitialExtensionCrash.RunAsync(initialExtensionArgs);
-if (args is ["database-transaction", .. var databaseArgs]) return DatabaseCrashFixture.Run(databaseArgs);
 if (await FixtureExtensions.RunAsync(args) is { } pluginExit) return pluginExit;
 if (args is ["installer-shortcut-native", .. var shortcutArgs]) return await InstallerShortcutFixture.RunAsync(shortcutArgs);
 if (args is ["account-task-fixture", var accountOutcome, var accountMarker]) return await AccountTaskFixture.RunAsync(accountOutcome, accountMarker);
@@ -23,7 +22,6 @@ if (args is ["console-stop-fixture", var stopPid, var stopImage, var stopCreated
 if (args is ["list2"] && File.Exists(Path.Combine(AppContext.BaseDirectory, "emulator-command-fixture.json")))
     return await EmulatorCommandFixture.RunAsync();
 if (args is ["provider-device-probe", var deviceInput, var deviceReport]) return await DeviceReaderFixture.ProbeAsync(deviceInput, deviceReport);
-if (args is ["retirement-crash", .. var retirementArgs]) return await RetirementCrash.RunAsync(retirementArgs);
 if (args is ["maintenance-successor-native", .. var successorArgs]) return await MaintenanceSuccessorFixture.RunAsync(successorArgs);
 if (args is ["control-bearer-seed", .. var controlSeedArgs]) return await BearerSeedFixture.RunAsync(controlSeedArgs);
 if (args is ["maintenance-startup-native", .. var maintenanceStartupArgs]) return await MaintenanceStartupFixture.RunAsync(maintenanceStartupArgs);

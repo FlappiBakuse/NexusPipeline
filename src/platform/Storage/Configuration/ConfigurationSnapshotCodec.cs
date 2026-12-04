@@ -7,7 +7,7 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 internal sealed record ConfigurationSnapshotDocument(string Format, int Version, FileTreeSnapshot Tree);
 
-internal sealed class ConfigurationSnapshotCodec(ImmutableBlobStore blobs)
+internal sealed class ConfigurationSnapshotCodec(RuntimePayloadStore blobs)
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
         { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
@@ -22,14 +22,14 @@ internal sealed class ConfigurationSnapshotCodec(ImmutableBlobStore blobs)
         held?.Add(input);
         try
         {
-            return BlobReadStream.ReadSnapshot(input, () => Decode(input));
+            return Decode(input);
         }
         catch (Exception error) when (error is ConfigurationException or JsonException or ArgumentException)
         { throw new IOException("configuration_snapshot_invalid", error); }
         finally { if (held is null) input.Dispose(); }
     }
 
-    private static FileTreeSnapshot Decode(FileStream input)
+    private static FileTreeSnapshot Decode(Stream input)
     {
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);

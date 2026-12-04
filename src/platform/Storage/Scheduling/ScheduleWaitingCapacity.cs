@@ -11,21 +11,31 @@ internal static class ScheduleWaitingCapacity
         WHERE NOT EXISTS (SELECT 1 FROM main.operations o WHERE o.operation_id=candidate.start_operation_id)
         AND NOT EXISTS (SELECT 1 FROM main.schedule_occurrence_outcomes b WHERE b.occurrence_id=candidate.occurrence_id)
         """;
-    private static readonly PendingCapacityProjection Pending = new("schedule_waiting", "occurrence_id", PendingOccurrences,
-        new("scheduled_occurrences", "occurrence_id", MembershipColumn: "start_operation_id"),
-        new("schedule_occurrence_outcomes", "occurrence_id"),
-        new("operations", "operation_id", "SELECT occurrence_id FROM main.scheduled_occurrences WHERE start_operation_id="));
-
     internal static long CountInside(SqliteConnection connection, SqliteTransaction transaction) =>
-        Pending.CountInside(connection, transaction) + CountProviderInside(connection, transaction);
+        CountOrdinaryInside(connection, transaction) + CountProviderInside(connection, transaction);
+
+    internal static void Enqueue(SqliteConnection connection, SqliteTransaction transaction, Guid occurrenceId) =>
+        DatabaseConnections.Execute(connection, transaction, $"""
+            INSERT INTO scheduled_occurrences_waiting
+            SELECT candidate.occurrence_id,candidate.trigger_utc_minute {PendingOccurrences}
+            AND candidate.occurrence_id=$0;
+            """, occurrenceId);
+
+    internal static void RetireStart(SqliteConnection connection, SqliteTransaction transaction, Guid operationId) =>
+        DatabaseConnections.Execute(connection, transaction, """
+            DELETE FROM scheduled_occurrences_waiting WHERE occurrence_id=
+                (SELECT occurrence_id FROM scheduled_occurrences WHERE start_operation_id=$0);
+            """, operationId);
+
+    internal static void RetireOccurrence(SqliteConnection connection, SqliteTransaction transaction, Guid occurrenceId) =>
+        DatabaseConnections.Execute(connection, transaction,
+            "DELETE FROM scheduled_occurrences_waiting WHERE occurrence_id=$0;", occurrenceId);
 
     internal static IReadOnlyList<Guid> ReadPageInside(SqliteConnection connection, SqliteTransaction transaction, int limit)
     {
-        if (Pending.CountInside(connection, transaction) == 0) return [];
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT c.occurrence_id FROM temp.schedule_waiting p
-            CROSS JOIN main.scheduled_occurrences c ON c.occurrence_id=p.occurrence_id
-            ORDER BY c.trigger_utc_minute,c.occurrence_id LIMIT $0;
+            SELECT occurrence_id FROM scheduled_occurrences_waiting
+            ORDER BY trigger_utc_minute,occurrence_id LIMIT $0;
             """, limit);
         var ids = new List<Guid>();
         using var rows = command.ExecuteReader();
@@ -35,10 +45,9 @@ internal static class ScheduleWaitingCapacity
 
     internal static IReadOnlyList<(Guid Id, Guid? Minute)> ReadActivityCandidatesInside(SqliteConnection connection, SqliteTransaction transaction)
     {
-        _ = Pending.CountInside(connection, transaction);
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT c.occurrence_id,0,c.first_operation_id FROM temp.schedule_waiting p
-            CROSS JOIN main.scheduled_occurrences c ON c.occurrence_id=p.occurrence_id
+            SELECT c.occurrence_id,0,c.first_operation_id FROM scheduled_occurrences_waiting p
+            CROSS JOIN scheduled_occurrences c ON c.occurrence_id=p.occurrence_id
             UNION ALL
             SELECT c.occurrence_id,1,NULL FROM main.startup_queue_occurrences c
             LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id
@@ -58,9 +67,19 @@ internal static class ScheduleWaitingCapacity
 
     internal static void VerifyInventory(SqliteConnection connection, SqliteTransaction transaction)
     {
-        using var ordinary = DatabaseConnections.Command(connection, transaction, $"SELECT count(*) {PendingOccurrences};");
-        if ((long)ordinary.ExecuteScalar()! + CountProviderInside(connection, transaction) > Maximum)
-            throw new IOException("schedule_waiting_capacity");
+        if (CountInside(connection, transaction) > Maximum) throw new IOException("schedule_waiting_capacity");
+        using var check = DatabaseConnections.Command(connection, transaction, $"""
+            WITH expected AS (SELECT candidate.occurrence_id,candidate.trigger_utc_minute {PendingOccurrences})
+            SELECT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM scheduled_occurrences_waiting)
+                OR EXISTS(SELECT * FROM scheduled_occurrences_waiting EXCEPT SELECT * FROM expected);
+            """);
+        if ((long)check.ExecuteScalar()! != 0) throw new IOException("schedule_waiting_unbound");
+    }
+
+    private static long CountOrdinaryInside(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM scheduled_occurrences_waiting;");
+        return (long)command.ExecuteScalar()!;
     }
 
     private static long CountProviderInside(SqliteConnection connection, SqliteTransaction transaction)

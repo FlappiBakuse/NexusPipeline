@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
@@ -10,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance, StateDatabase database,
+internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, InstanceLease lease, JournalRecoveryOwnership ownership)
 {
     internal JournalRecoveryResult Reconcile(Guid journalId)
@@ -32,7 +30,7 @@ internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance,
             database.Write((connection, transaction) =>
             {
                 stop.RequireInside(connection, transaction, journalId);
-                var actual = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId);
+                var actual = OperationRecoveryStore.ReadJournalInside(connection, transaction, journalId);
                 if (actual.OperationId != fresh.Registered.OperationId || actual.Kind != JournalKind.ExtensionApply ||
                     actual.Phase != JournalPhase.Applied || actual.Revision != fresh.Registered.Revision ||
                     actual.PlanPath != fresh.PlanReference.RelativePath || actual.PlanDigest != fresh.PlanReference.Sha256 ||
@@ -47,7 +45,7 @@ internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance,
                 if (settings != fresh.Commit!.SettingsAfterRevision) throw Invalid();
                 ExtensionInstalledRows.InsertInside(connection, transaction, fresh.Source, fresh.Footprint!, fresh.Commit.Footprint,
                     ExtensionUpgradeSource.AllowsSameVersion(instance, contracts, roots, fresh.Source));
-                new RecoveryJournalRegistry(database).AdvanceInside(connection, transaction,
+                new OperationRecoveryStore(database).AdvanceInside(connection, transaction,
                     actual with { Phase = JournalPhase.Committed, Revision = fresh.Latest.Revision }, actual.Revision);
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
                 command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation " +
@@ -55,8 +53,9 @@ internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance,
                 command.Parameters.AddWithValue("$operation", actual.OperationId.ToString("D"));
                 command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
                 if (command.ExecuteNonQuery() != 1) throw Invalid();
+                new ExtensionInstallRegistry(instance).Record(fresh.Source, fresh.Footprint!.IsInstalled);
                 return true;
-            });
+            }, durable: true);
             _ = binding.Read(journalId, bound.PlanReference);
             return JournalRecoveryResult.Completed;
         });
@@ -72,17 +71,9 @@ internal sealed class ExtensionCommittedReconciliation(RuntimeInstance instance,
             references.AddRange(bound.Physical.Select(item => item.Intent.Artifact));
             if (bound.PreparationIntent is { } preparation) references.Add(preparation.Artifact);
             references.AddRange(PayloadSourceCodec.References(bound.Source));
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             foreach (var reference in references.Distinct()) held.Add(blobs.OpenVerified(reference));
-            foreach (var document in bound.History)
-            {
-                var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals",
-                    document.JournalId.ToString("D"), document.Revision.ToString("D10", CultureInfo.InvariantCulture) + ".json"));
-                var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                held.Add(file);
-                if (file.Length != document.Export().Length ||
-                    !SHA256.HashData(file).AsSpan().SequenceEqual(SHA256.HashData(document.Export()))) throw Invalid();
-            }
+            if (!new OperationStateStore(instance, contracts).Read(bound.Latest.JournalId).HasSameBytes(bound.Latest)) throw Invalid();
             return new Held(held);
         }
         catch { for (var i = held.Count - 1; i >= 0; i--) held[i].Dispose(); throw; }

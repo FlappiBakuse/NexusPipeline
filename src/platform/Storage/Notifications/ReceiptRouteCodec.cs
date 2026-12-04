@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class ReceiptRouteCodec(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ReceiptRouteCodec(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal static Guid DeliveryId(Guid source, int ordinal, Guid task) => new(SHA256.HashData(
         Encoding.UTF8.GetBytes($"notification-delivery/{source:D}/{ordinal}/{task:D}")).AsSpan(0, 16));
@@ -29,26 +29,26 @@ internal sealed class ReceiptRouteCodec(RuntimeInstance instance, StateDatabase 
                 continue;
             }
             var document = Delivery(source, ordinal, taskId);
-            var saved = new NotificationDeliveryCodec(instance, contracts).Persist(document);
+            var saved = new NotificationDeliveryCodec(instance).Prepare(document);
             targets.Add(new(taskId, "queued", document.OperationId, saved.Reference));
             deliveries.Add(saved);
         }
         var result = new ReceiptRouteDocument("nexus.notification.receipt-route", 1,
             source.Snapshot.Document.OperationId, ordinal, Kind(route), route.SourceId, targets.ToImmutable());
         Require(result, source);
-        var reference = new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(result));
+        var reference = new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(result));
         return (result, reference, deliveries.ToImmutable());
     }
 
     internal ReceiptRouteDocument Read(BlobReference reference, ReceiptReadContext source,
         SqliteConnection connection, SqliteTransaction transaction)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<ReceiptRouteDocument>(reference);
+        var document = new NotificationCatalogCodec(instance).ReadDocument<ReceiptRouteDocument>(reference);
         Require(document, source);
         ReceiptRouteRows.RequireSaved(connection, transaction, document, reference);
         foreach (var target in document.Targets.Where(item => item.Disposition == "queued"))
         {
-            var delivery = new NotificationDeliveryCodec(instance, contracts).Read(target.Delivery!);
+            var delivery = new NotificationDeliveryCodec(instance).Read(target.Delivery!, connection, transaction);
             if (delivery.Document.OperationId != target.DeliveryOperationId || delivery.Document.Task.TaskId != target.TaskId)
                 throw NotificationReceiptCodec.Invalid();
             RequireDelivery(delivery, source, document.Ordinal);

@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     Func<Guid, AttemptWriterObservation> writers, IAttemptPersistenceObserver? observer = null, InstanceLease? executionLease = null) : IJournalRecoveryHandler
 {
     public JournalKind Kind => JournalKind.RunAttempt;
@@ -19,7 +19,7 @@ public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractRe
         return new Work(() =>
         {
             Verify(frozen);
-            if (!Directory.Exists(JournalPath(frozen.JournalId)))
+            if (!new OperationStateStore(instance, contracts).Exists(frozen.JournalId))
                 new RunAttemptAcceptance(instance, contracts, database, observer).MaterializeInitial(frozen, AttemptPreparedBinding.ReadPlan(instance, contracts, frozen));
             ExecutionCancellationStore.ResumeAccepted(instance, database, contracts, frozen.JournalId, executionLease);
             var state = AttemptWriterState.Read(instance, database, contracts, frozen.JournalId);
@@ -69,29 +69,28 @@ public sealed class PreparedRecoveryHandler(RuntimeInstance instance, ContractRe
 
     private void Verify(RegisteredJournal expected)
     {
-        var snapshot = new RecoveryJournalRegistry(database).ReadSnapshot(expected.JournalId);
+        var snapshot = new OperationRecoveryStore(database).ReadSnapshot(expected.JournalId);
         RecoveryRegistryPolicy.Verify(snapshot);
         var actual = snapshot.Journals.Single(item => item.JournalId == expected.JournalId);
         if (actual.OperationId != expected.OperationId || actual.Kind != expected.Kind || actual.Phase != expected.Phase || actual.Revision != expected.Revision ||
             actual.PlanPath != expected.PlanPath || actual.PlanDigest != expected.PlanDigest || !actual.ResourceKeys.SequenceEqual(expected.ResourceKeys))
             throw new IOException("attempt_registration_changed_after_preflight");
-        if (Directory.Exists(JournalPath(expected.JournalId)))
+        if (new OperationStateStore(instance, contracts).Exists(expected.JournalId))
         {
             _ = AttemptPreparedBinding.Read(instance, contracts, database, expected.JournalId);
             return;
         }
-        if (File.Exists(JournalPath(expected.JournalId)) || expected.Phase != JournalPhase.Prepared || expected.Revision != 1 ||
+        if (expected.Phase != JournalPhase.Prepared || expected.Revision != 1 ||
             snapshot.FileEffects.Any(item => item.JournalId == expected.JournalId)) throw new IOException("missing_attempt_journal_not_initial");
         _ = AttemptPreparedBinding.ReadPlan(instance, contracts, expected);
         var gate = new JournalEffectGate(database).Read(expected.JournalId);
         if (gate.Kind != Kind || gate.OperationId != expected.OperationId || gate.PlanDigest != expected.PlanDigest) throw new IOException("missing_attempt_journal_gate_unbound");
     }
 
-    private string JournalPath(Guid id) => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", id.ToString("D")));
     private bool HasConfigurationGroups(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE parent_journal_id=$parent);";
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE parent_journal_id=$parent);";
         command.Parameters.AddWithValue("$parent", journalId.ToString("D")); return (long)command.ExecuteScalar()! != 0;
     }
     private sealed class Work(Func<JournalRecoveryResult> execute) : IJournalRecoveryWork

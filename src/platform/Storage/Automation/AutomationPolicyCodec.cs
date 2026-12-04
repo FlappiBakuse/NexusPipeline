@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Serialization;
 
@@ -7,9 +6,6 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 internal static class AutomationPolicyCodec
 {
-    private static readonly AutomationBindingOverrides DefaultOverrides = new();
-    private static readonly string EncodedDefaultOverrides = Encode(DefaultOverrides);
-
     internal static AutomationBindingOverrides Read(AutomationBindingPolicyOverrides? value) => value is null ? new() : new()
     {
         General = new(value.General.SyncEnabled, value.General.Enabled, checked((int)value.General.RunDays),
@@ -43,29 +39,6 @@ internal static class AutomationPolicyCodec
             PreHook = Hook(effective.PreHook), PostHook = Hook(effective.PostHook),
             PreOnceAfterSuccess = effective.PreOnceAfterSuccess, PostFinalOnly = effective.PostFinalOnly
         };
-    }
-
-    internal static string Encode(AutomationBindingOverrides value) => JsonSerializer.Serialize(Write(value));
-    internal static AutomationBindingOverrides Decode(string text)
-    {
-        if (text == EncodedDefaultOverrides) return DefaultOverrides;
-        using var parsed = StrictJson.Parse(System.Text.Encoding.UTF8.GetBytes(text));
-        var wire = parsed.Deserialize<AutomationBindingPolicyOverrides>() ?? throw new JsonException("automation_overrides_invalid");
-        if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(wire)))
-            throw new JsonException("automation_overrides_invalid");
-        return Read(wire);
-    }
-
-    internal static string EncodeDependencies(ImmutableArray<AutomationQueueDependency> values) =>
-        JsonSerializer.Serialize(values.Select(value => new AutomationBindingPolicyDependency
-        { ScriptId = value.ScriptId.ToString("D"), RequiredScriptIds = value.RequiredScriptIds.Select(id => id.ToString("D")).ToArray() }));
-    internal static ImmutableArray<AutomationQueueDependency> DecodeDependencies(string text)
-    {
-        if (text == "[]") return [];
-        using var parsed = StrictJson.Parse(System.Text.Encoding.UTF8.GetBytes(text));
-        return (parsed.Deserialize<AutomationBindingPolicyDependency[]>() ?? throw new JsonException("automation_queue_dependencies_invalid"))
-            .Select(value => new AutomationQueueDependency(Guid.ParseExact(value.ScriptId, "D"),
-                value.RequiredScriptIds.Select(id => Guid.ParseExact(id, "D")).ToImmutableArray())).ToImmutableArray();
     }
 
     private static AutomationHook? Hook(AutomationRelationsHook? value) => value is null ? null :

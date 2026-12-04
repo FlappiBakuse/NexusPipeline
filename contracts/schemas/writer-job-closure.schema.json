@@ -6,7 +6,7 @@
   "$defs": {
     "process": {
       "type": "object", "additionalProperties": false,
-      "required": ["processId", "createdAtUtc", "imagePath", "imageSha256", "userSid", "elevated"],
+      "required": ["processId", "createdAtUtc", "imagePath"],
       "properties": {
         "processId": {"type": "integer", "minimum": 1, "maximum": 2147483647},
         "createdAtUtc": {"$ref": "common.schema.json#/$defs/utcTime"},

@@ -55,7 +55,7 @@ public sealed class PlatformSignTests
         }
         long Count(string sql)
         {
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
             using var query = connection.CreateCommand(); query.CommandText = sql; return (long)query.ExecuteScalar()!;
         }
     }

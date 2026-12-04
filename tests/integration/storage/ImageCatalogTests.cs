@@ -28,16 +28,15 @@ public sealed class ImageCatalogTests
         {
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
             var source = fixture.Source;
-            var original = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
-            var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-            projection.OnCommitted(receipt); projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database, new());
+            var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
+            var reader = new ImageCatalogReader(source.Instance, source.Database);
             var row = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             Assert.Equal(RunImageOutcome.Captured, row.Outcome);
             Assert.Equal(receipt.Facts.AttemptId, row.Key.AttemptId);
             Assert.NotNull(row.ImageSha256); Assert.NotNull(row.RootSha256);
             Assert.Equal(0, fixture.Base.Count("run_records")); Assert.Equal(0, fixture.Base.Count("record_assets"));
-            var path = Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", row.ImageSha256 + ".bin");
+            var indexed = Assert.Single(RunImageIndex.Read(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId));
+            var path = RunImageIndex.PathFor(source.Instance, indexed.RelativePath!);
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
@@ -45,23 +44,27 @@ public sealed class ImageCatalogTests
                     new(source.Instance, source.Database, new())).OnCommitted(receipt);
                 Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(row.Key, row.ResultSha256));
-                Assert.Equal(1, fixture.Base.Count("execution_image_asset_catalog"));
-                using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+                Assert.Equal(1, fixture.Base.Count("run_images"));
+                using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
                 using var transaction = connection.BeginTransaction(deferred: true);
                 var published = Assert.IsType<RecordAsset>(NotificationReceiptAssets.ReadPublished(connection, transaction, receipt.Facts.RunId));
                 Assert.Equal(row.ImageSha256, published.Sha256); Assert.Equal(row.SizeBytes, published.SizeBytes);
             }
             using (var opened = reader.OpenOriginal(row.Key, row.ResultSha256))
-                RgbCapturePng.Verify(opened, row.Width!.Value, row.Height!.Value);
+            using (var png = new MemoryStream())
+            {
+                opened.CopyTo(png);
+                png.Position = 0;
+                RgbCapturePng.Verify(png, row.Width!.Value, row.Height!.Value);
+            }
             Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(row.Key, new string('0', 64)));
-            Assert.Equal(1, fixture.Base.Count("run_records")); Assert.Equal(1, fixture.Base.Count("record_assets"));
-            Assert.Equal(original, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+            Assert.Equal(1, fixture.Base.Count("run_records"));
+            Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
             Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
-            Assert.Null(projection.ReconcilePage()); Assert.Null(projection.ReconcileAssetsPage());
         });
     }
 
-    [Theory(DisplayName = "An Actual Image Projection Rolls Back As One Catalog And Cannot Grant A Tampered Sql Png Identity")]
+    [Theory(DisplayName = "Run Image Metadata Survives A Failed History Transaction And Rejects An Unbound Capture")]
     [InlineData("rollback")]
     [InlineData("entry")]
     public async Task RevertsImageProjection(string fault)
@@ -69,52 +72,33 @@ public sealed class ImageCatalogTests
         var fixture = new PcStageFixture(hooks: false, nativeWindow: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()); var source = fixture.Source;
-            var original = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
-            var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-            if (fault == "rollback")
-            {
-                fixture.Base.Execute("CREATE TRIGGER records.fixture_image_projection BEFORE INSERT ON execution_image_entries " +
-                    "BEGIN SELECT RAISE(ABORT,'fixture_image_projection'); END;");
-                try
-                {
-                    Assert.Throws<SqliteException>(() => projection.OnCommitted(receipt));
-                    Assert.Equal(0, fixture.Base.Count("execution_image_catalog")); Assert.Equal(0, fixture.Base.Count("execution_image_entries"));
-                    Assert.Equal(0, fixture.Base.Count("record_assets"));
-                }
-                finally { fixture.Base.Execute("DROP TRIGGER records.fixture_image_projection;"); }
-            }
-            projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database, new());
-            var row = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var source = fixture.Source;
+            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var reader = new ImageCatalogReader(source.Instance, source.Database);
+            var row = Assert.Single(reader.ReadPage(query).Items);
             if (fault == "entry")
             {
-                fixture.Base.Execute("UPDATE records.execution_image_entries SET png_sha256='" + new string('0', 64) +
-                    $"' WHERE attempt_id='{receipt.Facts.AttemptId:D}' AND position=0;");
-                Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)));
+                fixture.Base.Execute($"UPDATE run_images SET capture_id='{Guid.NewGuid():D}' WHERE capture_id='{row.Key.CaptureId:D}';");
+                Assert.ThrowsAny<IOException>(() => reader.ReadPage(query));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(row.Key, row.ResultSha256));
-                Assert.ThrowsAny<IOException>(() => projection.OnCommitted(receipt));
+                return;
             }
-            else
+
+            var records = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
+                new(source.Instance, source.Database, new()));
+            fixture.Base.Execute("CREATE TRIGGER fixture_image_history BEFORE INSERT ON history_runs " +
+                "BEGIN SELECT RAISE(ABORT,'fixture_image_history'); END;");
+            try
             {
-                var records = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
-                    new(source.Instance, source.Database, new()));
-                fixture.Base.Execute("CREATE TRIGGER records.fixture_image_assets BEFORE INSERT ON execution_image_asset_catalog " +
-                    "BEGIN SELECT RAISE(ABORT,'fixture_image_assets'); END;");
-                try
-                {
-                    Assert.Throws<SqliteException>(() => records.OnCommitted(receipt));
-                    Assert.Equal(0, fixture.Base.Count("run_records")); Assert.Equal(0, fixture.Base.Count("record_assets"));
-                    Assert.Equal(0, fixture.Base.Count("execution_image_asset_catalog"));
-                    Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
-                }
-                finally { fixture.Base.Execute("DROP TRIGGER records.fixture_image_assets;"); }
-                records.OnCommitted(receipt); records.OnCommitted(receipt);
-                Assert.Equal(1, fixture.Base.Count("run_records")); Assert.Equal(1, fixture.Base.Count("record_assets"));
-                Assert.Equal(1, fixture.Base.Count("execution_image_asset_catalog"));
-                Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
+                Assert.Throws<SqliteException>(() => records.OnCommitted(receipt));
+                Assert.Equal(0, fixture.Base.Count("run_records"));
+                Assert.Equal(row, Assert.Single(reader.ReadPage(query).Items));
             }
-            Assert.Equal(original, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+            finally { fixture.Base.Execute("DROP TRIGGER fixture_image_history;"); }
+            records.OnCommitted(receipt);
+            Assert.Equal(1, fixture.Base.Count("run_records"));
+            Assert.Equal(row, Assert.Single(reader.ReadPage(query).Items));
             Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         });
     }
@@ -128,9 +112,9 @@ public sealed class ImageCatalogTests
         var records = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
         records.OnCommitted(first);
-        var reader = new ImageCatalogReader(source.Instance, source.Database, new());
+        var reader = new ImageCatalogReader(source.Instance, source.Database);
         Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId)).Items);
-        Assert.Equal(1, fixture.Base.Count("execution_image_catalog")); Assert.Equal(0, fixture.Base.Count("run_records"));
+        Assert.Equal(1, fixture.Base.Count("attempt_receipts")); Assert.Equal(0, fixture.Base.Count("run_records"));
         var retries = new ExecutionRetryService(source.Instance, source.Database, new(), source.Lease, fixture.Service);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         _ = retries.Start(pending, DateTimeOffset.UtcNow);
@@ -139,8 +123,8 @@ public sealed class ImageCatalogTests
         Assert.Equal(first.Facts.RunId, second.Facts.RunId); Assert.NotEqual(first.Facts.AttemptId, second.Facts.AttemptId);
         Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId)).Items);
         Assert.Empty(reader.ReadPage(new(second.Facts.RunId, second.Facts.AttemptId)).Items);
-        Assert.Equal(2, fixture.Base.Count("execution_image_catalog")); Assert.Equal(1, fixture.Base.Count("execution_image_asset_catalog"));
-        Assert.Equal(0, fixture.Base.Count("record_assets"));
+        Assert.Equal(2, fixture.Base.Count("attempt_receipts"));
+        Assert.Equal(1, fixture.Base.Count("run_records"));
         Assert.Equal(first, new AttemptReceiptStore(source.Database).Read(first.Facts.AttemptId));
     }
 
@@ -169,11 +153,11 @@ public sealed class ImageCatalogTests
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
             var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
-            var image = Assert.Single(new ImageCatalogReader(source.Instance, source.Database, new())
+            var image = Assert.Single(new ImageCatalogReader(source.Instance, source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             new ExecutionNotificationRegistration(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
             BlobReference sourceReference;
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
             using (var transaction = connection.BeginTransaction(deferred: true))
             {
                 sourceReference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
@@ -188,12 +172,13 @@ public sealed class ImageCatalogTests
                 new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
                 NotificationWebhookEndpoints.LocalSink(sink.Address));
             var reference = Assert.Single(sender.ReadQueuedForSource(sourceReference));
-            var saved = new NotificationDeliveryCodec(source.Instance, new()).Read(reference);
+            var saved = new NotificationDeliveryCodec(source.Instance).Read(reference);
             using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
             Assert.NotNull(root);
             Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root, fixture.Base.Resources, reference));
             var request = Assert.Single(sink.Requests);
-            var bytes = File.ReadAllBytes(Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", image.ImageSha256 + ".bin"));
+            var indexed = Assert.Single(RunImageIndex.Read(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId));
+            var bytes = File.ReadAllBytes(RunImageIndex.PathFor(source.Instance, indexed.RelativePath!));
             var base64 = Convert.ToBase64String(bytes);
             Assert.InRange(request.BodyBytes, 1, 65536);
             using var packet = JsonDocument.Parse(request.Prefix);

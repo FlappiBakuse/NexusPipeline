@@ -12,4 +12,7 @@ public interface IExtensionSecretPort
     ValueTask<SecretFieldState> ApplyAsync(Guid operationId, Guid subjectId, string field, long expectedRevision, SecretChange change, CancellationToken cancellationToken);
     /// <summary>Returns a short-lived plaintext owner only after a fresh authorization check.</summary>
     ValueTask<SecretDraft> ReadAsync(Guid subjectId, string field, CancellationToken cancellationToken);
+    /// <summary>Reads content and its identity from one revision. Null content with an ID means the configured value is unavailable.</summary>
+    ValueTask<(SecretDraft? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        Guid subjectId, string field, CancellationToken cancellationToken);
 }

@@ -12,10 +12,10 @@ using NexusPipeline.Platform.Storage.Execution;
 
 namespace NexusPipeline.Platform.Storage.Journals;
 
-public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecoveryExecutionOwnership
+public sealed class JournalRecoveryOwnership(NexusStateDatabase database) : IRecoveryExecutionOwnership
 {
     private Guid? _executing;
-    private StateDatabase Database => database;
+    private NexusStateDatabase Database => database;
     private readonly JournalWriterStore _writers = new(database);
 
     public WriterStopObservation Observe(Guid journalId) => _writers.Observe(journalId, _executing);
@@ -59,12 +59,11 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
     private bool CanIsolateExecution(RegisteredJournal journal)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT j.journal_id FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id " +
             "WHERE j.journal_id=$id AND j.operation_kind='runAttempt' AND o.operation_kind='execution.start' AND o.initial_journal_id=j.journal_id " +
-            "UNION SELECT p.journal_id FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s USING(session_id) " +
+            "UNION SELECT p.journal_id FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s USING(session_id) " +
             "JOIN main.operation_journals c ON c.journal_id=r.journal_id JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
             "JOIN main.operations o ON o.operation_id=p.operation_id WHERE r.journal_id=$id AND c.operation_kind='configExchange' " +
             "AND p.operation_kind='runAttempt' AND o.operation_kind='execution.start' AND o.initial_journal_id=p.journal_id;";
@@ -78,18 +77,18 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
     }
 
     [SupportedOSPlatform("windows")]
-    internal ExtensionStopProof CaptureExtensionWriters(RuntimeInstance instance, StateDatabase expected,
+    internal ExtensionStopProof CaptureExtensionWriters(RuntimeInstance instance, NexusStateDatabase expected,
         InstanceLease lease, Guid journalId) => ExtensionStopProof.Capture(this, instance, expected, lease, journalId);
 
     [SupportedOSPlatform("windows")]
     private (Guid Executor, ImmutableArray<JournalWriter> Writers) ObserveExtensionWriters(
-        RuntimeInstance instance, StateDatabase expected, InstanceLease lease, Guid journalId)
+        RuntimeInstance instance, NexusStateDatabase expected, InstanceLease lease, Guid journalId)
     {
         lease.VerifyHeld(instance);
         if (!ReferenceEquals(database, expected) || _executing is not { } executor ||
             database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
             !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(database.DatabasePath),
-                Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+                DatabaseLayout.RuntimePath(instance)))
             throw new IOException("extension_recovery_owner_unbound");
         var before = ReadExtensionWriters(journalId);
         if (before.SingleOrDefault(item => item.WriterId == executor)?.Process != JournalWriterStore.CurrentWriter.Process)
@@ -102,7 +101,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
     private ImmutableArray<JournalWriter> ReadExtensionWriters(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadExtensionWritersInside(connection, transaction, journalId);
         transaction.Commit();
@@ -131,7 +130,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
     }
 
     [SupportedOSPlatform("windows")]
-    internal ExtensionStopProof CaptureFailedActivation(RuntimeInstance instance, StateDatabase expected,
+    internal ExtensionStopProof CaptureFailedActivation(RuntimeInstance instance, NexusStateDatabase expected,
         InstanceLease lease, PreparedExtensionActivation.FailedCallback failure) =>
         ExtensionStopProof.CaptureFailure(this, instance, expected, lease, failure);
 
@@ -152,7 +151,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
         [SupportedOSPlatform("windows")]
         internal static ExtensionStopProof Capture(JournalRecoveryOwnership owner, RuntimeInstance instance,
-            StateDatabase expected, InstanceLease lease, Guid journalId)
+            NexusStateDatabase expected, InstanceLease lease, Guid journalId)
         {
             var actual = owner.ObserveExtensionWriters(instance, expected, lease, journalId);
             return new(owner, instance, lease, journalId, actual.Executor, actual.Writers);
@@ -160,12 +159,12 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
         [SupportedOSPlatform("windows")]
         internal static ExtensionStopProof CaptureFailure(JournalRecoveryOwnership owner, RuntimeInstance instance,
-            StateDatabase expected, InstanceLease lease, PreparedExtensionActivation.FailedCallback failure)
+            NexusStateDatabase expected, InstanceLease lease, PreparedExtensionActivation.FailedCallback failure)
         {
             failure.Require(instance, expected, lease, failure.JournalId);
             if (!ReferenceEquals(owner.Database, expected) || expected.InstanceId != instance.InstanceId ||
                 expected.RuntimeRoot != instance.RuntimeRoot || !StringComparer.OrdinalIgnoreCase.Equals(
-                    Path.GetFullPath(expected.DatabasePath), Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+                    Path.GetFullPath(expected.DatabasePath), DatabaseLayout.RuntimePath(instance)))
                 throw new IOException("extension_live_failure_owner_unbound");
             var before = owner.ReadExtensionWriters(failure.JournalId);
             var writer = JournalWriterStore.CurrentWriter;
@@ -185,7 +184,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
             _lease.VerifyHeld(_instance);
             _failure?.Require(_instance, _owner.Database, _lease, journal);
             if (journal != _journal || _failure is null && _owner._executing != _executor ||
-                !DatabaseConnections.IsBound(connection, Path.Combine(_instance.RuntimeRoot, "state", "runtime.db")) ||
+                !DatabaseConnections.IsBound(connection, DatabaseLayout.RuntimePath(_instance)) ||
                 !ReferenceEquals(connection, transaction.Connection) ||
                 !_writers.SequenceEqual(ReadExtensionWritersInside(connection, transaction, journal)))
                 throw new IOException("extension_recovery_writer_set_changed");
@@ -193,7 +192,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
     }
 
     [SupportedOSPlatform("windows")]
-    internal CompletedExtensionProof CaptureCompletedWriters(RuntimeInstance instance, StateDatabase expected,
+    internal CompletedExtensionProof CaptureCompletedWriters(RuntimeInstance instance, NexusStateDatabase expected,
         InstanceLease lease, Guid journalId, ResourceLeaseManager? resources = null, ResourceOperationLease? root = null,
         string? extensionId = null, ProcessIdentityLease? executor = null) =>
         CompletedExtensionProof.Capture(this, instance, expected, lease, journalId, resources, root, extensionId, executor);
@@ -212,14 +211,14 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
         [SupportedOSPlatform("windows")]
         internal static CompletedExtensionProof Capture(JournalRecoveryOwnership owner, RuntimeInstance instance,
-            StateDatabase expected, InstanceLease lease, Guid journalId, ResourceLeaseManager? resources,
+            NexusStateDatabase expected, InstanceLease lease, Guid journalId, ResourceLeaseManager? resources,
             ResourceOperationLease? root, string? extensionId, ProcessIdentityLease? executor)
         {
             lease.VerifyHeld(instance);
             if (!ReferenceEquals(owner.Database, expected) || expected.InstanceId != instance.InstanceId ||
                 expected.RuntimeRoot != instance.RuntimeRoot || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(expected.DatabasePath),
-                    Path.Combine(instance.RuntimeRoot, "state", "runtime.db"))) throw Invalid();
-            var registered = new RecoveryJournalRegistry(expected).ReadJournal(journalId);
+                    DatabaseLayout.RuntimePath(instance))) throw Invalid();
+            var registered = new OperationRecoveryStore(expected).ReadJournal(journalId);
             if (registered.Kind != JournalKind.ExtensionApply || registered.Phase != JournalPhase.Committed) throw Invalid();
             using var borrow = root is null ? null : root.Borrow(resources ?? throw Invalid(), root.OperationId,
                 [new("extension:" + (extensionId ?? throw Invalid()), ResourceClaimMode.Mutation)]);
@@ -234,7 +233,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
         {
             _lease.VerifyHeld(_instance);
             if (journal != _journal || _root is { IsActive: false } ||
-                !DatabaseConnections.IsBound(connection, Path.Combine(_instance.RuntimeRoot, "state", "runtime.db")) ||
+                !DatabaseConnections.IsBound(connection, DatabaseLayout.RuntimePath(_instance)) ||
                 !ReferenceEquals(connection, transaction.Connection) ||
                 !_writers.SequenceEqual(ReadExtensionWritersInside(connection, transaction, journal))) throw Invalid();
         }
@@ -242,11 +241,11 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
     }
 
     [SupportedOSPlatform("windows")]
-    internal MaintenanceStopProof CaptureMaintenanceWriters(RuntimeInstance instance, StateDatabase expected,
+    internal MaintenanceStopProof CaptureMaintenanceWriters(RuntimeInstance instance, NexusStateDatabase expected,
         InstanceLease lease, Guid journalId) => MaintenanceStopProof.Capture(this, instance, expected, lease, journalId);
 
     [SupportedOSPlatform("windows")]
-    internal MaintenanceStopProof CaptureMaintenanceFailure(RuntimeInstance instance, StateDatabase expected,
+    internal MaintenanceStopProof CaptureMaintenanceFailure(RuntimeInstance instance, NexusStateDatabase expected,
         InstanceLease lease, MaintenanceEffectSession.FailedEffect failure) =>
         MaintenanceStopProof.CaptureFailure(this, instance, expected, lease, failure);
 
@@ -257,9 +256,9 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
         internal bool Same(MaintenanceWriterSet other) => Writers.SequenceEqual(other.Writers) && Jobs.SequenceEqual(other.Jobs);
     }
 
-    private static MaintenanceWriterSet ReadMaintenanceWriters(StateDatabase database, Guid journal)
+    private static MaintenanceWriterSet ReadMaintenanceWriters(NexusStateDatabase database, Guid journal)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var value = ReadMaintenanceWritersInside(connection, transaction, journal);
         transaction.Commit();
@@ -268,7 +267,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
     private static MaintenanceWriterSet ReadMaintenanceWritersInside(SqliteConnection connection, SqliteTransaction transaction, Guid journal)
     {
-        var registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journal);
+        var registered = OperationRecoveryStore.ReadJournalInside(connection, transaction, journal);
         if (registered.Kind != JournalKind.UpdateApply) throw new IOException("maintenance_recovery_kind_unbound");
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.Parameters.AddWithValue("$journal", journal.ToString("D"));
@@ -311,13 +310,13 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
 
         [SupportedOSPlatform("windows")]
         internal static MaintenanceStopProof Capture(JournalRecoveryOwnership owner, RuntimeInstance instance,
-            StateDatabase expected, InstanceLease lease, Guid journal)
+            NexusStateDatabase expected, InstanceLease lease, Guid journal)
         {
             lease.VerifyHeld(instance);
             if (!ReferenceEquals(owner.Database, expected) || owner._executing is not { } executor ||
                 expected.InstanceId != instance.InstanceId || expected.RuntimeRoot != instance.RuntimeRoot ||
                 !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(expected.DatabasePath),
-                    Path.Combine(instance.RuntimeRoot, "state", "runtime.db"))) throw Invalid();
+                    DatabaseLayout.RuntimePath(instance))) throw Invalid();
             var before = ReadMaintenanceWriters(expected, journal);
             if (before.Writers.SingleOrDefault(item => item.WriterId == executor)?.Process != JournalWriterStore.CurrentWriter.Process)
                 throw Invalid();
@@ -327,12 +326,12 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
         }
 
         internal static MaintenanceStopProof CaptureFailure(JournalRecoveryOwnership owner, RuntimeInstance instance,
-            StateDatabase expected, InstanceLease lease, MaintenanceEffectSession.FailedEffect failure)
+            NexusStateDatabase expected, InstanceLease lease, MaintenanceEffectSession.FailedEffect failure)
         {
             failure.Require(instance, expected, lease, failure.JournalId);
             if (!ReferenceEquals(owner.Database, expected) || expected.InstanceId != instance.InstanceId ||
                 expected.RuntimeRoot != instance.RuntimeRoot || !StringComparer.OrdinalIgnoreCase.Equals(
-                    Path.GetFullPath(expected.DatabasePath), Path.Combine(instance.RuntimeRoot, "state", "runtime.db"))) throw Invalid();
+                    Path.GetFullPath(expected.DatabasePath), DatabaseLayout.RuntimePath(instance))) throw Invalid();
             var before = ReadMaintenanceWriters(expected, failure.JournalId);
             if (before.Writers.SingleOrDefault(item => item.WriterId == failure.Facts.Writer.WriterId) != failure.Facts.Writer ||
                 !before.Jobs.Any(item => item.WriterId == failure.Facts.Writer.WriterId && item.Name == failure.Facts.JobName)) throw Invalid();
@@ -346,7 +345,7 @@ public sealed class JournalRecoveryOwnership(StateDatabase database) : IRecovery
             _lease.VerifyHeld(_instance);
             _failure?.Require(_instance, _owner.Database, _lease, journal);
             if (journal != _journal || _failure is null && _owner._executing != _executor ||
-                !DatabaseConnections.IsBound(connection, Path.Combine(_instance.RuntimeRoot, "state", "runtime.db")) ||
+                !DatabaseConnections.IsBound(connection, DatabaseLayout.RuntimePath(_instance)) ||
                 !ReferenceEquals(connection, transaction.Connection) ||
                 !_set.Same(ReadMaintenanceWritersInside(connection, transaction, journal))) throw Invalid();
         }

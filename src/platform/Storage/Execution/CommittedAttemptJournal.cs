@@ -1,4 +1,3 @@
-using System.Globalization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
@@ -9,14 +8,14 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class CommittedAttemptJournal
 {
-    internal static JournalDocument Read(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static JournalDocument Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RegisteredJournal registered, RunAttemptPlan attempt)
     {
         if (registered is not { Kind: JournalKind.RunAttempt, Phase: JournalPhase.Committed } ||
             registered.Revision is < 1 or > JournalCapacityLimits.MaximumRevisions) throw Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var current = RecoveryJournalRegistry.ReadInside(connection, transaction, registered.JournalId);
+        var current = OperationRecoveryStore.ReadInside(connection, transaction, registered.JournalId);
         AttemptPreparedBinding.RequireRegistration(current, attempt);
         var receipt = AttemptReceiptStore.ReadInside(connection, transaction, Guid.Parse(attempt.AttemptId)) ?? throw Invalid();
         using var operation = DatabaseConnections.Command(connection, transaction,
@@ -26,17 +25,7 @@ internal static class CommittedAttemptJournal
             current.PlanPath != registered.PlanPath || current.PlanDigest != registered.PlanDigest ||
             receipt.JournalId != current.JournalId || receipt.OperationId != current.OperationId ||
             receipt.PlanDigest != current.PlanDigest || (long)operation.ExecuteScalar()! != 1) throw Invalid();
-        using var publication = JournalPublicationGate.Acquire(instance, current.JournalId);
-        var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", current.JournalId.ToString("D")));
-        using var held = StableDirectoryLease.Acquire(directory);
-        var names = Directory.EnumerateFileSystemEntries(directory).Take(JournalCapacityLimits.MaximumRevisions + 1)
-            .Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray();
-        if (names.Length != current.Revision || names.Where((name, index) => name != Name(index + 1)).Any()) throw Invalid();
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(directory, Name(current.Revision)));
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is < 1 or > StrictJson.MaximumBytes) throw Invalid();
-        var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-        var document = JournalDocument.Read(bytes, contracts);
+        var document = OperationStateRows.Read(connection, transaction, instance.InstanceId, current.JournalId) ?? throw Invalid();
         if (document.InstanceId != instance.InstanceId || document.JournalId != current.JournalId ||
             document.Kind != current.Kind || document.Phase != current.Phase || document.Revision != current.Revision ||
             document.PlanPath != current.PlanPath || document.PlanDigest != current.PlanDigest ||
@@ -47,6 +36,5 @@ internal static class CommittedAttemptJournal
         return document;
     }
 
-    private static string Name(long revision) => revision.ToString("D10", CultureInfo.InvariantCulture) + ".json";
     private static IOException Invalid() => new("execution_committed_reference_unbound");
 }

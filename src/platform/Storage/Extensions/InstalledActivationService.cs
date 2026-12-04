@@ -13,7 +13,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed record InstalledActivationResult(string ExtensionId, long InstalledRevision, Guid ActivationId);
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledActivationService(RuntimeInstance instance, StateDatabase database,
+internal sealed class InstalledActivationService(RuntimeInstance instance, NexusStateDatabase database,
     InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources,
     RecoveryIndex recovery, ExtensionCatalogStore? catalog, ExtensionActivator activator)
 {
@@ -30,7 +30,6 @@ internal sealed class InstalledActivationService(RuntimeInstance instance, State
         using (DirectoryAttributeScope.Hold(instance))
         using (InstanceReadScope.Hold(instance, contracts))
         using (DatabaseReadScope.Hold(database.DatabasePath))
-        using (BlobReadScope.Hold(instance))
         {
             var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadCurrent(extensionId)
                 ?? throw new IOException("extension_installed_activation_unbound");
@@ -48,6 +47,7 @@ internal sealed class InstalledActivationService(RuntimeInstance instance, State
     {
         lease.VerifyHeld(instance); lease.RequireExtensionActivator(activator, resources);
         acceptedHostCancellation.ThrowIfCancellationRequested();
+        if (database.ExtensionRecoveryBlocked(extensionId)) throw new IOException("extension_asset_recovery_unverified");
         using var origin = InstalledActivationOrigin.Prepare(instance, database, lease, contracts, roots, catalog,
             resources, recovery, root, inventory, extensionId, executor);
         await using var source = PreparedExtensionActivation.PrepareInstalled(origin, instance, database, lease,

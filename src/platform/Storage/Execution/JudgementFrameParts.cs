@@ -8,7 +8,7 @@ internal static class JudgementFrameParts
 {
     private const int PartBytes = 1024 * 1024;
 
-    internal static ImmutableArray<BlobReference> Write(ImmutableBlobStore blobs, ReadOnlyMemory<byte> bytes,
+    internal static ImmutableArray<BlobReference> Write(RuntimePayloadStore blobs, ReadOnlyMemory<byte> bytes,
         int maximumBytes, Action<BlobReference> hold)
     {
         if (maximumBytes is < 1 or > 32 * 1024 * 1024 || bytes.Length < 1 || bytes.Length > maximumBytes) throw Invalid();
@@ -38,7 +38,7 @@ internal static class JudgementFrameParts
         if (sum != sizeBytes) throw Invalid();
     }
 
-    internal static byte[] Read(ImmutableBlobStore blobs, long sizeBytes, string sha256,
+    internal static byte[] Read(RuntimePayloadStore blobs, long sizeBytes, string sha256,
         ImmutableArray<BlobReference> parts, int maximumBytes)
     {
         Require(sizeBytes, sha256, parts, maximumBytes);

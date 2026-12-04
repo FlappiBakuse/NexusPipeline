@@ -49,7 +49,7 @@ public sealed class AssetPreparationSources : IDisposable
             throw new IOException("asset_source_unbound");
         source.Position = 0;
         PhysicalPathPolicy.NormalizeWithoutLinks(destination);
-        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 65536, FileOptions.WriteThrough);
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 65536, FileOptions.SequentialScan);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[65536];
         long written = 0;
@@ -65,7 +65,7 @@ public sealed class AssetPreparationSources : IDisposable
         }
         if (written != asset.Content.SizeBytes || Convert.ToHexStringLower(hash.GetHashAndReset()) != asset.Content.Sha256)
             throw new IOException("asset_source_changed");
-        output.Flush(flushToDisk: true);
+        output.Flush();
         return PhysicalObjectIdentity.Read(output.SafeFileHandle);
     }
 

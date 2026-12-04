@@ -16,8 +16,12 @@ namespace NexusPipeline.Platform.Storage.Settings;
 [SupportedOSPlatform("windows")]
 public static class HostStartupSettings
 {
-    public static HostSettingsService Create(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public static HostSettingsService Create(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex recovery)
+        => Create(instance, database, lease, resources, recovery, null, null);
+
+    internal static HostSettingsService Create(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+        ResourceLeaseManager resources, RecoveryIndex recovery, RuntimeConfigStore? config, SettingsStartupValues? startup)
     {
         var host = PhysicalPathPolicy.RuntimeProcessPath();
         var executable = host;
@@ -29,19 +33,17 @@ public static class HostStartupSettings
             using var manifest = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (manifest.Length is < 1 or > StrictJson.MaximumBytes) throw ApplicationTree.Changed();
             var bytes = new byte[checked((int)manifest.Length)]; manifest.ReadExactly(bytes);
-            // Existing v2 applications keep their declared entries; new applications select their owned GUI launcher.
-            var launcher = ApplicationManifest.Read(new(), bytes, null).Files.SingleOrDefault(file => file.RelativePath == ApplicationTree.LauncherEntry);
-            if (launcher is not null)
-            {
-                executable = Path.Combine(Path.GetDirectoryName(host)!, ApplicationTree.LauncherEntry);
-                imageSha256 = launcher.Sha256!;
-            }
+            var launcher = ApplicationManifest.Read(new(), bytes, null).Files.Single(file => file.RelativePath == ApplicationTree.LauncherEntry);
+            executable = Path.Combine(Path.GetDirectoryName(host)!, ApplicationTree.LauncherEntry);
+            imageSha256 = launcher.Sha256!;
         }
-        return CreateForInstallation(instance, database, lease, resources, recovery, executable, new StartupRegistrationEffects(), imageSha256);
+        return CreateForInstallation(instance, database, lease, resources, recovery, executable, new StartupRegistrationEffects(),
+            imageSha256, config, startup);
     }
 
-    internal static HostSettingsService CreateForInstallation(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex recovery, string executable, IStartupRegistrationEffects effects, string? imageSha256 = null)
+    internal static HostSettingsService CreateForInstallation(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+        ResourceLeaseManager resources, RecoveryIndex recovery, string executable, IStartupRegistrationEffects effects,
+        string? imageSha256 = null, RuntimeConfigStore? config = null, SettingsStartupValues? startup = null)
     {
         using var process = JobNative.OpenProcess(0x1000, false, Environment.ProcessId);
         var identity = ProcessIdentityReader.ReadMetadata(process, Environment.ProcessId);
@@ -53,6 +55,7 @@ public static class HostStartupSettings
         var template = new StartupRegistrationCommand(definition, imageSha256 ?? Convert.ToHexStringLower(SHA256.HashData(image)));
         var coordinator = new StartupRegistrationCoordinator(instance, database, lease, recovery, effects, template);
         var values = new HostSettingsStore(database).Read().Values;
-        return new(instance, database, lease, resources, new(values.Desktop.Mode, values.Service, values.Updates.PluginSource), coordinator);
+        return new(instance, database, lease, resources, startup ?? new(values.Desktop.Mode, values.Service, values.Updates.PluginSource),
+            coordinator) { Config = config };
     }
 }

@@ -6,6 +6,7 @@
     "NexusPipeline.StorageTests.StartupAdmissionTests",
     "NexusPipeline.StorageTests.StartupConnectionTests",
     "NexusPipeline.StorageTests.StartupPresentationTests",
+    "NexusPipeline.StorageTests.RuntimeStorageTests",
     "NexusPipeline.StorageTests.StartupChannelTests"
   ]
 }

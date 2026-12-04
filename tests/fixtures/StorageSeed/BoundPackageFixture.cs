@@ -95,14 +95,14 @@ internal sealed class BoundPackageFixture : IDisposable
 
     internal ResourceOperationLease Acquire(Guid? operation = null, bool catalogClaim = true)
     {
-        var claims = new List<ResourceClaim> { new("blobs:content", ResourceClaimMode.Reference) };
+        var claims = new List<ResourceClaim> { new("runtime:payloads", ResourceClaimMode.Reference) };
         if (catalogClaim) claims.Add(new("extensions:catalog", ResourceClaimMode.Reference));
         return Catalog.Resources.TryAcquire(operation ?? OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
     }
 
     internal VerifiedExtensionPackage Prepare(ResourceOperationLease root) => VerifiedExtensionPackage.Prepare(Catalog.Store,
         _channel, OperationId, root, _original["extensionId"]!.GetValue<string>(), Archive, Catalog.Contracts, CancellationToken.None);
-    internal ImmutableBlobStore Blobs => new(Catalog.Instance, Catalog.Contracts);
+    internal RuntimePayloadStore Blobs => new(Catalog.Instance, Catalog.Contracts);
     internal string Fingerprint() => string.Join("\n", Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories)
         .OrderBy(path => path, StringComparer.Ordinal).Select(path =>
             Path.GetRelativePath(Root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))));

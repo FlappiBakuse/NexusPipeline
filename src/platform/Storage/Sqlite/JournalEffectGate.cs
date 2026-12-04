@@ -5,7 +5,7 @@ using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-public sealed class JournalEffectGate(StateDatabase database) : IJournalEffectGate
+public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEffectGate
 {
     public EffectGateSnapshot Read(Guid journalId) => HistoryReadScope.ReadDatabase(database,
         (connection, transaction) => ReadInside(connection, transaction, journalId));
@@ -50,7 +50,7 @@ public sealed class JournalEffectGate(StateDatabase database) : IJournalEffectGa
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new IOException("effect_gate_journal_missing");
-        if (reader.GetString(0) is not ("runAttempt" or "updateApply" or "extensionApply" or "assetPrepare" or "secretPrepare")) return;
+        if (reader.GetString(0) is not ("runAttempt" or "updateApply" or "extensionApply" or "assetPrepare")) return;
         if (reader.IsDBNull(1) || reader.GetString(1) != expected.ToString().ToLowerInvariant() ||
             reader.IsDBNull(3) || reader.GetInt64(3) != (expected == EffectGateState.Unentered ? 1 : 2) || requireApplying && reader.GetString(2) != "applying")
             throw new IOException("effect_gate_decision_required");
@@ -85,7 +85,7 @@ public sealed class JournalEffectGate(StateDatabase database) : IJournalEffectGa
             command.CommandText = "UPDATE main.recovery_index_state SET revision=revision+1,ready=0 WHERE singleton=1;";
             if (command.ExecuteNonQuery() != 1) throw new IOException("effect_gate_index_missing");
             return current.Gate with { Revision = revision, State = next };
-        });
+        }, durable: true);
     }
 
     private (EffectGateSnapshot Gate, JournalPhase JournalPhase, long JournalRevision, string PlanPath, string[] Resources)
@@ -104,7 +104,7 @@ public sealed class JournalEffectGate(StateDatabase database) : IJournalEffectGa
             if (!reader.Read()) throw new IOException("effect_gate_missing");
             gate = new(database.InstanceId, journalId, Guid.Parse(reader.GetString(0)), Enum.Parse<JournalKind>(reader.GetString(1), true),
                 reader.GetString(2), reader.GetInt64(3), Enum.Parse<EffectGateState>(reader.GetString(4), true));
-            if (gate.Kind is not (JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply or JournalKind.AssetPrepare or JournalKind.SecretPrepare) ||
+            if (gate.Kind is not (JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply or JournalKind.AssetPrepare) ||
                 gate.Revision != (gate.State == EffectGateState.Unentered ? 1 : 2)) throw new IOException("effect_gate_state_revision_unbound");
             phase = Enum.Parse<JournalPhase>(reader.GetString(5), true);
             journalRevision = reader.GetInt64(6);

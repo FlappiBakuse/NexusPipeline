@@ -21,10 +21,10 @@ public sealed class RetirementHistoryTests
         var source = fixture.Source;
         var records = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
-        var retirement = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
-        var logs = new LogCatalogReader(source.Instance, source.Database, new());
-        var registry = new RecoveryJournalRegistry(source.Database);
+        var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease,
+            fixture.Base.Resources, fixture.Base.Index);
+        var logs = new LogCatalogReader(source.Instance, source.Database);
+        var registry = new OperationRecoveryStore(source.Database);
         var cleanup = new OwnedCleanupExecutor(source.Instance, new(), source.Database, fixture.Base.Index);
         var runs = new List<(LogCatalogQuery Query, LogCatalogItem[] Retired)>();
         for (var index = 0; index < 2; index++)

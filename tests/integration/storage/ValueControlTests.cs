@@ -80,7 +80,7 @@ public sealed class ValueControlTests
         var result = service.Apply(subject, source.BindingA, 1, "", ConfigurationSyntax.Json, request, DateTimeOffset.UtcNow);
         Assert.Equal(2, result.Saved.Revision); Assert.Equal(live, File.ReadAllBytes(source.Configuration));
         var changed = Assert.Single(result.Saved.Tree.Entries);
-        using (var content = new ImmutableBlobStore(source.Instance, new()).OpenVerified(new($"blobs/content/{changed.Sha256}.bin", changed.SizeBytes, changed.Sha256!)))
+        using (var content = new RuntimePayloadStore(source.Instance, new()).OpenVerified(new($"blobs/content/{changed.Sha256}.bin", changed.SizeBytes, changed.Sha256!)))
         using (var json = JsonDocument.Parse(content)) Assert.False(json.RootElement.GetProperty("fixture").GetBoolean());
         var catalog = source.Definitions.Read(); var binding = catalog.Bindings.Single(item => item.Id == source.BindingA);
         var changes = new AutomationChanges(catalog.Revision, [], [], [], [binding with { Priority = binding.Priority + 1 }], [], [], []);

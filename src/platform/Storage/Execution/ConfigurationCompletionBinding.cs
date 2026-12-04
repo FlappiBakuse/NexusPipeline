@@ -13,11 +13,11 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class ConfigurationCompletionBinding
 {
-    internal static IReadOnlyList<SnapshotCompletionIntent> ReadIntents(RuntimeInstance instance, StateDatabase database,
+    internal static IReadOnlyList<SnapshotCompletionIntent> ReadIntents(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid parentJournalId) =>
         SnapshotIntentCodec.Read(AttemptPreparedBinding.Read(instance, contracts, database, parentJournalId).ValidatedRead.History[^1].Root);
 
-    internal static void PrepareIntent(RuntimeInstance instance, StateDatabase database, ContractReader contracts, RegisteredJournal parent,
+    internal static void PrepareIntent(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RegisteredJournal parent,
         Func<SnapshotCompletionIntent> createIntent, Action beforeAppend)
     {
         var bound = AttemptPreparedBinding.Read(instance, contracts, database, parent.JournalId);
@@ -39,7 +39,7 @@ internal static class ConfigurationCompletionBinding
             ["receiptId"] = intended.CompletionOperationId.ToString("D"), ["recordedAt"] = document["updatedAt"]!.GetValue<string>(),
             ["stepId"] = SnapshotIntentCodec.Step, ["effect"] = "completed", ["detailCode"] = SnapshotIntentCodec.Reason
         });
-        var store = new JournalStore(instance, contracts);
+        var store = new OperationStateStore(instance, contracts);
         beforeAppend();
         store.Append(parent.JournalId, parent.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
         new AttemptPreparedProjection(store, new(database), new(database), null).Synchronize(bound.Plan, false);
@@ -53,19 +53,19 @@ internal static class ConfigurationCompletionBinding
             existing.EvidenceDigest != intended.EvidenceDigest || !existing.SlotKeys.SequenceEqual(intended.SlotKeys)) throw new OperationConflictException();
     }
 
-    internal static ImmutableArray<ConfigurationRunStatus> Read(RuntimeInstance instance, StateDatabase database,
+    internal static ImmutableArray<ConfigurationRunStatus> Read(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid parentJournalId)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("attempt_configuration_instance_unbound");
-        var registry = new RecoveryJournalRegistry(database).ReadSnapshot(parentJournalId);
+        var registry = new OperationRecoveryStore(database).ReadSnapshot(parentJournalId);
         RecoveryRegistryPolicy.Verify(registry);
-        new JournalRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedScope(registry.Journals);
+        new OperationStateRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedScope(registry.Journals);
         var parent = registry.Journals.Single(item => item.JournalId == parentJournalId);
         if (parent.Kind != JournalKind.RunAttempt || parent.Phase is not (JournalPhase.Prepared or JournalPhase.Applied))
             throw new IOException("attempt_configuration_parent_unbound");
         var bound = AttemptPreparedBinding.Read(instance, contracts, database, parentJournalId);
-        var physical = new JournalStore(instance, contracts).Read(parentJournalId);
+        var physical = new OperationStateStore(instance, contracts).Read(parentJournalId);
         if (physical.Phase != parent.Phase || physical.Revision != parent.Revision || NoEffectReceipt.Recorded(physical.Root))
             throw new IOException("attempt_configuration_parent_unbound");
         var gate = new JournalEffectGate(database).Read(parentJournalId);
@@ -81,12 +81,12 @@ internal static class ConfigurationCompletionBinding
         if (parent.Phase == JournalPhase.Applied)
             AttemptTerminalEvidence.RequireCollected(database, AttemptWriterState.Read(instance, database, contracts, parentJournalId));
         AttemptTerminalEvidence.RequireStopped(database, parentJournalId);
-        if (new RecoveryJournalRegistry(database).ReadActiveSnapshot().Revision != registry.Revision)
+        if (new OperationRecoveryStore(database).ReadActiveSnapshot().Revision != registry.Revision)
             throw new IOException("attempt_configuration_registry_changed");
         return groups;
     }
 
-    private static IDisposable HoldUnenteredEffects(RuntimeInstance instance, StateDatabase database, ContractReader contracts, RunAttemptPlan plan)
+    private static IDisposable HoldUnenteredEffects(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RunAttemptPlan plan)
     {
         var held = new Held();
         try

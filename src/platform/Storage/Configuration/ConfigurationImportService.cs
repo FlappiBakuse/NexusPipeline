@@ -22,7 +22,7 @@ public sealed record ConfigurationImportRequest(Guid OperationId, Guid BindingId
 }
 
 [SupportedOSPlatform("windows")]
-public sealed class ConfigurationImportService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class ConfigurationImportService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease instanceLease, ResourceLeaseManager resources, IBatchPersistenceObserver? observer = null,
     ExecutionProviderRegistry? providers = null)
 {
@@ -37,7 +37,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
         var replay = ReadAccepted(subject, request);
         if (replay is not null) return replay;
         using var definitions = Acquire(Guid.NewGuid(), [new("automation:definitions", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)]);
+            new("runtime:payloads", ResourceClaimMode.Reference)]);
         var held = new List<IDisposable>();
         try
         {
@@ -53,7 +53,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
                 new ResourceClaim(ConfigurationRevisionService.ResourceKey(target.Address), ResourceClaimMode.Mutation)))
                 .Concat(selectedSource is null ? [] : new[] { new ResourceClaim(ConfigurationRevisionService.ResourceKey(new(request.BindingId, BindingConfigurationSource.ResourceId)), ResourceClaimMode.Mutation) })
                 .Append(new($"configuration:script:{resolved.ScriptId:D}", ResourceClaimMode.Reference))));
-            var archives = Capture(targets, resolved.RequiredFiles, held, cancellation);
+            var archives = Capture(targets, resolved.RequiredFiles, held, cancellation, out var sources);
             if (validateGenericContent)
                 for (var index = 0; index < targets.Length; index++)
                 {
@@ -76,7 +76,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
                 resolved.Binding, resolved.BaseScript, selectedSource, digest));
             var batch = RevisionBatchPolicy.Freeze(new(changes));
             using var prepared = batches.Prepare(batch);
-            RequireCurrent(targets, archives, cancellation);
+            foreach (var source in sources) source.RequireNamespace(cancellation);
             if (!physical.SequenceEqual(PhysicalResourceAdmission.Merge(targets.SelectMany(target =>
                 PhysicalResourceAdmission.Read(target.TargetPath, ResourceClaimMode.Reference)))))
                 throw new IOException("configuration_import_source_changed");
@@ -84,7 +84,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
             instanceLease.VerifyHeld(instance);
             void RequireCurrentProvider() { requireSource?.Invoke(); if (resolved.Provider is not null) _ = resolved.Provider.Use(_ => true); }
             return batches.CommitChecked(ConfigurationBatchStore.Identity(request.OperationId, subject, batch), prepared, [],
-                acceptedAt, RequireCurrentProvider);
+                acceptedAt, RequireCurrentProvider, resolved.Paths);
         }
         finally { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); }
     }
@@ -100,7 +100,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
     }
 
     private sealed record BoundImport(Guid ScriptId, AutomationBinding Binding, AutomationScript BaseScript, ConfigurationTarget[] Targets, IReadOnlyDictionary<string, string> RequiredFiles,
-        ExecutionProviderRegistry.PreparedExecutionProvider? Provider);
+        ExecutionProviderRegistry.PreparedExecutionProvider? Provider, IReadOnlyDictionary<ConfigurationAddress, AutomationPath> Paths);
 
     private BoundImport Resolve(ConfigurationImportRequest request, List<IDisposable> held, BindingScriptSource? selectedSource)
     {
@@ -114,6 +114,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
             throw new ConfigurationException("configuration_binding_revision_conflict");
         var revisions = new ConfigurationRevisionStore(instance, database, contracts);
         var required = new Dictionary<string, string>(StringComparer.Ordinal);
+        var paths = new Dictionary<ConfigurationAddress, AutomationPath>();
         var provider = ProviderConfigurationPolicy.Acquire(script, providers);
         if (provider is not null) held.Add(provider);
         var declarations = provider is null ? [] : ProviderConfigurationPolicy.Declarations(script, provider);
@@ -128,6 +129,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
                 GenericConfigurationPolicy.ResourceId(item) == selected.ResourceId)
                     ?? throw new ConfigurationException("configuration_resource_missing") : script.ConfigurationPaths[adapter.DeclarationIndex];
             var address = new ConfigurationAddress(binding.Id, selected.ResourceId);
+            paths.Add(address, path);
             var stored = revisions.ReadStored(address);
             if ((stored?.Revision.Revision ?? 0) != selected.ExpectedRevision)
                 throw new ConfigurationException("configuration_revision_conflict");
@@ -145,40 +147,31 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, StateDa
                 provider!.Use(package => ProviderConfigurationPolicy.Contract(provider.ExtensionId, package.Declaration.EntryId, declaration)) : adapter is null ? GenericConfigurationPolicy.Contract(path) :
                 AdapterConfigurationPolicy.Contract(script, adapter), target);
         }).ToArray();
-        return new(script.Id, binding, baseScript, targets, required, provider);
+        return new(script.Id, binding, baseScript, targets, required, provider, paths);
     }
 
     private ArchivedFileTree[] Capture(ConfigurationTarget[] targets, IReadOnlyDictionary<string, string> required,
-        List<IDisposable> held, CancellationToken cancellation)
+        List<IDisposable> held, CancellationToken cancellation, out List<TreeReadLease> sources)
     {
         var archives = new List<ArchivedFileTree>();
-        var archiver = new FileTreeArchive(new(SnapshotBudget.Default), new(instance, contracts));
+        sources = new(targets.Length);
+        var archiver = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, contracts));
         long bytes = 0; var entries = 0;
         foreach (var target in targets)
         {
-            var archive = archiver.Capture(target.TargetPath, cancellation);
+            var source = archiver.CaptureProtected(target.TargetPath, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target.TargetPath)!),
+                cancellation, out var archive);
+            held.Add(source);
+            sources.Add(source);
             if (archive.Snapshot.Shape == FileObjectKind.Missing || required.TryGetValue(target.Address.ResourceId, out var file) &&
                 !archive.Snapshot.Entries.Any(entry => entry.Kind == FileObjectKind.File && entry.RelativePath == file))
                 throw new ConfigurationException("configuration_import_source_missing");
             bytes = checked(bytes + archive.Snapshot.Entries.Sum(entry => entry.SizeBytes)); entries += archive.Snapshot.Entries.Count;
             if (bytes > SnapshotBudget.Default.MaximumTotalBytes || entries > SnapshotBudget.Default.MaximumEntries)
                 throw new ConfigurationException("configuration_import_limit");
-            held.Add(TreeReadLease.Acquire(target.TargetPath, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target.TargetPath)!), archive));
             archives.Add(archive);
         }
         return archives.ToArray();
-    }
-
-    private static void RequireCurrent(ConfigurationTarget[] targets, ArchivedFileTree[] archives, CancellationToken cancellation)
-    {
-        var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        for (var index = 0; index < targets.Length; index++)
-        {
-            var actual = scanner.Capture(targets[index].TargetPath, cancellation);
-            if (actual.Shape != archives[index].Snapshot.Shape || !actual.Entries.SequenceEqual(archives[index].Snapshot.Entries) ||
-                !PhysicalTreeIdentity.Capture(targets[index].TargetPath, actual).SequenceEqual(archives[index].OriginalObjects))
-                throw new IOException("configuration_import_source_changed");
-        }
     }
 
     private ResourceOperationLease Acquire(Guid operationId, IReadOnlyList<ResourceClaim> claims)

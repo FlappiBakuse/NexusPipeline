@@ -61,7 +61,7 @@ public sealed class CaptureOwnerTests
         {
             var installed = File.ReadAllBytes(source.Configuration);
             var identity = PhysicalObjectIdentity.Read(source.Configuration);
-            var refusal = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(instance,
+            var refusal = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
                 Path.Combine(source.Root, "capture-restart-diagnostics"), new JournalStartupAdmission(instance, new())));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", refusal.Message);
             var unchanged = AttemptWriterState.Read(instance, source.Database, new(), fixture.Parent);
@@ -76,7 +76,7 @@ public sealed class CaptureOwnerTests
             Assert.Equal(original.State, unavailable.State); Assert.Null(unavailable.Result);
             return;
         }
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "capture-restart-diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "capture-restart-diagnostics"),
             new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
@@ -119,10 +119,10 @@ public sealed class CaptureOwnerTests
         Assert.Single(ExecutionCaptureCodec.Read(after.Latest.Root, after.Total, after.Attempt.ExecutionPlan.Sha256));
     }
 
-    private static CaptureSavedEvidence ReadCapture(RuntimeInstance instance, StateDatabase database,
+    private static CaptureSavedEvidence ReadCapture(RuntimeInstance instance, NexusStateDatabase database,
         AttemptWriterState state) => Assert.Single(new CaptureEvidenceReader(instance, database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new JournalStore(instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(instance, new()).ReadAllRevisions(state.Journal.JournalId)));
 
     private static string ContentPath(RuntimeInstance instance, BlobReference reference) =>
         Path.Combine(instance.RuntimeRoot, reference.RelativePath.Replace('/', Path.DirectorySeparatorChar));

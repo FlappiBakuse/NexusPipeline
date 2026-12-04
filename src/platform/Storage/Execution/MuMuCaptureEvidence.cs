@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class MuMuCaptureEvidence(ImmutableBlobStore blobs)
+internal sealed class MuMuCaptureEvidence(RuntimePayloadStore blobs)
 {
     internal CaptureCommandSaved ReadRoot(ExecutionCaptureIntent intent, CaptureSavedEvidence prior,
         ExecutionPlan total)

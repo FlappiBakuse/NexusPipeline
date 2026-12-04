@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Configuration;
@@ -10,18 +11,40 @@ using NexusPipeline.Platform.Storage.Secrets;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal sealed record CompiledProjectChoice(ConfigurationReadStamp Source, BlobReference Snapshot, BlobReference Content);
+internal sealed record ProjectProgramVersion(string Name, string Path, string ArchiveSha256);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record SavedProjectChoice(
+    [property: JsonRequired] JsonElement Selection, [property: JsonRequired] ProjectProgramVersion[] ProgramInputs);
 
-internal sealed class ProjectChoiceStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal const string ResourceId = "$project-choice";
+    internal const int MaximumBytes = 81920;
     internal static ConfigurationAddress Address(Guid bindingId) => new(bindingId, ResourceId);
+
+    internal static ProjectProgramVersion[] ProgramInputs(IEnumerable<CompiledResourceTree> resources) =>
+        resources.Where(tree => tree.IncludedPaths is not null).OrderBy(tree => tree.Name, StringComparer.Ordinal)
+            .Select(tree => new ProjectProgramVersion(tree.Name, tree.Path, tree.Archive!.Sha256)).ToArray();
+
+    internal static byte[] Encode(JsonElement selection, ProjectProgramVersion[] programInputs) =>
+        BoundedJson.Serialize(new SavedProjectChoice(selection, programInputs), null, MaximumBytes);
+
+    internal static SavedProjectChoice Decode(byte[] bytes)
+    {
+        using var parsed = StrictJson.Parse(bytes);
+        var choice = parsed.Deserialize<SavedProjectChoice>();
+        if (choice?.Selection.ValueKind != JsonValueKind.Object || choice.ProgramInputs is not { Length: <= 8 } ||
+            choice.ProgramInputs.Any(value => value is null || !FileTreePolicy.Digest(value.ArchiveSha256)))
+            throw new IOException("project_selection_invalid");
+        return choice;
+    }
 
     [SupportedOSPlatform("windows")]
     internal ConfigurationSaveResult? Replay(Guid operationId, string subject, Guid bindingId, long bindingRevision,
         long expectedRevision, string extensionId, JsonElement choice, IReadOnlyList<ProjectInputIntent>? intents = null, string? providerId = null)
     {
         var digest = RequestDigest(bindingId, bindingRevision, expectedRevision, extensionId, choice, intents);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         var reference = SecretDocumentRows.Find(connection, null, operationId);
         if (reference is null) return new ConfigurationRevisionStore(instance, database, contracts)
             .LookupSource(operationId, subject, Address(bindingId), digest);
@@ -39,8 +62,8 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, StateDatabase
         CompiledProjectDocument project, Action requireCurrent, DateTimeOffset acceptedAt)
     {
         requireCurrent();
-        var bytes = BoundedJson.Serialize(project.Selection, null, 65536);
-        var content = new ImmutableBlobStore(instance, contracts).PersistContent(bytes, default);
+        var bytes = Encode(project.Selection, ProgramInputs(project.ResourceTrees));
+        var content = new RuntimePayloadStore(instance, contracts).PersistContent(bytes, default);
         var tree = new FileTreeSnapshot(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]);
         var change = new ConfigurationRevisionChange(Address(project.BindingId), expectedRevision, project.BindingRevision,
             Contract(project), tree, ConfigurationUpdateKind.Manual)
@@ -55,7 +78,7 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, StateDatabase
     internal async ValueTask VerifyReplayAsync(SecretDocumentService service, Guid operationId, IReadOnlyList<ProjectProtectedEdit> edits,
         Action requireCurrent, CancellationToken cancellation)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         var reference = SecretDocumentRows.Find(connection, null, operationId);
         if (reference is null) throw new Core.Operations.OperationConflictException();
         var source = new SecretDocumentFormat(instance, contracts).Read(reference);
@@ -83,8 +106,8 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, StateDatabase
             changes.Add(new(project.BindingId, key, edit?.Intent.ExpectedRevision ?? state.Revision,
                 edit?.Intent.Disposition ?? Core.Secrets.SecretDisposition.Keep, edit?.Value));
         }
-        var bytes = BoundedJson.Serialize(project.Selection, null, 65536);
-        var content = new ImmutableBlobStore(instance, contracts).PersistContent(bytes, cancellation);
+        var bytes = Encode(project.Selection, ProgramInputs(project.ResourceTrees));
+        var content = new RuntimePayloadStore(instance, contracts).PersistContent(bytes, cancellation);
         var tree = new FileTreeSnapshot(FileObjectKind.File, [new("", FileObjectKind.File, content.SizeBytes, content.Sha256)]);
         var change = new ConfigurationRevisionChange(Address(project.BindingId), expectedRevision, project.BindingRevision,
             Contract(project), tree, ConfigurationUpdateKind.Manual)
@@ -93,8 +116,8 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, StateDatabase
         using var prepared = new ConfigurationRevisionStore(instance, database, contracts).Prepare(change);
         var publication = prepared.Use((frozen, manifest) => new ProjectChoicePublication(frozen, manifest, acceptedAt));
         long revision;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
-            revision = ExtensionDocumentRows.Read(connection, null, extension, ProjectChoicePublication.Name(project.BindingId))?.Revision ?? 0;
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+            revision = ExtensionDocumentRows.Read(connection, null, extension, ProjectChoicePublication.Name(project.BindingId), database.ExtensionAssets)?.Revision ?? 0;
         await service.WriteAsync(operationId, subject, extension, ProjectChoicePublication.Name(project.BindingId), revision, bytes,
             changes, requireCurrent, cancellation, projectChoice: publication).ConfigureAwait(false);
         return Replay(operationId, subject, project.BindingId, project.BindingRevision, expectedRevision,

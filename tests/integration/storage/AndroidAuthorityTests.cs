@@ -16,8 +16,8 @@ public sealed class AndroidAuthorityTests
     {
         const string endpoint = "127.0.0.1:6610", package = "test.game", provider = "devices", extension = "emulator-support";
         var digest = new string('a', 64);
-        var physical = new FileTreePhysicalIdentity { VolumeSerial = "00000001", FileId = new string('b', 32) };
-        var tool = new ExecutionPlanInterpreterImage { Path = @"C:\BlueStacks_polar\HD-Adb.exe", SizeBytes = 1, Sha256 = digest,
+        var physical = new ExecutionValuesPhysicalIdentity { VolumeSerial = "00000001", FileId = new string('b', 32) };
+        var tool = new ExecutionValuesInterpreterImage { Path = @"C:\BlueStacks_polar\HD-Adb.exe", SizeBytes = 1, Sha256 = digest,
             Identity = physical, ParentIdentity = physical, RuntimeFiles = [] };
         var target = new ExecutionTargetAndroid { Driver = "genericAdb", Endpoint = endpoint, Tool = tool, Package = package,
             StartArguments = ["-p", package], Emulator = new() {

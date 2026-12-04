@@ -37,7 +37,7 @@ public sealed class March7thTests
         Assert.Equal(child ? "reward_enable,reward_mail_enable" : "daily_enable", attempts[1]);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
         Assert.All(observed.Observations.Where(item => item.TaskId == "march7th:daily_enable" ||

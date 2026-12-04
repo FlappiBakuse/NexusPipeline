@@ -54,7 +54,6 @@
     "NexusPipeline.CoreTests.ResourceLeaseTests",
     "NexusPipeline.CoreTests.RetainedReferencesTests",
     "NexusPipeline.CoreTests.RetryRulesTests",
-    "NexusPipeline.CoreTests.SecretRecoveryTests",
     "NexusPipeline.CoreTests.StepStopTests",
     "NexusPipeline.CoreTests.SynchronizationTriggerTests",
     "NexusPipeline.CoreTests.TargetBoundaryTests",

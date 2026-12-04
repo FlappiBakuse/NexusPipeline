@@ -66,7 +66,7 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
         Assert.Equal(1, observer.TerminalFlushes);
         Assert.Equal(observer.Removals.Count, observer.Removals.Distinct().Count());
         Assert.NotEmpty(observer.Removals);
-        var cleanup = Assert.Single(new RecoveryJournalRegistry(owner.Database).ReadHistory(), item => item.Kind == JournalKind.FileCleanup);
+        var cleanup = Assert.Single(new OperationRecoveryStore(owner.Database).ReadHistory(), item => item.Kind == JournalKind.FileCleanup);
         Assert.Equal(JournalPhase.Committed, cleanup.Phase); Assert.True(owner.Index.Current.IsReady);
         Assert.All(new FileEffectOutbox(owner.Database).Read(cleanup.JournalId), item => Assert.Equal(FileEffectState.Completed, item.State));
     }
@@ -99,7 +99,7 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
             .ReadCurrent("fixture-plugin")!;
         var result = await fixture.RunAsync(Guid.NewGuid());
         Assert.False(Directory.Exists(fixture.Workspace));
-        Assert.Equal(JournalPhase.Committed, new RecoveryJournalRegistry(owner.Database).ReadJournal(result.JournalId).Phase);
+        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(owner.Database).ReadJournal(result.JournalId).Phase);
         Assert.All(new FileEffectOutbox(owner.Database).Read(result.JournalId), item => Assert.Equal(FileEffectState.Completed, item.State));
         Assert.Equal(before, fixture.Original.Binding().Read(fixture.Producer.Plan.JournalId, fixture.Producer.PlanReference).Latest.Export());
         Assert.Equal(installed.Metadata, new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Original.Roots)
@@ -125,16 +125,16 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
 
         await Sweep().SweepAsync(1, default);
         Assert.True(Directory.Exists(fixture.Workspace));
-        var registry = new RecoveryJournalRegistry(owner.Database);
+        var registry = new OperationRecoveryStore(owner.Database);
         Assert.DoesNotContain(registry.ReadHistory(), item => item.Kind == JournalKind.FileCleanup);
         Assert.True(await fixture.Service().RunNextPageAsync(fixture.Producer.Plan.JournalId, default));
         var first = Assert.Single(registry.ReadHistory(), item => item.Kind == JournalKind.FileCleanup);
-        var firstBytes = new JournalStore(owner.Instance, owner.Contracts).Read(first.JournalId).Export();
+        var firstBytes = new OperationStateStore(owner.Instance, owner.Contracts).Read(first.JournalId).Export();
 
         for (var page = 0; page < 3 && Directory.Exists(fixture.Workspace); page++)
             Assert.True(await fixture.Service().RunNextPageAsync(fixture.Producer.Plan.JournalId, default));
         Assert.False(Directory.Exists(fixture.Workspace));
-        Assert.Equal(firstBytes, new JournalStore(owner.Instance, owner.Contracts).Read(first.JournalId).Export());
+        Assert.Equal(firstBytes, new OperationStateStore(owner.Instance, owner.Contracts).Read(first.JournalId).Export());
         Assert.Equal(original, fixture.Original.Binding().Read(fixture.Producer.Plan.JournalId, fixture.Producer.PlanReference).Latest.Export());
         Assert.Equal(new byte[] { 1, 3, 5 }, File.ReadAllBytes(sentinel));
     }
@@ -222,10 +222,10 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
             File.WriteAllBytes(file, [9, 7, 3, 1]);
         }
         var identity = PhysicalObjectIdentity.Read(file); var bytes = File.ReadAllBytes(file);
-        var journals = new RecoveryJournalRegistry(owner.Database).ReadSnapshot().Journals.Count;
+        var journals = new OperationRecoveryStore(owner.Database).ReadSnapshot().Journals.Count;
         var error = await Assert.ThrowsAsync<IOException>(async () => await fixture.RunAsync(Guid.NewGuid()));
         Assert.Equal("extension_work_tree_changed", error.Message);
-        Assert.Equal(journals, new RecoveryJournalRegistry(owner.Database).ReadSnapshot().Journals.Count);
+        Assert.Equal(journals, new OperationRecoveryStore(owner.Database).ReadSnapshot().Journals.Count);
         Assert.Equal(bytes, File.ReadAllBytes(file)); Assert.Equal(identity, PhysicalObjectIdentity.Read(file));
         Assert.Equal(fixture.Producer.Latest.Export(), fixture.Original.Binding().Read(fixture.Producer.Plan.JournalId).Latest.Export());
     }
@@ -282,15 +282,15 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
         Assert.Throws<SqliteException>(() => executor.ExecutePrepared(accepted.JournalId, owner.Lease, root,
             fixture.Original.Roots, prepared.Execution, null));
         Assert.False(Directory.Exists(fixture.Workspace));
-        var physical = new JournalStore(owner.Instance, owner.Contracts).Read(accepted.JournalId);
+        var physical = new OperationStateStore(owner.Instance, owner.Contracts).Read(accepted.JournalId);
         Assert.Equal(JournalPhase.Committed, physical.Phase);
-        Assert.Equal(JournalPhase.Applied, new RecoveryJournalRegistry(owner.Database).ReadJournal(accepted.JournalId).Phase);
+        Assert.Equal(JournalPhase.Applied, new OperationRecoveryStore(owner.Database).ReadJournal(accepted.JournalId).Phase);
         var bytes = physical.Export();
         Sql(owner.Database, "DROP TRIGGER main.stop_work_commit;");
         Assert.Equal(FileCleanupResult.AlreadyCompleted, executor.ExecutePrepared(accepted.JournalId, owner.Lease, root,
             fixture.Original.Roots, prepared.Execution, null));
-        Assert.Equal(bytes, new JournalStore(owner.Instance, owner.Contracts).Read(accepted.JournalId).Export());
-        Assert.Equal(physical.Revision, new RecoveryJournalRegistry(owner.Database).ReadJournal(accepted.JournalId).Revision);
+        Assert.Equal(bytes, new OperationStateStore(owner.Instance, owner.Contracts).Read(accepted.JournalId).Export());
+        Assert.Equal(physical.Revision, new OperationRecoveryStore(owner.Database).ReadJournal(accepted.JournalId).Revision);
     }
 
     [Fact(DisplayName = "A Changed Immutable Work Proof Cannot Pass The Original Cleanup Plan Or Publish Any Removal")]
@@ -313,9 +313,9 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
         Assert.Equal(document, File.ReadAllBytes(path));
     }
 
-    private static void Sql(StateDatabase database, string sql)
+    private static void Sql(NexusStateDatabase database, string sql)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 }

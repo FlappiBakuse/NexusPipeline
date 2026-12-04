@@ -18,7 +18,7 @@ public sealed record ExecutionAdapter
     public required string InstalledJournalId { get; init; }
     /// <summary>Schema field <c>installedFootprint</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("installedFootprint")]
-    public required ExecutionPlanPlanReference InstalledFootprint { get; init; }
+    public required ExecutionValuesPlanReference InstalledFootprint { get; init; }
     /// <summary>Schema field <c>manifest</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("manifest")]
     public required ExecutionPlanContentReference Manifest { get; init; }
@@ -28,7 +28,7 @@ public sealed record ExecutionAdapter
     /// <summary>Schema field <c>compiled</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("compiled")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanPlanReference? Compiled { get; init; }
+    public ExecutionValuesPlanReference? Compiled { get; init; }
     /// <summary>Schema field <c>compiledProvider</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("compiledProvider")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -79,10 +79,10 @@ public sealed record ExecutionAdapterSourceFile
     public required ExecutionAdapterSourceFileContent Content { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by execution-adapter.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
 }
 
 /// <summary>Wire shape from execution-adapter.schema.json; validate the schema before use.</summary>

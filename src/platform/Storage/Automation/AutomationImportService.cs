@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AutomationImportService(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class AutomationImportService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index, NexusPipeline.Platform.Storage.Journals.PayloadApplyRoots? payloadRoots = null)
 {
     public AutomationImportPreview Preview(Guid operationId, ReadOnlyMemory<byte> input, IReadOnlyDictionary<Guid, string> selectedRoots, long expectedRevision) =>
@@ -90,7 +90,7 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
 
     private AutomationImportResult? Lookup(OperationIdentity operation, bool ownedOnly = false)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (ownedOnly && OperationRows.ReadOwned(connection, transaction, operation.OperationId, operation.SubjectId) is null) return null;
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;

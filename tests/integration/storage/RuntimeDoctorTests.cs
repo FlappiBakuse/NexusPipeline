@@ -16,12 +16,12 @@ public sealed class RuntimeDoctorTests
     {
         var fixture = Create();
         using var owner = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenCurrent(fixture.Instance, owner);
+        var database = NexusStateDatabase.OpenCurrent(fixture.Instance, owner);
         var doctor = new RuntimeDoctor(fixture.Instance, database, new RecoveryIndex());
         long Revision() => database.ReadControlVersion()!.Value.Revision;
         var initial = doctor.ReadControlSnapshot(); var revision = Revision();
         var sequence = database.CommitSequence;
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         _ = registry.PublishVerified(registry.ReadSnapshot().Revision);
         Assert.True(database.CommitSequence > sequence);
         Assert.Equal(revision, Revision());
@@ -30,8 +30,8 @@ public sealed class RuntimeDoctorTests
         {
             HostSettingsRows.Insert(connection, transaction, new(1, HostSettings.Default));
             using var command = DatabaseConnections.Command(connection, transaction,
-                "UPDATE system.settings_current SET revision=1 WHERE singleton=1; " +
-                "UPDATE automation.automation_catalog_state SET revision=1 WHERE singleton=1;");
+                "UPDATE main.settings_current SET revision=1 WHERE singleton=1; " +
+                "UPDATE main.automation_catalog_state SET revision=1 WHERE singleton=1;");
             return command.ExecuteNonQuery();
         });
         Assert.Equal(++revision, Revision());
@@ -40,7 +40,7 @@ public sealed class RuntimeDoctorTests
         Assert.Throws<InvalidOperationException>(() => database.Write<int>((connection, transaction) =>
         {
             using var command = DatabaseConnections.Command(connection, transaction,
-                "UPDATE automation.automation_catalog_state SET revision=2 WHERE singleton=1;");
+                "UPDATE main.automation_catalog_state SET revision=2 WHERE singleton=1;");
             command.ExecuteNonQuery(); throw new InvalidOperationException("rollback");
         }));
         Assert.Equal(revision, Revision());
@@ -65,7 +65,7 @@ public sealed class RuntimeDoctorTests
     {
         var (instance, _) = Create();
         using var owner = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenCurrent(instance, owner);
+        var database = NexusStateDatabase.OpenCurrent(instance, owner);
         var doctor = new RuntimeDoctor(instance, database, new RecoveryIndex());
         var original = doctor.ReadControlSnapshot();
         var automation = Guid.NewGuid();
@@ -76,8 +76,8 @@ public sealed class RuntimeDoctorTests
                 {
                     HostSettingsRows.Insert(connection, transaction, new(revision, HostSettings.Default));
                     using var command = DatabaseConnections.Command(connection, transaction,
-                        "UPDATE system.settings_current SET revision=$0 WHERE singleton=1; " +
-                        "UPDATE automation.automation_catalog_state SET revision=$0 WHERE singleton=1;", revision);
+                        "UPDATE main.settings_current SET revision=$0 WHERE singleton=1; " +
+                        "UPDATE main.automation_catalog_state SET revision=$0 WHERE singleton=1;", revision);
                     command.ExecuteNonQuery();
                     OperationRows.Accept(connection, transaction,
                         new OperationIdentity(Guid.NewGuid(), "control-snapshot", new string('a', 64), "fixture.control"), DateTimeOffset.UtcNow);
@@ -119,7 +119,7 @@ public sealed class RuntimeDoctorTests
         void Save(int mode) => fixture.Database.Write((connection, transaction) =>
         {
             using var command = DatabaseConnections.Command(connection, transaction,
-                "UPDATE system.settings_snapshots SET proxy_mode=$0,proxy_url=NULL WHERE revision=0;", mode);
+                "UPDATE main.settings_snapshots SET proxy_mode=$0,proxy_url=NULL WHERE revision=0;", mode);
             return command.ExecuteNonQuery();
         });
     }
@@ -184,15 +184,13 @@ public sealed class RuntimeDoctorTests
         Assert.Equal(0, doctor.Read().CompletedRunCount);
     }
 
-    [Theory(DisplayName = "Status Reads Current Operations With The Records Domain Unavailable")]
+    [Theory(DisplayName = "Status Reads Current Operations And Reports Admission Changes")]
     [InlineData(false)]
     [InlineData(true)]
     public void ReadsStatusWithoutRecords(bool changed)
     {
         var (instance, database) = Create();
         database.Accept(new(Guid.NewGuid(), "control-status", new string('a', 64), "fixture.control"), DateTimeOffset.UtcNow);
-        File.Move(Path.Combine(instance.RuntimeRoot, "state", "records.db"),
-            Path.Combine(instance.RuntimeRoot, "state", "records.held"));
         var status = new RuntimeDoctor(instance, database, new ChangingIndex(changed)).ReadStatus();
         Assert.Equal(instance.InstanceId, status.InstanceId);
         Assert.Equal(changed ? DiagnosticAdmissionState.ChangedDuringRead : DiagnosticAdmissionState.Blocked, status.Admission);
@@ -200,7 +198,7 @@ public sealed class RuntimeDoctorTests
         Assert.Equal(1, status.PendingOperationCount);
     }
 
-    private static (RuntimeInstance Instance, StateDatabase Database) Create()
+    private static (RuntimeInstance Instance, NexusStateDatabase Database) Create()
     {
         var (database, _) = RecordStoreFixture.NewStore();
         return (new InstanceRoot(new()).OpenExisting(database.RuntimeRoot), database);

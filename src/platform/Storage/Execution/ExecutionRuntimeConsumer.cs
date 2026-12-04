@@ -17,7 +17,7 @@ public sealed class ExecutionRuntimeConsumer
     private readonly RuntimeInstance _instance;
     private readonly ExecutionLiveMedia? _liveMedia;
     private TaskAdapterService? _adapters;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -36,6 +36,7 @@ public sealed class ExecutionRuntimeConsumer
     private bool _started;
     public string? FailureCode { get; private set; }
     public long ProgressRevision => Interlocked.Read(ref _progressRevision);
+    internal event Action? ProgressChanged;
     public Task WaitForProgressAsync(long revision, CancellationToken cancellationToken)
     {
         lock (_progressGate)
@@ -54,6 +55,7 @@ public sealed class ExecutionRuntimeConsumer
             _progressChanged?.TrySetResult();
             _progressChanged = null;
         }
+        ProgressChanged?.Invoke();
     }
     public IReadOnlyList<ExecutionRunView> ReadActive(string subject)
     { lock (_gate) return _active.Values.Select(progress => progress.Read(subject)).ToArray(); }
@@ -67,7 +69,7 @@ public sealed class ExecutionRuntimeConsumer
     { get { lock (_gate) return (_reconciliationRequired ? Math.Max(_reconciliation.Count, 1) : 0) + _scopedReconciliations; } }
     private bool RequiresGlobalReconciliation { get { lock (_gate) return _reconciliationRequired; } }
 
-    public ExecutionRuntimeConsumer(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    public ExecutionRuntimeConsumer(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, ExecutionAdmissionInbox inbox, IAttemptTerminalObserver? terminalObserver = null, ExecutionLiveMedia? liveMedia = null, ConfigurationSessionFactory? configurationFactory = null)
     {
         _configurationFactory = configurationFactory ?? new(instance, database, contracts, lease, index);

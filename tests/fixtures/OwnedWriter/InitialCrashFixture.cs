@@ -10,9 +10,9 @@ using NexusPipeline.Platform.Storage.Sqlite;
 internal static class InitialCrashFixture
 {
     internal static async Task<int> RunAsync(string mode, JsonElement input, RuntimeInstance instance,
-        FrozenConfigurationExchange plan, StateDatabase database, string report)
+        FrozenConfigurationExchange plan, NexusStateDatabase database, string report)
     {
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         if (mode == "accept-initial")
         {
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;

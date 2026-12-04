@@ -10,11 +10,11 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ResourceLeaseManager resources)
 {
     private const int PageSize = 128;
-    private readonly JournalStore _journals = new(instance, contracts);
+    private readonly OperationStateStore _journals = new(instance, contracts);
     private readonly FileTreeScanner _scanner = new(SnapshotBudget.Default);
     private readonly HashSet<Guid> _pending = [];
     private bool _scanned;
@@ -26,10 +26,21 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Stat
             await Task.Yield();
             while (!stopping.IsCancellationRequested)
             {
-                try { await SweepAsync(stopping).ConfigureAwait(false); }
+                var changed = database.ConfigurationCleanup.Changed.Observe();
+                var released = resources.ObserveRelease();
+                DateTimeOffset? due = null;
+                try
+                {
+                    if (!await SweepAsync(stopping).ConfigureAwait(false))
+                        due = DateTimeOffset.UtcNow.AddSeconds(2);
+                }
                 catch (Exception error) when (error is IOException or Microsoft.Data.Sqlite.SqliteException)
-                { Console.Error.WriteLine("configuration_cleanup_inventory_unavailable"); }
-                await Task.Delay(TimeSpan.FromSeconds(2), stopping).ConfigureAwait(false);
+                {
+                    Console.Error.WriteLine("configuration_cleanup_inventory_unavailable");
+                    due = DateTimeOffset.UtcNow.AddSeconds(2);
+                }
+                await ChangeSignal.WaitForAnyAsync(due is null ? [changed] : [changed, released],
+                    due, TimeProvider.System, stopping).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
@@ -170,14 +181,14 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Stat
         {
             "operation_journals" => "SELECT p.journal_id FROM main.operation_journals p WHERE p.rowid IN " + filter +
                 " UNION ALL SELECT r.journal_id FROM main.operation_journals p " +
-                "JOIN configuration.configuration_run_sessions s ON s.parent_journal_id=p.journal_id " +
-                "JOIN configuration.configuration_run_resources r USING(session_id) WHERE p.rowid IN " + filter,
-            "configuration_run_sessions" => "SELECT r.journal_id FROM configuration.configuration_run_sessions s " +
-                "JOIN configuration.configuration_run_resources r USING(session_id) WHERE s.rowid IN " + filter,
-            "configuration_edit_sessions" => "SELECT r.journal_id FROM configuration.configuration_edit_sessions s " +
-                "JOIN configuration.configuration_edit_resources r USING(session_id) WHERE s.rowid IN " + filter,
-            "configuration_run_resources" => "SELECT journal_id FROM configuration.configuration_run_resources WHERE rowid IN " + filter,
-            "configuration_edit_resources" => "SELECT journal_id FROM configuration.configuration_edit_resources WHERE rowid IN " + filter,
+                "JOIN main.configuration_run_sessions s ON s.parent_journal_id=p.journal_id " +
+                "JOIN main.configuration_run_resources r USING(session_id) WHERE p.rowid IN " + filter,
+            "configuration_run_sessions" => "SELECT r.journal_id FROM main.configuration_run_sessions s " +
+                "JOIN main.configuration_run_resources r USING(session_id) WHERE s.rowid IN " + filter,
+            "configuration_edit_sessions" => "SELECT r.journal_id FROM main.configuration_edit_sessions s " +
+                "JOIN main.configuration_edit_resources r USING(session_id) WHERE s.rowid IN " + filter,
+            "configuration_run_resources" => "SELECT journal_id FROM main.configuration_run_resources WHERE rowid IN " + filter,
+            "configuration_edit_resources" => "SELECT journal_id FROM main.configuration_edit_resources WHERE rowid IN " + filter,
             _ => throw new IOException("configuration_cleanup_inventory_unavailable")
         };
         return ReadEligible("j.journal_id IN (" + source + ")", command =>
@@ -188,16 +199,15 @@ public sealed class ConfigurationWorkspaceCleanup(RuntimeInstance instance, Stat
 
     private IReadOnlyList<Guid> ReadEligible(string selection, Action<Microsoft.Data.Sqlite.SqliteCommand> bind, bool paged)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText =
             "SELECT j.journal_id FROM main.operation_journals j WHERE j.phase='committed' AND " +
-            selection + " AND ((j.operation_kind='configExchange' AND EXISTS(SELECT 1 FROM configuration.configuration_run_resources r " +
-            "JOIN configuration.configuration_run_sessions s USING(session_id) JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
+            selection + " AND ((j.operation_kind='configExchange' AND EXISTS(SELECT 1 FROM main.configuration_run_resources r " +
+            "JOIN main.configuration_run_sessions s USING(session_id) JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
             "WHERE r.journal_id=j.journal_id AND s.phase IN (2,3) AND s.writer_gate=1 AND p.phase='committed')) " +
-            "OR (j.operation_kind='configEdit' AND EXISTS(SELECT 1 FROM configuration.configuration_edit_resources r " +
-            "JOIN configuration.configuration_edit_sessions s USING(session_id) WHERE r.journal_id=j.journal_id AND s.phase IN (2,3) AND s.writer_gate=1)))" +
+            "OR (j.operation_kind='configEdit' AND EXISTS(SELECT 1 FROM main.configuration_edit_resources r " +
+            "JOIN main.configuration_edit_sessions s USING(session_id) WHERE r.journal_id=j.journal_id AND s.phase IN (2,3) AND s.writer_gate=1)))" +
             (paged ? " ORDER BY j.journal_id LIMIT 128;" : ";");
         bind(command);
         using var rows = command.ExecuteReader();
@@ -257,6 +267,7 @@ internal sealed class ConfigurationCleanupInbox
 {
     private readonly object _gate = new();
     private Dictionary<string, HashSet<long>>? _rows;
+    internal ChangeSignal Changed { get; } = new();
 
     internal static bool Tracks(string table) => table is "operation_journals" or "configuration_run_sessions" or
         "configuration_edit_sessions" or "configuration_run_resources" or "configuration_edit_resources";
@@ -269,13 +280,16 @@ internal sealed class ConfigurationCleanupInbox
     internal void Record(IReadOnlyDictionary<string, HashSet<long>> changes)
     {
         if (Volatile.Read(ref _rows) is null || changes.Count == 0) return;
+        var recorded = false;
         lock (_gate)
             foreach (var (table, changed) in changes)
             {
                 if (!Tracks(table)) continue;
                 if (!_rows!.TryGetValue(table, out var ids)) _rows.Add(table, ids = []);
                 ids.UnionWith(changed);
+                recorded = true;
             }
+        if (recorded) Changed.Pulse();
     }
 
     internal Dictionary<string, HashSet<long>> Take()

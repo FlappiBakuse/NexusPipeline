@@ -26,14 +26,13 @@ public sealed class ValueService
     private readonly ConfigurationPatchService _patches;
     private readonly ConfigurationPatchReader _reader;
     private readonly ResourceLeaseManager _resources;
-    private readonly ImmutableBlobStore _blobs;
 
-    public ValueService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ValueService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources)
     {
         lease.VerifyHeld(instance);
         _instance = instance; _lease = lease; _resources = resources; _definitions = new(database);
-        _revisions = new(instance, database, contracts); _blobs = new(instance, contracts);
+        _revisions = new(instance, database, contracts);
         _patches = new(instance, database, contracts, lease, resources); _reader = new(contracts);
     }
 
@@ -70,7 +69,7 @@ public sealed class ValueService
         var entry = saved.Tree.Entries.SingleOrDefault(item => item.RelativePath == relativePath && item.Kind == FileObjectKind.File)
             ?? throw new ConfigurationException("configuration_resource_missing");
         if (entry.Sha256 != sourceSha256) throw new ConfigurationException("configuration_source_changed");
-        return _blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
+        return _revisions.OpenCurrentFile(saved, entry);
     }
 
     public GenericConfigurationDocument ReadDocument(Guid bindingId, string resourceId, long revision,

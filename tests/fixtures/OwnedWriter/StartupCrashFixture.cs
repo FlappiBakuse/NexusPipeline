@@ -18,7 +18,7 @@ internal static class StartupCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             using var lease = InstanceLease.Acquire(instance, new());
             var recovery = new StartupJournalRecovery(instance, new(), database,
                 new(root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);

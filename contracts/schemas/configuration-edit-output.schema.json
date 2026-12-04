@@ -9,7 +9,7 @@
     "operationId": {"$ref": "common.schema.json#/$defs/uuid"},
     "journalId": {"$ref": "common.schema.json#/$defs/uuid"},
     "sourcePlanDigest": {"$ref": "common.schema.json#/$defs/sha256"},
-    "workIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
+    "workIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
     "output": {"$ref": "file-tree.schema.json"},
     "objects": {"type": "array", "maxItems": 4096, "items": {"$ref": "file-tree.schema.json#/$defs/physicalObject"}},
     "writerStop": {

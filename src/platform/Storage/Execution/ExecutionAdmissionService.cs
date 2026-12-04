@@ -21,7 +21,7 @@ public sealed class ExecutionAdmissionService
     private readonly ResourceLeaseManager _resources;
     private readonly Action<TaskAdapterService> _configureAdapters;
 
-    public ExecutionAdmissionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    public ExecutionAdmissionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, ExecutionAdmissionInbox inbox, ExecutionPreparationLimits limits,
         IAttemptPersistenceObserver? observer = null, PayloadApplyRoots? payloadRoots = null, ExecutionJudgementRuntime? judgementRuntime = null,
         ExecutionProviderRegistry? providers = null)

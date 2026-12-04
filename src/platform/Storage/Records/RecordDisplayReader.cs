@@ -20,18 +20,23 @@ public sealed record RecordStepDisplay(string StepId, string ScriptName);
 public sealed record RecordAccountDisplay(Guid UserId, string Name, IReadOnlyList<string> StepIds);
 
 [SupportedOSPlatform("windows")]
-public sealed class RecordDisplayReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+public sealed class RecordDisplayReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     public RecordDisplay? Read(Guid runId)
     {
-        var record = new RecordSummaryReader(database).Read(runId);
-        if (record is null) return null;
+        if (runId == Guid.Empty) throw new ArgumentException("record_run_invalid");
+        return RunSummaryArchive.ReadIndexed(instance, runId) is { HistoryRetiredAt: null } summary ? summary.Display : null;
+    }
+
+    internal RecordDisplay Capture(CompletedRunRecord record)
+    {
+        var runId = record.FinalAttempt.RunId;
         var receipts = new AttemptHistoryReader(database).ReadPage(new(runId, Limit: 100)).Items;
-        if (receipts.Count == 0) return null;
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        if (receipts.Count == 0) throw new IOException("record_display_source_unbound");
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var first = receipts[0];
-        var journal = RecoveryJournalRegistry.ReadInside(connection, transaction, first.JournalId);
+        var journal = OperationRecoveryStore.ReadInside(connection, transaction, first.JournalId);
         var metadata = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal);
         var total = metadata.Total;
         if (metadata.Plan.RunId != runId.ToString("D") || metadata.Plan.AttemptId != first.Facts.AttemptId.ToString("D") ||
@@ -39,7 +44,7 @@ public sealed class RecordDisplayReader(RuntimeInstance instance, StateDatabase 
             throw new IOException("record_display_source_unbound");
         var reference = total.DefinitionBundle;
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw new IOException("record_display_source_unbound");
-        using var stream = new ImmutableBlobStore(instance, contracts).OpenVerified(new(reference.RelativePath,
+        using var stream = new RuntimePayloadStore(instance, contracts).OpenVerified(new(reference.RelativePath,
             reference.SizeBytes, reference.Sha256));
         var bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);

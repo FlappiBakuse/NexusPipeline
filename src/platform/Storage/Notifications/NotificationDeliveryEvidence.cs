@@ -8,11 +8,11 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal NotificationDeliverySnapshot Read(BlobReference reference)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadFromSnapshot(reference, connection, transaction);
         transaction.Commit();
@@ -30,16 +30,16 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("notification_delivery_instance_unbound");
-        var snapshot = new NotificationDeliveryCodec(instance, contracts).Read(reference);
+        var snapshot = new NotificationDeliveryCodec(instance).Read(reference, connection, transaction);
         var document = snapshot.Document;
-        catalog ??= new NotificationCatalogCodec(instance, contracts).Read(document.Catalog);
+        catalog ??= new NotificationCatalogCodec(instance).Read(document.Catalog);
         if (catalog.Reference != document.Catalog || catalog.Catalog.Revision != document.CatalogRevision || !catalog.Document.Tasks.Contains(document.Task))
             throw new IOException("notification_delivery_catalog_unbound");
         NotificationDeliveryRows.RequireSaved(connection, transaction, snapshot);
         NotificationDeliveryRows.RequireSource(connection, transaction, document);
         var operation = NotificationDeliveryRows.Identity(snapshot);
         transition = NotificationDeliveryRows.ReadState(connection, transaction, document.OperationId);
-        NotificationDeliveryRows.RequirePendingProjection(connection, transaction, transition, NotificationDeliveryOrigins.SourceOperation(document));
+        NotificationDeliveryRows.RequireSourceIndex(connection, transaction, transition, NotificationDeliveryOrigins.SourceOperation(document));
         if (transition.Network is { } network)
             DeliveryNetworkEvidence.RequireHistorical(connection, transaction, document.InstanceId, network);
         else if (NotificationDeliveryOrigins.Reference(document) is not null && transition.State is not (NotificationDeliveryState.Queued or NotificationDeliveryState.Skipped))
@@ -55,7 +55,6 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
                     ? "accepted" : "completed"))
                 throw new IOException("notification_delivery_operation_unbound");
         RequireReferenceRows(connection, transaction, document);
-        new NotificationCatalogCodec(instance, contracts).RequirePublishedCursor(connection, transaction, catalog);
         return snapshot;
     }
 
@@ -74,20 +73,12 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
         return snapshot;
     }
 
-    internal ImmutableArray<BlobReference> ReadReferences(NotificationDeliverySnapshot snapshot,
-        NotificationDeliveryState state)
+    internal ImmutableArray<BlobReference> ReadReferences(NotificationDeliverySnapshot snapshot)
     {
         var document = snapshot.Document;
-        var catalog = new NotificationCatalogCodec(instance, contracts).Read(document.Catalog);
         var result = ImmutableArray.CreateBuilder<BlobReference>();
-        result.Add(snapshot.Reference); result.Add(document.Catalog);
-        if (document.Registration is { } registration) result.Add(registration);
-        result.AddRange(catalog.Document.Tasks.Select(item => item.Definition));
         if (document.Source.Kind == "executionReceipt")
         { result.Add(document.Source.TotalPlan); result.Add(document.Source.DefinitionBundle); }
-        else result.Add(document.Source.ExplicitSource!);
-        if (!NotificationDeliveryStates.ReleasesReferences(state) && document.Attachment is { } asset)
-            result.Add(new($"blobs/content/{asset.Sha256}.bin", asset.SizeBytes, asset.Sha256));
         return result.Distinct().ToImmutableArray();
     }
 
@@ -102,7 +93,7 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
         }
         var document = snapshot.Document;
         var receipt = document.Source.Receipt;
-        var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, receipt.JournalId);
+        var registered = OperationRecoveryStore.ReadInside(connection, transaction, receipt.JournalId);
         if (registered.Kind != JournalKind.RunAttempt || registered.Phase != JournalPhase.Committed)
             throw new IOException("notification_delivery_source_unbound");
         var planReference = AttemptReference(registered);
@@ -130,14 +121,13 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
 
     private BlobReference AttemptReference(RegisteredJournal registered)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath));
-        return new(registered.PlanPath, new FileInfo(path).Length, registered.PlanDigest);
+        return RuntimePayloadStore.PlanReference(instance, registered.PlanPath, registered.PlanDigest);
     }
 
     private byte[] ReadBytes(BlobReference reference)
     {
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw new IOException("notification_delivery_metadata_limit");
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return bytes;
     }
 
@@ -145,7 +135,7 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
         Microsoft.Data.Sqlite.SqliteTransaction transaction, NotificationDeliveryDocument document)
     {
         using (var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT field,revision,secret_id FROM notifications.notification_delivery_secrets WHERE operation_id=$0 ORDER BY field;",
+            "SELECT field,revision,secret_id FROM main.notification_delivery_secrets WHERE operation_id=$0 ORDER BY field;",
             document.OperationId.ToString("D")))
         using (var rows = command.ExecuteReader())
         {
@@ -164,7 +154,7 @@ internal sealed class NotificationDeliveryEvidence(RuntimeInstance instance, Sta
             if (seen.Count != document.Secrets.Length) throw new IOException("notification_delivery_reference_unbound");
         }
         using var assets = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT run_id,digest,kind,size_bytes FROM notifications.notification_delivery_assets WHERE operation_id=$0;",
+            "SELECT run_id,digest,kind,size_bytes FROM main.notification_delivery_assets WHERE operation_id=$0;",
             document.OperationId.ToString("D"));
         using var row = assets.ExecuteReader();
         if (document.Attachment is { } expected)

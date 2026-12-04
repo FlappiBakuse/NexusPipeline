@@ -70,8 +70,8 @@ public sealed record FileCleanupPlanItemsItem
     public required string Sha256 { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by file-cleanup-plan.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by file-cleanup-plan.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }

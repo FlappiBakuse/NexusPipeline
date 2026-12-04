@@ -7,9 +7,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class CaptureBatchSpool(RuntimeInstance instance, Guid captureId, int width, int height, int count,
     bool preview = false) : IDisposable
 {
-    private readonly List<CaptureFrameRecord> _frames = [];
     private readonly List<CapturePngSpool> _spools = [];
-    private readonly ImmutableBlobStore? _blobs = preview ? null : new(instance, new());
     private PreviewImage? _first;
     private bool _readStarted, _complete;
 
@@ -50,26 +48,18 @@ internal sealed class CaptureBatchSpool(RuntimeInstance instance, Guid captureId
             }
             if (await output.ReadAsync(new byte[1], cancellation).ConfigureAwait(false) != 0)
                 throw new IOException("capture_frame_batch_trailing_bytes");
-            if (_blobs is not null)
-            {
-                for (var index = 0; index < count; index++)
-                    _frames.Add(new(index, CaptureFramePolicy.FrameId(captureId, index), _spools[index].VerifyAndPersist(_blobs)));
-                CaptureFramePolicy.RequireBatch(_frames, captureId, count, width, height);
-            }
             _complete = true;
         }
         finally
         {
-            foreach (var spool in _spools) spool.Dispose();
-            _spools.Clear();
-            if (!_complete) _first = null;
+            if (!_complete) Dispose();
         }
     }
 
-    internal IReadOnlyList<CaptureFrameRecord> Frames()
+    internal IReadOnlyList<CapturePngSpool> Frames()
     {
         if (!_complete || preview) throw new IOException("capture_frame_batch_incomplete");
-        return _frames.AsReadOnly();
+        return _spools.AsReadOnly();
     }
 
     internal PreviewImage ReadLiveFrame()

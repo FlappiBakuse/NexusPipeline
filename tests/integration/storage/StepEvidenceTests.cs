@@ -42,7 +42,7 @@ public sealed class StepEvidenceTests
                 var file = new FileStream(protectedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 locks.Add(file); file.Lock(0, file.Length);
             }
-            Assert.Throws<IOException>(() => new JournalStore(source.Instance, new()).Read(fixture.JournalId));
+            Assert.Throws<IOException>(() => new OperationStateStore(source.Instance, new()).Read(fixture.JournalId));
             var context = new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding);
             Assert.Equal(state.Total.RunId, context.Total.RunId);
             Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).AcceptedClose(binding));
@@ -53,7 +53,7 @@ public sealed class StepEvidenceTests
         {
             foreach (var file in locks) { file.Unlock(0, file.Length); file.Dispose(); }
         }
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, binding, expected.Artifact);
         var raw = RawOutputCodec.Read(blobs, binding, evidence.RawOutput!);
         var owner = source.Database.AttemptReads!.Find(fixture.JournalId)!;
@@ -62,8 +62,7 @@ public sealed class StepEvidenceTests
         Assert.Equal(BusinessOutcome.Succeeded, owner.Replay(binding, evidence.RawOutput!, raw,
             new(AutomationJudgementLanguage.Keywords, ["ready"], [], null)).Business);
         var path = Path.Combine(source.Instance.RuntimeRoot, raw.Parts[0].Content.RelativePath);
-        Assert.Throws<IOException>(() => File.WriteAllBytes(path, [1]));
-        using (var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(source.Database.DatabasePath, domains: Sqlite.DatabaseDomain.Runtime | Sqlite.DatabaseDomain.Automation | Sqlite.DatabaseDomain.Configuration | Sqlite.DatabaseDomain.Records | Sqlite.DatabaseDomain.Extensions | Sqlite.DatabaseDomain.System | Sqlite.DatabaseDomain.Content))
+        using (var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(source.Database.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "UPDATE main.journal_writer_job_roots SET image_sha256=$digest WHERE journal_id=$journal;";
@@ -102,7 +101,7 @@ public sealed class StepEvidenceTests
         var result = proof.Use(binding, value => value);
         Assert.Equal(EngineOutcome.Failed, result.Engine);
         Assert.Equal(keywords ? BusinessOutcome.Succeeded : BusinessOutcome.NotApplicable, result.Business);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, binding, result.Artifact);
         Assert.Equal(37, document.ExitCode); Assert.NotNull(document.Closure);
         var raw = RawOutputCodec.Read(blobs, binding, document.RawOutput!);
@@ -113,7 +112,7 @@ public sealed class StepEvidenceTests
         Assert.Equal(result, reader.Read(binding, result.Artifact, true));
         collector.Dispose();
         var references = reader.ReadReferences(binding, result.Artifact);
-        Assert.All(raw.Parts, part => Assert.Contains(part.Content, references));
+        Assert.DoesNotContain(references, reference => reference.RelativePath == document.RawOutput!.RelativePath);
         using (var unavailable = new FileStream(Path.Combine(source.Instance.RuntimeRoot, raw.Parts[0].Content.RelativePath),
             FileMode.Open, FileAccess.Read, FileShare.None))
         {
@@ -121,16 +120,16 @@ public sealed class StepEvidenceTests
             Assert.Throws<IOException>(() => reader.Read(binding, result.Artifact, true));
         }
         var path = Path.Combine(source.Instance.RuntimeRoot, raw.Parts[0].Content.RelativePath);
-        var original = File.ReadAllBytes(path); var changed = original.ToArray(); changed[0] ^= 1;
+        var original = File.ReadAllBytes(path); var changed = original[..1];
         try
         {
             File.WriteAllBytes(path, changed);
             Assert.Throws<IOException>(() => reader.Read(binding, result.Artifact, true));
         }
         finally { File.WriteAllBytes(path, original); }
-        var before = new JournalStore(source.Instance, new()).Read(fixture.JournalId).Export();
+        var before = new OperationStateStore(source.Instance, new()).Read(fixture.JournalId).Export();
         Assert.Throws<IOException>(() => proof.Use(binding with { AttemptId = Guid.NewGuid() }, _ => true));
-        Assert.Equal(before, new JournalStore(source.Instance, new()).Read(fixture.JournalId).Export());
+        Assert.Equal(before, new OperationStateStore(source.Instance, new()).Read(fixture.JournalId).Export());
     }
 
     [Fact(DisplayName = "A Cancelled Running Root Has Real Eof But Cannot Gain Business Success After Dispatch Closes")]
@@ -145,7 +144,7 @@ public sealed class StepEvidenceTests
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10)); terminal.RecordCollected(fixture.JournalId, proof);
         var result = proof.Use(binding, value => value);
         Assert.Equal(EngineOutcome.Unknown, result.Engine); Assert.Equal(BusinessOutcome.Unverified, result.Business);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, binding, result.Artifact);
         Assert.Null(document.ExitCode); Assert.True(RawOutputCodec.Read(blobs, binding, document.RawOutput!).IsComplete);
     }
@@ -159,7 +158,7 @@ public sealed class StepEvidenceTests
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
         new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease).RecordCollected(fixture.JournalId, proof);
         var result = proof.Use(binding, value => value); Assert.Equal(EngineOutcome.NotStarted, result.Engine);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, binding, result.Artifact);
         Assert.Null(document.Root); Assert.Null(document.ExitCode);
         var raw = RawOutputCodec.Read(blobs, binding, document.RawOutput!);
@@ -223,10 +222,10 @@ public sealed class StepEvidenceTests
         Assert.True(File.Exists(fixture.Marker + ".output-ready"));
     }
 
-    private static string Text(RawOutputManifest raw, ImmutableBlobStore blobs, NexusPipeline.Platform.Processes.ProcessOutputSource source)
+    private static string Text(RawOutputManifest raw, RuntimePayloadStore blobs, NexusPipeline.Platform.Processes.ProcessOutputSource source)
     {
         using var bytes = new MemoryStream();
-        foreach (var part in raw.Parts.Where(part => part.Source == source)) { using var input = blobs.OpenVerified(part.Content); input.CopyTo(bytes); }
+        foreach (var part in raw.Parts.Where(part => part.Source == source)) bytes.Write(RunLogFile.Read(blobs.Instance, part.Content));
         return Encoding.UTF8.GetString(bytes.ToArray());
     }
 }

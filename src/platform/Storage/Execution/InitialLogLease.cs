@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class InitialLogLease
 {
-    internal static IDisposable Acquire(RuntimeInstance instance, StateDatabase database, ContractReader contracts, RunAttemptPlan plan,
+    internal static IDisposable Acquire(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RunAttemptPlan plan,
         RunAttemptPlanInitialLogsItem log, bool recognizeConfigurationScenes)
     {
         var before = FileTreeProtocol.FromWire(log.Before, Array.AsReadOnly(log.OriginalObjects.Select(item =>
@@ -19,23 +19,23 @@ internal static class InitialLogLease
         var excluded = new List<string>(); var held = new Holds();
         try
         {
-            var blobs = new ImmutableBlobStore(instance, contracts); var codec = new ConfigurationPlanCodec(instance, contracts, blobs);
+            var blobs = new RuntimePayloadStore(instance, contracts); var codec = new ConfigurationPlanCodec(instance, contracts, blobs);
             var scanner = new FileTreeScanner(SnapshotBudget.Default); var swap = new ConfigurationSwap(scanner, new(scanner, blobs));
-            var registry = new RecoveryJournalRegistry(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D"));
+            var registry = new OperationRecoveryStore(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D"));
             foreach (var item in plan.ConfigurationPlans)
             {
                 var child = codec.ReadStructure(AttemptPlanCodec.Reference(item.Plan));
                 var work = Path.Combine(Path.GetDirectoryName(child.TargetPath)!, ".nexus-" + child.JournalId.ToString("D"));
                 if (!Overlaps(log.Path, child.TargetPath) && !Overlaps(log.Path, work)) continue;
                 var registered = registry.Journals.SingleOrDefault(journal => journal.JournalId == child.JournalId);
-                if (registered is null || !Directory.Exists(Path.Combine(instance.RuntimeRoot, "journals", child.JournalId.ToString("D"))))
+                if (registered is null || !new OperationStateStore(instance, contracts).Exists(child.JournalId))
                 {
                     if (scanner.Capture(work, default).Shape != FileObjectKind.Missing) throw Invalid();
                     held.Items.Add(TreeReadLease.Acquire(child.TargetPath, child.ParentIdentity, child.Before));
                 }
                 else
                 {
-                    var physical = new JournalStore(instance, contracts).Read(child.JournalId);
+                    var physical = new OperationStateStore(instance, contracts).Read(child.JournalId);
                     if (registered.Phase == JournalPhase.Quarantined || physical.Phase == JournalPhase.Quarantined ||
                         registered.PlanDigest != item.Plan.Sha256 || registered.OperationId != child.OperationId) throw Invalid();
                     var bound = ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database);

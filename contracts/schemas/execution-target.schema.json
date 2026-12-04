@@ -10,10 +10,10 @@
     "forceCloseAtEnd": {"type": "boolean"},
     "pc": {
       "type": "object", "additionalProperties": false,
-      "required": ["launch", "readyImage", "readinessMode"],
+      "required": ["launch", "readyExecutable", "readinessMode"],
       "properties": {
         "launch": {"$ref": "#/$defs/launch"},
-        "readyImage": {"$ref": "execution-plan.schema.json#/$defs/interpreterImage"},
+        "readyExecutable": {"type": "string", "minLength": 4, "maxLength": 32767},
         "readinessMode": {"enum": ["process", "visibleWindow"]}
       }
     },
@@ -23,8 +23,8 @@
       "properties": {
         "driver": {"enum": ["genericAdb", "mumu"]},
         "emulator": {"$ref": "emulator-target.schema.json#/$defs/frozen"},
-        "tool": {"$ref": "execution-plan.schema.json#/$defs/interpreterImage"},
-        "screenshotTool": {"$ref": "execution-plan.schema.json#/$defs/interpreterImage"},
+        "tool": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
+        "screenshotTool": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
         "endpoint": {"type": "string", "minLength": 3, "maxLength": 512},
         "package": {"type": "string", "minLength": 1, "maxLength": 256},
         "startArguments": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
@@ -34,7 +34,7 @@
           "properties": {
             "index": {"type": "integer", "minimum": 0, "maximum": 2147483647},
             "endpointPort": {"type": "integer", "minimum": 1, "maximum": 65535},
-            "infoEvidence": {"$ref": "execution-plan.schema.json#/$defs/planReference"},
+            "infoEvidence": {"$ref": "execution-values.schema.json#/$defs/planReference"},
             "managerImageSha256": {"$ref": "common.schema.json#/$defs/sha256"}
           }
         }
@@ -51,15 +51,14 @@
   "$defs": {
     "launch": {
       "type": "object", "additionalProperties": false,
-      "required": ["launchKind", "source", "command", "sourceArguments", "arguments", "workingDirectory", "workingDirectoryIdentity"],
+      "required": ["launchKind", "sourcePath", "commandPath", "sourceArguments", "arguments", "workingDirectory"],
       "properties": {
         "launchKind": {"enum": ["native", "command", "powershell"]},
-        "source": {"$ref": "execution-plan.schema.json#/$defs/interpreterImage"},
-        "command": {"$ref": "execution-plan.schema.json#/$defs/interpreterImage"},
+        "sourcePath": {"type": "string", "minLength": 4, "maxLength": 32767},
+        "commandPath": {"type": "string", "minLength": 4, "maxLength": 32767},
         "sourceArguments": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
         "arguments": {"type": "array", "maxItems": 132, "items": {"type": "string", "maxLength": 32767}},
-        "workingDirectory": {"type": "string", "minLength": 4, "maxLength": 32767},
-        "workingDirectoryIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+        "workingDirectory": {"type": "string", "minLength": 4, "maxLength": 32767}
       }
     }
   }

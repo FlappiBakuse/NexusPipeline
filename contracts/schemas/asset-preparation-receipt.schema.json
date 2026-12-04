@@ -15,8 +15,8 @@
     "stepId": {"type": "string", "pattern": "^asset-[0-9a-f]{64}$"},
     "stage": {"enum": ["started", "completed"]},
     "content": {"$ref": "asset-preparation-defs.schema.json#/$defs/blob"},
-    "identity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"},
-    "parentIdentity": {"$ref": "file-tree.schema.json#/$defs/physicalIdentity"}
+    "identity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"},
+    "parentIdentity": {"$ref": "execution-values.schema.json#/$defs/physicalIdentity"}
   },
   "allOf": [
     {"if": {"properties": {"stage": {"const": "completed"}}},

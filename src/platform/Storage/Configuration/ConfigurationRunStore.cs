@@ -15,11 +15,11 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 public sealed class ConfigurationRunStore
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly ConfigurationSnapshotCodec _snapshots;
 
-    public ConfigurationRunStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    public ConfigurationRunStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         if (instance.InstanceId != database.InstanceId || instance.RuntimeRoot != database.RuntimeRoot) throw new IOException("configuration_store_instance_unbound");
         _instance = instance; _database = database; _contracts = contracts; _snapshots = new(new(instance, contracts));
@@ -30,7 +30,7 @@ public sealed class ConfigurationRunStore
 
     public ConfigurationRunStatus? Read(Guid sessionId, string subject)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ConfigurationRunRows.Read(connection, transaction, sessionId, subject);
     }
@@ -42,7 +42,7 @@ public sealed class ConfigurationRunStore
             resources.Any(item => item.Plan.OperationId == operation.OperationId) || operation !=
             new OperationIdentity(operation.OperationId, operation.SubjectId, Digest(prepared, parentJournalId, stepId, resources), "configuration.run.begin"))
             throw new OperationConflictException();
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
             if (OperationRows.ReadExisting(connection, transaction, operation) is not null)
                 return Required(connection, transaction, operation.OperationId, operation.SubjectId);
@@ -57,7 +57,7 @@ public sealed class ConfigurationRunStore
             if (!OperationRows.Accept(connection, transaction, operation, acceptedAt).IsNew)
                 return Required(connection, transaction, operation.OperationId, operation.SubjectId);
             RequireParent(connection, transaction, parent, operation.SubjectId);
-            var binding = ConfigurationRevisionRows.Binding(connection, transaction, prepared.Request.Resources[0].Target.Address.BindingId);
+            var binding = ConfigurationRevisionRows.Binding(_database, transaction, prepared.Request.Resources[0].Target.Address.BindingId);
             if (binding.Revision != prepared.Request.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
             foreach (var resource in resources)
             {
@@ -66,18 +66,18 @@ public sealed class ConfigurationRunStore
                 if (state.Source.Revision != target.ExpectedRevision || state.Source.Contract != target.Contract ||
                     state.Source.UserId != binding.UserId || state.Source.ScriptId != binding.ScriptId)
                     throw new IOException("configuration_run_source_changed");
-                RunInitialSources.RequireInside(connection, transaction, state, initial[resource.Address]);
+                RunInitialSources.RequireInside(_database, connection, transaction, state, initial[resource.Address]);
                 var child = new OperationIdentity(resource.Plan.OperationId, operation.SubjectId, resource.Reference.Sha256, "configuration.run.resource");
                 if (!OperationRows.Accept(connection, transaction, child, acceptedAt).IsNew) throw new IOException("configuration_run_child_already_accepted");
                 var claims = PhysicalResourceAdmission.Merge(resource.Plan.PhysicalClaims.Concat([
-                    new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+                    new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                     new($"configuration:script:{binding.ScriptId:D}", ResourceClaimMode.Mutation),
                     new(ConfigurationRevisionService.ResourceKey(resource.Address), ResourceClaimMode.Mutation)]));
                 var journal = new RegisteredJournal(resource.Plan.JournalId, child.OperationId, JournalKind.ConfigExchange, JournalPhase.Prepared, 1,
                     resource.Reference.RelativePath, resource.Reference.Sha256, claims.Select(item => item.ResourceKey).ToArray());
-                RecoveryJournalRegistry.RegisterInside(connection, transaction, journal,
+                OperationRecoveryStore.RegisterInside(connection, transaction, journal,
                     ConfigurationFileEffects.Create(journal.JournalId, journal.PlanDigest), JournalWriterStore.CurrentWriter,
-                    capacityParentJournalId: parentJournalId);
+                    parentJournalId: parentJournalId);
                 JournalResourceClaims.Insert(connection, transaction, journal.JournalId, claims);
             }
             ConfigurationRunRows.Insert(connection, transaction, operation.OperationId, prepared.OwnerOperationId, parentJournalId, stepId,
@@ -98,7 +98,7 @@ public sealed class ConfigurationRunStore
         return _database.Write((connection, transaction) =>
         {
             session = Required(connection, transaction, sessionId, subject); RequirePrepared(session, expectedRevision);
-            var binding = ConfigurationRevisionRows.Binding(connection, transaction, session.Resources[0].Address.BindingId);
+            var binding = ConfigurationRevisionRows.Binding(_database, transaction, session.Resources[0].Address.BindingId);
             if (binding.Revision != session.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
             foreach (var resource in session.Resources)
             {
@@ -107,7 +107,7 @@ public sealed class ConfigurationRunStore
                 ConfigurationRevisionPolicy.RequireCurrentContract(saved, resource.Contract);
             }
             using var command = ConfigurationRunRows.Command(connection, transaction, sessionId);
-            command.CommandText = "UPDATE configuration.configuration_run_sessions SET phase=1,entered_running=1,revision=revision+1 WHERE session_id=$session AND phase=0 AND writer_gate=0 AND revision=$revision;";
+            command.CommandText = "UPDATE main.configuration_run_sessions SET phase=1,entered_running=1,revision=revision+1 WHERE session_id=$session AND phase=0 AND writer_gate=0 AND revision=$revision;";
             command.Parameters.AddWithValue("$revision", expectedRevision);
             if (command.ExecuteNonQuery() != 1) throw new ConfigurationException("configuration_run_revision_conflict");
             command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$session;"; command.ExecuteNonQuery();
@@ -151,7 +151,7 @@ internal static class ConfigurationRunRows
         using (var command = Command(connection, transaction, sessionId))
         {
             command.CommandText = "SELECT s.owner_operation_id,s.parent_journal_id,s.step_id,s.binding_id,s.expected_binding_revision,s.revision,s.phase,s.writer_gate,o.subject_id,s.sync_ordinal,s.completion_operation_id,s.entered_running,s.closed_elapsed_milliseconds,s.primary_job_name,s.invocation_ordinal " +
-                "FROM configuration.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.session_id=$session;";
+                "FROM main.configuration_run_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.session_id=$session;";
             using var row = command.ExecuteReader();
             if (!row.Read()) return null;
             if (row.GetString(8) != subject) throw new NexusPipeline.Core.Operations.OperationConflictException();
@@ -164,7 +164,7 @@ internal static class ConfigurationRunRows
         }
         using var items = Command(connection, transaction, sessionId);
         items.CommandText = "SELECT resource_id,operation_id,journal_id,expected_revision,current_revision,contract_revision,contract_digest,instance_key,requires_instance,plan_path,plan_digest " +
-            "FROM configuration.configuration_run_resources WHERE session_id=$session ORDER BY resource_id LIMIT 33;";
+            "FROM main.configuration_run_resources WHERE session_id=$session ORDER BY resource_id LIMIT 33;";
         var resources = ImmutableArray.CreateBuilder<RunResourceStatus>();
         using (var row = items.ExecuteReader())
             while (row.Read()) resources.Add(new(new(binding, row.GetString(0)), Guid.Parse(row.GetString(1)), Guid.Parse(row.GetString(2)), row.GetInt64(3), row.GetInt64(4),
@@ -191,7 +191,7 @@ internal static class ConfigurationRunRows
         IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
     {
         using var command = Command(connection, transaction, sessionId);
-        command.CommandText = "INSERT INTO configuration.configuration_run_sessions(session_id,owner_operation_id,parent_journal_id,step_id,binding_id,expected_binding_revision," +
+        command.CommandText = "INSERT INTO main.configuration_run_sessions(session_id,owner_operation_id,parent_journal_id,step_id,binding_id,expected_binding_revision," +
             "revision,phase,writer_gate,sync_ordinal,completion_operation_id,entered_running,closed_elapsed_milliseconds,primary_job_name,invocation_ordinal) " +
             "VALUES($session,$owner,$parent,$step,$binding,$bindingRevision,1,0,0,0,NULL,0,NULL,NULL,$invocation);";
         command.Parameters.AddWithValue("$owner", owner.ToString("D")); command.Parameters.AddWithValue("$parent", parent.ToString("D")); command.Parameters.AddWithValue("$step", step);
@@ -201,7 +201,7 @@ internal static class ConfigurationRunRows
         {
             var target = request.Resources.Single(item => item.Target.Address == resource.Address).Target;
             using var item = Command(connection, transaction, sessionId);
-            item.CommandText = "INSERT INTO configuration.configuration_run_resources VALUES($session,$resource,$operation,$journal,$expected,$expected,$contractRevision,$contractDigest,$instance,$required,$path,$digest);";
+            item.CommandText = "INSERT INTO main.configuration_run_resources VALUES($session,$resource,$operation,$journal,$expected,$expected,$contractRevision,$contractDigest,$instance,$required,$path,$digest);";
             item.Parameters.AddWithValue("$resource", resource.Address.ResourceId); item.Parameters.AddWithValue("$operation", resource.Plan.OperationId.ToString("D"));
             item.Parameters.AddWithValue("$journal", resource.Plan.JournalId.ToString("D")); item.Parameters.AddWithValue("$expected", states[resource.Address].InitialPublicationRevision);
             item.Parameters.AddWithValue("$contractRevision", target.Contract.Revision); item.Parameters.AddWithValue("$contractDigest", target.Contract.DefinitionSha256);
@@ -220,20 +220,20 @@ internal static class ConfigurationRunRows
 internal static class RunInitialSources
 {
     internal static IReadOnlyDictionary<ConfigurationAddress, StoredConfigurationRevision> Read(RuntimeInstance instance,
-        StateDatabase database, ContractReader contracts, IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
+        NexusStateDatabase database, ContractReader contracts, IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
     {
         var snapshots = new ConfigurationSnapshotCodec(new(instance, contracts));
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return states.ToDictionary(item => item.Key, item => ConfigurationRevisionRows.Read(connection, transaction,
             item.Key, item.Value.InitialPublicationRevision, snapshots));
     }
 
-    internal static void RequireInside(SqliteConnection connection, SqliteTransaction transaction,
+    internal static void RequireInside(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
         FrozenRunState state, StoredConfigurationRevision publication)
     {
         if (state.InitialPublicationRevision != publication.Revision.Revision) throw new IOException("configuration_run_publication_cursor_unbound");
-        ConfigurationRevisionRows.RequireHistoricalFrozen(connection, transaction, state.Source, state.BindingRevision,
+        ConfigurationRevisionRows.RequireHistoricalFrozen(database, connection, transaction, state.Source, state.BindingRevision,
             state.SnapshotReference ?? throw new IOException("configuration_run_source_snapshot_unbound"), publication);
     }
 }

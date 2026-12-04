@@ -172,7 +172,7 @@ public sealed class ConfigurationImportTests
         Assert.Equal(request.Resources.Select(item => item.ResourceId).Order(StringComparer.Ordinal),
             result.Items.Select(item => item.Saved.Address.ResourceId));
         var binding = new AutomationDefinitionStore(fixture.Base.Database).Read().Bindings.Single(item => item.Id == request.BindingId);
-        var blobs = new ImmutableBlobStore(fixture.Base.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Base.Instance, new());
         for (var index = 0; index < request.Resources.Length; index++)
         {
             var resource = request.Resources[index];

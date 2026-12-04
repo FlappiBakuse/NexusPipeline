@@ -17,14 +17,14 @@ internal sealed class PreparedExtensionPayload : IDisposable
 {
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly IRecoveryIndex _recovery;
     private readonly ResourceOperationLease _root;
     private readonly ResourceOperationBorrow _borrow;
     private readonly StableDirectoryLease _parent;
     private readonly VerifiedExtensionPackage.Candidate? _candidate;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
     private readonly FrozenPayloadApply _plan;
@@ -34,9 +34,9 @@ internal sealed class PreparedExtensionPayload : IDisposable
     private readonly ProcessIdentityLease _executor;
     private bool _disposed;
 
-    private PreparedExtensionPayload(RuntimeInstance instance, StateDatabase database, InstanceLease lease, IRecoveryIndex recovery,
+    private PreparedExtensionPayload(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, IRecoveryIndex recovery,
         ResourceOperationLease root, ResourceOperationBorrow borrow, StableDirectoryLease parent,
-        VerifiedExtensionPackage.Candidate? candidate, ImmutableBlobStore blobs, ContractReader contracts, PayloadApplyRoots roots,
+        VerifiedExtensionPackage.Candidate? candidate, RuntimePayloadStore blobs, ContractReader contracts, PayloadApplyRoots roots,
         FrozenPayloadApply plan, ExtensionPayloadSource source, OperationIdentity identity, BlobReference planReference)
     {
         _instance = instance; _database = database; _lease = lease; _root = root; _borrow = borrow;
@@ -46,7 +46,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
     }
 
     [SupportedOSPlatform("windows")]
-    internal static PreparedExtensionPayload PrepareFirstInstall(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedExtensionPayload PrepareFirstInstall(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ResourceLeaseManager resources, IRecoveryIndex recovery, ResourceOperationLease root,
         VerifiedExtensionPackage.Candidate candidate, PayloadApplyRoots roots, ContractReader contracts,
         string subject, CancellationToken cancellation) =>
@@ -55,7 +55,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
             candidate, roots, contracts, subject, cancellation);
 
     [SupportedOSPlatform("windows")]
-    internal static PreparedExtensionPayload Prepare(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedExtensionPayload Prepare(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ResourceLeaseManager resources, IRecoveryIndex recovery, ResourceOperationLease root,
         PayloadAction action, string extensionId, long expectedInstalledRevision, long expectedSettingsRevision,
         VerifiedExtensionPackage.Candidate? candidate, PayloadApplyRoots roots, ContractReader contracts,
@@ -89,7 +89,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
         var fixedClaims = new List<ResourceClaim>
         {
             new("extension:" + extensionId, ResourceClaimMode.Mutation),
-            new("blobs:content", ResourceClaimMode.Reference),
+            new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", settings.InitializeEnabledPreference ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference)
         };
         if (candidate?.Binding.Catalog is not null) fixedClaims.Add(new("extensions:catalog", ResourceClaimMode.Reference));
@@ -112,7 +112,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
                     throw Invalid();
                 using var held = TreeReadLease.Acquire(target, parentIdentity, before);
                 RequireBefore();
-                var blobs = new ImmutableBlobStore(instance, contracts);
+                var blobs = new RuntimePayloadStore(instance, contracts);
                 T WithCandidate<T>(Func<ExtensionPackageBinding?, ArchivedFileTree, T> use) =>
                     candidate is null ? use(null, Missing()) : candidate.Use(root, blobs, cancellation, (binding, tree) => use(binding, tree));
                 return WithCandidate((binding, tree) =>
@@ -133,7 +133,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
                         settings.DesiredEnabled, NexusPipeline.Core.Extensions.ExtensionObservedActivity.None,
                         ExtensionUpgradeSource.AllowsSameVersion(binding?.Catalog?.Channel, original?.Operation.Source.Package?.Catalog?.Identity.Channel));
                     ExtensionCatalogSaved? catalog = null;
-                    using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+                    using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
                     using (var transaction = DatabaseConnections.BeginRead(connection))
                     {
                         ExtensionInstalledRows.RequireExpectedInside(connection, transaction, extensionId,
@@ -151,10 +151,8 @@ internal sealed class PreparedExtensionPayload : IDisposable
                     {
                         var archive = new BlobReference($"blobs/content/{binding.Entry.ArtifactSha256}.bin",
                             binding.Entry.ArtifactBytes, binding.Entry.ArtifactSha256);
-                        if (binding.ArchivePath != Path.Combine(instance.RuntimeRoot, archive.RelativePath.Replace('/', Path.DirectorySeparatorChar)))
-                            archive = blobs.PersistContent(binding.ArchivePath,
-                                new(Path.GetFileName(binding.ArchivePath), FileObjectKind.File,
-                                    binding.Entry.ArtifactBytes, binding.Entry.ArtifactSha256), cancellation);
+                        if (!StringComparer.OrdinalIgnoreCase.Equals(binding.ArchivePath, ExtensionReceiptFiles.PackagePath(instance, archive)))
+                            ExtensionReceiptFiles.SavePackage(instance, binding.ArchivePath, archive, cancellation);
                         package = new(catalog, binding.Entry, archive) { LocalApproval = binding.LocalApproval };
                     }
                     var source = new ExtensionPayloadSource(PayloadSourceCodec.Format, 1, instance.InstanceId,
@@ -193,7 +191,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
         _candidate is null ? use(null) : _candidate.Use(_root, _blobs, cancellation, (binding, _) => use(binding));
 
     [SupportedOSPlatform("windows")]
-    internal T UseAcceptance<T>(RuntimeInstance instance, StateDatabase database, PayloadApplyRoots roots,
+    internal T UseAcceptance<T>(RuntimeInstance instance, NexusStateDatabase database, PayloadApplyRoots roots,
         Func<OperationIdentity, FrozenPayloadApply, ExtensionPayloadSource, T> accept)
     {
         lock (_gate)
@@ -235,7 +233,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
                 UseCandidate(acceptedCancellation, binding =>
                 {
                     if (!_root.IsActive || binding?.Entry != _source.Package?.Entry) throw Invalid();
-                    var registered = new RecoveryJournalRegistry(_database).ReadJournal(_plan.JournalId);
+                    var registered = new OperationRecoveryStore(_database).ReadJournal(_plan.JournalId);
                     if (registered.Kind != JournalKind.ExtensionApply || registered.OperationId != _identity.OperationId ||
                         registered.PlanPath != _planReference.RelativePath || registered.PlanDigest != _planReference.Sha256)
                         throw Invalid();
@@ -307,7 +305,7 @@ internal sealed class PreparedExtensionPayload : IDisposable
             _lease.VerifyHeld(_instance);
             return _borrow.Use<BoundExtensionPayload?>(() =>
             {
-                var registered = new RecoveryJournalRegistry(_database).ReadJournal(_plan.JournalId);
+                var registered = new OperationRecoveryStore(_database).ReadJournal(_plan.JournalId);
                 if (registered.Phase != JournalPhase.Committed) return null;
                 var bound = new ExtensionPayloadBinding(_instance, _database, _contracts, _roots).Read(_plan.JournalId, _planReference);
                 if (bound.Identity != _identity) throw Invalid();
@@ -323,10 +321,11 @@ internal sealed class PreparedExtensionPayload : IDisposable
             source.ExpectedInstalledRevision, source.OriginalFootprint);
         if (source.Package?.Catalog is { } catalog &&
             ExtensionCatalogRows.ReadHead(connection, transaction, catalog.Identity.Channel) != catalog) throw Invalid();
-        var saved = RecoveryJournalRegistry.ReadValidatedSnapshotInside(connection, transaction);
+        var saved = OperationRecoveryStore.ReadValidatedSnapshotInside(connection, transaction);
         RequireRecovery(new(saved.IsReady, saved.Revision, null, saved.Isolations), source.Claims, source.JournalId);
         HostSettingsStore.RequireExtensionIntentInside(connection, transaction, source.ExtensionId,
             new(source.SettingsRevision, source.DesiredEnabled, source.InitializeEnabledPreference));
+        HostSettingsRows.EnsureFrozen(connection, transaction, HostSettingsRows.ReadCurrent(connection, transaction));
     }
 
     private static void RequireRecovery(RecoveryProjection current, IReadOnlyList<ResourceClaim> claims, Guid ownJournal)

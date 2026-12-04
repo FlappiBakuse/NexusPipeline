@@ -15,14 +15,14 @@ public sealed class CommittedRecognitionTests
     {
         using var fixture = new InstallRuntimeFixture(savedEnabled: enabled);
         var result = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        var before = new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
+        var before = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
             .ReadAllRevisions(fixture.Accepted.JournalId).Select(item => item.Export()).ToArray();
         var target = NexusPipeline.Platform.Storage.PhysicalObjectIdentity.Read(fixture.Target);
         var index = new StartupJournalRecovery(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts,
             fixture.Package.Catalog.Database, fixture.Roots).Recover(fixture.Package.Catalog.Lease);
         Assert.True(index.Current.IsReady);
         Assert.Equal(target, NexusPipeline.Platform.Storage.PhysicalObjectIdentity.Read(fixture.Target));
-        var after = new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
+        var after = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
             .ReadAllRevisions(fixture.Accepted.JournalId).Select(item => item.Export()).ToArray();
         Assert.Equal(before.Length, after.Length);
         for (var i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i]);

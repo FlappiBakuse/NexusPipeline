@@ -27,7 +27,7 @@ public sealed class StartSourceTests
         var change = new HostSettingsChange(before.Revision, before.Values with { AutomaticRetry = new(approved, 7) });
         var result = source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retry-settings", change), change, DateTimeOffset.UtcNow);
         Assert.Equal(new AutomaticRetryPreferences(approved, 7), result.Saved.Values.AutomaticRetry);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal(HostSettings.Default.AutomaticRetry, HostSettingsRows.Read(connection, transaction, before.Revision).Values.AutomaticRetry);
     }
@@ -50,7 +50,7 @@ public sealed class StartSourceTests
         };
         var request = source.Request(target); var operation = Guid.NewGuid(); const string subject = "start-source-fixture";
         var accepted = fixture.Service.Start(operation, subject, request, DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var frozen = StartSourceRows.Read(connection, transaction, operation);
         Assert.Equal(request, frozen.Request); Assert.Equal(subject, frozen.Identity.SubjectId);
@@ -97,9 +97,9 @@ public sealed class StartSourceTests
         Assert.Equal(accepted.JournalId, receipt.JournalId);
         source.Lease.Dispose();
         var admission = new JournalStartupAdmission(source.Instance, new());
-        var verified = StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "valid-source-copy"), admission);
+        var verified = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "valid-source-copy"), admission);
         Assert.Equal(source.Database.DatabasePath, verified.DatabasePath);
-        using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true))
         using (var read = DatabaseConnections.BeginRead(connection))
             Assert.Equal(accepted.JournalId, StartSourceRows.Read(connection, read, accepted.Acceptance.OperationId).JournalId);
         fixture.Execute(field switch
@@ -111,7 +111,7 @@ public sealed class StartSourceTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All);
         Assert.NotEmpty(before);
         Assert.Equal("execution_start_source_unbound", Assert.Throws<IOException>(() =>
-            StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "source-diagnostic-copy"), admission)).Message);
+            NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "source-diagnostic-copy"), admission)).Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All));
     }
 

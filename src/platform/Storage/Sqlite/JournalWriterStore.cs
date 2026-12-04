@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Storage.Sqlite;
 public sealed record JournalWriter(Guid WriterId, ProcessIdentity Process);
 public sealed record WriterStopObservation(bool IsComplete, WriterState State);
 
-public sealed class JournalWriterStore(StateDatabase database)
+public sealed class JournalWriterStore(NexusStateDatabase database)
 {
     private static readonly Lazy<JournalWriter> Current = new(() => OperatingSystem.IsWindows()
         ? new(Guid.NewGuid(), ProcessIdentityReader.Read(Environment.ProcessId)) : throw new PlatformNotSupportedException());
@@ -56,7 +56,7 @@ public sealed class JournalWriterStore(StateDatabase database)
                 using (var members = connection.CreateCommand())
                 {
                     members.Transaction = transaction;
-                    members.CommandText = "SELECT r.journal_id FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s USING(session_id) " +
+                    members.CommandText = "SELECT r.journal_id FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s USING(session_id) " +
                         "WHERE s.parent_journal_id=$parent AND s.owner_operation_id=$owner AND s.step_id=$step AND s.invocation_ordinal=$invocation ORDER BY r.journal_id LIMIT 33;";
                     members.Parameters.AddWithValue("$parent", execution.Journal.JournalId.ToString("D"));
                     members.Parameters.AddWithValue("$owner", execution.Journal.OperationId.ToString("D")); members.Parameters.AddWithValue("$step", stepId);
@@ -76,10 +76,10 @@ public sealed class JournalWriterStore(StateDatabase database)
             command.Transaction = transaction;
             command.CommandText = "INSERT INTO main.journal_writer_jobs SELECT $journal,$writer,$job,$session WHERE EXISTS " +
                 "(SELECT 1 FROM main.operation_journals WHERE journal_id=$journal AND (phase='prepared' OR $grouped=1 AND phase='applied')) AND NOT EXISTS " +
-                "(SELECT 1 FROM configuration.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id WHERE j.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
-                "(SELECT 1 FROM configuration.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id JOIN main.journal_writer_jobs b ON b.journal_id=j.journal_id WHERE j.journal_id=$journal) AND NOT EXISTS " +
-                "(SELECT 1 FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s ON s.session_id=r.session_id WHERE r.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
-                "(SELECT 1 FROM configuration.configuration_run_resources r JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE r.journal_id=$journal AND $grouped=0) AND NOT EXISTS " +
+                "(SELECT 1 FROM main.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id WHERE j.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
+                "(SELECT 1 FROM main.configuration_edit_sessions s JOIN main.operation_journals j ON j.operation_id=s.session_id JOIN main.journal_writer_jobs b ON b.journal_id=j.journal_id WHERE j.journal_id=$journal) AND NOT EXISTS " +
+                "(SELECT 1 FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s ON s.session_id=r.session_id WHERE r.journal_id=$journal AND s.writer_gate=1) AND NOT EXISTS " +
+                "(SELECT 1 FROM main.configuration_run_resources r JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE r.journal_id=$journal AND $grouped=0) AND NOT EXISTS " +
                 "(SELECT 1 FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id WHERE j.journal_id=$journal AND o.operation_kind='execution.start');";
             var journal = command.Parameters.Add("$journal", SqliteType.Text);
             command.Parameters.AddWithValue("$writer", owner.WriterId.ToString("D"));
@@ -93,18 +93,18 @@ public sealed class JournalWriterStore(StateDatabase database)
                 if (isPrimary)
                 {
                     using var primary = connection.CreateCommand(); primary.Transaction = transaction;
-                    primary.CommandText = "UPDATE configuration.configuration_run_sessions SET primary_job_name=$job WHERE session_id IN " +
-                        "(SELECT session_id FROM configuration.configuration_run_resources WHERE journal_id=$journal) AND writer_gate=0 " +
+                    primary.CommandText = "UPDATE main.configuration_run_sessions SET primary_job_name=$job WHERE session_id IN " +
+                        "(SELECT session_id FROM main.configuration_run_resources WHERE journal_id=$journal) AND writer_gate=0 " +
                         "AND (primary_job_name IS NULL OR primary_job_name=$job);";
                     primary.Parameters.AddWithValue("$job", jobName); primary.Parameters.AddWithValue("$journal", id.ToString("D"));
                     primary.ExecuteNonQuery();
-                    primary.CommandText = "SELECT NOT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s USING(session_id) " +
+                    primary.CommandText = "SELECT NOT EXISTS(SELECT 1 FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s USING(session_id) " +
                         "WHERE r.journal_id=$journal AND (s.primary_job_name IS NULL OR s.primary_job_name<>$job));";
                     if ((long)primary.ExecuteScalar()! != 1) throw new IOException("configuration_primary_job_unbound");
                 }
             }
             return true;
-        });
+        }, durable: true);
     }
 
     public WriterStopObservation Observe(Guid journalId) => Observe(journalId, null);
@@ -170,7 +170,7 @@ public sealed class JournalWriterStore(StateDatabase database)
         var writer = CurrentWriter;
         if (((executor ?? database.ExecutorIdentity)?.ReadCurrent() ?? ProcessIdentityReader.Read(Environment.ProcessId)) != writer.Process)
             throw new IOException("cleanup_executor_identity_changed");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers WHERE journal_id=$journal AND writer_id=$writer " +
             "AND process_id=$pid AND created_file_time=$created AND image_path=$path AND image_sha256=$hash AND user_sid=$sid AND elevated=$elevated) " +
@@ -190,7 +190,7 @@ public sealed class JournalWriterStore(StateDatabase database)
 
     internal bool IsRegistered(Guid journalId, Guid writerId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers WHERE journal_id=$journal AND writer_id=$writer);";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
@@ -217,7 +217,7 @@ public sealed class JournalWriterStore(StateDatabase database)
         Maintenance.MaintenanceRegisteredActor? maintenanceActor = null, bool creatorsOnly = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ObserveInside(connection, transaction, journalId, executingRecovery, executingProcess, maintenanceActor, creatorsOnly);
         transaction.Commit();

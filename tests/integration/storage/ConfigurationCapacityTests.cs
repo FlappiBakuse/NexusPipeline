@@ -30,7 +30,7 @@ public sealed class ConfigurationCapacityTests
         using var transaction = connection.BeginTransaction();
         Assert.Equal("configuration_run_operation_unbound", Assert.Throws<IOException>(() =>
             ConfigurationRunInventory.ReadSessions(connection, transaction).ToArray()).Message);
-        command.Transaction = transaction; command.CommandText = "SELECT count(*) FROM configuration.configuration_run_sessions;";
+        command.Transaction = transaction; command.CommandText = "SELECT count(*) FROM main.configuration_run_sessions;";
         Assert.Equal(8193L, (long)command.ExecuteScalar()!);
     }
 
@@ -40,10 +40,10 @@ public sealed class ConfigurationCapacityTests
         using var command = connection.CreateCommand();
         command.CommandText = "ATTACH DATABASE ':memory:' AS configuration;" +
             "CREATE TABLE main.operations(operation_id TEXT PRIMARY KEY,subject_id TEXT,operation_kind TEXT,status TEXT);" +
-            "CREATE TABLE configuration.configuration_run_sessions(session_id TEXT PRIMARY KEY);" +
+            "CREATE TABLE main.configuration_run_sessions(session_id TEXT PRIMARY KEY);" +
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<$count) " +
             "INSERT INTO main.operations SELECT printf('10000000-0000-0000-0000-%012x',x),'capacity','configuration.run.begin','completed' FROM n;" +
-            "INSERT INTO configuration.configuration_run_sessions SELECT operation_id FROM main.operations;";
+            "INSERT INTO main.configuration_run_sessions SELECT operation_id FROM main.operations;";
         command.Parameters.AddWithValue("$count", count); command.ExecuteNonQuery();
         return connection;
     }

@@ -7,10 +7,11 @@ internal static class WindowCaptureFixture
     private static bool _staticFrame;
     private static bool _inverse;
     private static string? _inputReport;
+    private static string? _printBlocked;
 
     internal static int Run(string[] args)
     {
-        if (args.Length is not (1 or 2) || args.Length == 2 && args[1] is not ("static-frame" or "screen-frame" or "retry-static-frame" or "inverse-frame")) return 2;
+        if (args.Length is not (1 or 2) || args.Length == 2 && args[1] is not ("static-frame" or "screen-frame" or "retry-static-frame" or "inverse-frame" or "blocked-print")) return 2;
         var report = args.Length == 2 && args[1] == "retry-static-frame" ? args[0] + "." + Environment.ProcessId : args[0];
         _inputReport = report + ".input";
         _staticFrame = args.Length == 2;
@@ -30,6 +31,7 @@ internal static class WindowCaptureFixture
         if (window == IntPtr.Zero) return 4;
         ShowWindow(window, 4); UpdateWindow(window);
         GetClientRect(window, out var client);
+        _printBlocked = args.Length == 2 && args[1] == "blocked-print" ? report + ".printing" : null;
         OwnedFixtureEvidence.WriteReport(report, new { status = "windowReady", processId = Environment.ProcessId,
             windowHandle = window.ToInt64(), width = client.Right, height = client.Bottom });
         while (GetMessageW(out var message, IntPtr.Zero, 0, 0) > 0)
@@ -41,6 +43,11 @@ internal static class WindowCaptureFixture
     {
         if (message is 0x100 or 0x101 or 0x102 or 0x200 or 0x201 or 0x202 or 0x20a or 0x20e)
             File.AppendAllText(_inputReport!, System.Text.Json.JsonSerializer.Serialize(new { message, value = wparam.ToInt64(), parameter = lparam.ToInt64() }) + "\n");
+        if (message is 0x317 or 0x318 or 0xf && _printBlocked is { } blocked)
+        {
+            File.WriteAllText(blocked, "blocked");
+            Thread.Sleep(Timeout.Infinite);
+        }
         if (message is 0x317 or 0x318)
         {
             Paint(window, wparam, _staticFrame ? 1 : Interlocked.Increment(ref _printedFrames));

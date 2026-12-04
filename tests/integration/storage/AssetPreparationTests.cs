@@ -3,6 +3,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -31,7 +32,7 @@ public sealed class AssetPreparationTests
         Assert.Contains(revisions, item => item.Kind == "root" && item.Id == root.Id.ToString("D") && item.Revision == root.Revision);
         Assert.Contains(revisions, item => item.Kind == "script" && item.Id == source.Id.ToString("D") && item.Revision == source.Revision);
         var asset = Assert.Single(plan.Assets);
-        var path = Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath);
+        var path = AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content));
         if (interruption is { } stop)
         {
             Assert.Throws<Interrupted>(() => fixture.Execute(new Observer((point, _, _) =>
@@ -41,7 +42,7 @@ public sealed class AssetPreparationTests
             var beforeRecovery = Assert.Single(store.Read().Scripts);
             Assert.Equal((source.Id, source.Revision, source.Name), (beforeRecovery.Id, beforeRecovery.Revision, beforeRecovery.Name));
             var identity = PhysicalObjectIdentity.Read(path);
-            var journal = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+            var journal = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
             var handler = new AssetRecoveryHandler(fixture.Instance, new(), fixture.Database, _ => new(true, WriterState.Stopped));
             using var work = handler.Prepare(journal);
             Assert.Equal(stop == AssetPreparationPoint.CommittedJournal ? JournalRecoveryResult.AlreadyCompleted : JournalRecoveryResult.Completed,
@@ -79,21 +80,21 @@ public sealed class AssetPreparationTests
         })));
         var plan = fixture.Prepared.Plan.ReadWire();
         var asset = Assert.Single(plan.Assets);
-        var path = Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath);
+        var path = AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content));
         var identity = PhysicalObjectIdentity.Read(path);
         var store = new AutomationDefinitionStore(fixture.Database);
         var current = store.Read();
         var source = Assert.Single(current.Scripts);
         var changes = new AutomationChanges(current.Revision, [], [source with { Name = "Newer script" }], [], [], [], [], []);
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "newer-edit", changes), changes, DateTimeOffset.UtcNow);
-        var journal = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var journal = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         var handler = new AssetRecoveryHandler(fixture.Instance, new(), fixture.Database, _ => new(true, WriterState.Stopped));
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         Assert.Throws<AutomationConflictException>(() => handler.Prepare(journal));
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
         Assert.Equal("Newer script", Assert.Single(store.Read().Scripts).Name);
-        var after = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var after = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         Assert.Equal((journal.Revision, journal.Phase, journal.PlanDigest, journal.OperationId),
             (after.Revision, after.Phase, after.PlanDigest, after.OperationId));
     }
@@ -108,11 +109,11 @@ public sealed class AssetPreparationTests
         var revisions = document["definitionRevisions"]!.AsArray();
         if (duplicate) revisions.Add(revisions[0]!.DeepClone());
         else revisions[0]!["id"] = Guid.NewGuid().ToString("D");
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         var unbound = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document));
         Assert.Equal("asset_preparation_definition_revision_unbound", Assert.Throws<IOException>(() =>
             new AssetPlanCodec(fixture.Instance, new(), blobs).Read(unbound)).Message);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
     }
 
     [Theory(DisplayName = "Accepted And Published Asset References Are Rechecked Under The Actual Native Deletion Guard")]
@@ -128,13 +129,13 @@ public sealed class AssetPreparationTests
         })));
         var asset = Assert.Single(fixture.Prepared.Plan.ReadWire().Assets);
         var reference = new BlobReference(asset.Content.RelativePath, asset.Content.SizeBytes, asset.Content.Sha256);
-        var path = Path.Combine(fixture.Instance.RuntimeRoot, reference.RelativePath);
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
+        var path = AutomationAttachmentFiles.PathFor(fixture.Instance, reference);
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         var item = new NexusPipeline.Platform.Storage.Journals.FrozenCleanupItem("asset-gc", reference,
             PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), PhysicalObjectIdentity.Read(path));
-        var cleanup = new BlobCleanup(fixture.Instance, blobs, new(fixture.Instance, new(), fixture.Database, blobs));
+        var cleanup = new OwnedFileCleanup(fixture.Instance, fixture.Database);
         Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(item));
-        blobs.Verify(reference);
+        using var attachment = AutomationAttachmentFiles.Open(fixture.Instance, reference);
     }
 
     [Theory(DisplayName = "A Rejected Catalog Revision Leaves The Runtime Writable Without Accepting An Asset Operation Or Creating Content")]
@@ -149,14 +150,16 @@ public sealed class AssetPreparationTests
         store.Commit(operation, changes, DateTimeOffset.UtcNow);
         Assert.Throws<AutomationConflictException>(() => fixture.Execute());
         Assert.True(fixture.Index.Current.IsReady);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         var plan = fixture.Prepared.Plan.ReadWire();
-        var input = File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, plan.Input.RelativePath));
+        using var frozen = new RuntimePayloadStore(fixture.Instance, new()).OpenVerified(AssetPlanCodec.Reference(plan.Input));
+        var input = new byte[checked((int)frozen.Length)];
+        frozen.ReadExactly(input);
         var roots = plan.Roots.ToDictionary(root => Guid.Parse(root.SourceRootId), root => root.Path);
         var imports = new AutomationImportService(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index);
         Assert.Null(imports.ReadAccepted(fixture.Operation.OperationId, fixture.Operation.SubjectId, input, roots,
             plan.ExpectedCatalogRevision, plan.PreviewDigest));
-        Assert.All(plan.Assets, asset => Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath))));
+        Assert.All(plan.Assets, asset => Assert.False(File.Exists(AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content)))));
     }
 
     [Theory(DisplayName = "Unknown Asset Sidecar Evidence Rejects Copied Startup Inspection Before Changing Original Bytes")]
@@ -174,19 +177,23 @@ public sealed class AssetPreparationTests
         })));
         var plan = fixture.Prepared.Plan.ReadWire();
         var asset = Assert.Single(plan.Assets);
-        var workspace = Path.Combine(fixture.Instance.RuntimeRoot, "asset-preparations", plan.JournalId);
-        var path = Path.Combine(workspace, asset.Content.Sha256 + ".completed.json");
+        var workspace = Path.Combine(new RuntimeLayout(fixture.Instance).Temp, "asset-preparations", plan.JournalId);
         if (fault == "unknown-entry") File.WriteAllText(Path.Combine(workspace, "unknown.json"), "{}");
-        else if (fault == "missing-started") File.Delete(Path.Combine(workspace, asset.Content.Sha256 + ".started.json"));
-        else
+        else if (fault == "missing-started")
         {
-            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!;
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+            using var remove = DatabaseConnections.Command(connection, null,
+                "DELETE FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;", plan.JournalId,
+                AssetEvidenceStore.FileName(asset, "started"));
+            Assert.Equal(1, remove.ExecuteNonQuery());
+        }
+        else MutateReceipt(fixture, plan.JournalId, AssetEvidenceStore.FileName(asset, "completed"), document =>
+        {
             if (fault == "version") document["version"] = 99;
             else document[fault == "writer" ? "writerId" : "planDigest"] = fault == "writer" ? Guid.NewGuid().ToString("D") : new string('b', 64);
-            File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document));
-        }
+        });
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var error = Record.Exception(() => StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "rejected-startup"),
+        var error = Record.Exception(() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "rejected-startup"),
             new NexusPipeline.Platform.Storage.Journals.JournalStartupAdmission(fixture.Instance, new())));
         Assert.True(error is IOException or System.Text.Json.JsonException, error?.ToString() ?? "Expected read-only rejection");
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -204,14 +211,14 @@ public sealed class AssetPreparationTests
             if (point == (committed ? AssetPreparationPoint.CommittedJournal : AssetPreparationPoint.CompletedReceipt)) throw new Interrupted();
         })));
         var asset = Assert.Single(fixture.Prepared.Plan.ReadWire().Assets);
-        var path = Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath);
+        var path = AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content));
         var bytes = File.ReadAllBytes(path);
         var original = PhysicalObjectIdentity.Read(path);
         File.Move(path, Path.Combine(fixture.Root, "original-content.bin"));
         File.WriteAllBytes(path, bytes);
         var replacement = PhysicalObjectIdentity.Read(path);
         Assert.NotEqual(original, replacement);
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         var handler = new AssetRecoveryHandler(fixture.Instance, new(), fixture.Database, _ => new(true, WriterState.Stopped));
         if (committed)
         {
@@ -238,8 +245,8 @@ public sealed class AssetPreparationTests
         using var fixture = AssetPreparationFixture.Create();
         var plan = fixture.Prepared.Plan.ReadWire();
         var asset = Assert.Single(plan.Assets);
-        var workspace = Path.Combine(fixture.Instance.RuntimeRoot, "asset-preparations", plan.JournalId);
-        var content = Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath);
+        var workspace = Path.Combine(new RuntimeLayout(fixture.Instance).Temp, "asset-preparations", plan.JournalId);
+        var content = AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content));
         PhysicalObjectIdentity? identity = null;
         var error = Record.Exception(() => fixture.Execute(new Observer((point, journalId, _) =>
         {
@@ -259,10 +266,8 @@ public sealed class AssetPreparationTests
             }
             else if (fault == "writer")
             {
-                var started = Path.Combine(workspace, asset.Content.Sha256 + ".started.json");
-                var receipt = JsonNode.Parse(File.ReadAllBytes(started))!;
-                receipt["writerId"] = Guid.NewGuid().ToString("D");
-                File.WriteAllBytes(started, JsonSerializer.SerializeToUtf8Bytes(receipt));
+                MutateReceipt(fixture, plan.JournalId, AssetEvidenceStore.FileName(asset, "started"),
+                    receipt => receipt["writerId"] = Guid.NewGuid().ToString("D"));
             }
             else fixture.Prepared.Dispose();
         })));
@@ -271,11 +276,27 @@ public sealed class AssetPreparationTests
         Assert.NotNull(identity);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(content));
         Assert.Equal(new byte[] { 5, 7, 0 }, File.ReadAllBytes(content));
-        Assert.False(File.Exists(Path.Combine(workspace, asset.Content.Sha256 + ".completed.json")));
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
+        using (var command = DatabaseConnections.Command(connection, null,
+            "SELECT 1 FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;",
+            plan.JournalId, AssetEvidenceStore.FileName(asset, "completed")))
+            Assert.Null(command.ExecuteScalar());
         Assert.Empty(new AutomationDefinitionStore(fixture.Database).Read().Scripts);
-        var journal = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var journal = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         Assert.Equal(JournalPhase.Applying, journal.Phase);
         Assert.Equal(FileEffectState.Started, Assert.Single(new FileEffectOutbox(fixture.Database).Read(journal.JournalId)).State);
+    }
+
+    private static void MutateReceipt(AssetPreparationFixture fixture, string journal, string name, Action<JsonNode> change)
+    {
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+        using var command = DatabaseConnections.Command(connection, null,
+            "SELECT receipt_json FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;", journal, name);
+        var document = JsonNode.Parse(Assert.IsType<byte[]>(command.ExecuteScalar()))!;
+        change(document);
+        command.CommandText = "UPDATE asset_preparation_receipts SET receipt_json=$2 WHERE journal_id=$0 AND name=$1;";
+        command.Parameters.AddWithValue("$2", JsonSerializer.SerializeToUtf8Bytes(document));
+        Assert.Equal(1, command.ExecuteNonQuery());
     }
 
     [Fact(DisplayName = "Every Attachment Completes Before One Transaction Publishes The Whole Definition Graph And Its Asset Owners")]
@@ -293,14 +314,12 @@ public sealed class AssetPreparationTests
         Assert.Equal(AutomationImportState.Published, result.State);
         Assert.True(result.IsNew);
         Assert.Equal(1, result.CatalogRevision);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopen"));
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
-        var references = new BlobReferenceIndex(fixture.Instance, new(), reopened, blobs);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopen"));
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         foreach (var asset in fixture.Prepared.Plan.ReadWire().Assets)
         {
             var content = new BlobReference(asset.Content.RelativePath, asset.Content.SizeBytes, asset.Content.Sha256);
-            blobs.Verify(content);
-            Assert.True(references.IsReferenced(content));
+            using var attachment = AutomationAttachmentFiles.Open(fixture.Instance, content);
         }
         var catalog = new AutomationDefinitionStore(reopened).Read();
         Assert.Single(catalog.Scripts);
@@ -308,7 +327,7 @@ public sealed class AssetPreparationTests
         Assert.Equal(2, catalog.Bindings.Length);
         Assert.Single(catalog.Queues);
         Assert.Single(catalog.Schedules);
-        var journal = Assert.Single(new RecoveryJournalRegistry(reopened).ReadSnapshot().Journals);
+        var journal = Assert.Single(new OperationRecoveryStore(reopened).ReadSnapshot().Journals);
         Assert.Equal(JournalKind.AssetPrepare, journal.Kind);
         Assert.Equal(JournalPhase.Committed, journal.Phase);
         Assert.All(new FileEffectOutbox(reopened).Read(journal.JournalId), value => Assert.Equal(FileEffectState.Completed, value.State));
@@ -341,20 +360,20 @@ public sealed class AssetPreparationTests
         })));
         var plan = fixture.Prepared.Plan.ReadWire();
         var asset = Assert.Single(plan.Assets);
-        var path = Path.Combine(fixture.Instance.RuntimeRoot, asset.Content.RelativePath);
+        var path = AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content));
         var before = File.Exists(path) ? PhysicalObjectIdentity.Read(path) : null;
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         var handler = new AssetRecoveryHandler(fixture.Instance, new(), fixture.Database, _ => new(true, WriterState.Stopped));
         using var work = handler.Prepare(registered);
         Assert.Equal(expected, work.Execute());
         var after = File.Exists(path) ? PhysicalObjectIdentity.Read(path) : null;
         Assert.Equal(before, after);
-        var recovered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        var recovered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         if (expected == JournalRecoveryResult.Quarantined)
         {
             Assert.Equal(JournalPhase.Quarantined, recovered.Phase);
             Assert.Empty(new AutomationDefinitionStore(fixture.Database).Read().Scripts);
-            Assert.NotEmpty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Isolations);
+            Assert.NotEmpty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Isolations);
         }
         else
         {

@@ -7,20 +7,20 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class ExecutionAttemptProjection
 {
-    internal static void Synchronize(RuntimeInstance instance, StateDatabase database, ContractReader contracts, AttemptWriterState state,
+    internal static void Synchronize(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, AttemptWriterState state,
         bool verifiedNoEffects = false, IAttemptPersistenceObserver? observer = null, PreparedBudgetTerminal? budget = null, PreparedPreviewClosure? previewClosure = null) =>
         SynchronizeCore(instance, database, contracts, state,
-            new JournalStore(instance, contracts).ReadAllRevisions(state.Journal.JournalId), verifiedNoEffects, observer, budget, previewClosure);
+            new OperationStateStore(instance, contracts).ReadAllRevisions(state.Journal.JournalId), verifiedNoEffects, observer, budget, previewClosure);
 
-    internal static void SynchronizeFromValidatedRead(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void SynchronizeFromValidatedRead(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state) =>
         SynchronizeCore(instance, database, contracts, state, state.RequireValidatedRead().History, false, null, null, null);
 
-    internal static void SynchronizeCaptureAppend(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void SynchronizeCaptureAppend(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState before, JournalDocument appended)
     {
         var validated = before.RequireValidatedRead().History;
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(before.Journal.JournalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(before.Journal.JournalId);
         if (before.Journal.Revision != before.Latest.Revision || history.Count != validated.Length + 1 ||
             !history[^1].HasSameBytes(appended)) throw CaptureOriginalPrefix.Invalid();
         for (var index = 0; index < validated.Length; index++)
@@ -31,7 +31,7 @@ internal static class ExecutionAttemptProjection
         SynchronizeCore(instance, database, contracts, before, history, false, null, null, null);
     }
 
-    private static void SynchronizeCore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static void SynchronizeCore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, IReadOnlyList<JournalDocument> history, bool verifiedNoEffects,
         IAttemptPersistenceObserver? observer, PreparedBudgetTerminal? budget, PreparedPreviewClosure? previewClosure)
     {
@@ -101,7 +101,7 @@ internal static class ExecutionAttemptProjection
                 }
                 ExecutionBindingSuccesses.Project(connection, transaction, state, next, history);
                 var updated = registered with { Revision = next.Revision, Phase = next.Phase };
-                new RecoveryJournalRegistry(database).AdvanceInside(connection, transaction, updated, registered.Revision,
+                new OperationRecoveryStore(database).AdvanceInside(connection, transaction, updated, registered.Revision,
                     noEffects && verifiedNoEffects ? new(true, false, false, false) : null,
                     hasVerifiedRecoveryEvidence: registered.Phase == JournalPhase.Quarantined && next.Phase == JournalPhase.Applied);
                 registered = updated; previous = current; previousClose = close; before = next;

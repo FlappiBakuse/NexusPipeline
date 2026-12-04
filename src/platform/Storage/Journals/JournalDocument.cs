@@ -68,7 +68,9 @@ public sealed class JournalDocument
         return ReadOwned(bytes.ToArray(), contracts, key);
     }
 
-    private static JournalDocument ReadOwned(byte[] ownedBytes, ContractReader contracts, TextKey? textKey = null)
+    internal static JournalDocument ReadPersisted(byte[] bytes) => ReadOwned(bytes, null);
+
+    private static JournalDocument ReadOwned(byte[] ownedBytes, ContractReader? contracts, TextKey? textKey = null)
     {
         var key = textKey ?? new TextKey(ownedBytes.Length, Convert.ToHexStringLower(SHA256.HashData(ownedBytes)));
         // Reusing immutable parsed text grants no authority over freshly read files, SQL or native ownership.
@@ -78,12 +80,12 @@ public sealed class JournalDocument
         var document = StrictJson.Parse(ownedBytes);
         try
         {
-            contracts.RequireSchema(document, ownedBytes, "execution-journal.schema.json", key.Sha256);
+            contracts?.RequireSchema(document, ownedBytes, "execution-journal.schema.json", key.Sha256);
             // Root owns the parse metadata for as long as any derived element is in use.
             // The original bytes are private and also serve as the document's UTF-8 backing.
             var result = new JournalDocument(ownedBytes, document.RootElement, key);
             result.RequireBinding();
-            Remember(key, result);
+            if (contracts is not null) Remember(key, result);
             return result;
         }
         catch

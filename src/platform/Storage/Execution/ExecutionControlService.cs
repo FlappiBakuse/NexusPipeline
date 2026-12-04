@@ -10,7 +10,7 @@ public sealed record ExecutionControlAcceptance(OperationAcceptance Acceptance, 
     string Acknowledgement);
 
 [SupportedOSPlatform("windows")]
-public sealed class ExecutionControlService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class ExecutionControlService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ExecutionAdmissionService admission, ExecutionRetryService retries, ExecutionRuntimeConsumer? runtime = null)
 {
     public ExecutionControlAcceptance Start(Guid operationId, string subject, ExecutionSelectionRequest request, DateTimeOffset now)
@@ -36,7 +36,7 @@ public sealed class ExecutionControlService(RuntimeInstance instance, StateDatab
         {
             RequireInstance();
             var source = ReadSource(accepted.Acceptance.OperationId, subject);
-            var journal = new RecoveryJournalRegistry(database).ReadJournal(source.JournalId);
+            var journal = new OperationRecoveryStore(database).ReadJournal(source.JournalId);
             if (accepted.JournalId != source.JournalId || accepted.Plan != AttemptPreparedBinding.Reference(instance, journal))
                 throw new OperationConflictException();
             var plan = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).ReadMetadata(accepted.Plan).Plan;
@@ -52,14 +52,14 @@ public sealed class ExecutionControlService(RuntimeInstance instance, StateDatab
         {
             RequireInstance();
             var source = ReadSource(startOperationId, subject);
-            var journal = new RecoveryJournalRegistry(database).ReadJournal(source.JournalId);
+            var journal = new OperationRecoveryStore(database).ReadJournal(source.JournalId);
             var plan = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal).Plan;
             StartSourceRows.RequireAttempt(source, plan);
             if (source.RunId != runId || plan.AttemptId != attemptId.ToString("D"))
                 throw new OperationConflictException();
             var identity = ExecutionCancellationStore.Identity(operationId, subject, source.JournalId,
                 startOperationId, runId, attemptId);
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var existing = OperationRows.ReadOwned(connection, transaction, operationId, subject);
             if (existing is not null && existing.Kind != identity.Kind && existing.Kind != ExecutionRetryCancellation.Kind)
@@ -88,7 +88,7 @@ public sealed class ExecutionControlService(RuntimeInstance instance, StateDatab
 
     private FrozenStartSource ReadSource(Guid operationId, string subject)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadOwned(connection, transaction, operationId, subject) is null)
             throw new IOException("execution_control_source_unavailable");

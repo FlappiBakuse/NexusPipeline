@@ -16,7 +16,7 @@ public sealed record AutomationImportPreview(Guid OperationId, string InputDiges
     public bool CanApply => Problems.All(value => !value.BlocksApply);
 }
 
-public sealed class AutomationImportPreviewer(RuntimeInstance instance, ContractReader contracts, StateDatabase database)
+public sealed class AutomationImportPreviewer(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database)
 {
     public AutomationImportPreview Preview(Guid operationId, ReadOnlyMemory<byte> input,
         IReadOnlyDictionary<Guid, string> selectedRoots, long expectedRevision)
@@ -30,7 +30,7 @@ public sealed class AutomationImportPreviewer(RuntimeInstance instance, Contract
         parsed = AutomationTemplateIdentity.Remap(parsed, operationId);
         if (!parsed.IsScriptTemplate) parsed = parsed with { Definitions = BindCurrentRevisions(current, parsed.Definitions) };
         _ = AutomationEdits.Apply(current, parsed.Definitions);
-        using var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
+        var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
         notificationSelections.RequireChanges(current, parsed.Definitions);
         var roots = VerifyRoots(parsed.Definitions.Roots);
         var paths = ImmutableArray.CreateBuilder<AutomationImportPath>();

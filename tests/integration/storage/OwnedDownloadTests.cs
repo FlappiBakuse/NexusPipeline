@@ -57,7 +57,7 @@ public sealed class OwnedDownloadTests
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
-        var bytes = File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, source.Archive.RelativePath));
+        var bytes = File.ReadAllBytes(ExtensionReceiptFiles.PackagePath(fixture.Instance, source.Archive));
         using var stop = new CancellationTokenSource();
         var body = new DownloadBodyFixture(bytes, fixture.Instance.RuntimeRoot, fault, stop);
         using var signer = ECDsa.Create(); signer.ImportPkcs8PrivateKey(UpdateSourceSeed.TestSigningKey(), out _);
@@ -71,7 +71,7 @@ public sealed class OwnedDownloadTests
         var error = await Record.ExceptionAsync(() => service.PrepareAsync(request, stop.Token));
         RequireTransferResult(body, fault, error, update: true);
         body.RequireReleased(resources);
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
     }
 
     private static void RequireTransferResult(DownloadBodyFixture body, string fault, Exception? error, bool update)
@@ -123,7 +123,7 @@ public sealed class OwnedDownloadTests
         Assert.Equal(observed.GetProperty("identity").Deserialize<PhysicalObjectIdentity>(), PhysicalObjectIdentity.Read(path));
         Assert.False(Directory.Exists(Path.GetDirectoryName(observed.GetProperty("staging").GetString()!)));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(instance, contracts, roots));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(instance, contracts, roots));
         var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var catalog = new ExtensionCatalogStore(instance, database, lease, resources, contracts, fixture.Catalog.Verifier);
@@ -178,7 +178,7 @@ public sealed class OwnedDownloadTests
         var entry = fixture.Catalog.Store.ReadCached(ExtensionStoreChannel.Stable)!.Entries.Single();
         using var download = await OwnedExtensionDownload.Receive(fixture.Catalog.Instance, fixture.Catalog.Lease,
             fixture.Catalog.Resources, fixture.OperationId, entry, (stream, token) => stream.WriteAsync(bytes, token).AsTask(), default);
-        var target = Path.Combine(fixture.Catalog.Instance.RuntimeRoot, $"blobs/content/{entry.ArtifactSha256}.bin");
+        var target = ExtensionReceiptFiles.PackagePath(fixture.Catalog.Instance, BlobReference.Content(entry.ArtifactSha256, entry.ArtifactBytes));
         Directory.CreateDirectory(Path.GetDirectoryName(target)!); File.WriteAllBytes(target, [17, 21, 9]);
         Assert.Throws<IOException>(() => download.Adopt(fixture.Blobs, default));
         Assert.Equal(new byte[] { 17, 21, 9 }, File.ReadAllBytes(target));
@@ -210,7 +210,7 @@ public sealed class OwnedDownloadTests
         }
         download.Dispose(); download.Dispose();
         Assert.False(File.Exists(path)); Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
-        Assert.True(Directory.Exists(Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "staging")));
+        Assert.True(Directory.Exists(new RuntimeLayout(fixture.Catalog.Instance).Downloads));
     }
 
     [Theory(DisplayName = "A Failed Transfer Cleans Only Its Actually Created Partial Archive And Exclusive Directory")]
@@ -254,7 +254,7 @@ public sealed class OwnedDownloadTests
     {
         using var fixture = new BoundPackageFixture(); fixture.Publish();
         var entry = fixture.Catalog.Store.ReadCached(ExtensionStoreChannel.Stable)!.Entries.Single();
-        Directory.CreateDirectory(Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "staging"));
+        Directory.CreateDirectory(new RuntimeLayout(fixture.Catalog.Instance).Downloads);
         using var reference = fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(),
             PhysicalResourceAdmission.Read(OperationDirectory(fixture), ResourceClaimMode.Reference)).Lease!;
         Assert.NotNull(reference); var called = false;
@@ -281,5 +281,5 @@ public sealed class OwnedDownloadTests
     }
 
     private static string OperationDirectory(BoundPackageFixture fixture) => Path.Combine(
-        fixture.Catalog.Instance.RuntimeRoot, "staging", "extension-" + fixture.OperationId.ToString("N"));
+        new RuntimeLayout(fixture.Catalog.Instance).Downloads, "extension-" + fixture.OperationId.ToString("N"));
 }

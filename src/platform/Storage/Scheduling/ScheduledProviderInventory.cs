@@ -6,10 +6,10 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 
 internal static class ScheduledProviderInventory
 {
-    internal static void Visit(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Visit(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         Action<ScheduledProviderState> visit)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         Visit(instance, contracts, connection, transaction, visit);
         transaction.Commit();
@@ -45,9 +45,9 @@ internal static class ScheduledProviderInventory
         ScheduleWaitingCapacity.VerifyInventory(connection, transaction);
     }
 
-    internal static IReadOnlyList<ScheduledProviderState> ReadPending(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static IReadOnlyList<ScheduledProviderState> ReadPending(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ScheduleWaitingCapacity.VerifyInventory(connection, transaction);
         using var command = DatabaseConnections.Command(connection, transaction,

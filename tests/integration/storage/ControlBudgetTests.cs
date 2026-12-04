@@ -31,7 +31,7 @@ public sealed class ControlBudgetTests
         Assert.InRange(control.Archive.SizeBytes, progressSaturationFloor, transcriptBudget);
         Assert.InRange(control.EventCount, 100, eventBudget);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var native = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var raw = RawOutputCodec.Read(blobs, result.Binding, native.RawOutput!);
         Assert.True(raw.IsComplete);
@@ -41,8 +41,7 @@ public sealed class ControlBudgetTests
         foreach (var part in raw.Parts)
         {
             Assert.Equal(output.Length, part.Offset);
-            using var bytes = blobs.OpenVerified(part.Content);
-            bytes.CopyTo(output);
+            output.Write(RunLogFile.Read(blobs.Instance, part.Content));
         }
         Assert.Equal(expected, output.ToArray());
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));

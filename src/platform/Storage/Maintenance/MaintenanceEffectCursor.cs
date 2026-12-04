@@ -17,7 +17,7 @@ internal static class MaintenanceEffectCursor
     {
         inputs.RequireInside(connection, transaction);
         actor.RequireRegisteredInside(connection, transaction, expected.JournalId);
-        var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, expected.JournalId);
+        var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, expected.JournalId);
         if (current.Kind != JournalKind.UpdateApply || current.OperationId != inputs.Plan.OperationId ||
             current.Revision != expected.Revision || current.Phase != expected.Phase ||
             current.PlanPath != inputs.Operation.Plan.RelativePath || current.PlanDigest != inputs.Operation.Plan.Sha256 ||

@@ -1,73 +1,58 @@
-using System.Runtime.Versioning;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-public sealed class ImageCatalogReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts) : IRunImageCatalog
+public sealed class ImageCatalogReader(RuntimeInstance instance, NexusStateDatabase database) : IRunImageCatalog
 {
     public ImageCatalogPage ReadPage(ImageCatalogQuery query)
     {
         ImageCatalogPolicy.Validate(query);
-        var expected = Read(query.RunId, query.AttemptId);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-        {
-            ImageCatalogRows.RequireSaved(connection, transaction, expected);
-            transaction.Commit();
-        }
-        var start = Math.Min(query.AfterPosition + 1, expected.Entries.Count);
-        var count = Math.Min(query.Limit, expected.Entries.Count - start);
-        var more = start + count < expected.Entries.Count;
-        var retirements = new VerifiedImageRetirement.ReadScope(instance, database, contracts, query.RunId);
-        var journal = new Journals.JournalStore(instance, contracts).Read(expected.Receipt.JournalId);
-        if (journal.Revision != expected.TerminalRevision || journal.Sha256 != expected.TerminalSha256)
-            throw ImageCatalogRows.Invalid();
-        var ordinals = new Dictionary<(string StepId, string JobName), int>();
-        var items = new ImageCatalogItem[count];
-        for (var index = 0; index < count; index++)
-        {
-            var entry = expected.Entries[start + index];
-            var item = entry.Item;
-            var binding = expected.Bindings[item.Key.CaptureId];
-            var job = (item.Key.StepId, binding.Primary.JobName);
-            if (!ordinals.TryGetValue(job, out var ordinal))
-            {
-                ordinal = ExecutionInvocationCodec.OrdinalForJob(journal.Root, job.StepId, job.JobName);
-                ordinals.Add(job, ordinal);
-            }
-            items[index] = item with
-            {
-                InvocationOrdinal = ordinal,
-                ContentAvailability = retirements.ForEntry(binding, entry) is null ? item.ContentAvailability : RecordContentAvailability.Retired
-            };
-        }
-        return new(Array.AsReadOnly(items), more ? items[^1].Position : null);
+        RequireTerminal(query.RunId, query.AttemptId);
+        using var lease = RunMediaRetention.Hold(instance, query.RunId);
+        var availability = RunMediaRetention.IsRetired(instance, query.RunId, RetirementContentKind.Images)
+            ? RecordContentAvailability.Retired : RecordContentAvailability.Available;
+        var rows = RunImageIndex.Read(instance, query.RunId, query.AttemptId);
+        var visible = rows.Skip(query.AfterPosition + 1).Take(query.Limit + 1).ToArray();
+        var page = visible.Take(query.Limit)
+            .Select(row => row.Item with { ContentAvailability = row.RelativePath is null ? row.Item.ContentAvailability : availability }).ToArray();
+        return new(page, visible.Length > page.Length ? page[^1].Position : null);
     }
 
-    [SupportedOSPlatform("windows")]
     public Stream OpenOriginal(RunImageKey key, string resultSha256)
     {
         ImageCatalogPolicy.Validate(key);
-        if (!NexusPipeline.Core.Configuration.FileTreePolicy.Digest(resultSha256)) throw ImageCatalogRows.Invalid();
-        var expected = Read(key.RunId, key.AttemptId, original: true);
-        var entry = expected.Entries.SingleOrDefault(value => value.Item.Key == key && value.Result.Sha256 == resultSha256);
-        if (entry is not { Png: not null } || entry.Item.Outcome != RunImageOutcome.Captured) throw ImageCatalogRows.Invalid();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-        { ImageCatalogRows.RequireSaved(connection, transaction, expected); transaction.Commit(); }
-        return new CaptureEvidenceReader(instance, database, contracts)
-            .OpenOriginalCaptured(expected.Bindings[key.CaptureId], entry.Result, key.CaptureId,
-                expected.ValidatedRead ?? throw ImageCatalogRows.Invalid());
+        if (!FileTreePolicy.Digest(resultSha256)) throw RunImageIndex.Invalid();
+        RequireTerminal(key.RunId, key.AttemptId);
+        var lease = RunMediaRetention.Hold(instance, key.RunId);
+        FileStream? stream = null;
+        try
+        {
+            if (RunMediaRetention.IsRetired(instance, key.RunId, RetirementContentKind.Images))
+                throw new RetiredContentException();
+            var row = RunImageIndex.Read(instance, key.RunId, key.AttemptId).SingleOrDefault(image =>
+                image.Item.Key == key && image.Item.ResultSha256 == resultSha256);
+            if (row is not { RelativePath: { } relative, Item.SizeBytes: { } size }) throw RunImageIndex.Invalid();
+            stream = RunImageIndex.OpenVerified(instance, row);
+            return new RunLogReadStream(stream, [new(relative, 0, size)], lease);
+        }
+        catch
+        {
+            stream?.Dispose();
+            lease.Dispose();
+            throw;
+        }
     }
 
-    private ImageCatalogSnapshot Read(Guid runId, Guid attemptId, bool original = false)
+    private void RequireTerminal(Guid run, Guid attempt)
     {
-        var receipt = new AttemptReceiptStore(database).Read(attemptId) ?? throw ImageCatalogRows.Invalid();
-        if (receipt.Facts.RunId != runId) throw ImageCatalogRows.Invalid();
-        var capture = new ImageCatalogCapture(instance, database, contracts);
-        return original ? capture.Read(receipt) : capture.ReadMetadata(receipt);
+        if (RunSummaryArchive.ReadIndexed(instance, run) is { } summary)
+        {
+            if (!summary.Attempts.Any(item => item.Facts.AttemptId == attempt)) throw RunImageIndex.Invalid();
+            return;
+        }
+        if (new AttemptReceiptStore(database).Read(attempt)?.Facts.RunId != run) throw RunImageIndex.Invalid();
     }
 }

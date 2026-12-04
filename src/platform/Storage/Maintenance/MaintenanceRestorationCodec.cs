@@ -22,7 +22,7 @@ internal sealed record MaintenanceRestorationEntry(MaintenanceRestorationIntent 
 internal sealed class MaintenanceRestorationCodec(RuntimeInstance instance, ContractReader contracts)
 {
     internal const string Format = "nexus.maintenance.payload-restoration";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,

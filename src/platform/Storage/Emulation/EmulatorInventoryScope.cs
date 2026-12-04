@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Processes;
 
 namespace NexusPipeline.Platform.Storage.Emulation;
 
-internal sealed record EmulatorCommandEvidence(string ActionId, string InstallationId, ExecutionPlanInterpreterImage Image,
+internal sealed record EmulatorCommandEvidence(string ActionId, string InstallationId, ExecutionValuesInterpreterImage Image,
     string[] Arguments, int? ExitCode, bool Natural, OwnedTargetInventory Stopped, byte[] StandardOutput, byte[] StandardError);
 
 [SupportedOSPlatform("windows")]
@@ -22,7 +22,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     private readonly string[] _roots;
     private readonly BlueStacksDesktopInstallation? _desktop;
     private readonly EmulatorSourceLease _source = new();
-    private readonly Dictionary<string, (EmulatorInstallation Value, ExecutionPlanInterpreterImage Control)> _installations = [];
+    private readonly Dictionary<string, (EmulatorInstallation Value, ExecutionValuesInterpreterImage Control)> _installations = [];
     private readonly List<EmulatorCommandEvidence> _evidence = [];
     private readonly Dictionary<string, EmulatorLayout> _layouts = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -30,19 +30,20 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     private readonly CancellationTokenSource _stopping = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly TimeSpan _timeout;
+    private readonly string? _vendor;
     private int _closing, _commands;
     private Task? _disposal;
 
     private EmulatorInventoryScope(RuntimeInstance instance, InstanceLease lease, ResourceOperationLease resource,
-        string[] roots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop)
+        string[] roots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop, string? vendor)
     {
-        _instance = instance; _lease = lease; _resource = resource; _roots = roots; _authorize = authorize; _timeout = timeout; _desktop = desktop;
+        _instance = instance; _lease = lease; _resource = resource; _roots = roots; _authorize = authorize; _timeout = timeout; _desktop = desktop; _vendor = vendor;
         try { foreach (var root in roots) _source.HoldRoot(root); }
         catch { _source.Dispose(); resource.Dispose(); throw; }
     }
 
     internal static EmulatorInventoryScope Prepare(RuntimeInstance instance, InstanceLease lease, ResourceLeaseManager resources,
-        IReadOnlyList<string> selectedRoots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop = null)
+        IReadOnlyList<string> selectedRoots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop = null, string? vendor = null)
     {
         lease.VerifyHeld(instance); authorize();
         if (selectedRoots.Count is < 1 or > 32 || timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1))
@@ -51,7 +52,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         if (roots.Any(path => !Directory.Exists(path) || Path.GetDirectoryName(path) is null)) throw new IOException("emulator_inventory_root_invalid");
         var claims = PhysicalResourceAdmission.Merge(roots.SelectMany(path => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, false)));
         var resource = resources.TryAcquire(Guid.NewGuid(), claims).Lease ?? throw new IOException("emulator_inventory_resources_unavailable");
-        return new(instance, lease, resource, roots, authorize, timeout, desktop);
+        return new(instance, lease, resource, roots, authorize, timeout, desktop, vendor);
     }
 
     public async ValueTask<IReadOnlyList<EmulatorInstallation>> DiscoverAsync(EmulatorLayout layout, CancellationToken cancellationToken)
@@ -61,6 +62,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         try
         {
             RequireCurrent(); RequireLayout(layout);
+            if (_vendor is not null && !StringComparer.OrdinalIgnoreCase.Equals(_vendor, layout.Vendor)) return [];
             layout = layout with { ControlPaths = layout.ControlPaths.ToArray(), AdbPaths = layout.AdbPaths.ToArray(),
                 ConfigPaths = layout.ConfigPaths.ToArray(), SharedDataPaths = layout.SharedDataPaths.ToArray(),
                 EnumerationArguments = layout.EnumerationArguments.ToArray(), ConfigurationExtensions = layout.ConfigurationExtensions.ToArray(),

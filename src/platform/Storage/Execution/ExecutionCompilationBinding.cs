@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal static class ExecutionCompilationBinding
 {
     internal static CompiledProjectSnapshot? Require(ExecutionPlan total, ExecutionPlanStep step, string scriptRoot,
-        ExtensionManifest manifest, ImmutableBlobStore blobs, ContractReader contracts, bool verifyContents)
+        ExtensionManifest manifest, RuntimePayloadStore blobs, ContractReader contracts, bool verifyContents)
     {
         var adapter = step.Adapter ?? throw Invalid(); var declaration = manifest.Specialized?.Compiler;
         if (declaration is null)
@@ -52,7 +52,7 @@ internal static class ExecutionCompilationBinding
         return snapshot;
     }
 
-    internal static IEnumerable<BlobReference> References(ExecutionPlan plan, ImmutableBlobStore blobs)
+    internal static IEnumerable<BlobReference> References(ExecutionPlan plan, RuntimePayloadStore blobs)
         => plan.Steps.Where(step => step.Adapter?.Compiled is not null).SelectMany(step =>
         {
             var reference = step.Adapter!.Compiled!;

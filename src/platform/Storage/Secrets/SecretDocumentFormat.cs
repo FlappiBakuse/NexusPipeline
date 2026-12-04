@@ -14,8 +14,8 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Secrets;
 
 internal sealed record SecretDocumentMutation(Guid SubjectId, string Field, Guid OperationId, SecretDisposition Disposition,
-    SecretFieldReference Before, SecretFieldReference After, bool ResultReadable, string? ReplayProof, Guid? JournalId, BlobReference? Preparation,
-    SecretPreparationDefsRetirement? Retirement);
+    SecretFieldReference Before, SecretFieldReference After, bool ResultReadable, string? ReplayProof,
+    SecretRetirementDescription? Retirement);
 internal sealed record SecretDocumentPublication(string Format, int Version, Guid InstanceId, Guid OperationId, string SubjectId,
     string RequestDigest, string ExtensionId, string Name, long ExpectedRevision, BlobReference Content,
     ImmutableArray<SecretDocumentMutation> Secrets)
@@ -36,14 +36,14 @@ internal sealed class SecretDocumentFormat(RuntimeInstance instance, ContractRea
         Validate(publication);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(publication, Options);
         using var parsed = StrictJson.Parse(bytes);
-        return new(new ImmutableBlobStore(instance, contracts).PersistPlan(bytes), publication);
+        return new(new RuntimePayloadStore(instance, contracts).PersistPlan(bytes), publication);
     }
 
     internal BoundSecretDocument Read(BlobReference reference)
     {
         if (reference.RelativePath != $"blobs/plans/{reference.Sha256}.json" || reference.SizeBytes is < 1 or > 1048576)
             throw Invalid();
-        using var stream = new ImmutableBlobStore(instance, contracts).OpenVerified(reference);
+        using var stream = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
         var publication = JsonSerializer.Deserialize<SecretDocumentPublication>(bytes, Options) ?? throw Invalid();
@@ -53,7 +53,7 @@ internal sealed class SecretDocumentFormat(RuntimeInstance instance, ContractRea
 
     internal byte[] ReadContent(SecretDocumentPublication publication)
     {
-        using var stream = new ImmutableBlobStore(instance, contracts).OpenVerified(publication.Content);
+        using var stream = new RuntimePayloadStore(instance, contracts).OpenVerified(publication.Content);
         var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
         return bytes;
@@ -80,8 +80,8 @@ internal sealed class SecretDocumentFormat(RuntimeInstance instance, ContractRea
                 change.OperationId == value.OperationId || change.Before.Revision is < 0 or >= SecretFieldReference.MaximumRevision ||
                 change.After != SecretMutationPolicy.Apply(change.Before, change.Before.Revision, change.Disposition,
                     change.Disposition == SecretDisposition.Set ? change.After.SecretId : null) ||
-                (change.Disposition == SecretDisposition.Set) != (change.JournalId is not null && change.Preparation is not null && FileEffectRows.IsDigest(change.ReplayProof ?? "")) ||
-                change.Disposition != SecretDisposition.Set && (change.ReplayProof is not null || change.JournalId is not null || change.Preparation is not null) ||
+                (change.Disposition == SecretDisposition.Set) != FileEffectRows.IsDigest(change.ReplayProof ?? "") ||
+                change.Disposition != SecretDisposition.Set && change.ReplayProof is not null ||
                 (change.Disposition != SecretDisposition.Keep && change.Before.SecretId is not null) != (change.Retirement is not null)) throw Invalid();
         }
         if (Digest(value) != value.RequestDigest) throw Invalid();

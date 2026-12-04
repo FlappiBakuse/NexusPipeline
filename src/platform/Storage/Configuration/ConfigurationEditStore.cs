@@ -15,12 +15,12 @@ public sealed class ConfigurationEditStore
 {
     internal const string DraftBeginKind = "configuration.edit.begin-draft";
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly ConfigurationSnapshotCodec _snapshots;
     private readonly ConfigurationBatchStore _batches;
 
-    public ConfigurationEditStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    public ConfigurationEditStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("configuration_store_instance_unbound");
@@ -49,17 +49,17 @@ public sealed class ConfigurationEditStore
 
     public ConfigurationEditStatus? Read(Guid sessionId, string subject)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ConfigurationEditRows.Read(connection, transaction, sessionId, subject);
     }
 
     internal ConfigurationEditStatus? ReadActiveBinding(Guid bindingId, string subject)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT s.session_id FROM configuration.configuration_edit_sessions s JOIN main.operations o " +
+        command.CommandText = "SELECT s.session_id FROM main.configuration_edit_sessions s JOIN main.operations o " +
             "ON o.operation_id=s.session_id WHERE s.binding_id=$binding AND s.phase=1 AND o.subject_id=$subject;";
         command.Parameters.AddWithValue("$binding", bindingId.ToString("D"));
         command.Parameters.AddWithValue("$subject", subject);
@@ -69,15 +69,15 @@ public sealed class ConfigurationEditStore
     public ConfigurationEditStatus? ReadAcceptedSource(Guid sessionId, string subject, string sourceDigest, DraftBindingIdentity? draft = null)
     {
         if (!FileTreePolicy.Digest(sourceDigest)) throw new ConfigurationException("configuration_source_request_invalid");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var status = ConfigurationEditRows.Read(connection, transaction, sessionId, subject);
         if (status is null) return null;
         if (status.IsDraft != (draft is not null)) throw new OperationConflictException();
         using var command = ConfigurationEditRows.Command(connection, transaction, sessionId);
-        command.CommandText = "SELECT source_request_digest FROM configuration.configuration_edit_sessions WHERE session_id=$session;";
+        command.CommandText = "SELECT source_request_digest FROM main.configuration_edit_sessions WHERE session_id=$session;";
         if (command.ExecuteScalar() is not string saved || saved != sourceDigest) throw new OperationConflictException();
-        var journals = new JournalStore(_instance, _contracts);
+        var journals = new OperationStateStore(_instance, _contracts);
         ConfigurationEditorCommand? editor = null;
         var targets = ImmutableArray.CreateBuilder<ConfigurationTarget>();
         foreach (var resource in status.Resources)
@@ -102,7 +102,7 @@ public sealed class ConfigurationEditStore
     public ConfigurationEditStatus? LookupBegin(OperationIdentity operation, ConfigurationEditRequest request)
     {
         Require(operation, BeginIdentity(operation.OperationId, operation.SubjectId, request));
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return OperationRows.ReadExisting(connection, transaction, operation) is null ? null : Required(connection, transaction, operation.OperationId, operation.SubjectId);
     }
@@ -121,7 +121,7 @@ public sealed class ConfigurationEditStore
                 var scriptId = RequireEditBinding(connection, transaction, request, address.BindingId);
                 using (var pending = ConfigurationRevisionRows.KeyCommand(connection, transaction, resources[0].Address))
                 {
-                    pending.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_edit_sessions WHERE binding_id=$binding AND phase IN (0,1));";
+                    pending.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE binding_id=$binding AND phase IN (0,1));";
                     if ((long)pending.ExecuteScalar()! != 0) throw new ConfigurationException("configuration_edit_already_open");
                 }
                 foreach (var resource in resources)
@@ -134,7 +134,7 @@ public sealed class ConfigurationEditStore
                     var keys = logical.Concat(physical.Select(item => item.ResourceKey)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                     var journal = new RegisteredJournal(resource.JournalId, operation.OperationId, JournalKind.ConfigEdit, JournalPhase.Prepared, 1,
                         resource.PlanPath, resource.PlanDigest, keys);
-                    RecoveryJournalRegistry.RegisterInside(connection, transaction, journal, ConfigurationFileEffects.Create(resource.JournalId, resource.PlanDigest), JournalWriterStore.CurrentWriter);
+                    OperationRecoveryStore.RegisterInside(connection, transaction, journal, ConfigurationFileEffects.Create(resource.JournalId, resource.PlanDigest), JournalWriterStore.CurrentWriter);
                     if (request.Editor is not null)
                         JournalResourceClaims.Insert(connection, transaction, resource.JournalId, keys.Select(key => new ResourceClaim(key,
                             physical.FirstOrDefault(item => item.ResourceKey == key)?.Mode ?? (key == "automation:definitions" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation))).ToArray());
@@ -144,15 +144,15 @@ public sealed class ConfigurationEditStore
             });
         });
 
-    private static Guid RequireEditBinding(SqliteConnection connection, SqliteTransaction transaction, ConfigurationEditRequest request, Guid id)
+    private Guid RequireEditBinding(SqliteConnection connection, SqliteTransaction transaction, ConfigurationEditRequest request, Guid id)
     {
         if (request.DraftBinding is not { } draft)
         {
-            var binding = ConfigurationRevisionRows.Binding(connection, transaction, id);
+            var binding = ConfigurationRevisionRows.Binding(_database, transaction, id);
             if (binding.Revision != request.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
             return binding.ScriptId;
         }
-        DraftBindingOwner.Resolve(AutomationRows.Read(connection, transaction), id, draft);
+        DraftBindingOwner.Resolve(_database.AutomationConfig.Read(connection, transaction).Catalog, id, draft);
         return draft.ScriptId;
     }
 
@@ -177,7 +177,7 @@ public sealed class ConfigurationEditStore
     {
         completion = ConfigurationEditPolicy.Freeze(completion);
         Require(operation, SaveIdentity(operation.OperationId, operation.SubjectId, completion));
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
         RequireTerminal(Required(connection, transaction, completion.SessionId, operation.SubjectId), operation.OperationId, ConfigurationEditPhase.Saved);
@@ -206,7 +206,7 @@ public sealed class ConfigurationEditStore
             ConfigurationEditRows.Advance(connection, transaction, session, ConfigurationEditPhase.Saved, operation.OperationId);
             CompleteOperation(connection, transaction, operation.OperationId);
             return saved;
-        }));
+        }, durable: true));
     }
 
     internal static string ProjectedDigest(Guid sessionId, long revision, string? confirmedCandidateId) =>
@@ -214,14 +214,13 @@ public sealed class ConfigurationEditStore
 
     internal ConfigurationEditStatus? ReadResumed(Guid sessionId, Guid nextId, string subject, long revision)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var prior = ConfigurationEditRows.Read(connection, transaction, sessionId, subject);
         var next = ConfigurationEditRows.Read(connection, transaction, nextId, subject);
         if (prior is null || next is null || next.Phase == ConfigurationEditPhase.Prepared) return null;
         using var command = ConfigurationEditRows.Command(connection, transaction, nextId);
-        command.CommandText = "SELECT source_request_digest FROM configuration.configuration_edit_sessions WHERE session_id=$session;";
+        command.CommandText = "SELECT source_request_digest FROM main.configuration_edit_sessions WHERE session_id=$session;";
         if (prior.Phase != ConfigurationEditPhase.Cancelled || prior.Revision != revision + 1 ||
             next.IsDraft != prior.IsDraft || next.ExpectedBindingRevision != prior.ExpectedBindingRevision ||
             !next.Resources.Select(item => item.Address).SequenceEqual(prior.Resources.Select(item => item.Address)) ||
@@ -232,8 +231,7 @@ public sealed class ConfigurationEditStore
 
     internal ConfigurationBatchResult? LookupProjectedSave(OperationIdentity operation, Guid sessionId)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
         RequireTerminal(Required(connection, transaction, sessionId, operation.SubjectId), operation.OperationId, ConfigurationEditPhase.Saved);
@@ -267,13 +265,13 @@ public sealed class ConfigurationEditStore
             ConfigurationEditRows.Advance(connection, transaction, session, ConfigurationEditPhase.Saved, operation.OperationId);
             CompleteOperation(connection, transaction, operation.OperationId);
             return saved;
-        }));
+        }, durable: true));
     }
 
     public ConfigurationEditStatus? LookupCancel(OperationIdentity operation, ConfigurationEditCancel cancel)
     {
         Require(operation, CancelIdentity(operation.OperationId, operation.SubjectId, cancel));
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
         var session = Required(connection, transaction, cancel.SessionId, operation.SubjectId);
@@ -315,11 +313,9 @@ public sealed class ConfigurationEditStore
         var bindingId = session.Resources[0].Address.BindingId;
         if (session.IsDraft)
         {
-            using var command = ConfigurationRevisionRows.KeyCommand(connection, transaction, session.Resources[0].Address);
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM automation.bindings WHERE binding_id=$binding);";
-            if ((long)command.ExecuteScalar()! != 0) throw new ConfigurationException("configuration_draft_binding_changed");
+            if (_database.AutomationConfig.FindBinding(bindingId, transaction) is not null) throw new ConfigurationException("configuration_draft_binding_changed");
         }
-        else if (ConfigurationRevisionRows.Binding(connection, transaction, bindingId).Revision != session.ExpectedBindingRevision)
+        else if (ConfigurationRevisionRows.Binding(_database, transaction, bindingId).Revision != session.ExpectedBindingRevision)
             throw new ConfigurationException("configuration_binding_revision_conflict");
         foreach (var resource in session.Resources)
         {
@@ -359,7 +355,7 @@ internal static class ConfigurationEditRows
         using (var command = Command(connection, transaction, sessionId))
         {
             command.CommandText = "SELECT s.revision,s.phase,s.expected_binding_revision,s.binding_id,s.completion_operation_id,o.subject_id,o.operation_kind " +
-                "FROM configuration.configuration_edit_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.session_id=$session;";
+                "FROM main.configuration_edit_sessions s JOIN main.operations o ON o.operation_id=s.session_id WHERE s.session_id=$session;";
             using var row = command.ExecuteReader();
             if (!row.Read()) return null;
             if (row.GetString(5) != subject) throw new NexusPipeline.Core.Operations.OperationConflictException();
@@ -369,7 +365,7 @@ internal static class ConfigurationEditRows
         }
         using var items = Command(connection, transaction, sessionId);
         items.CommandText = "SELECT resource_id,expected_revision,contract_revision,contract_digest,instance_key,requires_instance,journal_id," +
-            "plan_path,plan_digest FROM configuration.configuration_edit_resources WHERE session_id=$session ORDER BY resource_id LIMIT 33;";
+            "plan_path,plan_digest FROM main.configuration_edit_resources WHERE session_id=$session ORDER BY resource_id LIMIT 33;";
         var resources = ImmutableArray.CreateBuilder<ConfigurationEditResource>();
         using (var row = items.ExecuteReader())
             while (row.Read()) resources.Add(new(new(binding, row.GetString(0)), row.GetInt64(1),
@@ -386,7 +382,7 @@ internal static class ConfigurationEditRows
         ConfigurationEditRequest request, ImmutableArray<ConfigurationEditResource> resources)
     {
         using var command = Command(connection, transaction, sessionId);
-        command.CommandText = "INSERT INTO configuration.configuration_edit_sessions(session_id,revision,phase,binding_id,expected_binding_revision,completion_operation_id,source_request_digest) " +
+        command.CommandText = "INSERT INTO main.configuration_edit_sessions(session_id,revision,phase,binding_id,expected_binding_revision,completion_operation_id,source_request_digest) " +
             "VALUES($session,1,0,$binding,$bindingRevision,NULL,$source);";
         command.Parameters.AddWithValue("$binding", request.Targets[0].Address.BindingId.ToString("D"));
         command.Parameters.AddWithValue("$bindingRevision", request.ExpectedBindingRevision);
@@ -395,7 +391,7 @@ internal static class ConfigurationEditRows
         foreach (var resource in resources)
         {
             using var item = Command(connection, transaction, sessionId);
-            item.CommandText = "INSERT INTO configuration.configuration_edit_resources VALUES($session,$resource,$expected,$contractRevision,$contractDigest,$instance,$required,$journal,$path,$digest);";
+            item.CommandText = "INSERT INTO main.configuration_edit_resources VALUES($session,$resource,$expected,$contractRevision,$contractDigest,$instance,$required,$journal,$path,$digest);";
             item.Parameters.AddWithValue("$resource", resource.Address.ResourceId);
             item.Parameters.AddWithValue("$expected", resource.ExpectedRevision);
             item.Parameters.AddWithValue("$contractRevision", resource.Contract.Revision);
@@ -412,7 +408,7 @@ internal static class ConfigurationEditRows
         ConfigurationEditPhase next, Guid? completion = null)
     {
         using var command = Command(connection, transaction, session.SessionId);
-        command.CommandText = "UPDATE configuration.configuration_edit_sessions SET revision=revision+1,phase=$next,completion_operation_id=$completion " +
+        command.CommandText = "UPDATE main.configuration_edit_sessions SET revision=revision+1,phase=$next,completion_operation_id=$completion " +
             "WHERE session_id=$session AND revision=$expected AND phase=$before;";
         command.Parameters.AddWithValue("$next", (int)next); command.Parameters.AddWithValue("$before", (int)session.Phase);
         command.Parameters.AddWithValue("$expected", session.Revision); command.Parameters.AddWithValue("$completion", (object?)completion?.ToString("D") ?? DBNull.Value);

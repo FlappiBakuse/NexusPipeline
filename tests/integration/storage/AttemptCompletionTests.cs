@@ -24,7 +24,7 @@ public sealed class AttemptCompletionTests
         if (stage != "registered") foreach (var resource in fixture.Group.Resources) fixture.Source.Install(resource.JournalId);
         if (stage == "restored") fixture.Source.Restore();
         fixture.Seal(); var before = fixture.ParentBytes();
-        var registry = new RecoveryJournalRegistry(fixture.Source.Source.Database); var snapshot = registry.ReadSnapshot();
+        var registry = new OperationRecoveryStore(fixture.Source.Source.Database); var snapshot = registry.ReadSnapshot();
         var groups = ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance, fixture.Source.Source.Database, new(), fixture.ParentJournalId);
         Assert.Equal(fixture.Group.SessionId, Assert.Single(groups).SessionId);
         Assert.Equal(JournalRecoveryResult.PendingConfigurationCompletion, fixture.Recover());
@@ -57,7 +57,7 @@ public sealed class AttemptCompletionTests
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
         Assert.Null(new AttemptReceiptStore(fixture.Source.Source.Database).Read(Guid.Parse(fixture.Parent.AttemptId)));
-        Assert.NotEmpty(new RecoveryJournalRegistry(fixture.Source.Source.Database).ReadSnapshot().Isolations);
+        Assert.NotEmpty(new OperationRecoveryStore(fixture.Source.Source.Database).ReadSnapshot().Isolations);
     }
 
     [Theory(DisplayName = "Group And Frozen Child Metadata Cannot Be Partially Matched To Authorize Pending Recovery")]
@@ -79,12 +79,12 @@ public sealed class AttemptCompletionTests
             "parent-subject" => $"UPDATE main.operations SET subject_id='foreign' WHERE operation_id='{fixture.Source.Owner:D}';",
             "group-subject" => $"UPDATE main.operations SET subject_id='foreign' WHERE operation_id='{fixture.Group.SessionId:D}';",
             "child-subject" => $"UPDATE main.operations SET subject_id='foreign' WHERE operation_id='{resource.OperationId:D}';",
-            "group-owner" => $"UPDATE configuration.configuration_run_sessions SET owner_operation_id='{fixture.Group.SessionId:D}' WHERE session_id='{fixture.Group.SessionId:D}';",
-            "group-parent" => $"UPDATE configuration.configuration_run_sessions SET parent_journal_id='{resource.JournalId:D}' WHERE session_id='{fixture.Group.SessionId:D}';",
-            "child-plan" => $"UPDATE configuration.configuration_run_resources SET plan_path='blobs/plans/{changed}.json',plan_digest='{changed}' WHERE journal_id='{resource.JournalId:D}';",
-            "resource-operation" => $"UPDATE configuration.configuration_run_resources SET operation_id='{fixture.Group.SessionId:D}' WHERE journal_id='{resource.JournalId:D}';",
+            "group-owner" => $"UPDATE main.configuration_run_sessions SET owner_operation_id='{fixture.Group.SessionId:D}' WHERE session_id='{fixture.Group.SessionId:D}';",
+            "group-parent" => $"UPDATE main.configuration_run_sessions SET parent_journal_id='{resource.JournalId:D}' WHERE session_id='{fixture.Group.SessionId:D}';",
+            "child-plan" => $"UPDATE main.configuration_run_resources SET plan_path='blobs/plans/{changed}.json',plan_digest='{changed}' WHERE journal_id='{resource.JournalId:D}';",
+            "resource-operation" => $"UPDATE main.configuration_run_resources SET operation_id='{fixture.Group.SessionId:D}' WHERE journal_id='{resource.JournalId:D}';",
             "child-mode" => $"UPDATE main.journal_resource_claims SET mode=0 WHERE journal_id='{resource.JournalId:D}' AND resource_key LIKE 'configuration:%';",
-            _ => $"DELETE FROM configuration.configuration_run_resources WHERE session_id='{fixture.Group.SessionId:D}'; DELETE FROM configuration.configuration_run_sessions WHERE session_id='{fixture.Group.SessionId:D}';"
+            _ => $"DELETE FROM main.configuration_run_resources WHERE session_id='{fixture.Group.SessionId:D}'; DELETE FROM main.configuration_run_sessions WHERE session_id='{fixture.Group.SessionId:D}';"
         };
         fixture.Source.Execute(sql); var before = fixture.ParentBytes();
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
@@ -109,7 +109,7 @@ public sealed class AttemptCompletionTests
     public void RejectsEnteredDeferral()
     {
         using var fixture = new AttemptCompletionFixture();
-        var parent = new RecoveryJournalRegistry(fixture.Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == fixture.ParentJournalId);
+        var parent = new OperationRecoveryStore(fixture.Source.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == fixture.ParentJournalId);
         new JournalEffectGate(fixture.Source.Source.Database).Enter(parent, 1);
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
@@ -132,7 +132,7 @@ public sealed class AttemptCompletionTests
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
-        var snapshot = new RecoveryJournalRegistry(fixture.Source.Source.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Source.Source.Database).ReadSnapshot();
         Assert.Equal(JournalPhase.Quarantined, Assert.Single(snapshot.Journals, item => item.JournalId == child).Phase);
         Assert.Contains(snapshot.Isolations, item => item.JournalId == child);
         Assert.Null(new AttemptReceiptStore(fixture.Source.Source.Database).Read(Guid.Parse(fixture.Parent.AttemptId)));
@@ -157,15 +157,15 @@ public sealed class AttemptCompletionTests
                     $"WHEN OLD.journal_id='{fixture.ParentJournalId:D}' BEGIN SELECT RAISE(ABORT,'fixture_parent_projection'); END;")));
         }
         finally { fixture.Source.Execute("DROP TRIGGER IF EXISTS fixture_fail_parent_projection;"); }
-        var registry = new RecoveryJournalRegistry(fixture.Source.Source.Database);
+        var registry = new OperationRecoveryStore(fixture.Source.Source.Database);
         Assert.Equal(1, Assert.Single(registry.ReadSnapshot().Journals, item => item.JournalId == fixture.ParentJournalId).Revision);
         var before = fixture.ParentBytes();
-        Assert.Equal(2, new JournalStore(fixture.Source.Source.Instance, new()).Read(fixture.ParentJournalId).Revision);
+        Assert.Equal(2, new OperationStateStore(fixture.Source.Source.Instance, new()).Read(fixture.ParentJournalId).Revision);
         Assert.Equal(JournalRecoveryResult.PendingConfigurationCompletion, fixture.Recover());
         var parent = Assert.Single(registry.ReadSnapshot().Journals, item => item.JournalId == fixture.ParentJournalId);
         Assert.Equal(JournalPhase.Prepared, parent.Phase); Assert.Equal(2, parent.Revision);
         Assert.Equal(before, fixture.ParentBytes());
-        var physical = new JournalStore(fixture.Source.Source.Instance, new()).Read(fixture.ParentJournalId);
+        var physical = new OperationStateStore(fixture.Source.Source.Instance, new()).Read(fixture.ParentJournalId);
         Assert.Equal(completion, Assert.Single(SnapshotIntentCodec.Read(physical.Root)).CompletionOperationId);
         Assert.DoesNotContain(physical.Root.GetProperty("receipts").EnumerateArray(), receipt => receipt.GetProperty("stepId").GetString() == "verify-no-effect");
         Assert.Null(new AttemptReceiptStore(fixture.Source.Source.Database).Read(Guid.Parse(fixture.Parent.AttemptId)));

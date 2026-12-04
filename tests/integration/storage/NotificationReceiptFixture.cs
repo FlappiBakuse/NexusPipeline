@@ -66,7 +66,7 @@ internal sealed class NotificationReceiptFixture : IDisposable
         var observer = new ActualObserver(new(Source.Instance, Source.Database, new(), Source.Lease, finality), Registration, receipt =>
         {
             if (indexedFixtureImage is null) return;
-            var blobs = new ImmutableBlobStore(Source.Instance, new());
+            var blobs = new RuntimePayloadStore(Source.Instance, new());
             var content = blobs.PersistContent(indexedFixtureImage, default);
             new RecordAssetStore(Source.Database, blobs).AttachVerified(new(receipt.Facts.RunId, content.Sha256,
                 content.SizeBytes, NexusPipeline.Core.Records.RecordAssetKind.Screenshot));
@@ -79,7 +79,7 @@ internal sealed class NotificationReceiptFixture : IDisposable
         Receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync());
         Assert.Null(consumer.FailureCode);
         if (!readSnapshot) return;
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var reference = NotificationReceiptRows.Find(connection, transaction, Receipt.Facts.AttemptId);
         Assert.NotNull(reference);
@@ -96,13 +96,13 @@ internal sealed class NotificationReceiptFixture : IDisposable
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 
     internal long Count(string table)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand(); command.CommandText = $"SELECT count(*) FROM {DatabaseTables.Name(table)};";
         return (long)command.ExecuteScalar()!;
     }

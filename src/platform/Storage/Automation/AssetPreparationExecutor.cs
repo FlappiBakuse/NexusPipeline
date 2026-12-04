@@ -13,7 +13,7 @@ public enum AssetPreparationPoint { Accepted, InitialJournal, EffectEntry, Apply
     ContentFlushed, CompletedReceipt, CompletedOutbox, Applied, CommittedJournal, Published }
 public interface IAssetPreparationObserver { void Reached(AssetPreparationPoint point, Guid journalId, string? contentDigest); }
 
-public sealed class AssetPreparationExecutor(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class AssetPreparationExecutor(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     RecoveryIndex index, IAssetPreparationObserver? observer = null)
 {
     public AutomationImportResult Execute(OperationIdentity operation, PreparedAssetPreparation prepared, AssetPreparationSources sources,
@@ -84,7 +84,7 @@ public sealed class AssetPreparationExecutor(RuntimeInstance instance, ContractR
         foreach (var asset in plan.Assets.Where(value => !value.WasPresent).DistinctBy(value => value.Content.Sha256))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, asset.Content.RelativePath));
+            var path = AutomationAttachmentFiles.PathFor(instance, AssetPlanCodec.Reference(asset.Content));
             held.Add(new PhysicalDirectoryLease(Path.GetDirectoryName(path)!, AssetEvidenceCodec.Physical(asset.ParentIdentity)));
             var started = evidence.WritePrepared(plan, prepared.Reference.Sha256, workspace, asset, null);
             At(AssetPreparationPoint.StartedReceipt, id, asset.Content.Sha256);
@@ -92,7 +92,7 @@ public sealed class AssetPreparationExecutor(RuntimeInstance instance, ContractR
             outbox.Record(id, step, FileEffectState.Pending, FileEffectState.Started, started.Sha256);
             At(AssetPreparationPoint.StartedOutbox, id, asset.Content.Sha256);
             var identity = sources.CopyNew(asset, path, cancellationToken);
-            var file = new ImmutableBlobStore(instance, contracts).OpenVerified(AssetPlanCodec.Reference(asset.Content));
+            var file = AutomationAttachmentFiles.Open(instance, AssetPlanCodec.Reference(asset.Content));
             held.Add(file);
             if (PhysicalObjectIdentity.Read(file.SafeFileHandle) != identity) throw new IOException("asset_preparation_content_replaced");
             At(AssetPreparationPoint.ContentFlushed, id, asset.Content.Sha256);
@@ -107,7 +107,7 @@ public sealed class AssetPreparationExecutor(RuntimeInstance instance, ContractR
 
     private void PublishIndex()
     {
-        var evidence = new JournalRecoveryEvidence(instance, new(instance, contracts), database);
-        new RecoveryCoordinator(new RecoveryJournalRegistry(database), evidence, index).VerifyAndPublish();
+        var evidence = new OperationStateRecoveryEvidence(instance, new(instance, contracts), database);
+        new RecoveryCoordinator(new OperationRecoveryStore(database), evidence, index).VerifyAndPublish();
     }
 }

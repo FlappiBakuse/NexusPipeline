@@ -10,7 +10,7 @@ internal static class ExecutionHookInputs
     internal const int MaximumJournalEventBytes = 16384;
 
     internal static IReadOnlyList<ExecutionPlanHook>? Read(AutomationBinding binding, string workingDirectory,
-        FileTreePhysicalIdentity workingDirectoryIdentity, IReadOnlyDictionary<Guid, AutomationRoot> roots, PlanInputLease? inputs = null)
+        ExecutionValuesPhysicalIdentity workingDirectoryIdentity, IReadOnlyDictionary<Guid, AutomationRoot> roots, PlanInputLease? inputs = null)
     {
         var hooks = new List<ExecutionPlanHook>();
         void Add(AutomationHook? definition, string role, bool once, bool final)
@@ -56,7 +56,7 @@ internal static class ExecutionHookInputs
 
 internal static class ExecutionHookImages
 {
-    internal static ExecutionPlanInterpreterImage Capture(string path, bool runtime, PlanInputLease? inputs = null)
+    internal static ExecutionValuesInterpreterImage Capture(string path, bool runtime, PlanInputLease? inputs = null)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using var temporary = inputs is null ? new PlanInputLease() : null;
@@ -84,17 +84,17 @@ internal static class ExecutionHookImages
         return image with { RuntimeFiles = files.Values.OrderBy(file => file.RelativePath, StringComparer.Ordinal).ToArray() };
     }
 
-    internal static IEnumerable<ExecutionPlanRuntimeFile> RuntimeFiles(string path, PlanInputLease inputs)
+    internal static IEnumerable<ExecutionValuesRuntimeFile> RuntimeFiles(string path, PlanInputLease inputs)
     {
         var parent = Path.GetDirectoryName(path)!;
         return JudgementRuntimeAssets.Paths(path).Select(relative => RuntimeFile(relative,
             inputs.ReadImage(Path.GetFullPath(Path.Combine(parent, relative)), "judgement_runtime_asset_size_invalid")));
     }
 
-    private static ExecutionPlanRuntimeFile RuntimeFile(string relative, ExecutionPlanInterpreterImage image) => new()
+    private static ExecutionValuesRuntimeFile RuntimeFile(string relative, ExecutionValuesInterpreterImage image) => new()
     { RelativePath = relative, SizeBytes = image.SizeBytes, Sha256 = image.Sha256, Identity = image.Identity, ParentIdentity = image.ParentIdentity };
 
-    internal static IEnumerable<(string Path, long Size, string Sha256, FileTreePhysicalIdentity Identity, FileTreePhysicalIdentity Parent)> Files(ExecutionPlanStep step)
+    internal static IEnumerable<(string Path, long Size, string Sha256, ExecutionValuesPhysicalIdentity Identity, ExecutionValuesPhysicalIdentity Parent)> Files(ExecutionPlanStep step)
     {
         foreach (var hook in step.Hooks ?? [])
             foreach (var image in new[] { hook.Source, hook.Command })

@@ -9,32 +9,25 @@ using NexusPipeline.Platform.Storage.Extensions;
 
 namespace NexusPipeline.Platform.Storage.Journals;
 
-public sealed class OwnedCleanupExecutor(RuntimeInstance instance, ContractReader contracts, StateDatabase database, RecoveryIndex index)
+public sealed class OwnedCleanupExecutor(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, RecoveryIndex index)
 {
     public FileCleanupResult Execute(Guid journalId, InstanceLease instanceLease, ResourceOperationLease resources,
         PayloadApplyRoots? roots = null)
-        => ExecuteCore(journalId, instanceLease, resources, roots, null, null, null);
+        => ExecuteCore(journalId, instanceLease, resources, roots, null, null);
 
     internal FileCleanupResult ExecutePrepared(Guid journalId, InstanceLease instanceLease, ResourceOperationLease resources,
         PayloadApplyRoots roots, ExtensionWorkExecution work, ICleanupPersistenceObserver? observer) =>
-        ExecuteCore(journalId, instanceLease, resources, roots, work, null, observer);
-
-    internal FileCleanupResult ExecuteArchive(Guid journalId, InstanceLease instanceLease, ResourceOperationLease resources,
-        PayloadApplyRoots roots, PhysicalObjectDeletion.FileLease held, BlobCleanup cleanup,
-        ICleanupPersistenceObserver? observer, ProcessIdentityLease? executor = null) =>
-        ExecuteCore(journalId, instanceLease, resources, roots, null, held, observer, executor, cleanup);
+        ExecuteCore(journalId, instanceLease, resources, roots, work, observer);
 
     private FileCleanupResult ExecuteCore(Guid journalId, InstanceLease instanceLease, ResourceOperationLease resources,
-        PayloadApplyRoots? roots, ExtensionWorkExecution? work, PhysicalObjectDeletion.FileLease? held, ICleanupPersistenceObserver? observer,
-        ProcessIdentityLease? executor = null, BlobCleanup? cleanup = null)
+        PayloadApplyRoots? roots, ExtensionWorkExecution? work, ICleanupPersistenceObserver? observer)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("cleanup_executor_instance_unbound");
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var registered = registry.ReadJournal(journalId);
         var plan = CleanupJournalBinding.ReadPlan(instance, contracts, registered, database, roots);
         if (plan.ExtensionWork is not null && work is null) throw new IOException("extension_work_executor_authority_required");
-        using var ownedExecutor = executor is null && held is not null && OperatingSystem.IsWindows() ? ProcessIdentityLease.HoldCurrent() : null;
         var writers = new JournalWriterStore(database);
         CleanupWriterObservation Observe()
         {
@@ -44,34 +37,24 @@ public sealed class OwnedCleanupExecutor(RuntimeInstance instance, ContractReade
                 throw new IOException("cleanup_executor_resource_lease_required");
             // Only this proven, worker-free executor is excluded; every other writer must have stopped.
             work?.Require(plan);
-            var current = writers.RequireCurrentExecutor(journalId, work?.Executor ?? executor ?? ownedExecutor);
+            var current = writers.RequireCurrentExecutor(journalId, work?.Executor);
             var observation = writers.Observe(journalId, current);
             return new(instance.InstanceId, journalId, observation.IsComplete, observation.State);
         }
         var initialObservation = Observe();
-        var scopedAdmission = OperatingSystem.IsWindows() && roots is not null && held is null &&
-            initialObservation is { IsComplete: true, State: WriterState.Stopped } &&
-            (work is not null || plan.Items.All(item => item.Blob.RelativePath == $"blobs/content/{item.Blob.Sha256}.bin"));
+        var scopedAdmission = roots is not null && work is not null &&
+            initialObservation is { IsComplete: true, State: WriterState.Stopped };
         if (!scopedAdmission) instanceLease.PublishExecution(() => index.BlockUnknown("cleanup_execution_active"));
         try
         {
-            var blobs = new ImmutableBlobStore(instance, contracts);
-            cleanup ??= new(instance, blobs, new(instance, contracts, database, blobs, roots));
-            using var candidates = held is null && work is null ? cleanup.ProtectCandidates(plan.Items) : null;
             if (scopedAdmission)
-            {
                 PublishReconciled(() =>
                 {
-                    // Extension work already holds its frozen workspace and installation claims.
-                    if ((work is not null || cleanup.HasProtectedCandidates(plan.Items)) && index.Current.IsReady &&
-                        Observe() is { IsComplete: true, State: WriterState.Stopped })
+                    if (index.Current.IsReady && Observe() is { IsComplete: true, State: WriterState.Stopped })
                         VerifyAdmission();
-                    else if (work is null) index.BlockUnknown("cleanup_execution_active");
                 });
-            }
-            var session = new CleanupRecoverySession(instance, journalId, contracts, database, Observe, observer, roots, work, held, cleanup, instanceLease);
+            var session = new CleanupRecoverySession(instance, journalId, contracts, database, Observe, observer, roots, work, instanceLease);
             using var evidence = registered.Phase == JournalPhase.Prepared ? work?.ProtectEvidence(plan) : null;
-            using var history = session.ProtectReadHistory();
             var recovery = new FileCleanupRecovery(session);
             return registered.Phase == JournalPhase.Prepared ? recovery.Execute() : recovery.Recover();
         }
@@ -98,7 +81,7 @@ public sealed class OwnedCleanupExecutor(RuntimeInstance instance, ContractReade
 
         void VerifyAdmission()
         {
-            IRecoveryEvidence evidence = roots is null ? new JournalRecoveryEvidence(instance, new(instance, contracts), database) :
+            IRecoveryEvidence evidence = roots is null ? new OperationStateRecoveryEvidence(instance, new(instance, contracts), database) :
                 OperatingSystem.IsWindows() ? new NexusPipeline.Platform.Storage.Execution.AdmissionPublicationEvidence(
                     instance, database, contracts, roots, journalId) :
                 throw new PlatformNotSupportedException();

@@ -10,7 +10,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Maintenance;
 
 [SupportedOSPlatform("windows")]
-internal sealed class MaintenanceCommitStore(RuntimeInstance instance, StateDatabase database,
+internal sealed class MaintenanceCommitStore(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier verifier,
     IPayloadPersistenceObserver? observer = null)
 {
@@ -40,7 +40,7 @@ internal sealed class MaintenanceCommitStore(RuntimeInstance instance, StateData
                 ["receiptId"] = Guid.NewGuid().ToString("D"), ["recordedAt"] = document["updatedAt"]!.GetValue<string>(),
                 ["stepId"] = "maintenance-startup", ["effect"] = "completed", ["detailCode"] = "candidate_started"
             });
-            var appended = new JournalStore(instance, contracts).Append(bound.Plan.JournalId, bound.Latest.Revision, BoundedJson.Serialize(document));
+            var appended = new OperationStateStore(instance, contracts).Append(bound.Plan.JournalId, bound.Latest.Revision, BoundedJson.Serialize(document));
             observer?.Reached(PayloadPersistencePoint.JournalFlushed, appended.JournalId, appended.Revision, appended.Phase);
             Project(_binding.Read(bound.Plan.JournalId, bound.PlanReference), () => _ = startup.RequireCompleted(lease));
         });
@@ -70,7 +70,7 @@ internal sealed class MaintenanceCommitStore(RuntimeInstance instance, StateData
             !bound.Restoration.IsEmpty || bound.Physical.IsEmpty) throw Invalid();
         var tree = ApplicationTree.Installed(bound.Plan, bound.Physical[^1].Record.CandidateObjects);
         using var held = TreeReadLease.AcquireApplication(bound.Plan.TargetPath, bound.Plan.ParentIdentity, tree);
-        using var receipt = new ImmutableBlobStore(instance, contracts).OpenVerified(commit.Intent.Receipt);
+        using var receipt = new RuntimePayloadStore(instance, contracts).OpenVerified(commit.Intent.Receipt);
         requireCurrent();
         new MaintenanceInstallation(instance, contracts).Publish(bound.Source, bound.Plan, verifier.PayloadProfile, commit);
         requireCurrent();
@@ -79,10 +79,10 @@ internal sealed class MaintenanceCommitStore(RuntimeInstance instance, StateData
             requireRecovery?.Invoke(connection, transaction);
             _binding.RequireInside(connection, transaction, bound);
             if (PhysicalObjectIdentity.Read(bound.Plan.TargetPath) != commit.InstalledRoot) throw Invalid();
-            new RecoveryJournalRegistry(database).AdvanceInside(connection, transaction,
+            new OperationRecoveryStore(database).AdvanceInside(connection, transaction,
                 bound.Registered with { Phase = JournalPhase.Committed, Revision = bound.Latest.Revision }, bound.Registered.Revision);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "UPDATE system.maintenance_operations SET state=2,terminal_code='candidate_started' " +
+            command.CommandText = "UPDATE main.maintenance_operations SET state=2,terminal_code='candidate_started' " +
                 "WHERE operation_id=$operation AND state=1 AND handoff_id=$handoff AND terminal_code IS NULL;";
             command.Parameters.AddWithValue("$operation", bound.Plan.OperationId.ToString("D"));
             command.Parameters.AddWithValue("$handoff", commit.HandoffId.ToString("D"));

@@ -5,6 +5,7 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
@@ -19,7 +20,7 @@ internal sealed class ExecutionConfigurationCursors
         RunAttemptPlan attempt, ExecutionPlan total)
     {
         PlanConfigurationSlots.Validate(total);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var plans = new ConfigurationPlanCodec(instance, contracts, blobs);
         var states = new RunStateCodec(instance, contracts, blobs);
         var sources = new Dictionary<(string StepId, ConfigurationAddress Address), ExecutionConfigurationCursor>();
@@ -46,7 +47,7 @@ internal sealed class ExecutionConfigurationCursors
             origin.RequirePrepared(step.Key, step.ToDictionary(item => item.Source.Address, item => item.State));
     }
 
-    internal void RequireSaved(RuntimeInstance instance, NexusPipeline.Platform.Storage.Sqlite.StateDatabase database, ContractReader contracts,
+    internal void RequireSaved(RuntimeInstance instance, NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase database, ContractReader contracts,
         RunAttemptPlan attempt, ExecutionPlan total)
     {
         foreach (var step in _items.GroupBy(item => item.StepId))
@@ -54,9 +55,9 @@ internal sealed class ExecutionConfigurationCursors
                 step.ToDictionary(item => item.Source.Address, item => item.State));
     }
 
-    internal void RequireCurrent(SqliteConnection connection, SqliteTransaction transaction)
+    internal void RequireCurrent(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction)
     {
         foreach (var item in _items)
-            ConfigurationRevisionRows.RequireCurrentFrozen(connection, transaction, item.Source, item.BindingRevision, item.Snapshot);
+            ConfigurationRevisionRows.RequireCurrentFrozen(database, connection, transaction, item.Source, item.BindingRevision, item.Snapshot);
     }
 }

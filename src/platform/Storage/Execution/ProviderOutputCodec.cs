@@ -13,7 +13,7 @@ internal static class ProviderOutputCodec
     private const string Format = "nexus.execution.provider-output";
     private const long MaximumBytes = 64L * 1024 * 1024;
 
-    internal static BlobReference Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static BlobReference Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         StepEvidenceBinding binding, BlobReference control, Action<BlobReference> hold, CancellationToken cancellation)
     {
         var bootstrap = new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control);
@@ -27,15 +27,15 @@ internal static class ProviderOutputCodec
         using var output = StableDirectoryLease.Acquire(path);
         if (PhysicalObjectIdentity.Read(path) != new PhysicalObjectIdentity(grant.OutputIdentity.VolumeSerial, grant.OutputIdentity.FileId)) throw Invalid();
         RequireTree(path, cancellation);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var tree = new FileTreeArchive(new(new(256, MaximumBytes)), blobs).Capture(path, cancellation);
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var tree = new RuntimeTreeTransfer(new(new(256, MaximumBytes)), blobs).Capture(path, cancellation);
         var document = new ProviderOutputArchive(Format, 1, binding, control, closure, tree);
         Validate(instance, database, contracts, document, binding, control, closure, verifyContents: true);
         foreach (var reference in tree.Contents) hold(reference);
         var result = blobs.PersistPlan(BoundedJson.Serialize(document, StepResultCodec.Options)); hold(result); return result;
     }
 
-    internal static BlobReference? Recover(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static BlobReference? Recover(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         StepEvidenceBinding binding, BlobReference control)
     {
         if (new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control).Workspace is null) return null;
@@ -43,17 +43,17 @@ internal static class ProviderOutputCodec
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             return Capture(instance, database, contracts, binding, control, reference => held.Add(blobs.OpenVerified(reference)), timeout.Token);
         }
         finally { foreach (var item in held) item.Dispose(); }
     }
 
-    internal static IReadOnlyList<BlobReference> Read(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static IReadOnlyList<BlobReference> Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         StepEvidenceBinding binding, BlobReference reference, BlobReference control, BlobReference closure, bool verifyContents)
     {
         StepEvidenceCodec.Plan(reference);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         using var input = blobs.OpenVerified(reference); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         using var parsed = StrictJson.Parse(bytes);
         var document = parsed.RootElement.Deserialize<ProviderOutputArchive>(StepResultCodec.Options) ?? throw Invalid();
@@ -62,13 +62,13 @@ internal static class ProviderOutputCodec
         return new[] { reference }.Concat(document.Tree.Contents).ToArray();
     }
 
-    private static void Validate(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static void Validate(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         ProviderOutputArchive document, StepEvidenceBinding binding, BlobReference control, BlobReference closure, bool verifyContents)
     {
         if (document.Format != Format || document.Version != 1 || document.Binding != binding || document.ProviderControl != control ||
             document.Closure != closure || document.Tree is null || document.Tree.Snapshot.Shape != FileObjectKind.Directory ||
             document.Tree.Snapshot.Entries.Count > 256 || document.Tree.Snapshot.Entries.Sum(entry => entry.SizeBytes) > MaximumBytes) throw Invalid();
-        FileTreeArchive.ValidateArchive(document.Tree);
+        RuntimeTreeTransfer.ValidateArchive(document.Tree);
         var bootstrap = new ProviderControlReader(instance, database, contracts).Bootstrap(binding, control);
         var grant = bootstrap.Workspace ?? throw Invalid();
         var expected = new PhysicalObjectIdentity(grant.OutputIdentity.VolumeSerial, grant.OutputIdentity.FileId);
@@ -80,7 +80,7 @@ internal static class ProviderOutputCodec
             new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
                 binding.WriterId, binding.JobName, binding.SessionId) is not { WasExecuted: true }) throw Invalid();
         if (!verifyContents) return;
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         foreach (var content in document.Tree.Contents) using (blobs.OpenVerified(content)) { }
     }
     private static bool Hex(string value, int length) => value.Length == length && value.All(character => char.IsAsciiHexDigitLower(character));

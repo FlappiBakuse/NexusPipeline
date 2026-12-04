@@ -23,7 +23,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed class TaskAdapterService : ITaskAdapterPort
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
@@ -33,7 +33,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
     private readonly AdapterObserver _observer;
     private readonly ProjectCompilationService _compilation;
 
-    internal TaskAdapterService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal TaskAdapterService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots,
         ExtensionActivator activator, SecretAccessPolicy secrets)
     {
@@ -45,7 +45,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         _compilation = new(instance, database, lease, resources, contracts, roots, activator);
     }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         if (!ReferenceEquals(instance, _instance) || !ReferenceEquals(database, _database) || !ReferenceEquals(lease, _lease) ||
             !ReferenceEquals(resources, _resources)) throw new IOException("adapter_service_owner_unbound");
@@ -67,7 +67,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         var catalog = new AutomationDefinitionStore(_database).Read();
         var binding = DraftBindingOwner.Resolve(catalog, bindingId, owner);
         var script = catalog.Scripts.Single(item => item.Id == owner.ScriptId);
-        var next = BindingConfigurationSource.Apply(new(_instance, _contracts), _contracts, binding, script,
+        var next = BindingConfigurationSource.Apply(new(_instance, _contracts), binding, script,
             batch.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId).Tree);
         script = BindingScriptSource.Resolve(script, next);
         var extension = script.ExtensionId ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
@@ -157,7 +157,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         => _observer.SelectRetryAsync(retry, cancellationToken);
 
     internal ValueTask<(BlobReference Reference, ImmutableArray<AdapterTaskObservation> Observations)?> ObserveOwnedAsync(
-        AcceptedExecutionAdmission accepted, StepEvidenceBinding binding, BlobReference rawOutput, Action requireActualStep)
+        AcceptedExecutionAdmission accepted, StepEvidenceBinding binding, RawOutputReference rawOutput, Action requireActualStep)
         => _observer.ObserveOwnedAsync(accepted, binding, rawOutput, requireActualStep);
 
     internal async ValueTask<bool> IsLaunchAvailableAsync(AcceptedExecutionAdmission accepted, ExecutionPlanStep step,
@@ -239,7 +239,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         if (patch.Binding.OperationId != source.Selection.OperationId || patch.Binding.Revision != saved.Revision || patch.Binding.SourceSha256 != entry.Sha256)
             throw new IOException("adapter_repair_resource_unbound");
         if (declaration.Syntax == ConfigurationSyntax.Opaque) throw new ConfigurationException("configuration_syntax_unsupported");
-        using (var input = new ImmutableBlobStore(_instance, _contracts).OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)))
+        using (var input = new ConfigurationRevisionStore(_instance, _database, _contracts).OpenSavedFile(saved, entry))
         {
             var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
             try
@@ -283,7 +283,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         var claims = new List<ResourceClaim>
         {
             new("automation:definitions", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference), new("extension:" + selection.ExtensionId, ResourceClaimMode.Reference)
+            new("runtime:payloads", ResourceClaimMode.Reference), new("extension:" + selection.ExtensionId, ResourceClaimMode.Reference)
         };
         claims.AddRange(selection.Resources.Select(resource => new ResourceClaim(
             ConfigurationRevisionService.ResourceKey(new(selection.BindingId, resource.ResourceId)), ResourceClaimMode.Mutation)));

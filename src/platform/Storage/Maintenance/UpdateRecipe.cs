@@ -28,7 +28,7 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
             target.GetProperty("frontendHash").GetString() != manifest.Application.FrontendHash ||
             target.GetProperty("payloadManifestSha256").GetString() != actualManifest.Sha256) throw Invalid();
         var capabilities = root.GetProperty("requirements").GetProperty("requiredCapabilities").EnumerateArray().Select(item => item.GetString());
-        if (!capabilities.SequenceEqual(new[] { "payload-manifest-v2", "single-delta-v1", "transaction-recovery-v1" })) throw Invalid();
+        if (!capabilities.SequenceEqual(new[] { "payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1" })) throw Invalid();
         var baseValue = root.GetProperty("base");
         var basis = baseValue.ValueKind == JsonValueKind.Null ? null : new UpdateRecipeBase(
             baseValue.GetProperty("releaseTag").GetString()!, baseValue.GetProperty("releaseId").GetInt64(),
@@ -79,7 +79,7 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
     }
 
     internal void RequireBefore(ArchivedFileTree before, UpdatePayloadManifest manifest, HostUpdateFeed feed,
-        ImmutableBlobStore blobs, ContractReader contracts)
+        RuntimePayloadStore blobs, ContractReader contracts)
     {
         var original = new UpdateManifestCodec(contracts).RequireOriginal(before, blobs, manifest.Profile);
         if (Base is null)
@@ -106,7 +106,7 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
     }
 
     internal ArchivedFileTree Capture(PayloadArchive archive, ArchivedFileTree before, UpdatePayloadManifest manifest,
-        HostUpdateFeed feed, ImmutableBlobStore blobs, ContractReader contracts, CancellationToken cancellation)
+        HostUpdateFeed feed, RuntimePayloadStore blobs, ContractReader contracts, CancellationToken cancellation)
     {
         RequireBefore(before, manifest, feed, blobs, contracts);
         var partial = archive.CaptureCandidate(blobs, cancellation);

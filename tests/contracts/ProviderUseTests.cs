@@ -58,8 +58,8 @@ public sealed class ProviderUseTests
     {
         const string id = "00000000-0000-4000-8000-000000000001";
         var hash = new string('a', 64);
-        var identity = new FileTreePhysicalIdentity { VolumeSerial = "0000000000000001", FileId = "00000000000000000000000000000001" };
-        var image = new ExecutionPlanInterpreterImage { Path = "D:\\fixture\\worker.exe", SizeBytes = 1, Sha256 = hash,
+        var identity = new ExecutionValuesPhysicalIdentity { VolumeSerial = "0000000000000001", FileId = "00000000000000000000000000000001" };
+        var image = new ExecutionValuesInterpreterImage { Path = "D:\\fixture\\worker.exe", SizeBytes = 1, Sha256 = hash,
             Identity = identity, ParentIdentity = identity, RuntimeFiles = [] };
         return new ExecutionPlanStep
         {

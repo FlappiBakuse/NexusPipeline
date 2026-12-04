@@ -18,12 +18,12 @@ public sealed record FrozenRunState(Guid InstanceId, Guid OwnerOperationId, Guid
     internal BlobReference? InputReference { get; init; }
 }
 
-public sealed class RunStateCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+public sealed class RunStateCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
     public PreparedRunState Freeze(FrozenRunState state)
     {
         state = Validate(state);
-        var held = new List<FileStream>();
+        var held = new List<Stream>();
         try
         {
             foreach (var content in Contents(state)) held.Add(blobs.OpenVerified(content));
@@ -74,23 +74,13 @@ public sealed class RunStateCodec(RuntimeInstance instance, ContractReader contr
         return ReadProtected(input, held);
     }
 
-    private FrozenRunState ReadProtected(FileStream input, List<IDisposable>? held)
+    private FrozenRunState ReadProtected(Stream input, List<IDisposable>? held)
     {
-        var decoded = false;
-        var state = BlobReadStream.ReadEvidence(input, () =>
-        {
-            var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-            decoded = true;
-            return Decode(bytes, held);
-        }, value => ((value.SnapshotReference?.SizeBytes ?? 0) + (value.InputReference?.SizeBytes ?? 0)) * 8);
+        var bytes = new byte[checked((int)input.Length)];
+        input.ReadExactly(bytes);
+        var state = Decode(bytes, held);
         if (state.InstanceId != instance.InstanceId || blobs.Instance.InstanceId != instance.InstanceId || blobs.Instance.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("configuration_run_state_identity_invalid");
-        if (!decoded)
-            foreach (var reference in new[] { state.SnapshotReference, state.InputReference }.OfType<BlobReference>())
-            {
-                var snapshot = blobs.OpenVerified(reference);
-                if (held is null) snapshot.Dispose(); else held.Add(snapshot);
-            }
         return state;
     }
 

@@ -29,9 +29,9 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
         (long Bytes, RecordAsset First, RecordAsset[] Samples) images;
         using (var lease = InstanceLease.Acquire(instance, contracts))
         {
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             var records = new RunRecordStore(database);
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             var assets = new RecordAssetStore(database, blobs);
             var start = probe.Observe();
             CatalogCapacityData.WriteRecords(records);
@@ -45,7 +45,7 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
             {
                 var plan = records.ExplainPage(item.Query);
                 var count = CatalogCapacityData.Scan(records, item.Query);
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
                 using var sql = RecordPageQuery.Create(connection, item.Query);
                 queries.Add(new { item.Name, count, item.Query.Limit, sql = sql.CommandText,
                     parameters = sql.Parameters.Cast<Microsoft.Data.Sqlite.SqliteParameter>()
@@ -63,7 +63,7 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
         var reopenStart = probe.Observe();
         using (var reopenedLease = InstanceLease.Acquire(instance, contracts))
         {
-            var reopened = StateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"),
+            var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"),
                 new JournalStartupAdmission(instance, contracts));
             Phase("stateDatabaseOpenExistingAndActualJournalStartupAdmission", reopenStart);
             var start = probe.Observe();

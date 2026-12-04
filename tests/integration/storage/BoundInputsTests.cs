@@ -25,7 +25,7 @@ public sealed class BoundInputsTests
         using var expected = JsonDocument.Parse(original);
         void ReadOriginal()
         {
-            var history = new JournalStore(source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
+            var history = new OperationStateStore(source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
             Assert.Equal(fixture.Accepted.JournalId, history[0].JournalId);
             Assert.Equal(fixture.Accepted.Acceptance.OperationId, history[0].Root.GetProperty("operationId").GetGuid());
             Assert.True(JsonElement.DeepEquals(expected.RootElement, history[0].Root));
@@ -35,7 +35,7 @@ public sealed class BoundInputsTests
         {
             void ReadOwned()
             {
-                using var parents = JournalReadScope.HoldParents(source.Instance, new(), registry);
+                using var parents = AttemptPlanReadScope.HoldParents(source.Instance, new(), registry);
                 ReadOriginal();
             }
             await Task.WhenAll(Task.Run(ReadOwned), Task.Run(ReadOwned));
@@ -43,9 +43,9 @@ public sealed class BoundInputsTests
             await Task.Run(() => File.WriteAllBytes(unknown, [9]));
             try
             {
-                using var parents = JournalReadScope.HoldParents(source.Instance, new(), registry);
+                using var parents = AttemptPlanReadScope.HoldParents(source.Instance, new(), registry);
                 Assert.Equal("journal_protected_history_changed",
-                    Assert.Throws<IOException>(() => new JournalStore(source.Instance, new()).Read(fixture.Accepted.JournalId)).Message);
+                    Assert.Throws<IOException>(() => new OperationStateStore(source.Instance, new()).Read(fixture.Accepted.JournalId)).Message);
             }
             finally { File.Delete(unknown); }
             ReadOwned();
@@ -66,10 +66,10 @@ public sealed class BoundInputsTests
         using var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         var reference = accepted.Prepared.Attempt.Reference; accepted.Prepared.Dispose();
         var source = fixture.Source;
-        var journal = new RecoveryJournalRegistry(source.Database).ReadJournal(fixture.Accepted.JournalId);
+        var journal = new OperationRecoveryStore(source.Database).ReadJournal(fixture.Accepted.JournalId);
         var path = Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath);
         var before = File.ReadAllBytes(path);
-        using (JournalReadScope.HoldParents(source.Instance, new()))
+        using (AttemptPlanReadScope.HoldParents(source.Instance, new()))
         {
             var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), journal);
             Assert.Equal(journal.OperationId.ToString("D"), plan.OperationId);

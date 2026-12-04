@@ -17,7 +17,7 @@ public sealed class AndroidOutputTests
             await fixture.RunAsync();
             var state = fixture.State;
             var step = Assert.Single(state.Total.Steps);
-            var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+            var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
             var hookReader = new HookEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new());
             var hooks = HookResultCodec.Read(state.Latest.Root, state.Total);
             Assert.Equal(2, hooks.Length);
@@ -39,7 +39,7 @@ public sealed class AndroidOutputTests
             foreach (var raw in outputs.Values.Append(main))
             {
                 Assert.Equal(raw.ObservedBytes, raw.Parts.Sum(part => part.Content.SizeBytes) + raw.DiscardedBytes);
-                foreach (var part in raw.Parts) blobs.Verify(part.Content);
+                foreach (var part in raw.Parts) Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content).LongLength);
             }
             var commands = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
             var commandReader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
@@ -64,7 +64,7 @@ public sealed class AndroidOutputTests
                 fixture.Accepted.JournalId, step.StepId));
             foreach (var raw in outputs.Values.Append(main))
                 foreach (var part in raw.Parts)
-                    using (var content = blobs.OpenVerified(part.Content)) Assert.Equal(part.Content.SizeBytes, content.Length);
+                    Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content).LongLength);
         });
     }
 }

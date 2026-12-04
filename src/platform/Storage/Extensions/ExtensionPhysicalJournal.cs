@@ -15,11 +15,11 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionPhysicalJournal(RuntimeInstance instance, StateDatabase database,
+internal sealed class ExtensionPhysicalJournal(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, IPayloadPersistenceObserver? observer = null, InstalledExtensionFileProtection? protection = null)
 {
-    private readonly JournalStore _store = new(instance, contracts);
-    private readonly RecoveryJournalRegistry _registry = new(database);
+    private readonly OperationStateStore _store = new(instance, contracts);
+    private readonly OperationRecoveryStore _registry = new(database);
     private readonly ExtensionPhysicalCodec _codec = new(instance, contracts);
     private readonly ExtensionTreeEffects _trees = new(new(new(4096, 268435456)),
         new(new(new(4096, 268435456)), new(instance, contracts)));
@@ -190,7 +190,7 @@ internal sealed class ExtensionPhysicalJournal(RuntimeInstance instance, StateDa
     private void RequireEffects(RegisteredJournal registered, FrozenPayloadApply plan,
         IReadOnlyList<JournalDocument> history, ImmutableArray<ExtensionPhysicalEntry> entries)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         PayloadEffectCursor.RequireEffectsInside(connection, transaction, registered, plan, history, entries);
         transaction.Commit();

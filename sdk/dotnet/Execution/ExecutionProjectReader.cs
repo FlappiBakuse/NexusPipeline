@@ -39,7 +39,7 @@ public sealed class ExecutionProjectReader : IAsyncDisposable
         catch { await pipe.DisposeAsync().ConfigureAwait(false); throw; }
     }
 
-    /// <summary>Returns the frozen execution view, root asset and resource-tree metadata.</summary>
+    /// <summary>Returns the frozen execution view, root asset, transferred trees and any verified read-only source paths.</summary>
     public Task<ExecutionProjectResponse> ManifestAsync(CancellationToken cancellationToken) =>
         ExchangeAsync(Request("manifest"), cancellationToken);
 

@@ -25,7 +25,6 @@ internal static class ExecutionStepAdmission
         if (role is "process" or "judgement")
         {
             if (current.Count(item => item.Role == "process") != 1 ||
-                current.Count(item => item.Role == "judgement") != (step.JudgementWorker is null ? 0 : 1) ||
                 required.Contains("preHook") && !current.Any(item => item.Role == "preHook" && item.ClosedElapsedMilliseconds.HasValue) &&
                     !resolved.Contains("preHook"))
                 throw new IOException("execution_writer_roles_unprepared");
@@ -97,7 +96,7 @@ internal static class ExecutionStepAdmission
     }
 
     [SupportedOSPlatform("windows")]
-    internal static IDisposable HoldPredecessors(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static IDisposable HoldPredecessors(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, int ordinal)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -180,7 +179,7 @@ internal static class ExecutionStepAdmission
             command.Parameters.Clear(); command.Parameters.AddWithValue("$owner", state.Journal.OperationId.ToString("D"));
             command.Parameters.AddWithValue("$parent", state.Journal.JournalId.ToString("D")); command.Parameters.AddWithValue("$step", stepId);
             command.Parameters.AddWithValue("$invocation", ExecutionInvocationCodec.Ordinal(document.Root, stepId));
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions s JOIN configuration.configuration_run_resources r USING(session_id) " +
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions s JOIN main.configuration_run_resources r USING(session_id) " +
                 "JOIN main.journal_writer_jobs b ON b.journal_id=r.journal_id WHERE (s.owner_operation_id=$owner OR s.parent_journal_id=$parent) AND s.step_id=$step AND s.invocation_ordinal=$invocation);";
             if ((long)command.ExecuteScalar()! != 0) throw new IOException("execution_undispatched_writer_observed");
         }

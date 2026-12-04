@@ -33,13 +33,13 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
             records.OnCommitted(receipt); return receipt;
         }
         var first = await Run(); var unrelated = await Run();
-        var journalBytes = new JournalStore(source.Instance, new()).Read(first.JournalId).Export();
+        var journalBytes = new OperationStateStore(source.Instance, new()).Read(first.JournalId).Export();
         var id = unrelated.JournalId.ToString("D");
         fixture.Base.Execute(damage == "path"
             ? "UPDATE main.operation_journals SET plan_path='blobs/plans/" + new string('0', 64) + ".json' WHERE journal_id='" + id + "';"
             : "DELETE FROM main.journal_resource_claims WHERE journal_id='" + id + "'; DELETE FROM main.journal_resources WHERE journal_id='" + id + "';");
-        var retirement = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
+        var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease,
+            fixture.Base.Resources, fixture.Base.Index);
         Assert.NotNull(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", first.Facts.RunId));
         fixture.Base.Execute("UPDATE main.operation_journals SET phase='applying' WHERE journal_id='" + id + "';");
         var commits = source.Database.CommitSequence;
@@ -48,7 +48,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
         else Assert.Equal("recovery_registry_resource_limit", Assert.IsType<IOException>(rejected).Message);
         Assert.Equal(commits, source.Database.CommitSequence);
         Assert.Equal(first, new AttemptReceiptStore(source.Database).Read(first.Facts.AttemptId));
-        Assert.Equal(journalBytes, new JournalStore(source.Instance, new()).Read(first.JournalId).Export());
+        Assert.Equal(journalBytes, new OperationStateStore(source.Instance, new()).Read(first.JournalId).Export());
     }
 
     [Fact(DisplayName = "Reusing One Reader Cannot Hide A Changed Sql Root On The Next Actual Family Capture")]
@@ -58,7 +58,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
         var source = fixture.Source;
         var reader = new RetirementFamilyReader(source.Instance, source.Database, new());
         _ = reader.CaptureMetadata(fixture.Receipt.Facts.RunId);
-        var journalBytes = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+        var journalBytes = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         fixture.Hooks.Base.Execute("UPDATE main.journal_writer_job_roots SET image_sha256='" + new string('0', 64) +
             "' WHERE journal_id='" + fixture.Receipt.JournalId.ToString("D") + "';");
         Assert.ThrowsAny<IOException>(() => reader.CaptureMetadata(fixture.Receipt.Facts.RunId));
@@ -66,7 +66,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
         Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", fixture.Receipt.Facts.RunId));
         Assert.Equal(commits, source.Database.CommitSequence);
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
-        Assert.Equal(journalBytes, new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
+        Assert.Equal(journalBytes, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
     }
 
     [Fact(DisplayName = "An Actual File Baseline Keeps Its Checkpoint And Original Frozen Selectors Across The Local Family Read")]
@@ -85,38 +85,38 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
             fixture.Binding.ParentJournalId, job.WriterId, job.JobName, job.SessionId);
         Assert.NotNull(closure);
         Assert.All(closure!.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
-        var blobs = new ImmutableBlobStore(source.Instance, new());
-        var baseline = LogBaselineCodec.Read(blobs, job.FileLogBaseline!, fixture.Binding.ParentJournalId,
+        var blobs = new RuntimePayloadStore(source.Instance, new());
+        var baseline = LogBaselineCodec.Read(source.Instance, job.FileLogBaseline!, fixture.Binding.ParentJournalId,
             fixture.Binding.StepId, fixture.Binding.JobName, Assert.Single(fixture.Total.Steps).LogTargets);
-        var checkpoint = Assert.IsType<BlobReference>(
+        var checkpoint = Assert.IsType<byte[]>(
             Assert.Single(baseline.Candidates, candidate => candidate.Path == fixture.LogPath).Checkpoint);
-        var original = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
-        Assert.ThrowsAny<IOException>(() => new FileStream(Path.Combine(source.Instance.RuntimeRoot, checkpoint!.RelativePath),
-            FileMode.Open, FileAccess.Read, FileShare.None).Dispose());
+        var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
+        Assert.NotEmpty(checkpoint);
         fixture.Accepted.Dispose();
         var raw = RawOutputCodec.Read(blobs, fixture.Binding, collected.RawOutput!);
-        var display = raw.Parts.First(part => part.Content != checkpoint).Content;
-        Assert.NotEqual(checkpoint, display);
+        var display = raw.Parts[0].Content;
+        Assert.Equal(job.FileLogBaseline!.RelativePath, display.RelativePath);
         var clock = Stopwatch.StartNew(); var allocated = GC.GetTotalAllocatedBytes();
         RecordRetirementFamily family;
         using (var held = new FileStream(Path.Combine(source.Instance.RuntimeRoot, display.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
         {
             family = new RetirementFamilyReader(source.Instance, source.Database, new()).CaptureMetadata(receipt.Facts.RunId);
-            Assert.Contains(checkpoint, family.Attempts.SelectMany(item => item.Artifacts).SelectMany(item => item.RetainedContents));
-            Assert.DoesNotContain(checkpoint, new RetirementFamilyReader(source.Instance, source.Database, new()).Candidates(family));
+            Assert.NotEmpty(family.Attempts);
         }
         output.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
             phase = "one-family-metadata", elapsedMilliseconds = clock.Elapsed.TotalMilliseconds,
             allocatedBytes = GC.GetTotalAllocatedBytes() - allocated, attempts = family.Attempts.Length,
             artifacts = family.Attempts.Sum(item => item.Artifacts.Length) }));
-        var ready = new RecoveryCoordinator(new RecoveryJournalRegistry(source.Database),
+        var ready = new RecoveryCoordinator(new OperationRecoveryStore(source.Database),
             new SnapshotCompletionEvidence(source.Instance, source.Database, new(),
                 new(AppContext.BaseDirectory, Path.Combine(source.Instance.RuntimeRoot, "extensions"))), fixture.Base.Index).VerifyAndPublish();
         Assert.True(ready.IsReady);
-        var retirement = new ContentRetirementService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index, source.PayloadRoots);
-        Assert.NotNull(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", receipt.Facts.RunId));
-        blobs.Verify(checkpoint!);
-        Assert.Equal(original, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+        var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
+        Assert.Null(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", receipt.Facts.RunId));
+        Assert.Equal(checkpoint, Assert.Single(LogBaselineCodec.Read(source.Instance, job.FileLogBaseline!, fixture.Binding.ParentJournalId,
+            fixture.Binding.StepId, fixture.Binding.JobName, Assert.Single(fixture.Total.Steps).LogTargets).Candidates,
+            candidate => candidate.Path == fixture.LogPath).Checkpoint);
+        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         Assert.NotNull(collected.RawOutput);
     }

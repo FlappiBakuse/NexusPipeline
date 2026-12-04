@@ -16,9 +16,9 @@ internal sealed record BlueStacksAdbTransport(int Port, Guid Identity);
 [SupportedOSPlatform("windows")]
 internal sealed class BlueStacksAdbServer : IDisposable
 {
-    private sealed record Server(BlueStacksAdbTransport Transport, ExecutionPlanInterpreterImage Tool,
+    private sealed record Server(BlueStacksAdbTransport Transport, ExecutionValuesInterpreterImage Tool,
         OwnedWorkerJob Job, OwnedWorkerIdentity Process);
-    private sealed record Reservation(BlueStacksAdbTransport Transport, ExecutionPlanInterpreterImage Tool,
+    private sealed record Reservation(BlueStacksAdbTransport Transport, ExecutionValuesInterpreterImage Tool,
         Guid InstanceId, Socket Socket);
 
     private readonly object _gate = new();
@@ -27,7 +27,7 @@ internal sealed class BlueStacksAdbServer : IDisposable
     private Server? _current;
     private bool _disposed;
 
-    internal BlueStacksAdbTransport Reserve(ExecutionPlanInterpreterImage tool, Guid instanceId)
+    internal BlueStacksAdbTransport Reserve(ExecutionValuesInterpreterImage tool, Guid instanceId)
     {
         lock (_gate)
         {
@@ -59,7 +59,7 @@ internal sealed class BlueStacksAdbServer : IDisposable
         }
     }
 
-    internal void Attach(BlueStacksAdbTransport transport, ExecutionPlanInterpreterImage tool, string endpoint,
+    internal void Attach(BlueStacksAdbTransport transport, ExecutionValuesInterpreterImage tool, string endpoint,
         BlueStacksAttachProcess player, CancellationToken cancellation)
     {
         const string loopback = "127.0.0.1:";
@@ -86,7 +86,7 @@ internal sealed class BlueStacksAdbServer : IDisposable
         }
     }
 
-    private Server Current(BlueStacksAdbTransport transport, ExecutionPlanInterpreterImage tool, CancellationToken cancellation)
+    private Server Current(BlueStacksAdbTransport transport, ExecutionValuesInterpreterImage tool, CancellationToken cancellation)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_current is null && _reservation is { } pending && pending.Transport == transport && EmulatorTargetProof.Same(pending.Tool, tool))
@@ -111,32 +111,65 @@ internal sealed class BlueStacksAdbServer : IDisposable
     {
         if (await RequestAsync(server, "host:connect:" + endpoint, cancellation).ConfigureAwait(false) is null)
             throw new IOException("emulator_desktop_adb_attach_failed");
+        using var client = await ConnectOwnedAsync(server, cancellation).ConfigureAwait(false);
+        using var stream = client.GetStream();
+        await WriteCommandAsync(stream, "host:track-devices", cancellation).ConfigureAwait(false);
+        var status = new byte[4];
+        await stream.ReadExactlyAsync(status, cancellation).ConfigureAwait(false);
+        if (!status.AsSpan().SequenceEqual("OKAY"u8)) throw new IOException("emulator_desktop_adb_attach_failed");
         while (true)
         {
-            var state = await RequestAsync(server, "host-serial:" + endpoint + ":get-state", cancellation).ConfigureAwait(false);
-            if (state == "device") return;
-            if (state == "unauthorized") throw new IOException("emulator_adb_unauthorized");
-            await Task.Delay(50, cancellation).ConfigureAwait(false);
+            var devices = await ReadPayloadAsync(stream, cancellation).ConfigureAwait(false);
+            RequireListener(server);
+            foreach (var device in devices.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var separator = device.IndexOf('\t');
+                if (separator <= 0 || !device.AsSpan(0, separator).SequenceEqual(endpoint)) continue;
+                var state = device.AsSpan(separator + 1).TrimEnd();
+                if (state.SequenceEqual("device")) return;
+                if (state.SequenceEqual("unauthorized")) throw new IOException("emulator_adb_unauthorized");
+            }
         }
     }
 
     private static async Task<string?> RequestAsync(Server server, string command, CancellationToken cancellation)
     {
+        using var client = await ConnectOwnedAsync(server, cancellation).ConfigureAwait(false);
+        using var stream = client.GetStream();
+        await WriteCommandAsync(stream, command, cancellation).ConfigureAwait(false);
+        var status = new byte[4];
+        await stream.ReadExactlyAsync(status, cancellation).ConfigureAwait(false);
+        return status.AsSpan().SequenceEqual("OKAY"u8)
+            ? await ReadPayloadAsync(stream, cancellation).ConfigureAwait(false) : null;
+    }
+
+    private static async Task<TcpClient> ConnectOwnedAsync(Server server, CancellationToken cancellation)
+    {
         RequireListener(server);
         var address = new IPEndPoint(IPAddress.Loopback, server.Transport.Port);
-        using var client = new TcpClient(AddressFamily.InterNetwork);
-        await client.ConnectAsync(IPAddress.Loopback, address.Port, cancellation).ConfigureAwait(false);
-        if (client.Client.LocalEndPoint is not IPEndPoint origin ||
-            LoopbackTcpPeer.Observe(address, origin) != new TcpOwnerObservation(TcpOwnerStatus.Matched, server.Process.ProcessId))
-            throw new IOException("emulator_desktop_adb_server_unbound");
+        var client = new TcpClient(AddressFamily.InterNetwork);
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, address.Port, cancellation).ConfigureAwait(false);
+            if (client.Client.LocalEndPoint is not IPEndPoint origin ||
+                LoopbackTcpPeer.Observe(address, origin) != new TcpOwnerObservation(TcpOwnerStatus.Matched, server.Process.ProcessId))
+                throw new IOException("emulator_desktop_adb_server_unbound");
+            return client;
+        }
+        catch { client.Dispose(); throw; }
+    }
 
-        using var stream = client.GetStream();
+    private static async ValueTask WriteCommandAsync(NetworkStream stream, string command, CancellationToken cancellation)
+    {
         var request = Encoding.ASCII.GetBytes(command.Length.ToString("x4", CultureInfo.InvariantCulture) + command);
         await stream.WriteAsync(request, cancellation).ConfigureAwait(false);
-        var header = new byte[8];
+    }
+
+    private static async Task<string> ReadPayloadAsync(NetworkStream stream, CancellationToken cancellation)
+    {
+        var header = new byte[4];
         await stream.ReadExactlyAsync(header, cancellation).ConfigureAwait(false);
-        if (!header.AsSpan(0, 4).SequenceEqual("OKAY"u8)) return null;
-        if (!int.TryParse(Encoding.ASCII.GetString(header, 4, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var length) ||
+        if (!int.TryParse(Encoding.ASCII.GetString(header), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var length) ||
             length > 4096) throw new IOException("emulator_desktop_adb_reply_invalid");
         var payload = new byte[length];
         await stream.ReadExactlyAsync(payload, cancellation).ConfigureAwait(false);

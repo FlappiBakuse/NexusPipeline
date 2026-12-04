@@ -9,12 +9,12 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionPayloadRestoration(RuntimeInstance instance, StateDatabase database,
+internal sealed class ExtensionPayloadRestoration(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, InstanceLease lease, JournalRecoveryOwnership ownership,
     IPayloadPersistenceObserver? observer = null)
 {
     private readonly ExtensionPayloadBinding _binding = new(instance, database, contracts, roots);
-    private readonly JournalStore _journals = new(instance, contracts);
+    private readonly OperationStateStore _journals = new(instance, contracts);
     private readonly ExtensionRestorationCodec _codec = new(instance, contracts);
     private readonly ExtensionTreeEffects _trees = new(new(new(4096, 268435456)),
         new(new(new(4096, 268435456)), new(instance, contracts)));
@@ -109,7 +109,7 @@ internal sealed class ExtensionPayloadRestoration(RuntimeInstance instance, Stat
         database.Write((connection, transaction) =>
         {
             stop.RequireInside(connection, transaction, bound.Plan.JournalId);
-            var actual = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
+            var actual = OperationRecoveryStore.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
             if (actual.Revision != bound.Registered.Revision || actual.Phase != bound.Registered.Phase ||
                 actual.PlanPath != bound.PlanReference.RelativePath || actual.PlanDigest != bound.PlanReference.Sha256 ||
                 !actual.ResourceKeys.SequenceEqual(bound.Plan.ResourceKeys)) throw Invalid();

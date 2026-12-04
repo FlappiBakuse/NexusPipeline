@@ -31,7 +31,7 @@ internal static class CompiledRetryChecks
         Assert.False(second.RootElement.GetProperty("taskA").GetBoolean());
         Assert.True(second.RootElement.GetProperty("taskB").GetBoolean());
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(catalog.Instance, new());
+        var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, state.Total.Steps.Single(), evidence.TaskAdapter!);
         string[] expectedTasks = ["fixture:taskA", "fixture:taskB"];
@@ -46,7 +46,7 @@ internal static class CompiledRetryChecks
         ObservesReleasedTerminal(catalog, state, observed);
         RequireProtectedObservation(catalog, state, evidence, blobs);
         var retained = new StepEvidenceReader(catalog.Instance, catalog.Database, new()).ReadReferences(result.Binding, result.Latest.Artifact);
-        Assert.Contains(retry.PreviousObservation, retained); Assert.Contains(retry.PreviousRaw, retained);
+        Assert.Contains(retry.PreviousObservation, retained);
         RequireLinearReferences(catalog, state, observed, blobs);
         RequireTamperRejection(catalog, state, observed, evidence, blobs);
         ConfigurationRunInventory.VerifyReadOnly(catalog.Instance, catalog.Database, new());
@@ -56,7 +56,7 @@ internal static class CompiledRetryChecks
         Assert.All(tasks, task => Assert.Equal("succeeded", task.State));
         Assert.Equal("satisfied", tasks.Single(task => task.TaskId == "fixture:taskA").CompletionKind);
         var capacity = JournalCapacityPolicy.Measure(state.Total);
-        Assert.All(new JournalStore(catalog.Instance, new()).ReadAllRevisions(state.Journal.JournalId),
+        Assert.All(new OperationStateStore(catalog.Instance, new()).ReadAllRevisions(state.Journal.JournalId),
             journal => Assert.True(journal.Export().LongLength <= capacity.MaximumDocumentBytes));
         Assert.Equal(live, File.ReadAllBytes(project.ConfigurationFile!));
     }
@@ -67,12 +67,12 @@ internal static class CompiledRetryChecks
         var database = catalog.Database;
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
         var reader = new ExecutionLogReader(instance, database, contracts);
-        _ = reader.CaptureCatalog(receipt, materialize: true);
+        _ = reader.CaptureCatalog(receipt);
         var historyBytes = (ulong)state.RequireValidatedRead().History.Sum(item => (long)item.ByteLength);
         var before = ReadBytes();
         var cold = reader.CaptureCatalog(receipt);
         var coldBytes = ReadBytes() - before;
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, state.Journal.JournalId);
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, state.Journal.JournalId);
         before = ReadBytes();
         var held = reader.CaptureCatalog(receipt);
         var heldBytes = ReadBytes() - before;
@@ -104,7 +104,7 @@ internal static class CompiledRetryChecks
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
         var journal = state.Journal.JournalId;
         using var owner = catalog.Lease.BindAttemptReads(database).HoldTerminal(instance, database, contracts, journal)!;
-        using var reader = JournalReadScope.HoldAttempt(instance, contracts, database, journal);
+        using var reader = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, journal);
         Assert.NotNull(reader.ReadTerminal(state.Latest));
         Task.Run(owner.Dispose).GetAwaiter().GetResult();
         Assert.Null(reader.ReadTerminal(state.Latest));
@@ -120,7 +120,7 @@ internal static class CompiledRetryChecks
     }
 
     private static void RequireProtectedObservation(ExtensionCatalogFixture catalog, AttemptWriterState state,
-        StepEvidenceDocument evidence, ImmutableBlobStore blobs)
+        StepEvidenceDocument evidence, RuntimePayloadStore blobs)
     {
         var reference = evidence.TaskAdapter!; var binding = evidence.Binding; var step = Assert.Single(state.Total.Steps);
         using var protection = blobs.OpenVerified(reference);
@@ -139,11 +139,10 @@ internal static class CompiledRetryChecks
     }
 
     private static void RequireLinearReferences(ExtensionCatalogFixture catalog, AttemptWriterState state,
-        ExecutionAdapterObservation observed, ImmutableBlobStore blobs)
+        ExecutionAdapterObservation observed, RuntimePayloadStore blobs)
     {
         var step = Assert.Single(state.Total.Steps); var original = observed.Retry!;
-        var chain = new List<(ExecutionAdapterObservation Value, BlobReference Artifact, BlobReference Raw)>();
-        using (BlobReadScope.Hold(catalog.Instance))
+        var chain = new List<(ExecutionAdapterObservation Value, BlobReference Artifact, RawOutputReference Raw)>();
         {
             var previous = AdapterObservationCodec.Read(blobs, original.PreviousBinding, original.PreviousRaw, step, original.PreviousObservation);
             var reference = original.PreviousObservation; var raw = original.PreviousRaw;
@@ -153,7 +152,7 @@ internal static class CompiledRetryChecks
             for (var index = 0; index < 24; index++)
             {
                 var binding = previous.Binding with { JobName = previous.Binding.JobName + "x", WriterId = Guid.NewGuid(), SessionId = previous.Binding.SessionId + 1 };
-                var nextRaw = RawOutputCodec.Write(blobs, new(RawOutputCodec.Format, 1, binding, Guid.NewGuid(), true, 0, 0, 0, 1, 0, 2, null, []));
+                var nextRaw = RawOutputTestFile.Write(blobs.Instance, binding, []);
                 var selection = AdapterRetryPolicy.Select(tasks, previous.Observations, previous.ProposedRetry);
                 var retry = original with { PreviousBinding = previous.Binding, PreviousRaw = raw, PreviousObservation = reference, Selection = selection };
                 var next = AdapterObservationCodec.Write(blobs, binding, nextRaw, step,
@@ -175,9 +174,9 @@ internal static class CompiledRetryChecks
             Assert.True(longer <= shorter * 2.75, $"Retry reference allocation grew superlinearly: 12={shorter}, 24={longer}");
         }
         var last = chain[^1];
-        foreach (var reference in new[] { chain[11].Artifact, chain[11].Raw })
+        foreach (var reference in new[] { chain[11].Artifact.RelativePath, RunLogFile.MetadataPath(chain[11].Raw.RelativePath) })
         {
-            var path = Path.Combine(catalog.Instance.RuntimeRoot, reference.RelativePath); var bytes = File.ReadAllBytes(path);
+            var path = Path.Combine(catalog.Instance.RuntimeRoot, reference); var bytes = File.ReadAllBytes(path);
             try
             {
                 File.WriteAllBytes(path, [1]);
@@ -189,7 +188,7 @@ internal static class CompiledRetryChecks
     }
 
     private static void RequireTamperRejection(ExtensionCatalogFixture catalog, AttemptWriterState state,
-        ExecutionAdapterObservation observed, StepEvidenceDocument evidence, ImmutableBlobStore blobs)
+        ExecutionAdapterObservation observed, StepEvidenceDocument evidence, RuntimePayloadStore blobs)
     {
         var step = Assert.Single(state.Total.Steps); var binding = observed.Binding; var retry = observed.Retry!;
         Assert.ThrowsAny<Exception>(() => AdapterObservationCodec.Write(blobs, binding, evidence.RawOutput!, step,

@@ -33,8 +33,8 @@ public sealed class RetryBettergiTests
         var script = definitions.Scripts.Single(item => item.Id == source.OtherScriptId);
         var resource = Assert.Single(script.AdapterResources);
         var contracts = new ContractReader();
-        var blobs = new ImmutableBlobStore(source.Instance, contracts);
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), blobs).Capture(fixture.Configuration, default).Snapshot;
+        var blobs = new RuntimePayloadStore(source.Instance, contracts);
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(fixture.Configuration, default).Snapshot;
         var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, contracts);
         foreach (var item in added)
         {
@@ -91,7 +91,7 @@ public sealed class RetryBettergiTests
         Assert.Equal(new[] { "bettergi:resin" }, invocation.TaskRetry!.Selection.Targets);
         Assert.Equal(new[] { "bettergi:resin" }, invocation.TaskRetry.Selection.SelectedIds);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
         Assert.All(observed.Observations.Where(item => item.TaskId is "bettergi:mail" or "bettergi:resin"),

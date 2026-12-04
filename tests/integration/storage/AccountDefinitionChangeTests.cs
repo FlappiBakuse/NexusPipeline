@@ -7,6 +7,7 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -38,17 +39,14 @@ public sealed class AccountDefinitionChangeTests
             { Notification = account.BindingOverrides.Notification with { NotificationTaskIds = [Guid.Empty] } } };
         Assert.Throws<NotificationTaskException>(() => cases.Change(Caller(), command with { Changes = edits with { Users = [invalidSelection] } }));
 
-        var script = catalog.Scripts[0];
-        fixture.Execute($"UPDATE automation.automations SET arguments_json='[' WHERE automation_id='{script.Id:D}';");
-        try { Assert.Throws<JsonException>(() => cases.Change(Caller(), command)); }
-        finally
-        {
-            var arguments = JsonSerializer.Serialize(script.Arguments).Replace("'", "''", StringComparison.Ordinal);
-            fixture.Execute($"UPDATE automation.automations SET arguments_json='{arguments}' WHERE automation_id='{script.Id:D}';");
-        }
-        fixture.Execute("CREATE TRIGGER automation.fixture_rename_failure BEFORE INSERT ON automation_mutations BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        var scripts = Path.Combine(new RuntimeLayout(source.Instance).Config, "scripts.json");
+        var original = File.ReadAllBytes(scripts);
+        File.WriteAllText(scripts, "[");
+        try { Assert.Throws<IOException>(() => cases.Change(Caller(), command)); }
+        finally { File.WriteAllBytes(scripts, original); }
+        fixture.Execute("CREATE TRIGGER main.fixture_rename_failure BEFORE INSERT ON automation_mutations BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try { Assert.Throws<SqliteException>(() => cases.Change(Caller(), command)); }
-        finally { fixture.Execute("DROP TRIGGER automation.fixture_rename_failure;"); }
+        finally { fixture.Execute("DROP TRIGGER main.fixture_rename_failure;"); }
         Assert.Equal(operations, fixture.Count("operations"));
         Assert.Equal(catalog.Revision, source.Definitions.ReadRevision());
         Assert.Equal(account.Name, source.Definitions.Read().Users.Single(item => item.Id == account.Id).Name);
@@ -65,7 +63,7 @@ public sealed class AccountDefinitionChangeTests
     }
 
     [Fact]
-    public void ProtectsExistingAndNewlyPublishedBindingSources()
+    public void PublishesBindingSourcesWithTheirDefinitions()
     {
         using var fixture = new ExecutionAdmissionFixture(otherExtensionId: "fixture-extension");
         var source = fixture.Source;
@@ -85,37 +83,26 @@ public sealed class AccountDefinitionChangeTests
         var change = BindingConfigurationSource.Change(source.Instance, new(), binding, script, selected, null);
         var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, new());
         _ = revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
-        var entry = Assert.Single(change.Tree.Entries);
-        var file = Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", entry.Sha256 + ".bin");
+        var current = source.Definitions.Read();
+        Assert.Equal(catalog.Revision + 1, current.Revision);
+        Assert.Equal("account-test", current.Bindings.Single(item => item.Id == binding.Id).Source?.CandidateId);
+        var file = Path.Combine(new RuntimeLayout(source.Instance).Config, "bindings.json");
         var bytes = File.ReadAllBytes(file);
-        var invalid = (byte[])bytes.Clone(); invalid[0] ^= 1;
-        var operations = fixture.Count("operations");
-        var command = new AutomationControlChange(Guid.NewGuid(), Rename(catalog, catalog.Users.Single(item => item.Id == binding.UserId)));
-        File.WriteAllBytes(file, invalid);
+        using (var document = JsonDocument.Parse(bytes))
+            Assert.Equal("account-test", document.RootElement.EnumerateArray().Single(item => item.GetProperty("id").GetGuid() == binding.Id)
+                .GetProperty("source").GetProperty("candidateId").GetString());
+
+        var entry = Assert.Single(change.Tree.Entries);
+        var receipt = Path.Combine(source.Instance.RuntimeRoot, "blobs", "content", entry.Sha256 + ".bin");
+        var content = File.ReadAllBytes(receipt);
+        File.WriteAllText(receipt, "damaged historical bytes");
         try
         {
-            Assert.Equal("immutable_blob_mismatch", Assert.Throws<IOException>(() => cases.Change(Caller(), command)).Message);
-            fixture.Execute($"DELETE FROM configuration.configuration_current WHERE binding_id='{binding.Id:D}' AND resource_id='$script-source';");
-            using var writes = new DatabaseWriteScope(source.Database.DatabasePath);
-            var connection = DatabaseWriteScope.Borrow(source.Database.DatabasePath)!;
-            using var trigger = connection.CreateCommand();
-            trigger.CommandText = $"""
-                CREATE TEMP TRIGGER fixture_new_source AFTER INSERT ON main.operations WHEN NEW.operation_id='{command.OperationId:D}'
-                BEGIN INSERT INTO configuration_current VALUES('{binding.Id:D}','$script-source',1); END;
-                """;
-            trigger.ExecuteNonQuery();
-            Assert.Equal("immutable_blob_mismatch", Assert.Throws<IOException>(() => cases.Change(Caller(), command)).Message);
-            Assert.Equal(catalog.Revision, source.Definitions.ReadRevision());
-            Assert.Equal(operations, fixture.Count("operations"));
-            Assert.Equal(invalid, File.ReadAllBytes(file));
-
-            File.WriteAllBytes(file, bytes);
+            var command = new AutomationControlChange(Guid.NewGuid(), Rename(current, current.Users.Single(item => item.Id == binding.UserId)));
             _ = cases.Change(Caller(), command);
-            var saved = source.Definitions.Read();
-            Assert.Equal("account-test", saved.Bindings.Single(item => item.Id == binding.Id).Source?.CandidateId);
-            Assert.Equal(catalog.Revision + 1, saved.Revision);
+            Assert.Equal("account-test", source.Definitions.Read().Bindings.Single(item => item.Id == binding.Id).Source?.CandidateId);
         }
-        finally { File.WriteAllBytes(file, bytes); }
+        finally { File.WriteAllBytes(receipt, content); }
     }
 
     private static AutomationUseCases UseCases(ExecutionAdmissionFixture fixture)

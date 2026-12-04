@@ -39,7 +39,7 @@ public sealed record AssetPreparationPlan
     public required string PreviewDigest { get; init; }
     /// <summary>Schema field <c>workspaceParentIdentity</c>; constraints are owned by asset-preparation-plan.schema.json.</summary>
     [JsonPropertyName("workspaceParentIdentity")]
-    public required FileTreePhysicalIdentity WorkspaceParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity WorkspaceParentIdentity { get; init; }
     /// <summary>Schema field <c>roots</c>; constraints are owned by asset-preparation-plan.schema.json.</summary>
     [JsonPropertyName("roots")]
     public required IReadOnlyList<AssetPreparationDefsRoot> Roots { get; init; }

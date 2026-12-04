@@ -11,9 +11,9 @@ using NexusPipeline.Platform.Storage.Secrets;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationPublicationCodec(RuntimeInstance instance, ContractReader contracts, NotificationHistoryPlans? history = null)
+internal sealed class NotificationPublicationCodec(RuntimeInstance instance)
 {
-    private readonly NotificationCatalogCodec _catalog = new(instance, contracts, history);
+    private readonly NotificationCatalogCodec _catalog = new(instance);
     internal static string Kind(NotificationCatalogChange change) => change switch
     {
         NotificationCatalogChange.Save => "notification.task.save",
@@ -39,37 +39,21 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
         new(document.OperationId, document.SubjectId, document.RequestDigest, Kind(document.Request.Change));
 
     internal NotificationPublicationSnapshot Persist(NotificationPublicationDocument document,
-        NotificationCatalogSnapshot before, NotificationCatalogSnapshot after, BlobReadScope scope)
+        NotificationCatalogSnapshot before, NotificationCatalogSnapshot after)
     {
-        var bytes = NotificationCatalogCodec.Encode(document);
-        var reference = _catalog.PersistPlan(bytes);
-        return Read(reference, (before, scope), (after, scope));
+        var reference = _catalog.PersistPlan(NotificationCatalogCodec.Encode(document));
+        return Validate(document, reference, before, after);
     }
 
-    internal NotificationPublicationSnapshot Read(BlobReference reference,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? predecessor = null,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? successor = null,
-        SqliteTransaction? snapshot = null)
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        var current = NotificationPlanAccess.Current(instance);
-        if (current is not null && (snapshot is null || current.UsesSnapshot(snapshot)))
-            return ReadProtected(reference, predecessor, successor);
-
-        using var connection = snapshot is null ? DatabaseConnections.Open(DatabaseLayout.RuntimePath(instance),
-            readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications) : null;
-        using var ownedSnapshot = connection is null ? null : DatabaseConnections.BeginRead(connection);
-        using var access = NotificationPlanAccess.OpenSnapshot(instance, contracts, snapshot ?? ownedSnapshot!);
-        var result = ReadProtected(reference, predecessor, successor);
-        ownedSnapshot?.Commit();
-        return result;
-    }
-
-    private NotificationPublicationSnapshot ReadProtected(BlobReference reference,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? predecessor,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? successor)
+    internal NotificationPublicationSnapshot Read(BlobReference reference)
     {
         var document = _catalog.ReadDocument<NotificationPublicationDocument>(reference);
+        return Validate(document, reference, _catalog.Read(document.Before), _catalog.Read(document.After));
+    }
+
+    private NotificationPublicationSnapshot Validate(NotificationPublicationDocument document, BlobReference reference,
+        NotificationCatalogSnapshot before, NotificationCatalogSnapshot after)
+    {
         if (document.Format != "nexus.notification.publication" || document.Version != 1 ||
             document.InstanceId != instance.InstanceId || document.OperationId == Guid.Empty || document.Request is null ||
             document.Secrets.IsDefault || document.Secrets.Length > 5 || document.Secrets.Any(item => item is null))
@@ -77,8 +61,8 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
         _ = Identity(document);
         if (Digest(document.InstanceId, document.SubjectId, document.Request, document.Secrets) != document.RequestDigest)
             throw new IOException("notification_publication_request_unbound");
-        var before = ReadCatalog(document.Before, predecessor);
-        var after = ReadCatalog(document.After, successor);
+        if (before.Reference != document.Before || after.Reference != document.After)
+            throw new IOException("notification_publication_catalog_unbound");
         var expected = Apply(before.Catalog, document.Request);
         if (expected.Revision != after.Catalog.Revision || expected.MaximumTasks != after.Catalog.MaximumTasks ||
             !expected.Tasks.SequenceEqual(after.Catalog.Tasks))
@@ -86,15 +70,6 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
         RequireSecrets(document);
         return new(document, reference, before, after);
     }
-
-    private NotificationCatalogSnapshot ReadCatalog(BlobReference reference,
-        (NotificationCatalogSnapshot Snapshot, BlobReadScope Scope)? verified) =>
-        verified is { } prior && prior.Snapshot.Reference == reference && Retains(prior.Scope, reference) &&
-        prior.Snapshot.Document.Tasks.All(item => Retains(prior.Scope, item.Definition))
-            ? prior.Snapshot : _catalog.Read(reference);
-
-    private bool Retains(BlobReadScope scope, BlobReference reference) => scope.Retains(reference) ||
-        OperatingSystem.IsWindows() && NotificationPlanAccess.Current(instance)?.Retains(reference) == true;
 
     internal static NotificationTaskCatalog Apply(NotificationTaskCatalog before, NotificationCatalogRequest request)
     {
@@ -147,12 +122,10 @@ internal sealed class NotificationPublicationCodec(RuntimeInstance instance, Con
                 throw new IOException("notification_delete_must_clear_credentials");
             if (change.Disposition == SecretDisposition.Set)
             {
-                if (change.Preparation is null || change.JournalId is null || change.JournalId == Guid.Empty ||
-                    change.After.SecretId is null || !change.ResultReadable || !FileEffectRows.IsDigest(change.ReplayProof ?? ""))
+                if (change.After.SecretId is null || !change.ResultReadable || !FileEffectRows.IsDigest(change.ReplayProof ?? ""))
                     throw new IOException("notification_secret_preparation_missing");
-                NotificationCatalogCodec.RequirePlan(change.Preparation);
             }
-            else if (change.Preparation is not null || change.JournalId is not null || change.ReplayProof is not null ||
+            else if (change.ReplayProof is not null ||
                 (change.Disposition == SecretDisposition.Clear && change.ResultReadable))
                 throw new IOException("notification_secret_preparation_unexpected");
         }

@@ -33,7 +33,7 @@ public sealed record ConfigurationExchangePlan
     public required string TargetPath { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by configuration-exchange-plan.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
     /// <summary>Schema field <c>before</c>; constraints are owned by configuration-exchange-plan.schema.json.</summary>
     [JsonPropertyName("before")]
     public required FileTree Before { get; init; }
@@ -43,7 +43,7 @@ public sealed record ConfigurationExchangePlan
     /// <summary>Schema field <c>runState</c>; constraints are owned by configuration-exchange-plan.schema.json.</summary>
     [JsonPropertyName("runState")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanPlanReference? RunState { get; init; }
+    public ExecutionValuesPlanReference? RunState { get; init; }
     /// <summary>Schema field <c>editor</c>; constraints are owned by configuration-exchange-plan.schema.json.</summary>
     [JsonPropertyName("editor")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -161,7 +161,7 @@ public sealed record ConfigurationExchangePlanOriginalObjectsItem
     public required string RelativePath { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by configuration-exchange-plan.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }
 
 /// <summary>Wire shape from configuration-exchange-plan.schema.json; validate the schema before use.</summary>

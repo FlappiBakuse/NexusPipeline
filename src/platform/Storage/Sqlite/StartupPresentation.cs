@@ -8,18 +8,13 @@ public sealed record StartupPresentation(DesktopPreferences Desktop, HostLocale 
     public static StartupPresentation Read(RuntimeInstance instance, InstanceLease lease)
     {
         lease.VerifyHeld(instance);
-        var path = DatabaseLayout.RuntimePath(instance);
-        var guard = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "state-initialization.guard"));
-        if (!File.Exists(guard) && !File.Exists(path))
-        {
-            DatabaseLayout.RejectSingleDatabase(path);
-            return new(HostSettings.Default.Desktop, HostSettings.Default.Locale, InterfacePreferences.DefaultTheme);
-        }
-        var database = StateDatabase.OpenCurrent(instance, lease);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.System);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var settings = HostSettingsRows.ReadCurrent(connection, transaction).Values;
-        transaction.Commit();
-        return new(settings.Desktop, settings.Locale, InterfacePreferences.ReadTheme(lease));
+        using var config = new RuntimeConfigStore(instance, watch: false);
+        var snapshot = config.Read();
+        var settings = snapshot.Settings ?? HostSettings.Default;
+        var preferences = snapshot.Files.TryGetValue("interface.json", out var appearance)
+            ? InterfacePreferences.ParseValues(appearance, instance.InstanceId) : null;
+        var locale = preferences is { Revision: > 0 }
+            ? preferences.Values.Locale == "en-US" ? HostLocale.EnUs : HostLocale.ZhCn : settings.Locale;
+        return new(settings.Desktop, locale, preferences?.Values.Theme ?? InterfacePreferences.DefaultTheme);
     }
 }

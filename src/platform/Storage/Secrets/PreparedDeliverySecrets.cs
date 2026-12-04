@@ -13,7 +13,7 @@ namespace NexusPipeline.Platform.Storage.Secrets;
 internal sealed class PreparedDeliverySecrets : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly ResourceOperationBorrow _borrow;
@@ -21,7 +21,7 @@ internal sealed class PreparedDeliverySecrets : IDisposable
     private readonly Guid _generation;
     private readonly List<IDisposable> _held;
 
-    private PreparedDeliverySecrets(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    private PreparedDeliverySecrets(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, ResourceOperationBorrow borrow, NotificationDeliverySnapshot snapshot,
         Guid generation, List<IDisposable> held)
     {
@@ -29,13 +29,13 @@ internal sealed class PreparedDeliverySecrets : IDisposable
         _borrow = borrow; _snapshot = snapshot; _generation = generation; _held = held;
     }
 
-    internal static PreparedDeliverySecrets Acquire(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedDeliverySecrets Acquire(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ContractReader contracts, ResourceOperationLease senderRoot, ResourceLeaseManager manager,
         BlobReference reference)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw new IOException("notification_delivery_instance_unbound");
         var snapshot = new NotificationDeliveryEvidence(instance, database, contracts).Read(reference);
         if (NotificationDeliveryOrigins.Reference(snapshot.Document) is null) throw new IOException("notification_delivery_registration_required");
@@ -69,7 +69,8 @@ internal sealed class PreparedDeliverySecrets : IDisposable
             RequireSending();
             var payload = _snapshot.Document.Secrets.Single(item => item.Field == field).Payload ??
                 throw new IOException("notification_secret_not_configured");
-            using var value = new SecretPayloadFiles(_instance, new UserSecretProtector()).Read(payload);
+            var key = SecretFieldKey.NotificationTask(_instance.InstanceId, _snapshot.Document.Task.TaskId, field);
+            using var value = new SecretPayloadFiles(_instance, new UserSecretProtector()).Read(payload, key);
             value.Use(reader);
             return true;
         });
@@ -80,7 +81,7 @@ internal sealed class PreparedDeliverySecrets : IDisposable
         _lease.VerifyHeld(_instance);
         _borrow.VerifyHeld();
         _ = new NotificationDeliveryEvidence(_instance, _database, _contracts).Read(_snapshot.Reference);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         var state = NotificationDeliveryRows.ReadState(connection, null, _snapshot.Document.OperationId);
         if (state.State != NotificationDeliveryState.Sending || state.OwnerGeneration != _generation ||
             state.Sender != NotificationDeliveryOwner.Capture(JournalWriterStore.CurrentWriter))

@@ -25,7 +25,7 @@ public sealed class SecretRetirementTests
         using var replacement = replace ? new SecretValue("replacement-fixture") : null;
         var next = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1,
             replace ? SecretDisposition.Set : SecretDisposition.Clear, replacement, default);
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
         Assert.Equal("secret-payload:" + first.SecretId!.Value.ToString("D"), Assert.Single(registered.ResourceKeys));
         Assert.Equal(FileCleanupResult.Cleaned, Execute(fixture, registered));
         Assert.False(File.Exists(oldPath));
@@ -33,7 +33,6 @@ public sealed class SecretRetirementTests
         Assert.Equal(first, await fixture.Store.ApplyAsync(original, fixture.Key, 0, SecretDisposition.Set, value, default));
         Assert.True(fixture.Index.Current.IsReady);
         Assert.Empty(fixture.Index.Current.Isolations);
-        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/keys")));
         if (replace)
         {
             using var observed = await fixture.Store.ReadAsync(fixture.Key, default);
@@ -50,7 +49,7 @@ public sealed class SecretRetirementTests
         var oldPath = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
         await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         File.WriteAllBytes(oldPath, [18, 0, 4]);
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
         Assert.Equal(FileCleanupResult.Quarantined, Execute(fixture, registered));
         Assert.Equal(new byte[] { 18, 0, 4 }, File.ReadAllBytes(oldPath));
         Assert.Equal(registered.ResourceKeys.Single(), Assert.Single(fixture.Index.Current.Isolations).ResourceKey);
@@ -69,7 +68,7 @@ public sealed class SecretRetirementTests
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.secret-cleanup");
         var plan = new CleanupPlanCodec(fixture.Instance, new(), new(fixture.Instance, new())).Capture(operation.OperationId, Guid.NewGuid(), [reference]);
         new FileCleanupAcceptance(fixture.Instance, new(), fixture.Database).Accept(operation, plan, DateTimeOffset.UtcNow);
-        var registered = Assert.Single(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
+        var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
         Assert.Equal(FileCleanupResult.Cleaned, Execute(fixture, registered));
         Assert.Equal(bytes, File.ReadAllBytes(path));
         Assert.Equal(state, await fixture.Store.GetStateAsync(fixture.Key, default));
@@ -86,11 +85,10 @@ public sealed class SecretRetirementTests
         var state = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         Assert.False(state.IsConfigured);
         Assert.Equal(new byte[] { 18, 0, 4 }, File.ReadAllBytes(path));
-        Assert.DoesNotContain(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
-        using var connection = new SqliteConnection($"Data Source={fixture.Database.DatabasePath};Pooling=False;Mode=ReadOnly");
-        connection.Open();
+        Assert.DoesNotContain(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
+        using var connection = fixture.Lease.OpenState().Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT state FROM system.secret_retirements WHERE journal_id IS NULL;";
+        command.CommandText = "SELECT state FROM secret_retirements WHERE journal_id IS NULL;";
         Assert.Equal("unverified", command.ExecuteScalar());
     }
 

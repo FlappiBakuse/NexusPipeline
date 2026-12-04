@@ -42,7 +42,7 @@ internal static class ExtensionRestorationProjection
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    internal static void Advance(StateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
+    internal static void Advance(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
         BoundExtensionPayload bound, ExtensionRestorationEntry entry, JournalDocument document,
         JournalRecoveryOwnership.ExtensionStopProof stop, ExtensionTreeEffects.RestoredTreeLease? restored)
     {
@@ -51,7 +51,7 @@ internal static class ExtensionRestorationProjection
         if (!bound.Restoration.Contains(entry) || !bound.History.Any(item => item.Revision == document.Revision &&
                 item.Export().AsSpan().SequenceEqual(document.Export()))) throw Invalid();
         stop.RequireInside(connection, transaction, bound.Plan.JournalId);
-        var actual = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
+        var actual = OperationRecoveryStore.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
         if (actual.Kind != JournalKind.ExtensionApply || actual.OperationId != bound.Source.OperationId ||
             actual.Revision != bound.Registered.Revision || actual.Revision != entry.Intent.BeforeRevision ||
             actual.Phase != bound.Registered.Phase || actual.PlanPath != bound.PlanReference.RelativePath ||
@@ -62,7 +62,7 @@ internal static class ExtensionRestorationProjection
             bound.Source.ExpectedInstalledRevision, bound.Source.OriginalFootprint);
         PayloadEffectCursor.RequireEffectsInside(connection, transaction, actual,
             bound.Plan, bound.History, bound.Physical, bound.Restoration);
-        new RecoveryJournalRegistry(database).AdvanceInside(connection, transaction,
+        new OperationRecoveryStore(database).AdvanceInside(connection, transaction,
             actual with { Revision = document.Revision, Phase = document.Phase }, actual.Revision,
             hasVerifiedRecoveryEvidence: true);
         var digest = Digest(document);
@@ -111,14 +111,14 @@ internal static class ExtensionRestorationProjection
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    internal static void SynchronizePhysical(StateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
+    internal static void SynchronizePhysical(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction,
         BoundExtensionPayload bound, ExtensionPhysicalEntry entry, JournalDocument document,
         JournalRecoveryOwnership.ExtensionStopProof stop)
     {
         if (!bound.Physical.Contains(entry) || !bound.History.Any(item => item.Revision == document.Revision &&
                 item.Export().AsSpan().SequenceEqual(document.Export()))) throw Invalid();
         stop.RequireInside(connection, transaction, bound.Plan.JournalId);
-        var actual = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
+        var actual = OperationRecoveryStore.ReadJournalInside(connection, transaction, bound.Plan.JournalId);
         if (actual.Kind != JournalKind.ExtensionApply || actual.OperationId != bound.Source.OperationId ||
             actual.Revision != bound.Registered.Revision || actual.Revision != entry.Intent.BeforeRevision ||
             actual.Phase != JournalPhase.Applying || document.Phase != JournalPhase.Applying ||
@@ -130,7 +130,7 @@ internal static class ExtensionRestorationProjection
             bound.Source.ExpectedInstalledRevision, bound.Source.OriginalFootprint);
         PayloadEffectCursor.RequireEffectsInside(connection, transaction, actual, bound.Plan,
             bound.History, bound.Physical, bound.Restoration);
-        new RecoveryJournalRegistry(database).AdvanceInside(connection, transaction,
+        new OperationRecoveryStore(database).AdvanceInside(connection, transaction,
             actual with { Revision = document.Revision, Phase = document.Phase }, actual.Revision,
             hasVerifiedRecoveryEvidence: true);
         ExtensionPhysicalJournal.RecordEffectsInside(connection, transaction, bound.Plan, document, entry.Record.Stage);

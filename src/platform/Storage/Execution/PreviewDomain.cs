@@ -19,7 +19,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class PreviewDomainSession
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceOperationBorrow _borrow;
@@ -27,7 +27,7 @@ internal sealed class PreviewDomainSession
     private bool _released;
     internal OwnedPreviewJob Job { get; }
 
-    internal PreviewDomainSession(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal PreviewDomainSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, AcceptedExecutionAdmission accepted, ResourceLeaseManager resources,
         StepEvidenceBinding binding, string totalSha256, OwnedWorkerIdentity primary)
     {
@@ -55,7 +55,7 @@ internal sealed class PreviewDomainSession
     {
         var state = ReadFresh(); var current = Current(state);
         if (current is null || current.Closed || current.Source != _source || state.IsDispatchClosed) throw PreviewDomainCodec.Invalid();
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         PreviewDomainEvidence.RequireSourceInside(connection, transaction, _source); transaction.Commit(); return true;
     }));
@@ -85,14 +85,14 @@ internal sealed class PreviewDomainSession
         Append(_instance, _database, _contracts, state, item, closure);
     }
 
-    internal static void Append(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Append(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, PreviewDomainIntent item, PreparedPreviewClosure? closure)
     {
         var node = JsonNode.Parse(state.Latest.Export())!.AsObject(); node["revision"] = state.Latest.Revision + 1;
         node["updatedAt"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");
         node["participants"]!.AsArray().Add(PreviewDomainCodec.Participant(item,
             state.Total.Steps.Single(step => step.StepId == item.Source.Primary.StepId).ScriptId));
-        new JournalStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(node));
+        new OperationStateStore(instance, contracts).Append(state.Journal.JournalId, state.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(node));
         ExecutionAttemptProjection.Synchronize(instance, database, contracts,
             AttemptWriterState.Read(instance, database, contracts, state.Journal.JournalId), previewClosure: closure);
     }
@@ -231,10 +231,10 @@ internal static class PreviewDomainEvidence
         row.GetString(offset + 4), row.GetBoolean(offset + 5));
 
     [SupportedOSPlatform("windows")]
-    internal static void RequireStopped(StateDatabase database, AttemptWriterState state, string? stepId = null)
+    internal static void RequireStopped(NexusStateDatabase database, AttemptWriterState state, string? stepId = null)
     {
         PreviewDomainCodec.RequireHistory(state.RequireValidatedRead().History, state.Total, state.Attempt.ExecutionPlan.Sha256);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         foreach (var item in PreviewDomainCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
             .Where(item => stepId is null || item.Source.Primary.StepId == stepId))
@@ -315,7 +315,7 @@ internal static class PreviewDomainProjection
 [SupportedOSPlatform("windows")]
 internal static class PreviewDomainRecovery
 {
-    internal static void Reconcile(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Reconcile(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, Guid parentJournalId) => lease.PublishExecution(() =>
     {
         lease.VerifyHeld(instance);

@@ -38,7 +38,7 @@ internal static class CatalogCapacityData
         }
     }
 
-    internal static (long Bytes, RecordAsset First, RecordAsset[] Samples) WritePngs(ImmutableBlobStore blobs, RecordAssetStore assets)
+    internal static (long Bytes, RecordAsset First, RecordAsset[] Samples) WritePngs(RuntimePayloadStore blobs, RecordAssetStore assets)
     {
         long total = 0; RecordAsset? first = null; var samples = new List<RecordAsset>(3);
         for (var number = 0; number < PngCount; number++)

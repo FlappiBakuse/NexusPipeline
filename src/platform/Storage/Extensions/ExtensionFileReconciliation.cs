@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionFileReconciliation(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ExtensionFileReconciliation(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
     ExtensionActivator activator)
 {
@@ -23,9 +23,9 @@ internal sealed class ExtensionFileReconciliation(RuntimeInstance instance, Stat
             _notices.Values.Where(item => !item.Removed).Select(item => item.Name).ToArray());
     }
 
-    internal async Task ReconcileAsync(CancellationToken cancellation)
+    internal async Task<bool> ReconcileAsync(CancellationToken cancellation)
     {
-        if (!await _gate.WaitAsync(0, cancellation).ConfigureAwait(false)) return;
+        if (!await _gate.WaitAsync(0, cancellation).ConfigureAwait(false)) return false;
         try
         {
             lease.VerifyHeld(instance);
@@ -55,6 +55,7 @@ internal sealed class ExtensionFileReconciliation(RuntimeInstance instance, Stat
                 var removed = await workflow.RemoveMissingAsync(request, cancellation).ConfigureAwait(false);
                 lock (_noticeGate) _notices[id] = (name, removed);
             }
+            return true;
         }
         finally { _gate.Release(); }
     }

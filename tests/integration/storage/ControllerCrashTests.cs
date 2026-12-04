@@ -72,7 +72,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
             VerifyWriterRefusal(fixture, sessionId, point, request, initial, originals, stopped);
             return;
         }
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
         var index = recovery.Recover(lease);
         var recovered = index.Current;
@@ -80,9 +80,9 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
         var session = store.LookupBegin(ConfigurationEditStore.BeginIdentity(sessionId, "fixture", request), request);
         Assert.NotNull(session);
         Assert.Equal(sessionId, session.SessionId);
-        var journals = new RecoveryJournalRegistry(database);
+        var journals = new OperationRecoveryStore(database);
         var revisions = new ConfigurationRevisionStore(fixture.Instance, database, new());
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         Assert.Equal(targets.Length, session.Resources.Length);
         foreach (var target in targets)
         {
@@ -157,19 +157,19 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
     {
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         for (var repetition = 0; repetition < 2; repetition++)
-            Assert.Equal("startup_journal_writer_stop_unconfirmed", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+            Assert.Equal("startup_journal_writer_stop_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
                 Path.Combine(fixture.Root, "refused-" + repetition), new JournalStartupAdmission(fixture.Instance, new()))).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         var inspection = DatabaseInspector.Inspect(fixture.Database.DatabasePath, fixture.Instance.InstanceId, Path.Combine(fixture.Root, "readonly-copy"));
-        var snapshot = RecoveryJournalRegistry.ReadInspectedSnapshot(inspection);
-        using var connection = DatabaseConnections.Open(Path.Combine(inspection.DiagnosticCopyRoot, "runtime.db"), readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content);
+        var snapshot = OperationRecoveryStore.ReadInspectedSnapshot(inspection);
+        using var connection = DatabaseConnections.Open(Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db"), readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var session = ConfigurationEditRows.Read(connection, transaction, sessionId, "fixture");
         Assert.NotNull(session);
         Assert.Equal(point == ConfigurationEditBoundary.Installed ? ConfigurationEditPhase.Prepared : ConfigurationEditPhase.Editing, session.Phase);
         Assert.Null(session.CompletionOperationId);
         Assert.Equal(initial.Changes.Length, session.Resources.Length);
-        var blobs = new ImmutableBlobStore(fixture.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Instance, new());
         var codec = new ConfigurationSnapshotCodec(blobs);
         foreach (var change in initial.Changes)
         {
@@ -188,7 +188,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
             scope = "A stopped outer supervision family does not authorize adoption of a disappeared inner Job without its durable closure; diagnose only its isolated copy" }));
     }
 
-    private static void AssertRevision(ConfigurationRevision? revision, ConfigurationRevisionChange initial, bool edited, ImmutableBlobStore blobs)
+    private static void AssertRevision(ConfigurationRevision? revision, ConfigurationRevisionChange initial, bool edited, RuntimePayloadStore blobs)
     {
         Assert.NotNull(revision);
         Assert.Equal(initial.Address, revision.Address); Assert.Equal(initial.Contract, revision.Contract);

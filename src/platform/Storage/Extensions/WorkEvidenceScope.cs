@@ -14,13 +14,13 @@ internal sealed class WorkEvidenceScope : IDisposable
     private const int MaximumProtectedFiles = 4096;
     private const long MaximumProtectedBytes = 67108864;
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
     private readonly List<IDisposable> _held = [];
     private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _directories = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<Guid, (string Directory, string[] Names)> _journals = [];
+    private readonly Dictionary<Guid, JournalDocument> _journals = [];
     private IReadOnlyList<WorkHistoryEntry> _previous = [];
     private BoundExtensionPayload _producer = null!;
     private BoundExtensionInstallation? _installation;
@@ -30,10 +30,10 @@ internal sealed class WorkEvidenceScope : IDisposable
     internal ImmutableHashSet<int> Previous { get; private set; } = ImmutableHashSet<int>.Empty;
     internal WorkTreeProtection? Tree { get; private set; }
 
-    private WorkEvidenceScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
+    private WorkEvidenceScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
     { _instance = instance; _database = database; _contracts = contracts; _roots = roots; }
 
-    internal static WorkEvidenceScope? TryAcquire(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static WorkEvidenceScope? TryAcquire(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, FrozenFileCleanup plan, ExtensionInstalledMetadata? installed)
     {
         var result = new WorkEvidenceScope(instance, database, contracts, roots);
@@ -73,7 +73,7 @@ internal sealed class WorkEvidenceScope : IDisposable
         if (_installation is not null) FreezeEffects(_installation.Operation);
         _previous = history.Capture(actual); Previous = history.RequirePage(actual);
         RequireFiles();
-        var document = new JournalStore(_instance, _contracts).Read(plan.JournalId);
+        var document = new OperationStateStore(_instance, _contracts).Read(plan.JournalId);
         var removed = ExtensionWorkInventory.Removed(plan, JsonNode.Parse(document.Export())!.AsObject(), Previous);
         Tree = WorkTreeProtection.Acquire(actual.Origin, removed);
     }
@@ -92,9 +92,9 @@ internal sealed class WorkEvidenceScope : IDisposable
     internal void RequireFiles()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        foreach (var item in _journals.Values)
-            if (!Directory.EnumerateFileSystemEntries(item.Directory).Take(JournalCapacityLimits.MaximumRevisions + 1)
-                .Select(Path.GetFileName).Order(StringComparer.Ordinal).SequenceEqual(item.Names)) throw Invalid();
+        var state = new OperationStateStore(_instance, _contracts);
+        foreach (var document in _journals.Values)
+            if (!state.Read(document.JournalId).HasSameBytes(document)) throw Invalid();
     }
 
     internal void RequireInside(SqliteConnection connection, SqliteTransaction transaction)
@@ -108,7 +108,7 @@ internal sealed class WorkEvidenceScope : IDisposable
             throw Invalid();
         foreach (var item in _previous)
         {
-            var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, item.Registered.JournalId);
+            var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, item.Registered.JournalId);
             if (!Same(current, item.Registered) ||
                 !FileEffectRows.Read(connection, current.JournalId, transaction).SequenceEqual(item.Effects)) throw Invalid();
             RequireClaims(connection, transaction, item);
@@ -146,27 +146,18 @@ internal sealed class WorkEvidenceScope : IDisposable
     private void HoldJournal(Guid id)
     {
         if (_journals.ContainsKey(id)) return;
-        var documents = new JournalStore(_instance, _contracts).ReadAllRevisions(id);
-        var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, "journals", id.ToString("D")));
-        HoldDirectory(directory);
-        foreach (var document in documents)
-        {
-            var bytes = document.Export();
-            var path = Path.Combine(directory, document.Revision.ToString("D10", System.Globalization.CultureInfo.InvariantCulture) + ".json");
-            HoldFile(path, bytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(bytes)));
-        }
-        var last = documents[^1];
-        var planPath = Path.Combine(_instance.RuntimeRoot, last.PlanPath);
-        Hold(new(last.PlanPath, new FileInfo(planPath).Length, last.PlanDigest));
-        _journals.Add(id, (directory, documents.Select(document => document.Revision.ToString("D10",
-            System.Globalization.CultureInfo.InvariantCulture) + ".json").ToArray()));
+        var last = new OperationStateStore(_instance, _contracts).Read(id);
+        Hold(RuntimePayloadStore.PlanReference(_instance, last.PlanPath, last.PlanDigest));
+        _journals.Add(id, last);
     }
 
     private void Hold(BlobReference reference)
     {
         ExtensionWorkCodec.Reference(reference);
-        HoldFile(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, reference.RelativePath)),
-            reference.SizeBytes, reference.Sha256);
+        if (!_paths.Add(reference.RelativePath)) return;
+        if (_paths.Count > MaximumProtectedFiles || reference.SizeBytes > MaximumProtectedBytes - _bytes) throw new ProtectionBudgetExceeded();
+        _held.Add(new RuntimePayloadStore(_instance, _contracts).OpenVerified(reference));
+        _bytes += reference.SizeBytes;
     }
 
     private void HoldFile(string path, long size, string digest)

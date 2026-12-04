@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 internal sealed class ManualWorkCodec(RuntimeInstance instance, ContractReader contracts)
 {
     internal T ReadDocument<T>(BlobReference reference) => new ScheduledProviderCodec(instance, contracts).ReadDocument<T>(reference);
-    internal BlobReference Persist<T>(T value) => new ImmutableBlobStore(instance, contracts).PersistPlan(ScheduledProviderCodec.Encode(value));
+    internal BlobReference Persist<T>(T value) => new RuntimePayloadStore(instance, contracts).PersistPlan(ScheduledProviderCodec.Encode(value));
 
     internal ManualWorkSnapshot Read(BlobReference reference)
     {

@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 internal sealed record WorkHistoryEntry(RegisteredJournal Registered, BoundFileCleanup Bound,
     IReadOnlyList<FileEffect> Effects);
 
-internal sealed class ExtensionWorkHistory(RuntimeInstance instance, StateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
+internal sealed class ExtensionWorkHistory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
 {
     internal const int MaximumPages = 256;
 
@@ -26,7 +26,7 @@ internal sealed class ExtensionWorkHistory(RuntimeInstance instance, StateDataba
         while (previous is { } id)
         {
             if (reference is null || !seen.Add(id) || chain.Count >= MaximumPages) throw Invalid();
-            var registered = new RecoveryJournalRegistry(database).ReadJournal(id);
+            var registered = new OperationRecoveryStore(database).ReadJournal(id);
             if (registered.Phase != JournalPhase.Committed || registered.PlanPath != reference.RelativePath ||
                 registered.PlanDigest != reference.Sha256) throw Invalid();
             var effects = new FileEffectOutbox(database).Read(id);

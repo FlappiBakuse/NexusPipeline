@@ -16,7 +16,7 @@ internal static class BatchCrashFixture
         var root = input.RootElement;
         var instance = new InstanceRoot(new()).OpenExisting(root.GetProperty("runtimeRoot").GetString()!);
         using var instanceLease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, root.GetProperty("diagnosticRoot").GetString()!, new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, root.GetProperty("diagnosticRoot").GetString()!, new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(root.GetProperty("fixtureRoot").GetString()!, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);

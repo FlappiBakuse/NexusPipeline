@@ -80,14 +80,11 @@ public sealed class RunBindingTests
         var source = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         Assert.DoesNotContain(fixture.Child.Before.Contents.Concat(fixture.Child.Candidate.Contents), item => item.Sha256 == source.Sha256);
         var database = fixture.Attempt.Database; var instance = fixture.Attempt.Instance; var blobs = fixture.Attempt.Source.Blobs;
-        var journals = new RecoveryJournalRegistry(database).ReadSnapshot().Journals;
+        var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.Contains(journals, item => item.JournalId == fixture.Attempt.JournalId && item.Kind == JournalKind.RunAttempt);
         Assert.DoesNotContain(journals, item => item.JournalId == fixture.Child.JournalId);
-        var cleanup = new BlobCleanup(instance, blobs, new(instance, new(), database, blobs));
         var candidates = new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [source]);
         var candidate = Assert.Single(candidates.Items);
-        Assert.Equal(CleanupItemState.Referenced, cleanup.Inspect(candidate));
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(candidate));
         blobs.Verify(source);
         Assert.Equal(fixture.OriginalTarget, Fingerprints(fixture.Attempt.Configuration.TargetPath));
     }

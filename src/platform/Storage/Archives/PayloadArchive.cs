@@ -107,7 +107,7 @@ internal sealed class PayloadArchive : IDisposable
         return bytes.ToArray();
     }
 
-    internal ArchivedFileTree CaptureCandidate(ImmutableBlobStore? blobs, CancellationToken cancellation)
+    internal ArchivedFileTree CaptureCandidate(RuntimePayloadStore? blobs, CancellationToken cancellation)
     {
         var files = _kind == PayloadArchiveKind.Application ? Files.Where(file => !file.RelativePath.StartsWith("package-info/", StringComparison.Ordinal)).ToArray() : Files.ToArray();
         IEnumerable<string> directories = Directories;
@@ -141,7 +141,7 @@ internal sealed class PayloadArchive : IDisposable
                 Comparer<byte[]>.Create((left, right) => left.AsSpan().SequenceCompareTo(right))).ToArray();
         var result = new ArchivedFileTree(new(FileObjectKind.Directory, Array.AsReadOnly(tree)), [],
             Array.AsReadOnly(contents.Distinct().ToArray()));
-        FileTreeArchive.ValidateArchive(result); return result;
+        RuntimeTreeTransfer.ValidateArchive(result); return result;
     }
 
     private static string ReadEntry(ZipArchiveEntry entry, Stream? destination, long maximumBytes, Func<IOException> rejection, CancellationToken cancellation)

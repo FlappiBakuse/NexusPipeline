@@ -29,7 +29,7 @@ public sealed class LauncherRecoveryTests
         await RequireLostAsync(launcher.Binding.JobName);
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "launcher-restart-diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "launcher-restart-diagnostics"),
             new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
@@ -60,17 +60,13 @@ public sealed class LauncherRecoveryTests
             Assert.Contains(retained.Intent, evidence.RequireAll(state, verifyContents: true));
             var upstreamClaims = PhysicalResourceAdmission.Read(fixture.Source.OtherImage, ResourceClaimMode.Mutation, includeDescendants: false);
             using (var unrelated = resources.TryAcquire(Guid.NewGuid(), upstreamClaims).Lease) Assert.NotNull(unrelated);
-            var blobs = new ImmutableBlobStore(instance, new());
-            var references = new BlobReferenceIndex(instance, new(), database, blobs);
-            var parentPlan = new BlobReference(state.Journal.PlanPath,
-                new FileInfo(Path.Combine(instance.RuntimeRoot, state.Journal.PlanPath)).Length, state.Journal.PlanDigest);
+            var blobs = new RuntimePayloadStore(instance, new());
+            var parentPlan = AttemptPreparedBinding.Reference(instance, state.Journal);
             var terminal = Assert.Single(ProviderTerminalCodec.Read(state.Latest.Root, state.Total));
             var control = new ProviderControlReader(instance, database, new()).Read(terminal.Binding, terminal.Artifact);
             var raw = Assert.Single(control.Archive.Parts);
             Assert.Contains(raw, new PlanReferenceClosure(instance, new(), blobs, database).Read(state.Journal, parentPlan));
-            var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs)
-                .Capture(Guid.NewGuid(), Guid.NewGuid(), [raw]).Items);
-            Assert.Equal(CleanupStepResult.SkippedReferenced, new BlobCleanup(instance, blobs, references).RemoveVerified(candidate));
+            blobs.Verify(raw);
             using (var process = System.Diagnostics.Process.GetProcessById(fixture.LauncherRoot!.ProcessId))
             {
                 File.WriteAllText(fixture.Fixture.LauncherRelease, "release");

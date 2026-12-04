@@ -12,21 +12,23 @@ public sealed class ExtensionSchemaTests
     public void PreservesUnknownDocuments()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "extension-unknown-" + Guid.NewGuid().ToString("N"));
-        var instance = new InstanceRoot(new()).OpenOrCreate(root); var database = StateDatabase.CreateFresh(instance);
+        var instance = new InstanceRoot(new()).OpenOrCreate(root); var database = NexusStateDatabase.CreateFresh(instance);
         var bytes = "{\"existing\":1}"u8.ToArray(); var digest = ExtensionDocumentRows.Digest(bytes);
         var operation = ExtensionDocumentRows.Identity(Guid.NewGuid(), "subject", "fixture", "settings", 0, digest);
-        database.Write((connection, transaction) => ExtensionDocumentRows.Write(connection, transaction, operation, "fixture", "settings", 0, bytes, digest));
-        using var current = DatabaseConnections.Open(database.DatabasePath, readOnly: false, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions);
+        database.Write((connection, transaction) => ExtensionDocumentRows.Write(connection, transaction, operation, "fixture", "settings", 0, bytes, digest, database.ExtensionAssets), durable: true);
+        using var current = DatabaseConnections.Open(database.DatabasePath, readOnly: false);
         using var command = current.CreateCommand();
         var unknown = "{\"duplicate\":1,\"duplicate\":2}"u8.ToArray();
-        command.CommandText = "UPDATE extensions.extension_documents SET content=$content,sha256=$sha WHERE extension_id='fixture';";
-        command.Parameters.AddWithValue("$content", unknown); command.Parameters.AddWithValue("$sha", ExtensionDocumentRows.Digest(unknown));
+        var file = Path.Combine(instance.RuntimeRoot, "data", "plugins", "fixture", "settings.json");
+        Assert.Equal(bytes, File.ReadAllBytes(file));
+        File.WriteAllBytes(file, unknown);
+        command.CommandText = "UPDATE main.extension_documents SET size_bytes=$size,sha256=$sha WHERE extension_id='fixture';";
+        command.Parameters.AddWithValue("$size", unknown.Length); command.Parameters.AddWithValue("$sha", ExtensionDocumentRows.Digest(unknown));
         command.ExecuteNonQuery();
-        Assert.Throws<System.Text.Json.JsonException>(() => ExtensionDocumentRows.Read(current, null, "fixture", "settings"));
-        command.CommandText = "SELECT content FROM extensions.extension_documents WHERE extension_id='fixture';";
-        Assert.Equal(unknown, Assert.IsType<byte[]>(command.ExecuteScalar()));
+        Assert.Throws<System.Text.Json.JsonException>(() => ExtensionDocumentRows.Read(current, null, "fixture", "settings", database.ExtensionAssets));
+        Assert.Equal(unknown, File.ReadAllBytes(file));
         Assert.Throws<System.Text.Json.JsonException>(() => database.Write((connection, transaction) => ExtensionDocumentRows.Write(connection, transaction,
-            ExtensionDocumentRows.Identity(Guid.NewGuid(), "subject", "fixture", "settings", 1, digest), "fixture", "settings", 1, bytes, digest)));
-        Assert.Equal(unknown, Assert.IsType<byte[]>(command.ExecuteScalar()));
+            ExtensionDocumentRows.Identity(Guid.NewGuid(), "subject", "fixture", "settings", 1, digest), "fixture", "settings", 1, bytes, digest, database.ExtensionAssets)));
+        Assert.Equal(unknown, File.ReadAllBytes(file));
     }
 }

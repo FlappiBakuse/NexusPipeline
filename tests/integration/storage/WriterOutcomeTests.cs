@@ -151,7 +151,8 @@ public sealed class WriterOutcomeTests
         internal long? ClosedElapsedMilliseconds { get; private set; }
         internal FrozenJobClosure? Closed { get; private set; }
         internal BlobReference? Reference { get; private set; }
-        private JobClosureCodec Codec => new(instance, new(), new(instance, new()));
+        private JobClosureCodec Codec => new(instance, new());
+        private byte[]? _closureBytes;
 
         public void RequirePrepared() => PreparedCalls++;
         public void RequireStart() => StartCalls++;
@@ -167,10 +168,13 @@ public sealed class WriterOutcomeTests
         }
         public BlobReference RecordClosed(FrozenJobClosure closure)
         {
-            ClosedCalls++; Closed = closure; return Reference = Codec.Write(closure);
+            ClosedCalls++; Closed = closure;
+            var (reference, bytes) = Codec.Encode(closure);
+            _closureBytes = bytes;
+            return Reference = reference;
         }
         internal ProcessIdentity[] CaptureFamily() => Job.ActiveProcessIds().Select(ProcessIdentityReader.Read).ToArray();
-        internal FrozenJobClosure ReadClosure() => Codec.Read(Assert.IsType<BlobReference>(Reference));
+        internal FrozenJobClosure ReadClosure() => Codec.Read(Assert.IsType<BlobReference>(Reference), Assert.IsType<byte[]>(_closureBytes));
     }
 
     private sealed class RootPublicationObserver(RecordingScope scope, bool fail) : IWriterPersistenceObserver

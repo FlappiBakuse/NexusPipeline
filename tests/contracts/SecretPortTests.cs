@@ -113,6 +113,26 @@ public sealed class SecretPortTests
         Assert.Throws<ObjectDisposedException>(() => store.LastMaterial!.Use(_ => throw new IOException()));
     }
 
+    [Fact(DisplayName = "One Authorized Versioned Read Carries Its Revision And Handles Unavailable Content")]
+    public async Task ReadsVersionedSecret()
+    {
+        var store = new Store();
+        var policy = new Policy();
+        var (scope, port) = await Activate(store, policy);
+        await using var lifetime = scope;
+        var (content, secretId, revision) = await port.ReadVersionedAsync(policy.Subject, "cookie", default);
+        using var draft = Assert.IsType<SecretDraft>(content);
+        draft.Use(value => Assert.True(value.SequenceEqual("fixture-only-token")));
+        Assert.NotNull(secretId);
+        Assert.Equal(3L, revision);
+        Assert.Equal(1, store.Calls);
+        store.Unavailable = true;
+        var unavailable = await port.ReadVersionedAsync(policy.Subject, "cookie", default);
+        Assert.Null(unavailable.Content);
+        Assert.Equal(secretId, unavailable.SecretId);
+        Assert.Equal(revision, unavailable.Revision);
+    }
+
     private static async Task<(ExtensionScope Scope, ExtensionSecretPort Port)> Activate(Store store, Policy policy, bool declared = true)
     {
         var bytes = Encoding.UTF8.GetBytes($$$"""
@@ -186,5 +206,8 @@ public sealed class SecretPortTests
             if (Unavailable) throw new IOException("secret_unavailable");
             return DelayRead ? await Release.Task : new SecretValue("fixture-only-token");
         }
+        public async ValueTask<(SecretValue? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+            SecretFieldKey key, CancellationToken cancellationToken) =>
+            (Unavailable ? null : await ReadAsync(key, cancellationToken), _secretId, 3);
     }
 }

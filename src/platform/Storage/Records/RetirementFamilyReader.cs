@@ -12,27 +12,27 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Records;
 
-internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class RetirementFamilyReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal RecordRetirementFamily CaptureMetadata(Guid runId)
     {
         var ids = new List<Guid>();
         var saved = new List<(AttemptReceipt Receipt, RegisteredJournal Journal)>();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             using var command = RecordRetirementRows.Command(connection, transaction,
-                "SELECT attempt_id FROM records.attempt_receipts WHERE run_id=$0 ORDER BY ordinal LIMIT 100;", runId);
+                "SELECT attempt_id FROM main.attempt_receipts WHERE run_id=$0 ORDER BY ordinal LIMIT 100;", runId);
             using (var rows = command.ExecuteReader()) while (rows.Read()) ids.Add(Guid.ParseExact(rows.GetString(0), "D"));
             if (ids.Count is < 1 or > 99) throw RecordRetirementCodec.Invalid();
             RecordRetirementRows.RequireFamilyInside(connection, transaction, runId, ids.Count);
-            _ = RecoveryJournalRegistry.ReadValidatedSnapshotInside(connection, transaction);
+            _ = OperationRecoveryStore.ReadValidatedSnapshotInside(connection, transaction);
             foreach (var id in ids)
             {
                 var receipt = AttemptReceiptStore.ReadInside(connection, transaction, id) ?? throw RecordRetirementCodec.Invalid();
-                saved.Add((receipt, RecoveryJournalRegistry.ReadJournalInside(connection, transaction, receipt.JournalId)));
+                saved.Add((receipt, OperationRecoveryStore.ReadJournalInside(connection, transaction, receipt.JournalId)));
             }
             transaction.Commit();
         }
@@ -59,7 +59,7 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
             if (state.Journal.Phase != JournalPhase.Committed || state.Latest.Phase != JournalPhase.Committed) throw RecordRetirementCodec.Invalid();
             AttemptTerminalEvidence.RequireStopped(database, item.Receipt.JournalId);
             AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state,
                 allowUnregistered: state.Gate.State == EffectGateState.Sealed);
@@ -76,20 +76,7 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
         if (kind == RetirementContentKind.Images)
             return family.Attempts.SelectMany(item => item.Images).Where(item => item.Png is not null).Select(item => item.Png!);
         if (kind != RetirementContentKind.Logs) throw RecordRetirementCodec.Invalid();
-        return LogCandidates(family);
-    }
-
-    private IEnumerable<BlobReference> LogCandidates(RecordRetirementFamily family)
-    {
-        var protectedContents = family.Attempts.SelectMany(item => item.Artifacts).SelectMany(item => item.RetainedContents)
-            .Concat(family.Attempts.SelectMany(item => item.Images).Where(item => item.Png is not null).Select(item => item.Png!)).ToHashSet();
-        foreach (var artifact in family.Attempts.SelectMany(item => item.Artifacts))
-            foreach (var raw in artifact.RawOutputs.Select(reference => RawOutputCodec.Read(_blobs, artifact.Binding, reference)))
-                foreach (var part in raw.Parts)
-                {
-                    if (protectedContents.Contains(part.Content)) continue;
-                    yield return part.Content;
-                }
+        return [];
     }
 
     private RecordRetirementAttempt ReadAttempt(AttemptReceipt receipt, RegisteredJournal registered)
@@ -97,7 +84,7 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
         if (receipt.Facts.Recovery is not (RecoveryOutcome.NotRequired or RecoveryOutcome.Restored)) throw RecordRetirementCodec.Invalid();
         var metadata = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, registered);
         var attempt = metadata.Plan; var total = metadata.Total;
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(receipt.JournalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(receipt.JournalId);
         var journal = history[^1];
         if (registered.Phase != JournalPhase.Committed || journal.Phase != registered.Phase || journal.Revision != registered.Revision ||
             AttemptPreparedBinding.ExpectedReceipt(attempt, journal) != receipt) throw RecordRetirementCodec.Invalid();
@@ -126,7 +113,7 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
         ImmutableArray<RecordRetirementImage> images = [];
         if (!captures.IsEmpty)
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
             StartSourceRows.RequireAttempt(source, attempt);
@@ -179,9 +166,9 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
     private RecordRetirementArtifact Main(StepEvidenceBinding binding, BlobReference artifact, ExecutionPlan total,
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context, long attemptOrdinal)
     {
-        var raw = new HashSet<BlobReference>(); var retained = new HashSet<BlobReference>();
+        var raw = new HashSet<RawOutputReference>(); var retained = new HashSet<BlobReference>();
         Visit(artifact, 0);
-        return new(binding, "process", artifact, raw.OrderBy(item => item.Sha256, StringComparer.Ordinal).ToImmutableArray(),
+        return new(binding, "process", artifact, raw.OrderBy(item => item.MetadataStart).ThenBy(item => item.MetadataEnd).ToImmutableArray(),
             retained.OrderBy(item => item.Sha256, StringComparer.Ordinal).ToImmutableArray());
 
         void Visit(BlobReference reference, int depth)
@@ -193,15 +180,6 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
             if (value.ProviderControl is { } provider)
                 foreach (var item in new ProviderControlReader(instance, database, contracts).ReadValidatedReferences(binding, provider, context, attemptOrdinal))
                     if (item.RelativePath.StartsWith("blobs/content/", StringComparison.Ordinal)) AddRetained(item);
-            if (value.Judgement is not { } judgement) return;
-            var script = JudgementEvidenceCodec.Read(_blobs, binding, judgement);
-            foreach (var exchange in script.Exchanges)
-            {
-                AddRaw(exchange.RawOutput);
-                foreach (var item in JudgementInvocationArchive.Read(_blobs, exchange.Invocation).Parts) AddRetained(item);
-                foreach (var probe in exchange.ProbeObservations)
-                    foreach (var item in JudgementProbeArchive.Read(_blobs, probe).Parts) AddRetained(item);
-            }
         }
 
         void AddRetained(BlobReference content)
@@ -210,15 +188,11 @@ internal sealed class RetirementFamilyReader(RuntimeInstance instance, StateData
             if (retained.Count > 32768) throw new IOException("record_retirement_metadata_limit");
         }
 
-        void AddRaw(BlobReference reference)
+        void AddRaw(RawOutputReference reference)
         {
             if (!raw.Add(reference)) return;
             if (raw.Count > 8192) throw new IOException("record_retirement_metadata_limit");
-            var manifest = RawOutputCodec.Read(_blobs, binding, reference);
-            if (manifest.FileLogBaseline is not { } baseline) return;
-            foreach (var item in LogBaselineCodec.Read(_blobs, baseline, binding.ParentJournalId, binding.StepId, binding.JobName,
-                total.Steps.Single(step => step.StepId == binding.StepId).LogTargets).Candidates)
-                if (item.Checkpoint is { } checkpoint) AddRetained(checkpoint);
+            _ = RawOutputCodec.Read(_blobs, binding, reference);
         }
     }
 }

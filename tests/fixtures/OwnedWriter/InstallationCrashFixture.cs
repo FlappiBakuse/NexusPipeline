@@ -39,7 +39,7 @@ internal static class InstallationCrashFixture
             if (instance != input.Instance) throw new IOException("fixture_instance_changed");
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(input.HostRoot, input.PayloadParent);
-            var database = StateDatabase.OpenExisting(instance,
+            var database = NexusStateDatabase.OpenExisting(instance,
                 Path.Combine(Path.GetDirectoryName(inputPath)!, "child-inspection"), new JournalStartupAdmission(instance, contracts, roots));
             var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
             var lifecycle = new HostLifecycle(index, TimeProvider.System);
@@ -68,7 +68,7 @@ internal static class InstallationCrashFixture
                 if (followup == PayloadAction.Upgrade)
                     _ = catalog.Accept(Guid.NewGuid(), "local", verifier.Verify(input.NextPointer!,
                         input.NextCatalog!, input.NextSignature!, ExtensionStoreChannel.Stable));
-                new RecoveryCoordinator(new RecoveryJournalRegistry(database),
+                new RecoveryCoordinator(new OperationRecoveryStore(database),
                     new AdmissionPublicationEvidence(instance, database, contracts, roots), index).VerifyAndPublish();
                 ConfigurationRecoveryHolds.Publish(database, index, roots);
                 _ = await Apply(input.OperationId, followup, input.NextArchive, true);
@@ -79,7 +79,7 @@ internal static class InstallationCrashFixture
                 if (input.Point == "complete-exit")
                 {
                     await activator.StopAllAsync(TimeSpan.FromSeconds(5));
-                    var committed = new RecoveryJournalRegistry(database).ReadJournal(finished.JournalId);
+                    var committed = new OperationRecoveryStore(database).ReadJournal(finished.JournalId);
                     if (committed.Phase != JournalPhase.Committed) throw new IOException("fixture_install_not_committed");
                     OwnedFixtureEvidence.WriteReport(input.BarrierReport, new
                     { status = "committed", journalId = committed.JournalId, revision = committed.Revision, processId = Environment.ProcessId });
@@ -93,14 +93,14 @@ internal static class InstallationCrashFixture
                 var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
                 {
                     new("extension:" + input.ExtensionId, ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-                    new("blobs:content", ResourceClaimMode.Reference), new("settings:host",
+                    new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host",
                         action == PayloadAction.Install ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference)
                 }.Concat(PhysicalResourceAdmission.Read(target))
                     .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operationId))));
                 using var root = resources.TryAcquire(operationId, claims).Lease ?? throw new IOException("fixture_install_blocked");
                 using var package = action == PayloadAction.Remove ? null : VerifiedExtensionPackage.Prepare(catalog,
                     ExtensionStoreChannel.Stable, operationId, root, input.ExtensionId, archive!, contracts, default);
-                var candidate = package?.CaptureCandidate(root, new ImmutableBlobStore(instance, contracts), default);
+                var candidate = package?.CaptureCandidate(root, new RuntimePayloadStore(instance, contracts), default);
                 using var prepared = PreparedExtensionPayload.Prepare(instance, database, lease, resources, index, root,
                     action, input.ExtensionId, action == PayloadAction.Install ? 0 : 1,
                     new HostSettingsStore(database).Read().Revision, candidate, roots, contracts, "local:installation-owner", default,
@@ -126,7 +126,7 @@ internal static class InstallationCrashFixture
     }
 
     private sealed class Barrier(Input input, PayloadAcceptanceResult accepted, RuntimeInstance instance,
-        StateDatabase database, ContractReader contracts, PayloadApplyRoots roots, string target) : IPayloadPersistenceObserver
+        NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots, string target) : IPayloadPersistenceObserver
     {
         public void Reached(PayloadPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
         {

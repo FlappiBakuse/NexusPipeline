@@ -127,14 +127,12 @@ def nexus_judge(input):
         var state = fixture.State;
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var reader = new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new());
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         Assert.Equal(37, evidence.ExitCode);
-        var judgement = JudgementEvidenceCodec.Read(blobs, result.Binding, evidence.Judgement!);
-        var probe = Assert.Single(judgement.Exchanges.SelectMany(exchange => exchange.ProbeObservations));
-        var body = JudgementProbeArchive.Decode(blobs, probe).Reply.Result!.Value.GetProperty("body").GetString()!;
-        Assert.Equal(2 * 1024 * 1024, body.Length);
-        Assert.True(body.AsSpan().IndexOfAnyExcept('<') < 0);
+        var judgement = Assert.IsType<RunJudgement>(RunJudgementStore.Read(fixture.Source.Instance, result.Binding));
+        Assert.Equal("actual frozen HTTP", judgement.Decision?.Reason);
+        Assert.Null(judgement.Diagnostic);
         Assert.Equal(BusinessOutcome.Succeeded, reader.Read(result.Binding, result.Latest.Artifact, true).Business);
         Assert.Single(server.Requests);
     }

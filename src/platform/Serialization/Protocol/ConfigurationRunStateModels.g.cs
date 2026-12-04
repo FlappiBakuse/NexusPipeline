@@ -40,7 +40,7 @@ public sealed record ConfigurationRunState
     /// <summary>Schema field <c>inputSnapshot</c>; constraints are owned by configuration-run-state.schema.json.</summary>
     [JsonPropertyName("inputSnapshot")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanPlanReference? InputSnapshot { get; init; }
+    public ExecutionValuesPlanReference? InputSnapshot { get; init; }
     /// <summary>Schema field <c>source</c>; constraints are owned by configuration-run-state.schema.json.</summary>
     [JsonPropertyName("source")]
     public required ConfigurationRunStateSource Source { get; init; }
@@ -73,7 +73,7 @@ public sealed record ConfigurationRunStateSource
     public required string ScriptId { get; init; }
     /// <summary>Schema field <c>snapshot</c>; constraints are owned by configuration-run-state.schema.json.</summary>
     [JsonPropertyName("snapshot")]
-    public required ExecutionPlanPlanReference Snapshot { get; init; }
+    public required ExecutionValuesPlanReference Snapshot { get; init; }
     /// <summary>Schema field <c>contract</c>; constraints are owned by configuration-run-state.schema.json.</summary>
     [JsonPropertyName("contract")]
     public required ConfigurationRunStateSourceContract Contract { get; init; }

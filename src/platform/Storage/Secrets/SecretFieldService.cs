@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Secrets;
 public sealed class SecretFieldService : ISecretFieldStore
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _instanceLease;
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _index;
@@ -20,7 +20,7 @@ public sealed class SecretFieldService : ISecretFieldStore
     private readonly SecretFieldStore _store;
     private ControlBearerVerifier? _controlBearer;
 
-    public SecretFieldService(RuntimeInstance instance, StateDatabase database, InstanceLease instanceLease,
+    public SecretFieldService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease instanceLease,
         ResourceLeaseManager resources, RecoveryIndex index, ContractReader contracts)
     {
         instanceLease.VerifyHeld(instance);
@@ -29,7 +29,7 @@ public sealed class SecretFieldService : ISecretFieldStore
         _resources = resources; _index = index; _contracts = contracts;
     }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         _instanceLease.VerifyHeld(_instance);
         if (_instance.InstanceId != instance.InstanceId || _database.DatabasePath != database.DatabasePath ||
@@ -37,7 +37,7 @@ public sealed class SecretFieldService : ISecretFieldStore
             throw new IOException("secret_service_instance_unbound");
     }
 
-    internal void BindControlBearer(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ControlBearerVerifier verifier)
+    internal void BindControlBearer(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ControlBearerVerifier verifier)
     {
         if (_instance.InstanceId != instance.InstanceId || _database.DatabasePath != database.DatabasePath ||
             !ReferenceEquals(_instanceLease, lease) || Interlocked.CompareExchange(ref _controlBearer, verifier, null) is not null)
@@ -81,6 +81,13 @@ public sealed class SecretFieldService : ISecretFieldStore
     {
         _instanceLease.VerifyHeld(_instance);
         return _store.ReadAsync(key, cancellationToken);
+    }
+
+    public ValueTask<(SecretValue? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        SecretFieldKey key, CancellationToken cancellationToken)
+    {
+        _instanceLease.VerifyHeld(_instance);
+        return _store.ReadVersionedAsync(key, cancellationToken);
     }
 
     public SecretValue ReadLocalHost(string field)
@@ -152,7 +159,7 @@ public sealed class SecretFieldService : ISecretFieldStore
 
     private void FinishOwnCleanup(Guid operationId)
     {
-        var journals = new RecoveryJournalRegistry(_database).ReadActiveSnapshot().Journals
+        var journals = new OperationRecoveryStore(_database).ReadActiveSnapshot().Journals
             .Where(value => value.OperationId == operationId && value.Kind == JournalKind.FileCleanup).ToArray();
         if (journals.Length > 1) throw new IOException("secret_cleanup_inventory_unrecognized");
         foreach (var journal in journals)
@@ -170,8 +177,8 @@ public sealed class SecretFieldService : ISecretFieldStore
         {
             _instanceLease.PublishExecution(() =>
             {
-                var evidence = new JournalRecoveryEvidence(_instance, new(_instance, _contracts), _database);
-                new RecoveryCoordinator(new RecoveryJournalRegistry(_database), evidence, _index).VerifyAndPublish();
+                var evidence = new OperationStateRecoveryEvidence(_instance, new(_instance, _contracts), _database);
+                new RecoveryCoordinator(new OperationRecoveryStore(_database), evidence, _index).VerifyAndPublish();
             });
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)

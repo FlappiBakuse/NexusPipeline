@@ -32,21 +32,22 @@ internal static class DeliveryNetworkEvidence
         if (reference.SecretId is { } id)
         {
             using var command = NotificationDeliveryRows.Command(connection, transaction,
-                "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM system.secret_payloads WHERE secret_id=$0;", id.ToString("D"));
+                "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM main.secret_payloads WHERE secret_id=$0;", id.ToString("D"));
             using var row = command.ExecuteReader();
             if (!row.Read() || row.GetString(4) != "committed") throw Invalid();
             payload = new(id, row.GetString(0), row.GetString(1), row.GetString(2), row.GetInt64(3));
         }
         var result = new NotificationDeliveryNetwork(settings.Revision, reference, payload);
-        RequireCurrent(connection, transaction, instanceId, result);
+        RequireShape(result);
         return result;
     }
 
     internal static void RequireCurrent(SqliteConnection connection, SqliteTransaction transaction, Guid instanceId,
         NotificationDeliveryNetwork network)
     {
+        var current = HostSettingsRows.ReadCurrent(connection, transaction);
+        if (current.Revision != network.SettingsRevision) throw Invalid();
         RequireHistorical(connection, transaction, instanceId, network);
-        if (HostSettingsRows.ReadCurrent(connection, transaction).Revision != network.SettingsRevision) throw Invalid();
         SecretFieldRows.RequireReference(connection, transaction, SecretFieldKey.HostProxyPassword(instanceId), network.ProxyPassword);
         if (network.ProxyPayload is { } payload)
             NotificationDeliveryRows.RequirePayloadMetadata(connection, transaction, payload, allowRetired: false);
@@ -62,9 +63,9 @@ internal static class DeliveryNetworkEvidence
             NotificationDeliveryRows.RequirePayloadMetadata(connection, transaction, payload, allowRetired: true);
         if (reference.Revision == 0 && reference.SecretId is null) return;
         using var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT m.operation_id,o.request_digest FROM system.secret_mutations m JOIN main.operations o ON o.operation_id=m.operation_id " +
+            "SELECT m.operation_id,o.request_digest FROM main.operation_deduplication m JOIN main.operations o ON o.operation_id=m.operation_id " +
             "WHERE o.operation_kind='secret.change' AND o.status='completed' AND o.subject_id=$0 " +
-            "AND m.result_revision=$1 AND m.result_secret_id IS $2;",
+            "AND json_extract(m.receipt_json,'$.revision')=$1 AND json_extract(m.receipt_json,'$.secretId') IS $2;",
             $"host/{instanceId:D}/proxy-password", reference.Revision,
             reference.SecretId is { } id ? id.ToString("D") : DBNull.Value);
         using var row = command.ExecuteReader(); var proven = false;

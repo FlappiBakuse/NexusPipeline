@@ -12,14 +12,14 @@ internal sealed record PendingHostUpdate(Guid OperationId, string Subject, HostU
 internal sealed class MaintenancePendingStore
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
     private readonly UpdateFeedVerifier? _verifier;
 
-    internal MaintenancePendingStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal MaintenancePendingStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots, UpdateFeedVerifier? verifier)
     {
         lease.VerifyHeld(instance);
@@ -53,13 +53,13 @@ internal sealed class MaintenancePendingStore
     internal IReadOnlyList<PendingHostUpdate> Pending()
     {
         _lease.VerifyHeld(_instance);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var ids = new List<(Guid Id, string Subject)>();
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT m.operation_id,o.subject_id FROM system.maintenance_operations m JOIN main.operations o ON o.operation_id=m.operation_id WHERE m.state=0 ORDER BY o.created_at,m.operation_id LIMIT 64;";
+            command.CommandText = "SELECT m.operation_id,o.subject_id FROM main.maintenance_operations m JOIN main.operations o ON o.operation_id=m.operation_id WHERE m.state=0 ORDER BY o.created_at,m.operation_id LIMIT 64;";
             using var rows = command.ExecuteReader();
             while (rows.Read()) ids.Add((Guid.Parse(rows.GetString(0)), rows.GetString(1)));
         }
@@ -76,7 +76,7 @@ internal sealed class MaintenancePendingStore
     internal HostUpdateOperation? Read(Guid operationId, string subject)
     {
         RequireIdentity(operationId, subject); _lease.VerifyHeld(_instance);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var row = MaintenanceOperationRows.ReadOwned(connection, transaction, operationId, subject);
         transaction.Commit(); return row is null ? null : Snapshot(row);
@@ -114,13 +114,13 @@ internal sealed class MaintenancePendingStore
             {
                 cancellation.ThrowIfCancellationRequested();
                 MaintenanceOperationRow row;
-                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+                using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
                 using (var transaction = DatabaseConnections.BeginRead(connection))
                 { row = MaintenanceOperationRows.ReadOwned(connection, transaction, operationId, subject) ?? throw Invalid(); transaction.Commit(); }
                 if (row.State != HostUpdateState.Pending) throw Invalid();
                 var codec = new UpdateSourceCodec(_instance, _contracts);
                 var source = codec.ReadMetadata(row.Source);
-                var blobs = new ImmutableBlobStore(_instance, _contracts);
+                var blobs = new RuntimePayloadStore(_instance, _contracts);
                 var planCodec = new PayloadPlanCodec(_instance, _contracts, blobs, _roots);
                 var plan = planCodec.Read(row.Plan);
                 RequireRow(row, source, plan);
@@ -139,7 +139,7 @@ internal sealed class MaintenancePendingStore
                     codec.RequireAcceptedInside(connection, transaction, source);
                     if (UpdateFeedRows.ReadHead(connection, transaction, head.Identity.Channel) != head) throw Invalid();
                     MaintenanceOperationRows.MarkStarting(connection, transaction, current, handoff);
-                    RecoveryJournalRegistry.RegisterInside(connection, transaction, registered, PayloadFileIntents.Create(plan, row.Plan.Sha256),
+                    OperationRecoveryStore.RegisterInside(connection, transaction, registered, PayloadFileIntents.Create(plan, row.Plan.Sha256),
                         JournalWriterStore.CurrentWriter);
                     return true;
                 });

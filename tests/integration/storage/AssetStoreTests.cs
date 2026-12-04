@@ -58,12 +58,12 @@ public sealed class AssetStoreTests
         if (fault == "corrupt-blob") Assert.Equal("unknown bytes preserve", File.ReadAllText(path));
     }
 
-    private static (string Root, StateDatabase Database, ImmutableBlobStore Blobs, BlobReference Blob, RecordAssetStore Store) NewStore()
+    private static (string Root, NexusStateDatabase Database, RuntimePayloadStore Blobs, BlobReference Blob, RecordAssetStore Store) NewStore()
     {
         var (database, _) = RecordStoreFixture.NewStore();
         var root = Path.GetDirectoryName(Path.GetDirectoryName(database.DatabasePath))!;
         var instance = new InstanceRoot(new ContractReader()).OpenExisting(root);
-        var blobs = new ImmutableBlobStore(instance, new ContractReader());
+        var blobs = new RuntimePayloadStore(instance, new ContractReader());
         var source = Path.Combine(root, "fixture-image.bin");
         File.WriteAllBytes(source, Enumerable.Range(0, 1024).Select(item => (byte)item).ToArray());
         var frozen = Assert.Single(new FileTreeScanner(SnapshotBudget.Default).Capture(source, CancellationToken.None).Entries);

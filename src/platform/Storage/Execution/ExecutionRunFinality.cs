@@ -5,9 +5,9 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-public sealed class ExecutionRunFinality(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+public sealed class ExecutionRunFinality(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
-    internal void RequireDatabase(StateDatabase expected)
+    internal void RequireDatabase(NexusStateDatabase expected)
     {
         if (expected.InstanceId != database.InstanceId || expected.RuntimeRoot != database.RuntimeRoot ||
             !StringComparer.OrdinalIgnoreCase.Equals(expected.DatabasePath, database.DatabasePath))
@@ -19,19 +19,19 @@ public sealed class ExecutionRunFinality(RuntimeInstance instance, StateDatabase
     public RunFinalityDecision ReadDecision(AttemptReceipt receipt)
     {
         ArgumentNullException.ThrowIfNull(receipt);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (AttemptReceiptStore.ReadInside(connection, transaction, receipt.Facts.AttemptId) != receipt)
             throw new IOException("execution_retry_receipt_unbound");
         var source = StartSourceRows.Read(connection, transaction, receipt.OperationId);
-        var journal = RecoveryJournalRegistry.ReadInside(connection, transaction, receipt.JournalId);
+        var journal = OperationRecoveryStore.ReadInside(connection, transaction, receipt.JournalId);
         var graph = AttemptPreparedBinding.ReadPlanGraph(instance, contracts, journal, database);
         var attempt = graph.Plan;
         StartSourceRows.RequireAttempt(source, attempt);
         if (journal.Phase != NexusPipeline.Core.Configuration.JournalPhase.Committed ||
             journal.PlanDigest != receipt.PlanDigest || source.RunId != receipt.Facts.RunId ||
             source.AttemptOrdinal != receipt.Facts.Ordinal) throw new IOException("execution_retry_receipt_unbound");
-        var physical = new JournalStore(instance, contracts).Read(receipt.JournalId);
+        var physical = new OperationStateStore(instance, contracts).Read(receipt.JournalId);
         var result = AttemptResultCodec.Read(physical.Root, attempt);
         var noEffect = NoEffectReceipt.Recorded(physical.Root);
         if (physical.Revision != journal.Revision || physical.Phase != journal.Phase ||

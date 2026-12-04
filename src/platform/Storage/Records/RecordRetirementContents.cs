@@ -5,7 +5,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Records;
 
-internal sealed class RecordRetirementContents(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid runId,
+internal sealed class RecordRetirementContents(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid runId,
     RecordRetirementFamily? capturedFamily = null, RetirementContentKind kind = RetirementContentKind.Logs)
 {
     private RecordRetirementFamily? _family = RequireCapturedFamily(instance.InstanceId, runId, capturedFamily);
@@ -14,7 +14,7 @@ internal sealed class RecordRetirementContents(RuntimeInstance instance, StateDa
     internal IReadOnlySet<BlobReference> Read(IReadOnlyList<BlobReference> candidates)
     {
         IReadOnlyList<BlobReference> proofs;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             proofs = RecordRetirementRows.ProofsFor(connection, transaction, runId, candidates);
@@ -33,8 +33,7 @@ internal sealed class RecordRetirementContents(RuntimeInstance instance, StateDa
 
     internal ILookup<string, RecordRetirementRows.ProofRow> ReadIndex(IReadOnlyList<BlobReference> candidates)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var rows = RecordRetirementRows.ReadProofIndex(connection, transaction, runId,
             candidates.Select(item => item.Sha256).Distinct(StringComparer.Ordinal).ToArray());
@@ -74,11 +73,4 @@ internal sealed class RecordRetirementContents(RuntimeInstance instance, StateDa
         return family;
     }
 
-    internal static IReadOnlyList<BlobReference> RetainedReferences(RuntimeInstance instance, StateDatabase database,
-        ContractReader contracts, StepEvidenceBinding binding, string role, BlobReference artifact,
-        IReadOnlyList<BlobReference> references)
-    {
-        var authority = VerifiedRecordRetirement.ForArtifact(instance, database, contracts, binding, role, artifact);
-        return authority is null ? references : references.Where(item => !authority.Contains(item)).ToArray();
-    }
 }

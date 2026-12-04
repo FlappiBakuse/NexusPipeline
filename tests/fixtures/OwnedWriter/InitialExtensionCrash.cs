@@ -26,7 +26,7 @@ internal static class InitialExtensionCrash
             using var lease = InstanceLease.Acquire(instance, new());
             var roots = new PayloadApplyRoots(input.HostRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
             Directory.CreateDirectory(roots.ExtensionPayloadRoot);
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
                 new JournalStartupAdmission(instance, new(), roots), lease);
             var recovery = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));

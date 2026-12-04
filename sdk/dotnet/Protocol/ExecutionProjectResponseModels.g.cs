@@ -34,6 +34,10 @@ public sealed record ExecutionProjectResponse
     [JsonPropertyName("assetCount")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? AssetCount { get; init; }
+    /// <summary>Schema field <c>readOnlyResources</c>; constraints are owned by execution-project-response.schema.json.</summary>
+    [JsonPropertyName("readOnlyResources")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ExecutionProjectResponseReadOnlyResources? ReadOnlyResources { get; init; }
     /// <summary>Schema field <c>trees</c>; constraints are owned by execution-project-response.schema.json.</summary>
     [JsonPropertyName("trees")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -103,6 +107,18 @@ public sealed record ExecutionProjectResponseEntriesItem
     [JsonPropertyName("sha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Sha256 { get; init; }
+}
+
+/// <summary>Wire shape from execution-project-response.schema.json; validate the schema before use.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ExecutionProjectResponseReadOnlyResources
+{
+    /// <summary>Schema field <c>sourceRoot</c>; constraints are owned by execution-project-response.schema.json.</summary>
+    [JsonPropertyName("sourceRoot")]
+    public required string SourceRoot { get; init; }
+    /// <summary>Schema field <c>paths</c>; constraints are owned by execution-project-response.schema.json.</summary>
+    [JsonPropertyName("paths")]
+    public required IReadOnlyList<string> Paths { get; init; }
 }
 
 /// <summary>Wire shape from execution-project-response.schema.json; validate the schema before use.</summary>

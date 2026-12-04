@@ -27,7 +27,7 @@ internal static class MaaInitializationSource
             ["enabledByController"] = new JsonObject { ["PC"] = true }, ["optionValues"] = new JsonObject() });
         File.WriteAllBytes(project.ConfigurationFile!, JsonSerializer.SerializeToUtf8Bytes(config));
         var catalog = project.Catalog; var script = new AutomationDefinitionStore(catalog.Database).Read().Scripts[0];
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(project.ConfigurationFile!, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(catalog.Instance, new())).Capture(project.ConfigurationFile!, default).Snapshot;
         project.Save(new(project.Address, 2, 1, AdapterConfigurationPolicy.Contract(script, script.AdapterResources[0]), tree, ConfigurationUpdateKind.Manual));
     }
 

@@ -63,7 +63,7 @@ internal static class ApplicationTree
         var digests = entries.Where(entry => entry.Kind == FileObjectKind.File).Select(entry => entry.Sha256).ToHashSet(StringComparer.Ordinal);
         var contents = tree.Contents.Where(blob => digests.Contains(blob.Sha256)).ToArray();
         var result = new ArchivedFileTree(new(root.Kind, Array.AsReadOnly(entries)), Array.AsReadOnly(identities), Array.AsReadOnly(contents));
-        FileTreeArchive.ValidateArchive(result);
+        RuntimeTreeTransfer.ValidateArchive(result);
         return result;
     }
 
@@ -237,7 +237,7 @@ internal sealed class ApplicationScene : IDisposable
     }
 }
 
-internal sealed class ApplicationTreeEffects(FileTreeScanner scanner, FileTreeArchive archive) : IPayloadRestoration
+internal sealed class ApplicationTreeEffects(FileTreeScanner scanner, RuntimeTreeTransfer archive) : IPayloadRestoration
 {
     internal PhysicalObjectIdentity CreateWorkspace(FrozenPayloadApply plan)
     {

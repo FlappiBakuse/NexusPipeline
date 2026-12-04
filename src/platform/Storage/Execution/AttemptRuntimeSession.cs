@@ -21,7 +21,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     private readonly ExecutionLiveMedia? _liveMedia;
     private readonly ExecutionProgress? _progress;
     private readonly TaskAdapterService? _adapters;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
@@ -32,7 +32,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     private readonly RunAttemptPlan _attempt;
     private readonly RegisteredJournal _parent;
     private readonly AttemptTerminalStore _terminal;
-    private readonly AttemptReadSession? _readSession;
+    private readonly AttemptReadCache? _readSession;
     private readonly Dictionary<string, Guid> _configurationSessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExecutionRuntimeStep> _steps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PreparedConfigurationRun> _currentConfigurations;
@@ -49,7 +49,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     public IReadOnlyList<string> StepIds { get; }
     public bool HasEnteredEffect => new JournalEffectGate(_database).Read(_parent.JournalId).State == EffectGateState.Entered;
 
-    internal AttemptRuntimeSession(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal AttemptRuntimeSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, AcceptedExecutionAdmission accepted, ITargetPersistenceObserver? targetObserver = null,
         ExecutionLiveMedia? liveMedia = null, TaskAdapterService? adapters = null, ExecutionProgress? progress = null,
         ConfigurationSessionFactory? configurationFactory = null, Action<Guid>? hookResultFlushed = null)
@@ -314,7 +314,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
     private ExecutionCancellationIntent? ReadClose()
     {
         if (_readSession is not null) return _readSession.ReadClose(_parent);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ExecutionCancellationRows.Read(connection, transaction, _parent, _attempt);
     }
@@ -323,7 +323,7 @@ internal sealed class AttemptRuntimeSession : IExecutionAttemptSession, IDisposa
 
     private void VerifyPublication()
     {
-        new RecoveryCoordinator(new RecoveryJournalRegistry(_database), new SnapshotCompletionEvidence(_instance, _database, _contracts,
+        new RecoveryCoordinator(new OperationRecoveryStore(_database), new SnapshotCompletionEvidence(_instance, _database, _contracts,
             _accepted.Prepared.PayloadRoots), _index).VerifyAndPublish();
         ConfigurationRecoveryHolds.Publish(_database, _index, _accepted.Prepared.PayloadRoots);
     }

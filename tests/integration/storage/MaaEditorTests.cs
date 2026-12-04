@@ -53,8 +53,8 @@ public sealed class MaaEditorTests
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "maa-editor", changes), changes, DateTimeOffset.UtcNow);
         script = source.Definitions.Read().Scripts.Single(item => item.Id == script.Id);
         resource = Assert.Single(script.AdapterResources);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), blobs).Capture(settings, default).Snapshot;
+        var blobs = new RuntimePayloadStore(source.Instance, new());
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs).Capture(settings, default).Snapshot;
         var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, 1,
             AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
         new ConfigurationRevisionStore(source.Instance, source.Database, new()).Commit(

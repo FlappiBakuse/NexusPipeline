@@ -12,7 +12,7 @@ internal sealed class AssetPreparationInspection : IDisposable
     internal bool NoEffects { get; private set; }
     internal AssetEvidenceSnapshot? Evidence { get; private set; }
 
-    internal AssetPreparationInspection(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+    internal AssetPreparationInspection(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
         FrozenAssetPreparation frozen, BlobReference reference, AssetPreparationWorkspace? workspace, bool verifyContents = true)
     {
         var plan = frozen.ReadWire();
@@ -33,15 +33,15 @@ internal sealed class AssetPreparationInspection : IDisposable
                     { AllContentReady = false; continue; }
                 _held.Add(new PhysicalDirectoryLease(root.Path, AssetEvidenceCodec.Physical(root.Identity)));
             }
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             foreach (var asset in plan.Assets.DistinctBy(value => value.Content.Sha256)) InspectAsset(instance, blobs, asset);
         }
         catch { Dispose(); throw; }
     }
 
-    private void InspectAsset(RuntimeInstance instance, ImmutableBlobStore blobs, AssetPreparationDefsAsset asset)
+    private void InspectAsset(RuntimeInstance instance, RuntimePayloadStore blobs, AssetPreparationDefsAsset asset)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, asset.Content.RelativePath));
+        var path = AutomationAttachmentFiles.PathFor(instance, AssetPlanCodec.Reference(asset.Content));
         _held.Add(new PhysicalDirectoryLease(Path.GetDirectoryName(path)!, AssetEvidenceCodec.Physical(asset.ParentIdentity)));
         if (Directory.Exists(path)) throw new IOException("asset_content_shape_invalid");
         var exists = File.Exists(path);
@@ -52,12 +52,12 @@ internal sealed class AssetPreparationInspection : IDisposable
             AllContentReady = false;
             return;
         }
-        FileTreePhysicalIdentity? expected;
+        ExecutionValuesPhysicalIdentity? expected;
         if (asset.WasPresent) expected = asset.ExistingIdentity;
         else if (Evidence is not null && Evidence.Receipts.TryGetValue(AssetEvidenceStore.FileName(asset, "completed"), out var completion))
             expected = completion.Receipt.Identity;
         else { AllContentReady = false; return; }
-        var input = blobs.OpenVerified(AssetPlanCodec.Reference(asset.Content));
+        var input = AutomationAttachmentFiles.Open(instance, AssetPlanCodec.Reference(asset.Content));
         _held.Add(input);
         if (expected is null || PhysicalObjectIdentity.Read(input.SafeFileHandle) != AssetEvidenceCodec.Physical(expected))
         {

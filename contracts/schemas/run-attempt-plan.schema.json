@@ -47,7 +47,7 @@
       "maximum": 99
     },
     "executionPlan": {
-      "$ref": "execution-plan.schema.json#/$defs/planReference"
+      "$ref": "execution-values.schema.json#/$defs/planReference"
     },
     "configurationPlans": {
       "type": "array",
@@ -66,7 +66,7 @@
             "maxLength": 120
           },
           "plan": {
-            "$ref": "execution-plan.schema.json#/$defs/planReference"
+            "$ref": "execution-values.schema.json#/$defs/planReference"
           }
         }
       }
@@ -90,7 +90,7 @@
             "maxLength": 32767
           },
           "parentIdentity": {
-            "$ref": "file-tree.schema.json#/$defs/physicalIdentity"
+            "$ref": "execution-values.schema.json#/$defs/physicalIdentity"
           },
           "before": {
             "$ref": "file-tree.schema.json"
@@ -123,7 +123,7 @@
       }
     },
     "startRequest": {
-      "$ref": "execution-plan.schema.json#/$defs/planReference"
+      "$ref": "execution-values.schema.json#/$defs/planReference"
     }
   }
 }

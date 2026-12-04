@@ -4,14 +4,14 @@ using NexusPipeline.Platform.Storage.Maintenance;
 
 namespace NexusPipeline.Platform.Storage.Journals;
 
-internal sealed class PayloadPreparedProjection(JournalStore store, RecoveryJournalRegistry registry, FileEffectOutbox outbox,
+internal sealed class PayloadPreparedProjection(OperationStateStore store, OperationRecoveryStore registry, FileEffectOutbox outbox,
     IPayloadPersistenceObserver? observer)
 {
     internal void Synchronize(FrozenPayloadApply plan, BlobReference reference, bool verifiedNoEffects)
     {
         var registered = registry.ReadJournal(plan.JournalId);
         PayloadPreparedBinding.RequireRegistered(plan, reference, registered);
-        foreach (var next in store.ReadAllRevisions(plan.JournalId).Where(item => item.Revision > registered.Revision))
+        foreach (var next in store.ReadAfter(plan.JournalId, registered.Revision))
         {
             var recorded = PayloadPreparedBinding.HasUnexecutedReceipt(next.Root);
             if (next.Phase == JournalPhase.Committed && (!recorded || !verifiedNoEffects))

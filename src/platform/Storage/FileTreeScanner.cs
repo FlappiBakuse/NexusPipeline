@@ -12,17 +12,11 @@ public sealed record SnapshotBudget(int MaximumEntries, long MaximumTotalBytes)
 
 public sealed class FileTreeScanner(SnapshotBudget budget)
 {
-    private const int BufferedCaptureBytes = 65536;
-
     public FileTreeSnapshot Capture(string selectedRoot, CancellationToken cancellationToken)
     {
         RequireBudget(cancellationToken);
         var root = PhysicalPathPolicy.NormalizeWithoutLinks(selectedRoot);
-        var first = Scan(root, cancellationToken);
-        var second = Scan(root, cancellationToken);
-        if (first.Shape != second.Shape || !first.Entries.SequenceEqual(second.Entries))
-            throw new IOException("snapshot_source_changed");
-        return first;
+        return Scan(root, cancellationToken);
     }
 
     internal FileTreeSnapshot CaptureArchive(string selectedRoot, CancellationToken cancellationToken)
@@ -71,6 +65,7 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
             return;
         }
         sources?.HoldDirectory(path, relative);
+        var lastWrite = Directory.GetLastWriteTimeUtc(path);
         result.Add(new(relative, FileObjectKind.Directory, 0, null));
         foreach (var child in Directory.EnumerateFileSystemEntries(path))
         {
@@ -81,6 +76,7 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
             ValidateRelativePath(childRelative);
             ReadEntry(root, child, childRelative, File.GetAttributes(child), result, ref total, cancellationToken, sources);
         }
+        if (Directory.GetLastWriteTimeUtc(path) != lastWrite) throw new IOException("snapshot_source_changed");
     }
 
     private FileTreeEntry ReadFile(FileStream source, string relative, ref long total, CancellationToken cancellationToken,
@@ -92,9 +88,7 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
         if (total > budget.MaximumTotalBytes) throw new IOException("snapshot_byte_limit");
         if (sources?.Blobs is { } blobs)
         {
-            if (length <= BufferedCaptureBytes)
-                return CaptureBufferedFile(source, relative, (int)length, blobs, sources.HashMeasurement, cancellationToken);
-            var archived = blobs.PersistCapturedContent(source, length, cancellationToken);
+            var archived = blobs.CaptureFile(source, length, cancellationToken);
             return new(relative, FileObjectKind.File, length, archived.Sha256);
         }
 
@@ -102,27 +96,6 @@ public sealed class FileTreeScanner(SnapshotBudget budget)
         using (var timing = sources is null ? default : StartupProfile.Measure(sources.HashMeasurement))
             digest = HashFile(source, length, cancellationToken);
         return new(relative, FileObjectKind.File, length, digest);
-    }
-
-    private static FileTreeEntry CaptureBufferedFile(FileStream source, string relative, int length, ImmutableBlobStore blobs,
-        string hashMeasurement, CancellationToken cancellationToken)
-    {
-        var bytes = ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
-        try
-        {
-            string digest;
-            using (StartupProfile.Measure(hashMeasurement))
-            {
-                var content = bytes.AsSpan(0, length);
-                try { source.ReadExactly(content); }
-                catch (EndOfStreamException) { throw new IOException("snapshot_source_changed"); }
-                if (source.Length != length) throw new IOException("snapshot_source_changed");
-                digest = Convert.ToHexStringLower(SHA256.HashData(content));
-            }
-            blobs.PersistCapturedBuffer(bytes, length, digest, cancellationToken);
-            return new(relative, FileObjectKind.File, length, digest);
-        }
-        finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
     }
 
     private static string HashFile(FileStream source, long length, CancellationToken cancellationToken)

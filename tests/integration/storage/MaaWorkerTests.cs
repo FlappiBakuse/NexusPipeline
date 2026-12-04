@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Secrets;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Processes;
@@ -11,6 +14,7 @@ using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Configuration;
 using NexusPipeline.Platform.Storage.Execution;
 using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Storage.Secrets;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -23,6 +27,9 @@ public sealed class MaaWorkerTests
     [InlineData(false)]
     [InlineData(true)]
     public Task RunsOriginalWorker(bool blocked) => RunWorker(blocked, false);
+
+    [Fact(DisplayName = "The Original Maa Worker Resolves A Frozen Protected Field Before Submitting The Native Task")]
+    public Task RunsWithProtectedInput() => RunWorker(false, false, protectedInput: true);
 
     [Theory(DisplayName = "Explicit Initialization Executes Only The Frozen Pretask Once And Never Adds Business Success Or Automatic Retry")]
     [InlineData(false)]
@@ -44,10 +51,12 @@ public sealed class MaaWorkerTests
     [Fact(DisplayName = "Selected Startup Pretask Returns While Its Owned Game Child Remains Available To Native Tasks And Stops At Completion")]
     public Task RunsOwnedPreparation() => RunWorker(false, false, preparation: true);
 
-    private static async Task RunWorker(bool blocked, bool initialize, bool cancel = false, bool agent = false, bool interrupt = false, bool android = false, bool preparation = false)
+    private static async Task RunWorker(bool blocked, bool initialize, bool cancel = false, bool agent = false, bool interrupt = false,
+        bool android = false, bool preparation = false, bool protectedInput = false)
     {
+        const string configurationPath = "config/mxu.json";
         using var input = new SpecializedPackageInputs("maa-framework", "NEXUS_FORMAL_MAA_PACKAGE_RECEIPT", "managed-code", nativeArchive: agent);
-        using var project = new ProjectSourceFixture(configuration: true, file: true, enabled: true);
+        using var project = new ProjectSourceFixture(configuration: true, file: true, enabled: true, configurationName: configurationPath);
         var catalog = project.Catalog; var marker = Path.Combine(project.Path, "controlled-window");
         MaaWorkerSource.Prepare(project, blocked, marker, agent, android, preparation);
         var providers = new ExecutionProviderRegistry();
@@ -58,6 +67,7 @@ public sealed class MaaWorkerTests
         if (initialize) MaaInitializationSource.Prepare(project, input.Archive, marker + ".initialized", blocked, cancel || interrupt);
         if (preparation) MaaPreparationSource.Prepare(project, input.Archive, marker);
         if (agent) MaaAgentSource.Prepare(project, input.NativeArchive!, marker + ".agent");
+        if (protectedInput) MaaWorkerSource.RequireProtectedCoordinate(project);
         var original = File.ReadAllBytes(project.ConfigurationFile!);
         var manifest = input.Manifest.DeepClone().AsObject(); manifest["extensionId"] = "maas"; manifest["artifactName"] = "ControlledMaaConsumer";
         manifest["kind"] = "data-specialized";
@@ -82,11 +92,34 @@ public sealed class MaaWorkerTests
             consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
             ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
                 catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
-            var projects = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots, provider.Activator);
+            var secrets = protectedInput ? new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease,
+                catalog.Resources, catalog.Index, catalog.Contracts) : null;
+            var projects = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(),
+                provider.Roots, provider.Activator, secrets);
             var choice = JsonSerializer.SerializeToElement(new { InterfacePath = "assets/interface.json", ClientKind = "mxu", Language = "zh_cn",
                 Runtime = initialize || agent || preparation ? new { NativeDirectory = "native", Executables = new Dictionary<string, string>(), Directories = Array.Empty<string>() } : null,
-                Source = new { Kind = "mxu", Path = "local.json", InstanceId = "one" } });
-            _ = await projects.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default);
+                Source = new { Kind = "mxu", Path = configurationPath, InstanceId = "one" } });
+            using var coordinate = protectedInput ? new SecretValue("61") : null;
+            ProjectProtectedEdit[]? edits = null;
+            if (coordinate is not null)
+            {
+                var fingerprint = await projects.UseAsync(project.Binding, 1, "maas", choice, () => { }, (snapshot, _, _) =>
+                {
+                    Assert.False(snapshot.Value.CanExecute);
+                    var index = snapshot.Value.Assets.Single(asset => asset.Name == "bundle-index");
+                    using var content = new RuntimePayloadStore(catalog.Instance, catalog.Contracts).OpenVerified(index.Content);
+                    using var bundle = JsonDocument.Parse(content);
+                    return ValueTask.FromResult(bundle.RootElement.GetProperty("compilationFingerprint").GetString()!);
+                }, default);
+                var field = "input-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint + "/GlobalOptions\0Coordinate\0Y")));
+                var edited = JsonNode.Parse(choice.GetRawText())!.AsObject();
+                edited["Profile"] = new JsonObject { ["GlobalOptions"] = new JsonObject
+                    { ["Coordinate"] = new JsonObject { ["Y"] = new JsonObject { ["$maaSecret"] = field } } } };
+                choice = JsonSerializer.SerializeToElement(edited);
+                edits = [new(new(field, 0, SecretDisposition.Set), coordinate)];
+            }
+            var loadStarted = DateTime.UtcNow;
+            _ = await projects.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, edits);
             var installed = new ExtensionInstalledEvidence(catalog.Instance, catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
             var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
                 provider.Activator, new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
@@ -134,6 +167,12 @@ public sealed class MaaWorkerTests
             if (cancel || interrupt) Assert.Contains(closure.Family, member => Path.GetFileName(member.ImagePath) == "run.exe");
             var lines = File.Exists(marker + ".input") ? File.ReadAllLines(marker + ".input").Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray() : [];
             Assert.Equal(blocked || initialize || agent || android ? 0 : 2, lines.Count(line => line.GetProperty("message").GetInt32() == 0x201));
+            if (!blocked && !initialize && !agent && !android && !preparation && !protectedInput)
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "maa.first-input",
+                    elapsedMilliseconds = (File.GetCreationTimeUtc(marker + ".input") - loadStarted).TotalMilliseconds }));
+            if (protectedInput)
+                Assert.All(lines.Where(line => line.GetProperty("message").GetInt32() == 0x201), line =>
+                    Assert.Equal(61L, line.GetProperty("parameter").GetInt64() >> 16));
             if (android) MaaAndroidSource.RequireClicks(project);
             if (agent)
             {
@@ -150,8 +189,8 @@ public sealed class MaaWorkerTests
                 var finality = new ExecutionRunFinality(catalog.Instance, catalog.Database, new());
                 var records = new ExecutionRecordProjection(catalog.Instance, catalog.Database, new(), catalog.Lease, finality);
                 records.OnCommitted(receipt); records.ReconcileStopped(receipt); Assert.Null(records.ReconcileStoppedPage());
-                using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
-                using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM records.run_records;";
+                using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
+                using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM main.run_records;";
                 Assert.Equal(0L, command.ExecuteScalar());
             }
             else await AssertNativeFacts(catalog, state, blocked, android, !agent && !android && !preparation);
@@ -167,7 +206,7 @@ public sealed class MaaWorkerTests
         bool controlledPc)
     {
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(catalog.Instance, new());
+        var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         Assert.NotNull(evidence.WorkspaceOutput);
         var raw = RawOutputCodec.Read(blobs, result.Binding, evidence.RawOutput!);
@@ -195,7 +234,7 @@ public sealed class MaaWorkerTests
         if (!blocked) await AssertScreenshots(catalog, blobs, result, evidence, android, controlledPc);
     }
 
-    private static async Task AssertScreenshots(ExtensionCatalogFixture catalog, ImmutableBlobStore blobs, StepResultState result,
+    private static async Task AssertScreenshots(ExtensionCatalogFixture catalog, RuntimePayloadStore blobs, StepResultState result,
         StepEvidenceDocument evidence, bool android, bool controlledPc)
     {
         ProviderOutputArchive archive;

@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
+using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Configuration;
 using Xunit;
@@ -11,6 +13,55 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class ProviderImportTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task RunsMultipleProviderResourcesFromTransparentProfiles()
+    {
+        string[] resources = ["group-01", "group-02", "account-01", "charge-01"];
+        await using var fixture = await ProviderRuntimeFixture.PrepareAsync("configuration", configuration: true,
+            saveConfigurations: false, resourceIds: resources);
+        var source = fixture.Source;
+        var catalog = source.Definitions.Read();
+        var binding = catalog.Bindings.Single(item => item.Id == source.OtherBinding);
+        var script = catalog.Scripts.Single(item => item.Id == binding.ScriptId);
+        var request = new ConfigurationImportRequest(Guid.NewGuid(), binding.Id, binding.Revision, script.Revision,
+            resources.Select(resource => new ConfigurationImportResource(resource, 0)).ToImmutableArray());
+        Assert.Equal(resources.Length, Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow).Items.Length);
+        var profileRoot = new RuntimeLayout(source.Instance).Profiles;
+        var upstream = script.ConfigurationPaths.Select(path =>
+            Path.Combine(catalog.Roots.Single(item => item.Id == path.RootId).Path, path.RelativePath)).ToArray();
+        const string original = "{\"original\":false}";
+        foreach (var path in upstream) File.WriteAllText(path, original);
+        fixture.Start();
+        var receipt = await fixture.RunAsync();
+        Assert.Equal(NexusPipeline.Core.Execution.RecoveryOutcome.Restored, receipt.Facts.Recovery);
+        var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var paths = resources.Select((id, index) =>
+        {
+            Assert.Equal(original, File.ReadAllText(upstream[index]));
+            var directory = Assert.Single(Directory.GetDirectories(profileRoot, RuntimeFileNames.EncodeResourceId(id), SearchOption.AllDirectories));
+            var path = Path.Combine(directory, Path.GetFileName(upstream[index]));
+            Assert.Contains("\"providerChanged\":true", File.ReadAllText(path));
+            Assert.Equal(2, revisions.Read(new(binding.Id, id))?.Revision);
+            return path;
+        }).ToArray();
+        Assert.Equal(resources.Length, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        var latest = source.Definitions.Read();
+        var rename = new AutomationChanges(latest.Revision, [], [script with { Name = "Renamed provider" }], [], [], [], [], []);
+        source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "profile", rename), rename, DateTimeOffset.UtcNow);
+        Assert.All(paths, path => Assert.True(File.Exists(path)));
+        var before = File.ReadAllBytes(paths[0]);
+        var modified = File.GetLastWriteTimeUtc(paths[0]);
+        File.WriteAllBytes(paths[0], [0]);
+        Assert.Equal("configuration_profile_changed", Assert.Throws<IOException>(() => revisions.Read(new(binding.Id, resources[0]))).Message);
+        File.WriteAllBytes(paths[0], before);
+        File.SetLastWriteTimeUtc(paths[0], modified);
+        latest = source.Definitions.Read();
+        var remove = new AutomationChanges(latest.Revision, [], [], [], [], [], [],
+            [new(AutomationDefinitionKind.Binding, binding.Id, binding.Revision)]);
+        source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "profile", remove), remove, DateTimeOffset.UtcNow);
+        Assert.All(paths, path => Assert.False(File.Exists(path)));
+    }
+
     [Fact]
     public async Task CapturesCurrentProvider()
     {
@@ -28,6 +79,8 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var saved = Assert.Single(result.Items).Saved;
         Assert.Equal(ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1)), saved.Contract);
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
+        var profile = Assert.Single(Directory.GetDirectories(new RuntimeLayout(source.Instance).Profiles, "provider-main", SearchOption.AllDirectories));
+        Assert.Equal(original, File.ReadAllBytes(Path.Combine(profile, Path.GetFileName(source.Configuration))));
         var (current, savedQueries) = ConfigurationOverviewTests.ObserveRevisionReads("provider-saved", () => overview.Read(source.OtherBinding), output);
         var after = Assert.Single(current.Resources);
         Assert.True(after.IsSaved); Assert.Equal(1, after.Revision);

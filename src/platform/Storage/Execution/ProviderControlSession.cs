@@ -23,9 +23,9 @@ internal sealed class ProviderControlSession : IDisposable
     private readonly object _gate = new();
     private readonly InstanceLease _lease;
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly StepEvidenceBinding _binding;
     private readonly ExecutionProviderRegistry.PreparedExecutionProvider _authority;
     private readonly ExecutionTimeBudget _budget;
@@ -55,7 +55,7 @@ internal sealed class ProviderControlSession : IDisposable
     internal bool HasTerminal { get { lock (_gate) return _protocol.Decision is not null; } }
     internal BlobReference? WorkspaceOutput { get; private set; }
 
-    internal ProviderControlSession(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal ProviderControlSession(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, ExecutionProviderRegistry.PreparedExecutionProvider authority,
         ExecutionTimeBudget budget, ConfigurationWriterProcess? writer, ConfigurationRunController? controller, AttemptWriterState? preparedState = null)
     {
@@ -96,7 +96,7 @@ internal sealed class ProviderControlSession : IDisposable
                     snapshot.Value.BindingId.ToString("D") != step.BindingId) throw new IOException("execution_project_unbound");
                 ExecutionTaskRetry? retry;
                 using (var history = database.AttemptReads?.Find(binding.ParentJournalId) is null
-                    ? null : JournalReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId))
+                    ? null : AttemptPlanReadScope.HoldAttempt(instance, contracts, database, binding.ParentJournalId))
                 {
                     retry = TaskRetryEvidence.ForJob(instance, contracts, context.Total, binding);
                 }

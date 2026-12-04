@@ -40,7 +40,7 @@ internal sealed class AdmissionPublicationFixture : IDisposable
             Store = new(source.Instance, source.Database, new()); var sessionId = Guid.NewGuid();
             _prepared = Store.Prepare(sessionId, Request);
             var claims = PhysicalResourceAdmission.Merge(_prepared.AllPhysicalClaims.Concat([
-                new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+                new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new($"configuration:script:{script.Id:D}", ResourceClaimMode.Mutation),
                 new(ConfigurationRevisionService.ResourceKey(address), ResourceClaimMode.Mutation)]));
             _root = Assert.IsType<ResourceOperationLease>(Admission.Resources.TryAcquire(sessionId, claims).Lease);

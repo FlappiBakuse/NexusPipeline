@@ -30,7 +30,7 @@ public sealed class StopPublicationTests
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)); fixture.AssertClosed(stopped, executed: true);
         Assert.Equal(root.ProcessId, stopped.Closure.Root!.ProcessId);
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
-        var evidence = proof.Use(binding, value => value); var blobs = new ImmutableBlobStore(source.Instance, new());
+        var evidence = proof.Use(binding, value => value); var blobs = new RuntimePayloadStore(source.Instance, new());
         var original = StepEvidenceCodec.Read(blobs, binding, evidence.Artifact);
         Assert.Equal(knownBusiness ? "execution_business_failed" : "execution_step_stall_timeout", original.Stop!.ReasonCode);
         var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);

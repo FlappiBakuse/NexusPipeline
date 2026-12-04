@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Journals;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-public sealed class ConfigurationSessionFactory(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class ConfigurationSessionFactory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, RecoveryIndex recovery)
 {
     internal IConfigurationPersistenceObserver? RestorationObserver { get; init; }
@@ -32,10 +32,11 @@ public sealed class ConfigurationSessionFactory(RuntimeInstance instance, StateD
         var session = new ConfigurationRunStore(instance, database, contracts).Read(sessionId, subject)
             ?? throw new IOException("configuration_run_missing");
         var exchange = new ConfigurationEditExchange(instance, database, contracts);
+        var backups = new ActiveRunBackups(instance, database, lease);
         foreach (var resource in session.Resources)
             if (cancellationAccepted)
-                await exchange.RestoreCancelledRunAsync(session, resource.JournalId, RestorationObserver).ConfigureAwait(false);
-            else if (exchange.Restore(resource.JournalId) == ConfigurationRecoveryResult.Quarantined)
+                await exchange.RestoreCancelledRunAsync(session, resource.JournalId, RestorationObserver, backups).ConfigureAwait(false);
+            else if (exchange.Restore(resource.JournalId, RestorationObserver, backups: backups) == ConfigurationRecoveryResult.Quarantined)
                 throw new IOException("execution_configuration_restoration_unverified");
     }
 }

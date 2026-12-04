@@ -15,17 +15,17 @@ internal sealed class ConfigurationCrashFixture
     private readonly string _report;
     private readonly RuntimeInstance _instance;
     private readonly FrozenConfigurationExchange _plan;
-    private readonly JournalStore _store;
-    private readonly RecoveryJournalRegistry _registry;
+    private readonly OperationStateStore _store;
+    private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _outbox;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ConfigurationSwap _swap;
     private readonly ConfigurationWorkspaceCodec _workspace;
     private readonly ConfigurationWriterObservation _stopped;
     private JsonObject _journal;
 
     private ConfigurationCrashFixture(string faultPoint, string report, RuntimeInstance instance, FrozenConfigurationExchange plan,
-        JournalStore store, StateDatabase database, ConfigurationSwap swap, ConfigurationWorkspaceCodec workspace)
+        OperationStateStore store, NexusStateDatabase database, ConfigurationSwap swap, ConfigurationWorkspaceCodec workspace)
     {
         _faultPoint = faultPoint;
         _report = report;
@@ -57,11 +57,11 @@ internal sealed class ConfigurationCrashFixture
             var contracts = new ContractReader();
             var instance = new InstanceRoot(contracts).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, contracts);
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
             var plan = new ConfigurationPlanCodec(instance, contracts, blobs).Read(reference);
             OwnedFixtureEvidence.RequirePath(plan.TargetPath);
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "diagnostics"));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "diagnostics"));
             if (mode is "accept-initial" or "recover-initial")
                 return await InitialCrashFixture.RunAsync(mode, input, instance, plan, database, report);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);

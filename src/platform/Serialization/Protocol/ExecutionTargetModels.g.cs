@@ -45,11 +45,11 @@ public sealed record ExecutionTargetAndroid
     public EmulatorTargetFrozen? Emulator { get; init; }
     /// <summary>Schema field <c>tool</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("tool")]
-    public required ExecutionPlanInterpreterImage Tool { get; init; }
+    public required ExecutionValuesInterpreterImage Tool { get; init; }
     /// <summary>Schema field <c>screenshotTool</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("screenshotTool")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public ExecutionPlanInterpreterImage? ScreenshotTool { get; init; }
+    public ExecutionValuesInterpreterImage? ScreenshotTool { get; init; }
     /// <summary>Schema field <c>endpoint</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("endpoint")]
     public required string Endpoint { get; init; }
@@ -77,7 +77,7 @@ public sealed record ExecutionTargetAndroidMapping
     public required long EndpointPort { get; init; }
     /// <summary>Schema field <c>infoEvidence</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("infoEvidence")]
-    public required ExecutionPlanPlanReference InfoEvidence { get; init; }
+    public required ExecutionValuesPlanReference InfoEvidence { get; init; }
     /// <summary>Schema field <c>managerImageSha256</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("managerImageSha256")]
     public required string ManagerImageSha256 { get; init; }
@@ -90,12 +90,12 @@ public sealed record ExecutionTargetLaunch
     /// <summary>Schema field <c>launchKind</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("launchKind")]
     public required string LaunchKind { get; init; }
-    /// <summary>Schema field <c>source</c>; constraints are owned by execution-target.schema.json.</summary>
-    [JsonPropertyName("source")]
-    public required ExecutionPlanInterpreterImage Source { get; init; }
-    /// <summary>Schema field <c>command</c>; constraints are owned by execution-target.schema.json.</summary>
-    [JsonPropertyName("command")]
-    public required ExecutionPlanInterpreterImage Command { get; init; }
+    /// <summary>Schema field <c>sourcePath</c>; constraints are owned by execution-target.schema.json.</summary>
+    [JsonPropertyName("sourcePath")]
+    public required string SourcePath { get; init; }
+    /// <summary>Schema field <c>commandPath</c>; constraints are owned by execution-target.schema.json.</summary>
+    [JsonPropertyName("commandPath")]
+    public required string CommandPath { get; init; }
     /// <summary>Schema field <c>sourceArguments</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("sourceArguments")]
     public required IReadOnlyList<string> SourceArguments { get; init; }
@@ -105,9 +105,6 @@ public sealed record ExecutionTargetLaunch
     /// <summary>Schema field <c>workingDirectory</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("workingDirectory")]
     public required string WorkingDirectory { get; init; }
-    /// <summary>Schema field <c>workingDirectoryIdentity</c>; constraints are owned by execution-target.schema.json.</summary>
-    [JsonPropertyName("workingDirectoryIdentity")]
-    public required FileTreePhysicalIdentity WorkingDirectoryIdentity { get; init; }
 }
 
 /// <summary>Wire shape from execution-target.schema.json; validate the schema before use.</summary>
@@ -117,9 +114,9 @@ public sealed record ExecutionTargetPc
     /// <summary>Schema field <c>launch</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("launch")]
     public required ExecutionTargetLaunch Launch { get; init; }
-    /// <summary>Schema field <c>readyImage</c>; constraints are owned by execution-target.schema.json.</summary>
-    [JsonPropertyName("readyImage")]
-    public required ExecutionPlanInterpreterImage ReadyImage { get; init; }
+    /// <summary>Schema field <c>readyExecutable</c>; constraints are owned by execution-target.schema.json.</summary>
+    [JsonPropertyName("readyExecutable")]
+    public required string ReadyExecutable { get; init; }
     /// <summary>Schema field <c>readinessMode</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("readinessMode")]
     public required string ReadinessMode { get; init; }

@@ -72,7 +72,7 @@ internal sealed class InstalledProviderFixture : IAsyncDisposable
             }
         }, catalog);
         Package.Publish();
-        var registry = new RecoveryJournalRegistry(Source.Database);
+        var registry = new OperationRecoveryStore(Source.Database);
         _ = registry.PublishVerified(registry.ReadSnapshot().Revision);
         var parent = Path.Combine(Source.Instance.RuntimeRoot, "extensions"); Directory.CreateDirectory(parent);
         Roots = new(Path.Combine(Source.Root, "host"), parent);
@@ -80,7 +80,7 @@ internal sealed class InstalledProviderFixture : IAsyncDisposable
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Mutation)
+            new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Mutation)
         }.Concat(PhysicalResourceAdmission.Read(target))
             .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, Package.OperationId))));
         Root = Execution.Resources.TryAcquire(Package.OperationId, claims).Lease ?? throw new IOException("fixture_install_root_unavailable");

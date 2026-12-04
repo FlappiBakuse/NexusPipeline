@@ -7,7 +7,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class AndroidControlSequence
 {
-    internal static void RequireNext(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireNext(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, AndroidCommandRequest request,
         IReadOnlyList<AndroidCommandRegistration> prefix, BlobReference? previousObservation)
     {
@@ -43,7 +43,7 @@ internal static class AndroidControlSequence
         }
     }
 
-    private static void RequireCleanup(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static void RequireCleanup(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, AndroidCommandRequest request,
         IReadOnlyList<AndroidCommandRegistration> prefix, BlobReference? previousObservation)
     {
@@ -103,7 +103,7 @@ internal static class AndroidControlSequence
                 item.Meaning.State == ExecutionAndroidState.ShutdownRequested)) throw Invalid();
     }
 
-    internal static bool CleanupMappingProven(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static bool CleanupMappingProven(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, IReadOnlyList<AndroidCommandRegistration> prefix, BlobReference? previousObservation)
     {
         var index = prefix.ToList().FindLastIndex(item => item.Purpose == AndroidCommandPurpose.CleanupReadiness &&

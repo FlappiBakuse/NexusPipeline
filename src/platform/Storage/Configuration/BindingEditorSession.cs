@@ -21,7 +21,7 @@ internal sealed class BindingEditorSession(
     IReadOnlyList<ConfigurationTarget> targets, ScriptSourceService sources, IReadOnlyDictionary<string, long> baseline,
     RuntimeInstance instance, ContractReader contracts, ConfigurationEditController controller)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
     internal string? InitialId => initial?.CandidateId ?? savedSource?.CandidateId;
 
     internal BindingEditorSession ForSession(Guid id) => new(id, binding, script, root, editor, installedRevision, originals,

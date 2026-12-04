@@ -38,7 +38,7 @@ internal sealed class TargetCommandOutput : IOutputByteSink
 
     internal bool IsComplete { get { lock (_gate) return !_failed && _stdout && _stderr; } }
 
-    internal ImmutableArray<TargetCommandPart> Persist(ImmutableBlobStore blobs)
+    internal ImmutableArray<TargetCommandPart> Persist(RuntimePayloadStore blobs)
     {
         lock (_gate)
         {

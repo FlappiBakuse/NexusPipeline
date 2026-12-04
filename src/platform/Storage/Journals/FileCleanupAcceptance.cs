@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Storage.Journals;
 
 public sealed record CleanupAcceptanceResult(OperationAcceptance Acceptance, Guid JournalId, BlobReference Plan);
 
-public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     ICleanupPersistenceObserver? observer = null, PayloadApplyRoots? payloadRoots = null)
 {
     public CleanupAcceptanceResult Accept(OperationIdentity operation, FrozenFileCleanup candidate, DateTimeOffset acceptedAt)
@@ -30,7 +30,7 @@ public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractRead
     {
         if (operation.OperationId != candidate.OperationId || database.InstanceId != instance.InstanceId)
             throw new IOException("cleanup_acceptance_identity_unbound");
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var codec = new CleanupPlanCodec(instance, contracts, blobs, database, payloadRoots);
         var reference = codec.Persist(candidate);
         work?.RequirePlanReference(reference);
@@ -40,18 +40,17 @@ public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractRead
             reference.RelativePath, reference.Sha256, FileCleanupItems.Keys(plan));
         var effects = FileCleanupItems.Steps(plan).Select(step => new FileEffect(plan.JournalId, step, FileEffectAction.RemoveOwned,
             FileEffectState.Pending, reference.Sha256, null)).ToArray();
-        var result = work is null ? new RecoveryJournalRegistry(database).AcceptPrepared(operation, registered, effects, acceptedAt) :
+        var result = work is null ? new OperationRecoveryStore(database).AcceptPrepared(operation, registered, effects, acceptedAt) :
             database.Write((connection, transaction) =>
             {
                 work.RequireInside(connection, transaction, allowUnaccepted: true);
-                return RecoveryJournalRegistry.AcceptPreparedInside(connection, transaction, operation, registered, effects,
+                return OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, registered, effects,
                     acceptedAt, FileCleanupItems.Claims(plan), JournalWriterStore.CurrentWriter);
             });
         if (!result.Acceptance.IsNew)
         {
-            var original = new RecoveryJournalRegistry(database).ReadJournal(result.JournalId);
-            var path = Path.Combine(instance.RuntimeRoot, original.PlanPath);
-            return new(result.Acceptance, original.JournalId, new(original.PlanPath, new FileInfo(path).Length, original.PlanDigest));
+            var original = new OperationRecoveryStore(database).ReadJournal(result.JournalId);
+            return new(result.Acceptance, original.JournalId, RuntimePayloadStore.PlanReference(instance, original.PlanPath, original.PlanDigest));
         }
         observer?.Reached(CleanupPersistencePoint.AcceptanceCommitted, registered.JournalId, 1, JournalPhase.Prepared);
         MaterializeInitial(registered);
@@ -68,7 +67,7 @@ public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractRead
             UpdatedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'"), ResourceKeys = journal.ResourceKeys,
             Participants = [], Receipts = []
         };
-        new JournalStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
     }
 }
 

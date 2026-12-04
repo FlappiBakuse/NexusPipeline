@@ -193,7 +193,7 @@ public sealed class InstalledActivationTests
             var catalog = Assert.IsType<ExtensionCatalogSaved>(bound.Source.Package!.Catalog);
             void SetReady(int ready)
             {
-                using var connection = DatabaseConnections.Open(context.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+                using var connection = DatabaseConnections.Open(context.Database.DatabasePath);
                 using var command = connection.CreateCommand();
                 command.CommandText = "UPDATE main.recovery_index_state SET ready=$ready WHERE singleton=1;";
                 command.Parameters.AddWithValue("$ready", ready);
@@ -213,7 +213,7 @@ public sealed class InstalledActivationTests
             context.Database.Write((connection, transaction) =>
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "DELETE FROM extensions.extension_catalog_heads;";
+                command.CommandText = "DELETE FROM main.extension_catalog_heads;";
                 return command.ExecuteNonQuery();
             });
             try { Assert.Throws<IOException>(() => origin.RequireCurrent()); }
@@ -222,8 +222,8 @@ public sealed class InstalledActivationTests
                 context.Database.Write((connection, transaction) =>
                 {
                     using var command = connection.CreateCommand(); command.Transaction = transaction;
-                    command.CommandText = "INSERT INTO extensions.extension_catalog_heads(format,channel,sequence,catalog_sha) " +
-                        "SELECT format,channel,sequence,catalog_sha FROM extensions.extension_catalog_acceptances;";
+                    command.CommandText = "INSERT INTO main.extension_catalog_heads(format,channel,sequence,catalog_sha) " +
+                        "SELECT format,channel,sequence,catalog_sha FROM main.extension_catalog_acceptances;";
                     return command.ExecuteNonQuery();
                 });
             }
@@ -231,7 +231,7 @@ public sealed class InstalledActivationTests
             Assert.Throws<IOException>(() => { using var writer = File.Open(revision, FileMode.Open, FileAccess.Write, FileShare.Read); });
             void ChangePhase(string phase)
             {
-                using var connection = DatabaseConnections.Open(context.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+                using var connection = DatabaseConnections.Open(context.Database.DatabasePath);
                 using var command = connection.CreateCommand();
                 command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
                 command.Parameters.AddWithValue("$phase", phase);
@@ -263,7 +263,7 @@ public sealed class InstalledActivationTests
             fixture.Package.Catalog.Contracts, fixture.Roots, fixture.Package.Catalog.Resources, fixture.Package.Catalog.Index,
             catalog, fixture.Activator);
 
-    private static async Task RechecksWriterState(StateDatabase database, Guid journal, InstalledActivationOrigin origin)
+    private static async Task RechecksWriterState(NexusStateDatabase database, Guid journal, InstalledActivationOrigin origin)
     {
         var directory = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "writer-read-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);

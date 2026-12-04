@@ -15,6 +15,40 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class RetryRuntimeTests
 {
+    [Fact(DisplayName = "The Retry Worker Sleeps Until The Frozen NotBefore And Idles When The Queue Empties")]
+    public async Task WakesAtFrozenRetryDeadline()
+    {
+        await using var fixture = await ProviderRuntimeFixture.PrepareAsync("retry-interrupted",
+            retrySafe: true, retryApproved: true, maximumAttempts: 2, retryDelaySeconds: 5);
+        fixture.Start();
+        var first = await fixture.RunInterruptedAsync();
+        var source = fixture.Source;
+        var clock = new CompletionControlledClock();
+        var retry = new ExecutionRetryService(source.Instance, source.Database, new(), source.Lease, fixture.Service, timeProvider: clock);
+        TimeSpan delay;
+        using (var pending = Assert.IsType<PreparedExecutionRetry>(retry.Prepare(first.Facts.RunId, first.Facts.AttemptId, clock.GetUtcNow())))
+            delay = pending.Frozen.NotBefore - clock.GetUtcNow();
+        Assert.True(delay > TimeSpan.Zero);
+        using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var worker = retry.RunAsync(stopping.Token);
+        try
+        {
+            var armed = clock.NextDelay!.Value;
+            Assert.InRange(armed, delay, delay + TimeSpan.FromMilliseconds(1));
+            clock.Advance(delay - TimeSpan.FromTicks(1));
+            Assert.Equal(0, fixture.Base.Inbox.PendingCount);
+            var realDelay = clock.GetUtcNow() + TimeSpan.FromTicks(1) - TimeProvider.System.GetUtcNow();
+            if (realDelay > TimeSpan.Zero) await Task.Delay(realDelay + TimeSpan.FromMilliseconds(1), stopping.Token);
+            clock.Advance(armed - delay + TimeSpan.FromTicks(1));
+            while (fixture.Base.Inbox.PendingCount == 0) await Task.Delay(10, stopping.Token);
+            var final = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(stopping.Token));
+            Assert.Equal(first.Facts.RunId, final.Facts.RunId);
+            Assert.Equal(2, final.Facts.Ordinal);
+            Assert.Null(clock.NextDelay);
+        }
+        finally { await stopping.CancelAsync(); await worker; }
+    }
+
     [Fact(DisplayName = "Ordinary Invocations And Cold Recovery Share The Frozen Attempt Limit And Stable Business Key")]
     public async Task SharesAttemptLimits()
     {
@@ -31,7 +65,7 @@ public sealed class RetryRuntimeTests
         var first = Assert.IsType<AttemptReceipt>(await running);
         Assert.Equal(LifecycleOutcome.Interrupted, first.Facts.Lifecycle);
         Assert.Equal(1, first.Facts.Ordinal); RequireClosure(fixture, first);
-        var original = new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
+        var original = new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
         var finality = new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new());
         Assert.False(finality.IsFinal(first));
         var retries = Retry(fixture);
@@ -44,7 +78,7 @@ public sealed class RetryRuntimeTests
         Assert.Equal(2, second.Facts.Ordinal); Assert.Equal(EngineOutcome.Failed, second.Facts.Engine);
         Assert.Equal(BusinessOutcome.NotApplicable, second.Facts.Business); RequireClosure(fixture, second);
         Assert.Equal(first, new AttemptReceiptStore(fixture.Source.Database).Read(first.Facts.AttemptId));
-        Assert.Equal(original, new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
+        Assert.Equal(original, new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
         var attempts = File.ReadAllLines(fixture.Marker + ".attempts").Select(line => line.Split('|')).ToArray();
         Assert.Equal(3, attempts.Length); Assert.Equal(attempts[0][0], attempts[1][0]); Assert.NotEqual(attempts[1][0], attempts[2][0]);
         Assert.Equal(["1", "1", "2"], attempts.Select(item => item[1]));
@@ -178,7 +212,7 @@ public sealed class RetryRuntimeTests
             _ => "UPDATE main.execution_retry_intents SET document_json=json_set(document_json,'$.totalPlan.sha256','" + new string('b', 64) + "');"
         });
         var before = RuntimeFingerprint.CaptureDatabaseFiles(fixture.Source.Database.DatabasePath, DatabaseDomain.All);
-        var rejected = Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Source.Instance,
+        var rejected = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
             Path.Combine(fixture.Source.Root, "retry-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new()), fixture.Source.Lease));
         Assert.Equal("execution_retry_source_unbound", rejected.Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(fixture.Source.Database.DatabasePath, DatabaseDomain.All));
@@ -238,7 +272,7 @@ public sealed class RetryRuntimeTests
 
     private static void RequireProjectionIsolation(RuntimeInstance instance, AttemptWriterState state)
     {
-        var history = new JournalStore(instance, new()).ReadAllRevisions(state.Journal.JournalId);
+        var history = new OperationStateStore(instance, new()).ReadAllRevisions(state.Journal.JournalId);
         var root = history[^1].Root;
         var participants = root.GetProperty("participants").EnumerateArray().ToArray();
         var step = Assert.Single(state.Total.Steps);

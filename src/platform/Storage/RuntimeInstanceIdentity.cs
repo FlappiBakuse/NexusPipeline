@@ -37,7 +37,8 @@ public sealed class InstanceRoot
         Directory.CreateDirectory(root);
         var created = new Instance
         {
-            Format = "nexus.instance", Version = 1, InstanceId = Guid.NewGuid().ToString("D"),
+            Format = "nexus.instance", Version = 1, DataFormatVersion = RuntimeLayout.DataFormatVersion,
+            InstanceId = Guid.NewGuid().ToString("D"),
             RuntimeRoot = root, CreatedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'")
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(created);

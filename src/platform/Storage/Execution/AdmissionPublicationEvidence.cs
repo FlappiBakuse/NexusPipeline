@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AdmissionPublicationEvidence(RuntimeInstance instance, StateDatabase database,
+internal sealed class AdmissionPublicationEvidence(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, Guid? completedCleanup = null) : IRecoveryEvidence
 {
     public IReadOnlyList<ResourceIsolation> ProjectAdmission(RecoveryRegistrySnapshot verified) =>
@@ -18,7 +18,7 @@ internal sealed class AdmissionPublicationEvidence(RuntimeInstance instance, Sta
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("execution_admission_publication_instance_unbound");
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var snapshot = registry.ReadActiveSnapshot();
         RecoveryRegistryPolicy.Verify(snapshot);
         RequireRegistered(registered, snapshot.Journals);

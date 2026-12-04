@@ -5,7 +5,7 @@ using NexusPipeline.Platform.Storage.Journals;
 
 namespace NexusPipeline.Platform.Storage;
 
-internal sealed class PayloadTreeEffects(FileTreeScanner scanner, FileTreeArchive archive) : IPayloadRestoration
+internal sealed class PayloadTreeEffects(FileTreeScanner scanner, RuntimeTreeTransfer archive) : IPayloadRestoration
 {
     internal PhysicalObjectIdentity CreateWorkspace(FrozenPayloadApply plan)
     {

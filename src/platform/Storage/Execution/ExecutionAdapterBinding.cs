@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal static class ExecutionAdapterBinding
 {
     internal static IReadOnlyList<BlobReference> Require(ExecutionPlan plan, AutomationBundle bundle,
-        ImmutableBlobStore blobs, ContractReader contracts, List<IDisposable> manifestHolds,
+        RuntimePayloadStore blobs, ContractReader contracts, List<IDisposable> manifestHolds,
         IReadOnlyDictionary<string, byte[]>? previewInputs, bool verifyCompiledContents)
     {
         Dictionary<(BlobReference Reference, string ExtensionId), ExtensionManifest>? manifests = null;
@@ -80,20 +80,20 @@ internal static class ExecutionAdapterBinding
         return held.Distinct().ToArray();
     }
 
-    internal static IEnumerable<BlobReference> References(ExecutionPlan total, ImmutableBlobStore blobs) => total.Steps.Where(step => step.Adapter is not null)
+    internal static IEnumerable<BlobReference> References(ExecutionPlan total, RuntimePayloadStore blobs) => total.Steps.Where(step => step.Adapter is not null)
         .SelectMany(step => new[] { Reference(step.Adapter!.Manifest), Reference(step.Adapter.Script),
             new BlobReference(step.Adapter.InstalledFootprint.RelativePath, step.Adapter.InstalledFootprint.SizeBytes, step.Adapter.InstalledFootprint.Sha256) })
         .Concat(total.Steps.SelectMany(step => step.Adapter?.SourceFiles ?? []).Select(file => SourceReference(file.Content)))
         .Concat(ExecutionCompilationBinding.References(total, blobs)).Distinct();
 
     internal static void RequireFrozenConfiguration(ExecutionPlan total, ExecutionPlanStep step, ConfigurationRevision source,
-        ImmutableBlobStore blobs, ContractReader contracts)
+        RuntimePayloadStore blobs, ContractReader contracts)
     {
         var resource = step.Adapter?.Resources.SingleOrDefault(item => item.ResourceId == source.Address.ResourceId) ?? throw Invalid();
         var entry = source.Tree.Entries.SingleOrDefault(item => item.Kind == FileObjectKind.File && item.RelativePath == resource.RelativePath) ?? throw Invalid();
         if (source.Revision != resource.Revision || entry.Sha256 != resource.Sha256) throw Invalid();
         var reference = total.DefinitionBundle;
-        var bundle = JournalReadScope.ReadDefinitions(blobs.Instance, total);
+        var bundle = AttemptPlanReadScope.ReadDefinitions(blobs.Instance, total);
         using var input = bundle is null ? blobs.OpenVerified(new(reference.RelativePath, reference.SizeBytes, reference.Sha256)) : null;
         if (bundle is null)
         {
@@ -109,10 +109,10 @@ internal static class ExecutionAdapterBinding
         ConfigurationRevisionPolicy.RequireCurrentContract(source, contract);
     }
 
-    internal static IEnumerable<(string Path, long Size, string Sha256, FileTreePhysicalIdentity Identity, FileTreePhysicalIdentity Parent)> SourceFiles(ExecutionPlanStep step)
+    internal static IEnumerable<(string Path, long Size, string Sha256, ExecutionValuesPhysicalIdentity Identity, ExecutionValuesPhysicalIdentity Parent)> SourceFiles(ExecutionPlanStep step)
         => (step.Adapter?.SourceFiles ?? []).Select(file => (file.Path, file.Content.SizeBytes, file.Content.Sha256, file.Identity, file.ParentIdentity));
 
-    private static byte[] Read(BlobReference reference, ImmutableBlobStore blobs, IReadOnlyDictionary<string, byte[]>? preview,
+    private static byte[] Read(BlobReference reference, RuntimePayloadStore blobs, IReadOnlyDictionary<string, byte[]>? preview,
         List<IDisposable>? held = null)
     {
         byte[] bytes;

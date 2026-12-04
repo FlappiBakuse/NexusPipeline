@@ -14,13 +14,13 @@ using System.Text.Json.Nodes;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed record HookEvidenceDocument(string Format, int Version, StepEvidenceBinding Binding,
-    string Role, BlobReference? RawOutput, BlobReference Closure, ProcessIdentity? Root, int? ExitCode,
+    string Role, RawOutputReference? RawOutput, BlobReference Closure, ProcessIdentity? Root, int? ExitCode,
     EngineOutcome Engine, string ReasonCode);
 
-internal sealed class HookEvidenceReader(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class HookEvidenceReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal const string Format = "nexus.execution.hook-evidence";
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal HookEvidenceDocument Read(StepEvidenceBinding binding, string role, BlobReference artifact, bool verifyContents = true) =>
         ReadCore(binding, role, artifact, verifyContents, null).Document;
@@ -29,11 +29,11 @@ internal sealed class HookEvidenceReader(RuntimeInstance instance, StateDatabase
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context, bool verifyContents = true) =>
         ReadCore(binding, role, artifact, verifyContents, context).Document;
 
-    internal (BlobReference Reference, RawOutputManifest Raw)? ReadValidatedOutput(StepEvidenceBinding binding, string role, BlobReference artifact,
+    internal (RawOutputReference Reference, RawOutputManifest Raw)? ReadValidatedOutput(StepEvidenceBinding binding, string role, BlobReference artifact,
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context) =>
         ReadCore(binding, role, artifact, verifyContents: false, context).Output;
 
-    private (HookEvidenceDocument Document, (BlobReference Reference, RawOutputManifest Raw)? Output) ReadCore(
+    private (HookEvidenceDocument Document, (RawOutputReference Reference, RawOutputManifest Raw)? Output) ReadCore(
         StepEvidenceBinding binding, string role, BlobReference artifact, bool verifyContents,
         (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root)? validatedContext)
     {
@@ -49,8 +49,8 @@ internal sealed class HookEvidenceReader(RuntimeInstance instance, StateDatabase
         var reader = new StepEvidenceReader(instance, database, contracts);
         var context = validatedContext ?? reader.Context(binding, role);
         var closure = new JobClosureStore(instance, database, contracts).ReadForExecutionEvidence(binding.ParentJournalId,
-            binding.WriterId, binding.JobName, binding.SessionId) ?? throw Invalid();
-        if (value.Closure != reader.ClosureReference(binding) || closure.InstanceId != binding.InstanceId ||
+            binding.WriterId, binding.JobName, binding.SessionId, value.Closure ?? throw Invalid()) ?? throw Invalid();
+        if (closure.InstanceId != binding.InstanceId ||
             closure.OperationId != binding.ParentOperationId || closure.JournalIds.Length != 1 || closure.JournalIds[0] != binding.ParentJournalId ||
             closure.RunElapsedMilliseconds != context.Job.ClosedElapsedMilliseconds || context.Job.ClosedElapsedMilliseconds is null ||
             value.Root != context.Root || closure.Root != context.Root || (value.Engine == EngineOutcome.NotStarted) != !closure.WasExecuted ||
@@ -61,12 +61,8 @@ internal sealed class HookEvidenceReader(RuntimeInstance instance, StateDatabase
         {
             var raw = RawOutputCodec.Read(_blobs, binding, reference);
             if (!raw.IsFinal || raw.FileLogBaseline is not null || !raw.FileSources.IsEmpty) throw Invalid();
-            if (verifyContents)
-            {
-                var retirement = VerifiedRecordRetirement.ForArtifact(instance, database, contracts, binding, role, artifact);
-                foreach (var part in raw.Parts)
-                    if (retirement?.Contains(part.Content) != true) _blobs.Verify(part.Content);
-            }
+            if (verifyContents && !RunMediaRetention.IsRetired(instance, binding.RunId, RetirementContentKind.Logs))
+                RunLogFile.RequireAvailable(instance, reference);
             return (value, (reference, raw));
         }
         else if (value.ExitCode is not null) throw Invalid();
@@ -74,22 +70,16 @@ internal sealed class HookEvidenceReader(RuntimeInstance instance, StateDatabase
     }
 
     internal IReadOnlyList<BlobReference> ReadReferences(StepEvidenceBinding binding, string role, BlobReference artifact)
-        => References(ReadCore(binding, role, artifact, verifyContents: false, null), artifact);
+    {
+        _ = ReadCore(binding, role, artifact, verifyContents: false, null);
+        return [artifact];
+    }
 
     internal IReadOnlyList<BlobReference> ReadValidatedReferences(StepEvidenceBinding binding, string role, BlobReference artifact,
-        (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context) =>
-        References(ReadCore(binding, role, artifact, verifyContents: false, context), artifact);
-
-    private static IReadOnlyList<BlobReference> References(
-        (HookEvidenceDocument Document, (BlobReference Reference, RawOutputManifest Raw)? Output) evidence, BlobReference artifact)
+        (ExecutionPlan Total, StepWriterState Job, ProcessIdentity? Root) context)
     {
-        var refs = new List<BlobReference> { artifact, evidence.Document.Closure };
-        if (evidence.Output is { } output)
-        {
-            refs.Add(output.Reference);
-            refs.AddRange(output.Raw.Parts.Select(part => part.Content));
-        }
-        return refs.Distinct().ToArray();
+        _ = ReadCore(binding, role, artifact, verifyContents: false, context);
+        return [artifact];
     }
 
     internal static string Reason(EngineOutcome engine) => engine switch
@@ -166,7 +156,7 @@ internal static class HookResultCodec
 internal sealed class PreparedHookResult
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ConfigurationWriterProcess? _writer;
@@ -176,15 +166,15 @@ internal sealed class PreparedHookResult
     internal string Role { get; }
     private readonly BlobReference _artifact;
 
-    private PreparedHookResult(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    private PreparedHookResult(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, string role, BlobReference artifact, ConfigurationWriterProcess? writer, StoppedConfigurationEditor? stopped, ConfigurationRunController? controller = null)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
         Binding = binding; Role = role; _artifact = artifact; _writer = writer; _stopped = stopped; _controller = controller;
     }
 
-    internal static PreparedHookResult Live(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, string role, BlobReference raw, ConfigurationWriterProcess writer, StoppedConfigurationEditor stopped)
+    internal static PreparedHookResult Live(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
+        StepEvidenceBinding binding, string role, RawOutputReference raw, ConfigurationWriterProcess writer, StoppedConfigurationEditor stopped)
     {
         lease.VerifyHeld(instance);
         return writer.UseStepEvidence<PreparedHookResult>(binding, stopped, (root, code) =>
@@ -193,13 +183,13 @@ internal sealed class PreparedHookResult
             var closure = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding);
             var document = new HookEvidenceDocument(HookEvidenceReader.Format, 1, binding, role, raw, closure,
                 root, code, engine, HookEvidenceReader.Reason(engine));
-            var artifact = new ImmutableBlobStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
+            var artifact = new RuntimePayloadStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
             return new(instance, database, contracts, lease, binding, role, artifact, writer, stopped);
         });
     }
 
-    internal static PreparedHookResult Live(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
-        StepEvidenceBinding binding, string role, BlobReference raw, ConfigurationRunController controller, StoppedConfigurationEditor stopped)
+    internal static PreparedHookResult Live(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
+        StepEvidenceBinding binding, string role, RawOutputReference raw, ConfigurationRunController controller, StoppedConfigurationEditor stopped)
     {
         lease.VerifyHeld(instance);
         return controller.UseStepEvidence<PreparedHookResult>(binding, stopped, (root, code) =>
@@ -208,12 +198,12 @@ internal sealed class PreparedHookResult
             var closure = new StepEvidenceReader(instance, database, contracts).ClosureReference(binding);
             var document = new HookEvidenceDocument(HookEvidenceReader.Format, 1, binding, role, raw, closure,
                 root, code, engine, HookEvidenceReader.Reason(engine));
-            var artifact = new ImmutableBlobStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
+            var artifact = new RuntimePayloadStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
             return new(instance, database, contracts, lease, binding, role, artifact, null, stopped, controller);
         });
     }
 
-    internal static PreparedHookResult Interrupted(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal static PreparedHookResult Interrupted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, string role)
     {
         lease.VerifyHeld(instance);
@@ -224,7 +214,7 @@ internal sealed class PreparedHookResult
         var engine = context.Root is null ? EngineOutcome.NotStarted : EngineOutcome.Unknown;
         var document = new HookEvidenceDocument(HookEvidenceReader.Format, 1, binding, role, null, closure,
             context.Root, null, engine, HookEvidenceReader.Reason(engine));
-        var artifact = new ImmutableBlobStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
+        var artifact = new RuntimePayloadStore(instance, contracts).PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document, StepResultCodec.Options));
         return new(instance, database, contracts, lease, binding, role, artifact, null, null);
     }
 
@@ -253,7 +243,7 @@ internal sealed class PreparedHookResult
             var held = new List<IDisposable>();
             try
             {
-                var blobs = new ImmutableBlobStore(_instance, _contracts);
+                var blobs = new RuntimePayloadStore(_instance, _contracts);
                 foreach (var reference in new HookEvidenceReader(_instance, _database, _contracts).ReadReferences(Binding, Role, _artifact))
                     held.Add(blobs.OpenVerified(reference));
                 return callback(_artifact, value);

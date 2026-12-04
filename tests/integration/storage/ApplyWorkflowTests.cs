@@ -26,7 +26,7 @@ public sealed class ApplyWorkflowTests
         string[] expectedExtensions = enabled ? ["fixture-plugin"] : [];
         Assert.Equal(expectedExtensions, fixture.Activator.ReadPublishedScopes().Select(scope => scope.ExtensionId));
         Assert.Equal(JournalPhase.Committed, fixture.Binding().Read(accepted.JournalId, accepted.Plan).Registered.Phase);
-        Assert.True(new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadSnapshot().IsReady);
+        Assert.True(new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadSnapshot().IsReady);
         Assert.Equal(1, fixture.Handler.Requests);
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Package.Catalog.Instance.RuntimeRoot, "staging")));
     }

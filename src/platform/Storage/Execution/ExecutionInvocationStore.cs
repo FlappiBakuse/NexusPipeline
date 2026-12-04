@@ -14,7 +14,7 @@ using System.Text.Json.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class ExecutionInvocationStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+internal sealed class ExecutionInvocationStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
 {
     internal static bool HasOrdinaryFailure(AttemptWriterState state, string stepId)
     {
@@ -45,7 +45,7 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, StateDa
         AttemptTerminalEvidence.RequireArtifacts(instance, database, contracts, state);
         StepWritersEvidence.RequireStopped(instance, database, contracts, journalId, state.AllJobs.Where(job => job.StepId == stepId));
         using var restored = RunBindingEvidence.HoldRestored(instance, database, contracts, state, [stepId]);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             AttemptTerminalEvidence.RequireRestoredInside(connection, transaction, state, stepId: stepId);
@@ -64,13 +64,13 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, StateDa
         var next = JournalDocument.Read(bytes, contracts);
         RequireStructure(instance, database, contracts, state, state.Latest, next, item);
         if (budget.Read().Remaining <= TimeSpan.Zero) return false;
-        new JournalStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes);
+        new OperationStateStore(instance, contracts).Append(journalId, state.Latest.Revision, bytes);
         ExecutionAttemptProjection.Synchronize(instance, database, contracts,
             AttemptWriterState.Read(instance, database, contracts, journalId));
         return true;
     });
 
-    internal static void RequireStructure(RuntimeInstance instance, StateDatabase database, ContractReader contracts, AttemptWriterState state,
+    internal static void RequireStructure(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, AttemptWriterState state,
         JournalDocument before, JournalDocument next, ExecutionInvocation item)
     {
         var prior = state with { Latest = before, Steps = WriterIntentCodec.Read(before.Root, state.Total) };
@@ -88,7 +88,7 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, StateDa
         PreviewDomainCodec.RequireResolved(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, item.StepId);
         if (TargetJobCodec.Read(before.Root, state.Total, state.Attempt.ExecutionPlan.Sha256).Any(job => job.Binding.StepId == item.StepId &&
             job.Stage is not ("stopped" or "retained" or "recoveredStopped" or "recoveredRetained"))) throw ExecutionInvocationCodec.Invalid();
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var codec = new ConfigurationPlanCodec(instance, contracts, blobs);
         var states = new RunStateCodec(instance, contracts, blobs);
         var previous = ExecutionInvocationCodec.CurrentPlans(before.Root, state.Attempt, item.StepId)
@@ -134,12 +134,12 @@ internal sealed class ExecutionInvocationStore(RuntimeInstance instance, StateDa
 
 internal static class ExecutionInvocationHistory
 {
-    internal static ImmutableDictionary<string, int> Before(RuntimeInstance instance, StateDatabase database,
+    internal static ImmutableDictionary<string, int> Before(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, RunAttemptPlan attempt, ExecutionPlan total)
     {
         if (attempt.AttemptOrdinal == 1) return ImmutableDictionary<string, int>.Empty;
         var result = total.Steps.ToDictionary(step => step.StepId, _ => 0, StringComparer.Ordinal);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var source = StartSourceRows.Read(connection, transaction, Guid.Parse(attempt.OperationId));
         StartSourceRows.RequireAttempt(source, attempt);
@@ -147,11 +147,11 @@ internal static class ExecutionInvocationHistory
         {
             if (source.RetrySourceOperationId is not { } operation) throw ExecutionInvocationCodec.Invalid();
             var previous = StartSourceRows.Read(connection, transaction, operation);
-            var registered = RecoveryJournalRegistry.ReadInside(connection, transaction, previous.JournalId);
+            var registered = OperationRecoveryStore.ReadInside(connection, transaction, previous.JournalId);
             var plan = AttemptPreparedBinding.ReadPlan(instance, contracts, registered);
             StartSourceRows.RequireAttempt(previous, plan);
             var retry = ExecutionRetryRows.After(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw ExecutionInvocationCodec.Invalid();
-            var journal = new JournalStore(instance, contracts).Read(registered.JournalId);
+            var journal = new OperationStateStore(instance, contracts).Read(registered.JournalId);
             var receipt = AttemptReceiptStore.ReadInside(connection, transaction, Guid.Parse(plan.AttemptId)) ?? throw ExecutionInvocationCodec.Invalid();
             if (previous.AttemptOrdinal != ordinal || previous.RunId != source.RunId || previous.Identity.SubjectId != source.Identity.SubjectId ||
                 registered.Phase != JournalPhase.Committed || registered.Revision != journal.Revision ||
@@ -239,7 +239,8 @@ internal static class ExecutionInvocationCodec
         foreach (var plan in value.ConfigurationPlans) StepEvidenceCodec.Plan(plan);
         if (value.TaskRetry is { } retry)
         {
-            StepEvidenceCodec.Plan(retry.PreviousRaw); StepEvidenceCodec.Plan(retry.PreviousObservation);
+            if (retry.PreviousRaw is not { IsFinal: true }) throw Invalid();
+            StepEvidenceCodec.Plan(retry.PreviousObservation);
             if (retry.PreviousBinding is null || retry.PreviousBinding.StepId != value.StepId || retry.PreviousBinding.JobName != value.PreviousJobName ||
                 retry.Selection is null || retry.Selection.Targets.IsDefaultOrEmpty || retry.Selection.Targets.Length > 4096 ||
                 retry.Selection.SelectedIds.IsDefaultOrEmpty || retry.Selection.SelectedIds.Length > 4096)

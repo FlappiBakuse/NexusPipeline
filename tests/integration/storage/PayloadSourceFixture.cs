@@ -37,7 +37,7 @@ internal sealed class PayloadSourceFixture : IDisposable
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-                new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)
+                new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)
             }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(
                 ExtensionWorkspacePath.For(target, Package.OperationId))));
             _root = Package.Catalog.Resources.TryAcquire(Package.OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
@@ -46,7 +46,7 @@ internal sealed class PayloadSourceFixture : IDisposable
             var journal = Guid.NewGuid(); var metadata = candidate.Use(_root, Package.Blobs, CancellationToken.None, (binding, tree) =>
             {
                 ExtensionCatalogSaved catalog;
-                using (var connection = DatabaseConnections.Open(Package.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System))
+                using (var connection = DatabaseConnections.Open(Package.Catalog.Database.DatabasePath, readOnly: true))
                 using (var transaction = connection.BeginTransaction(deferred: true))
                 {
                     catalog = ExtensionCatalogRows.ReadHead(connection, transaction, binding.Catalog!.Channel)

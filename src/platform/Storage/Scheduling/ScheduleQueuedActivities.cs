@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 [SupportedOSPlatform("windows")]
 internal static class ScheduleQueuedActivities
 {
-    internal static void RegisterWaiting(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static void RegisterWaiting(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ResourceOperationLease metadataRoot)
     {
         lease.VerifyHeld(instance);
@@ -16,7 +16,7 @@ internal static class ScheduleQueuedActivities
         try { held.Use(() =>
         {
             using var connection = DatabaseConnections.Open(database.DatabasePath);
-            using var transaction = DatabaseConnections.BeginRead(connection, DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System);
+            using var transaction = DatabaseConnections.BeginRead(connection);
             var ids = ScheduleWaitingCapacity.ReadActivityCandidatesInside(connection, transaction);
             if (ids.Count == 0) { transaction.Commit(); return true; }
             var byMinute = ids.Where(item => item.Minute.HasValue).ToLookup(item => item.Minute.GetValueOrDefault(), item => item.Id);

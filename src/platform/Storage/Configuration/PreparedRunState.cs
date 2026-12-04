@@ -2,10 +2,10 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 public sealed class PreparedRunState : IDisposable
 {
-    private List<FileStream>? _held;
+    private List<Stream>? _held;
     private readonly FrozenRunState _state;
     private readonly BlobReference _reference;
-    internal PreparedRunState(FrozenRunState state, BlobReference reference, List<FileStream> held)
+    internal PreparedRunState(FrozenRunState state, BlobReference reference, List<Stream> held)
     { _state = state; _reference = reference; _held = held; }
 
     public FrozenRunState State

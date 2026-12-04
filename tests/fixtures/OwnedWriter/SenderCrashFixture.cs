@@ -17,7 +17,7 @@ internal static class SenderCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             using var lease = InstanceLease.Acquire(instance, new());
             var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
             var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
@@ -36,7 +36,7 @@ internal static class SenderCrashFixture
             var saved = new TaskTestService(instance, database, new(), lease)
                 .EnqueueOwned(rootLease, resources, queue, operation, "local:sender-owner", 1, taskId, 1);
             rootLease.Dispose();
-            var delivery = new NotificationDeliveryCodec(instance, new()).Read(saved.Delivery);
+            var delivery = new NotificationDeliveryCodec(instance).Read(saved.Delivery);
             await using var sender = new NotificationSender(instance, database, new(), lease,
                 new SecretFieldService(instance, database, lease, resources, index, new()));
             using var sendingRoot = resources.TryContinueQueue(queue, delivery.Document.OperationId).Lease ??

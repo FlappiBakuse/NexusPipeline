@@ -18,14 +18,14 @@ public sealed class BindingDrafts : IDisposable
 {
     private static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(30);
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ConfigurationBatchStore _batches;
     private readonly Dictionary<Guid, Candidate> _candidates = new();
     private readonly object _gate = new();
     private readonly TimeProvider _clock;
     private readonly ITimer _expiry;
 
-    public BindingDrafts(RuntimeInstance instance, StateDatabase database, ContractReader contracts, TimeProvider? clock = null)
+    public BindingDrafts(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, TimeProvider? clock = null)
     {
         _instance = instance;
         _database = database;
@@ -171,7 +171,7 @@ public sealed class BindingDrafts : IDisposable
                         if (!OperationRows.Accept(connection, transaction, ConfigurationBatchStore.Identity(child, operation.SubjectId, batch), acceptedAt).IsNew)
                             throw new OperationConflictException();
                         var saved = _batches.PublishInside(connection, transaction, child, batch, manifests);
-                        AutomationRowWriter.Row(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", child);
+                        DatabaseConnections.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", child);
                         return saved;
                     });
                     if (OperatingSystem.IsWindows()) value.Secrets?.Publish(connection, transaction, child, acceptedAt);

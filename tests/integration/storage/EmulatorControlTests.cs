@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,6 +12,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Http;
+using NexusPipeline.Platform.Storage.Emulation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -18,6 +20,65 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class EmulatorControlTests
 {
+    [Fact]
+    public async Task ResolvesLateProcessForAnUnchangedListener()
+    {
+        using var selected = new TcpListener(IPAddress.Loopback, 0);
+        selected.Start();
+        var port = ((IPEndPoint)selected.LocalEndpoint).Port;
+        var clock = new CompletionControlledClock();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var root = Path.GetDirectoryName(Environment.ProcessPath!)!;
+        var pending = new EmulatorTargetService.RuntimeEndpoint(root, null, [Path.GetFileName(Environment.ProcessPath!)]);
+        var resolutions = 0;
+        var verified = 0;
+        var waiting = EmulatorTargetService.WaitForEndpointAsync(port, root, pending, () =>
+            ValueTask.FromResult(Interlocked.Increment(ref resolutions) == 1 ? pending : pending with { ProcessId = Environment.ProcessId }),
+            () => Interlocked.Increment(ref verified), clock, deadline.Token).AsTask();
+
+        Assert.Equal(1, resolutions);
+        Assert.False(waiting.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await waiting.WaitAsync(deadline.Token);
+        Assert.Equal(2, resolutions);
+        Assert.Equal(1, verified);
+    }
+
+    [Fact(DisplayName = "The Runtime Wait Probes Only The Selected Loopback Endpoint And Rechecks Its Mapped Process")]
+    public async Task WaitsForOnlyTheSelectedEndpoint()
+    {
+        using var selected = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        selected.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var port = ((IPEndPoint)selected.LocalEndPoint!).Port;
+        using var other = new TcpListener(IPAddress.Loopback, 0);
+        other.Start();
+        var clock = new CompletionControlledClock();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var root = Path.GetDirectoryName(Environment.ProcessPath!)!;
+        var admitted = new EmulatorTargetService.RuntimeEndpoint(root, null, [Path.GetFileName(Environment.ProcessPath!)]);
+        var resolutions = 0;
+        var verified = 0;
+        var processId = Environment.ProcessId;
+        var running = EmulatorTargetService.WaitForEndpointAsync(port, root, admitted, () =>
+        {
+            Interlocked.Increment(ref resolutions);
+            return ValueTask.FromResult(admitted with { ProcessId = processId });
+        }, () => Interlocked.Increment(ref verified), clock, deadline.Token).AsTask();
+        for (var second = 0; second < 3; second++)
+        {
+            while (clock.NextDelay is null) await Task.Delay(10, deadline.Token);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.False(running.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref resolutions));
+        }
+        selected.Listen(1);
+        while (clock.NextDelay is null && !running.IsCompleted) await Task.Delay(10, deadline.Token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await running.WaitAsync(deadline.Token);
+        Assert.Equal(1, resolutions);
+        Assert.Equal(1, verified);
+    }
+
     [Fact(DisplayName = "Actual Http And Resident CLI Share The Original Installed Provider Discovery And Reject Forged Support Flags And Stale Catalog Revisions")]
     public async Task UsesDiscoveryOwner()
     {

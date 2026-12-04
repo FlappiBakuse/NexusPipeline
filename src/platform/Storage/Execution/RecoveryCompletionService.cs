@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-public sealed class RecoveryCompletionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+public sealed class RecoveryCompletionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index)
 {
     public void ReconcilePending()
@@ -23,9 +23,9 @@ public sealed class RecoveryCompletionService(RuntimeInstance instance, StateDat
             foreach (var (journalId, subject) in Pending())
             {
                 using var history = new HistoryReadScope(instance, database, contracts, observeExternalCommits: true);
-                using var attempt = reads?.HoldTerminal(instance, database, contracts, journalId, requireFreshInventory: true);
-                using var parents = attempt is null ? null : JournalReadScope.HoldParents(instance, contracts, reads);
-                if (attempt is not null) JournalReadScope.SelectParent(instance, contracts, journalId);
+                using var attempt = reads?.HoldTerminal(instance, database, contracts, journalId);
+                using var parents = attempt is null ? null : AttemptPlanReadScope.HoldParents(instance, contracts, reads);
+                if (attempt is not null) AttemptPlanReadScope.SelectParent(instance, contracts, journalId);
                 var terminal = new AttemptTerminalStore(instance, database, contracts, lease);
                 var state = terminal.Read(journalId);
                 var scoped = index.Current.Isolations.Any(item => item.JournalId == journalId && item.CanOrdinaryExit);
@@ -74,8 +74,7 @@ public sealed class RecoveryCompletionService(RuntimeInstance instance, StateDat
 
     private bool TryPrepareRestoredAttempt(AttemptTerminalStore terminal, AttemptWriterState state)
     {
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-                   domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var restored = AttemptTerminalEvidence.IsRestoredInside(connection, transaction, state, requireCompletedGroups: false);
@@ -96,14 +95,14 @@ public sealed class RecoveryCompletionService(RuntimeInstance instance, StateDat
 
     private void PublishRecovery()
     {
-        new RecoveryCoordinator(new RecoveryJournalRegistry(database), new SnapshotCompletionEvidence(instance, database, contracts), index)
+        new RecoveryCoordinator(new OperationRecoveryStore(database), new SnapshotCompletionEvidence(instance, database, contracts), index)
             .VerifyAndPublish();
         ConfigurationRecoveryHolds.Publish(database, index);
     }
 
     private IReadOnlyList<(Guid JournalId, string Subject)> Pending()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT j.journal_id,o.subject_id FROM main.operation_journals j JOIN main.operations o ON o.operation_id=j.operation_id " +
             "WHERE j.operation_kind='runAttempt' AND j.phase IN ('prepared','applied','quarantined') AND o.operation_kind='execution.start' LIMIT 10001;";

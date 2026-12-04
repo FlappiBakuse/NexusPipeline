@@ -10,9 +10,9 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class TargetRootFacts
 {
-    internal static ProcessIdentity Creator(StateDatabase database, ExecutionTargetBinding binding)
+    internal static ProcessIdentity Creator(NexusStateDatabase database, ExecutionTargetBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         return CreatorInside(connection, binding);
     }
 
@@ -26,7 +26,7 @@ internal static class TargetRootFacts
         return row.Read() ? new(row.GetInt32(0), DateTime.FromFileTimeUtc(row.GetInt64(1)), row.GetString(2), row.GetString(3), row.GetString(4), row.GetBoolean(5)) :
             throw new IOException("execution_target_creator_unbound");
     }
-    internal static void Verify(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         Guid journalId, ExecutionPlan total, string totalPlanSha256,
         JsonElement latest, EffectGateState gate)
     {
@@ -36,7 +36,7 @@ internal static class TargetRootFacts
             .DistinctBy(item => item.Binding.TargetId).ToArray();
         if (jobs.Select(item => item.Binding.TargetId).Intersect(commands.Select(item => item.Binding.TargetId)).Any())
             throw new IOException("execution_target_sql_root_unbound");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT target_id,command_sequence FROM main.execution_target_job_roots WHERE journal_id=$journal LIMIT 1025;";
@@ -61,8 +61,8 @@ internal static class TargetRootFacts
             }
             var target = jobs.SingleOrDefault(item => item.Binding.TargetId == targetId) ?? throw new IOException("execution_target_sql_root_unbound");
             var root = ReadInside(connection, transaction, target.Binding) ?? throw new IOException("execution_target_sql_root_unbound");
-            var launch = total.Steps.Single(step => step.StepId == target.Binding.StepId).Target!.Pc!.Launch.Command;
-            if (!StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, launch.Path) || root.ImageSha256 != launch.Sha256)
+            var launch = total.Steps.Single(step => step.StepId == target.Binding.StepId).Target!.Pc!.Launch.CommandPath;
+            if (!StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, launch) || root.ImageSha256 != string.Empty)
                 throw new IOException("execution_target_sql_root_unbound");
         }
         foreach (var job in jobs.Where(item => item.Stage is "root" or "ready" or "retentionPrepared" or "retained" or "recoveredRetained"))
@@ -70,9 +70,9 @@ internal static class TargetRootFacts
         transaction.Commit();
     }
 
-    internal static ProcessIdentity? Read(StateDatabase database, ExecutionTargetBinding binding)
+    internal static ProcessIdentity? Read(NexusStateDatabase database, ExecutionTargetBinding binding)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadInside(connection, transaction, binding);
         transaction.Commit(); return result;
@@ -97,7 +97,7 @@ internal static class TargetRootFacts
         AttemptWriterState state, ExecutionTargetBinding binding, ProcessIdentity root)
     {
         if (!OperatingSystem.IsWindows() || binding.OwnerWriterId != JournalWriterStore.CurrentWriter.WriterId ||
-            ProcessIdentityReader.Read(Environment.ProcessId) != JournalWriterStore.CurrentWriter.Process)
+            ProcessIdentityReader.ReadMetadata(Environment.ProcessId) != ProcessIdentityMetadata.From(JournalWriterStore.CurrentWriter.Process))
             throw new IOException("execution_target_native_owner_unbound");
         var previous = ReadInside(connection, transaction, binding);
         if (previous is not null)
@@ -128,9 +128,9 @@ internal static class TargetRootFacts
         command.Parameters.AddWithValue("$elevated", root.IsElevated); command.ExecuteNonQuery();
     }
 
-    internal static ProcessIdentity? ReadCommand(StateDatabase database, AndroidCommandRegistration registration)
+    internal static ProcessIdentity? ReadCommand(NexusStateDatabase database, AndroidCommandRegistration registration)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadCommandInside(connection, transaction, registration);
         transaction.Commit(); return result;
@@ -189,9 +189,9 @@ internal static class TargetRootFacts
         command.Parameters.AddWithValue("$sequence", registration.Sequence); command.ExecuteNonQuery();
     }
 
-    internal static void RequireRootAbsent(StateDatabase database, Guid journalId, string jobName)
+    internal static void RequireRootAbsent(NexusStateDatabase database, Guid journalId, string jobName)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.execution_target_job_roots WHERE journal_id=$journal AND job_name=$job);";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D")); command.Parameters.AddWithValue("$job", jobName);

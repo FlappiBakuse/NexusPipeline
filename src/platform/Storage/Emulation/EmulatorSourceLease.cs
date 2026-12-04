@@ -26,7 +26,7 @@ internal sealed class EmulatorSourceLease : IDisposable
         _roots.Add(path, (path, identity)); return Identity(identity);
     }
 
-    internal (EmulatorTool Value, ExecutionPlanInterpreterImage Image) Tool(string path)
+    internal (EmulatorTool Value, ExecutionValuesInterpreterImage Image) Tool(string path)
     {
         HoldRoot(Path.GetDirectoryName(path)!);
         var image = ExecutionHookImages.Capture(path, runtime: true);

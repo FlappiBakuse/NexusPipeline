@@ -1,24 +1,40 @@
 using System.Text;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class NotificationDeliveryCodec(RuntimeInstance instance, ContractReader contracts)
+internal sealed class NotificationDeliveryCodec(RuntimeInstance instance)
 {
-    internal NotificationDeliverySnapshot Persist(NotificationDeliveryDocument document)
+    internal NotificationDeliverySnapshot Prepare(NotificationDeliveryDocument document)
     {
         Require(document);
-        var reference = new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document));
+        var reference = NotificationCatalogCodec.InputReference(NotificationCatalogCodec.Encode(document));
         return new(document, reference);
     }
 
     internal NotificationDeliverySnapshot Read(BlobReference reference)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<NotificationDeliveryDocument>(reference);
+        using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+        return Read(reference, connection, null, "notification_deliveries");
+    }
+
+    internal NotificationDeliverySnapshot Read(BlobReference reference, SqliteConnection connection, SqliteTransaction transaction)
+        => Read(reference, connection, transaction, "main.notification_deliveries");
+
+    private NotificationDeliverySnapshot Read(BlobReference reference, SqliteConnection connection,
+        SqliteTransaction? transaction, string table)
+    {
+        NotificationCatalogCodec.RequirePlan(reference);
+        using var read = DatabaseConnections.Command(connection, transaction,
+            $"SELECT document_json FROM {table} WHERE sha256=$0;", reference.Sha256);
+        if (read.ExecuteScalar() is not byte[] bytes || NotificationCatalogCodec.InputReference(bytes) != reference)
+            throw new IOException("notification_delivery_document_unverified");
+        var document = NotificationCatalogCodec.Decode<NotificationDeliveryDocument>(bytes);
         Require(document);
         return new(document, reference);
     }

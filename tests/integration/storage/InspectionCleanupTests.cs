@@ -12,7 +12,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "small-inspection-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var identity = new NexusPipeline.Core.Operations.OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.command");
         database.Accept(identity, DateTimeOffset.UtcNow);
         for (var repeat = 0; repeat < 2; repeat++)
@@ -28,8 +28,8 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "large-inspection-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime))
+        var database = NexusStateDatabase.CreateFresh(instance);
+        using (var connection = DatabaseConnections.Open(database.DatabasePath))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "PRAGMA journal_mode=DELETE; CREATE TABLE inspection_fixture(value BLOB);";
@@ -41,7 +41,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
         Assert.True(new FileInfo(database.DatabasePath).Length > 1_073_741_824);
         var stateDirectory = Path.GetDirectoryName(database.DatabasePath)!;
         var original = Inventory(stateDirectory);
-        Assert.Contains(original, entry => entry.Path == "runtime.db" && entry.Bytes > 1_073_741_824);
+        Assert.Contains(original, entry => entry.Path == "nexus.db" && entry.Bytes > 1_073_741_824);
         Assert.Contains(original, entry => entry.Path == "records.db");
         Assert.Contains(original, entry => entry.Path == "system.db");
         var diagnostic = Path.Combine(root, "diagnostic");
@@ -64,7 +64,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
             return (relative, false, input.Length, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(input)), identity);
         }).ToArray();
     }
-    private StateDatabase Reopen(RuntimeInstance instance, string diagnostic, int repeat)
+    private NexusStateDatabase Reopen(RuntimeInstance instance, string diagnostic, int repeat)
     {
         var previous = Console.Error;
         using var captured = new StringWriter();
@@ -72,7 +72,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
         try
         {
             Console.SetError(captured);
-            return StateDatabase.OpenExisting(instance, diagnostic);
+            return NexusStateDatabase.OpenExisting(instance, diagnostic);
         }
         finally
         {

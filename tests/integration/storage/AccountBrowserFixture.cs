@@ -40,7 +40,7 @@ internal static class AccountBrowserFixture
         var schedule = new AutomationSchedule(Guid.NewGuid(), 0, queue.Id, true, "UTC", [(int)future.DayOfWeek], future.Hour * 60 + future.Minute);
         var changes = new AutomationChanges(0, [imageRoot, configRoot], [.. scripts], [.. users], [.. bindings], [queue], [schedule], []);
         new AutomationDefinitionStore(catalog.Database).Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "account-browser-fixture", changes), changes, DateTimeOffset.UtcNow);
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(catalog.Instance, new()));
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(catalog.Instance, new()));
         var tree = archive.Capture(configuration, default).Snapshot;
         var revisions = new ConfigurationRevisionStore(catalog.Instance, catalog.Database, new());
         foreach (var binding in bindings)

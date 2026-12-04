@@ -13,7 +13,7 @@ internal static class PayloadEffectCursor
     internal static void RequireInside(SqliteConnection connection, SqliteTransaction transaction,
         RegisteredJournal expected, ExtensionPayloadSource source, OperationIdentity identity)
     {
-        var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, expected.JournalId);
+        var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, expected.JournalId);
         if (current.Kind != JournalKind.ExtensionApply || current.OperationId != source.OperationId ||
             current.OperationId != identity.OperationId || current.Revision != expected.Revision ||
             current.Phase != expected.Phase || current.PlanPath != expected.PlanPath || current.PlanDigest != expected.PlanDigest ||

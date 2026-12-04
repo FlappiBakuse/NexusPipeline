@@ -83,7 +83,7 @@ internal static class ProviderTerminalCodec
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class ProviderTerminalStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+internal sealed class ProviderTerminalStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
 {
     internal void Record(PreparedProviderTerminal proof)
     {
@@ -121,7 +121,7 @@ internal sealed record ProviderTerminalAdmission(long Revision, ProviderTerminal
 
 internal static class ProviderTerminalProjection
 {
-    internal static IReadOnlyList<ProviderTerminalAdmission> Read(RuntimeInstance instance, StateDatabase database,
+    internal static IReadOnlyList<ProviderTerminalAdmission> Read(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, AttemptWriterState state, JournalDocument projected, IReadOnlyList<JournalDocument> tail)
     {
         var prior = ProviderTerminalCodec.ReadHistory(projected.Root, state.Total);

@@ -32,7 +32,7 @@ internal static class WorkCrashFixture
         var contracts = new ContractReader(); var instance = new InstanceRoot(contracts).OpenExisting(input.Instance.RuntimeRoot);
         if (instance != input.Instance) return 2;
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
             new JournalStartupAdmission(instance, contracts, input.Roots));
         var index = new StartupJournalRecovery(instance, contracts, database, input.Roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -65,19 +65,15 @@ internal static class WorkCrashFixture
         {
             var initial = new ExtensionPayloadBinding(instance, database, contracts, input.Roots).Read(installed.JournalId, installed.Plan);
             var file = initial.Plan.Candidate.Snapshot.Entries.First(item => item.Kind == FileObjectKind.File);
-            expanded = new ImmutableBlobStore(instance, contracts).PersistContent(Path.Combine(initial.Plan.TargetPath, file.RelativePath), file, default);
+            expanded = new RuntimePayloadStore(instance, contracts).PersistContent(Path.Combine(initial.Plan.TargetPath, file.RelativePath), file, default);
         }
         var removed = await Apply(input.RemoveOperationId, PayloadAction.Remove);
         ExtensionProjectionPublication.PublishIfDirty(instance, database, lease, contracts, input.Roots, resources, index);
         var producer = archive || empty ? installed : removed;
         var bound = new ExtensionPayloadBinding(instance, database, contracts, input.Roots).Read(producer.JournalId, producer.Plan);
         var barrier = new Barrier(input, point, instance, database, bound, expanded ?? bound.Source.Package?.Archive);
-        if (archive)
-            _ = new ExtensionArchiveCleanup(instance, database, lease, contracts, input.Roots, resources, index)
-                .RunNextPage(installed.JournalId, expanded ?? bound.Source.Package!.Archive, default, barrier);
-        else
-            _ = await new WorkCleanupService(instance, database, lease, contracts, input.Roots, resources, index, activator)
-                .RunNextPageAsync(producer.JournalId, default, barrier);
+        _ = await new WorkCleanupService(instance, database, lease, contracts, input.Roots, resources, index, activator)
+            .RunNextPageAsync(producer.JournalId, default, barrier);
         return 1;
 
         async Task<PayloadAcceptanceResult> Apply(Guid operation, PayloadAction action)
@@ -86,7 +82,7 @@ internal static class WorkCrashFixture
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-                new("blobs:content", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference)
+                new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference)
             }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operation))));
             using var root = resources.TryAcquire(operation, claims).Lease ?? throw new IOException("fixture_root_unavailable");
             using var package = action == PayloadAction.Remove ? null : VerifiedExtensionPackage.Prepare(catalog,
@@ -102,7 +98,7 @@ internal static class WorkCrashFixture
         }
     }
 
-    private sealed class Barrier(Input input, string fault, RuntimeInstance instance, StateDatabase database, BoundExtensionPayload producer, BlobReference? content)
+    private sealed class Barrier(Input input, string fault, RuntimeInstance instance, NexusStateDatabase database, BoundExtensionPayload producer, BlobReference? content)
         : ICleanupPersistenceObserver
     {
         public void Reached(CleanupPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
@@ -113,7 +109,7 @@ internal static class WorkCrashFixture
                 fault == "root-removed" && point == CleanupPersistencePoint.FileRemoved &&
                     !Directory.Exists(ExtensionWorkspacePath.For(producer.Plan));
             if (!match) return;
-            var registered = new RecoveryJournalRegistry(database).ReadJournal(journalId);
+            var registered = new OperationRecoveryStore(database).ReadJournal(journalId);
             var full = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath));
             OwnedFixtureEvidence.WriteReport(input.Report, new
             {

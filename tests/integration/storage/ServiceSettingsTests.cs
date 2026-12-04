@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
@@ -10,6 +11,29 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class ServiceSettingsTests
 {
+    [Fact]
+    public void ObservesSettingsFileEditsAndRejectsAStaleSave()
+    {
+        using var fixture = new ExecutionAdmissionFixture();
+        var source = fixture.Source;
+        var store = new HostSettingsStore(source.Database);
+        var original = store.Read();
+        var change = new HostSettingsChange(original.Revision, original.Values with { HistoryRetentionDays = 41 });
+        var prior = store.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local:settings-test", change), change, DateTimeOffset.UtcNow);
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, "settings.json");
+        var time = File.GetLastWriteTimeUtc(path);
+        var edit = File.ReadAllText(path).Replace("historyRetentionDays\": 41", "historyRetentionDays\": 42", StringComparison.Ordinal);
+        File.WriteAllText(path, edit);
+        File.SetLastWriteTimeUtc(path, time);
+        var saved = store.Read();
+        Assert.Equal(42, saved.Values.HistoryRetentionDays);
+        Assert.NotEqual(prior.Saved.Revision, saved.Revision);
+        var stale = new HostSettingsChange(prior.Saved.Revision, saved.Values with { HistoryRetentionDays = 43 });
+        Assert.Equal("settings_revision_conflict", Assert.Throws<HostSettingsException>(() =>
+            store.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local:settings-test", stale), stale, DateTimeOffset.UtcNow)).Message);
+        Assert.Equal(edit, File.ReadAllText(path));
+    }
+
     [Fact(DisplayName = "A Service Settings Replay Uses Its Original Stored Revision Without Rewinding Later Preferences")]
     public void ReplaysStoredRevision()
     {

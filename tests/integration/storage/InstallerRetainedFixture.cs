@@ -28,7 +28,7 @@ internal sealed class InstallerRetainedFixture : IDisposable
         if (initialized)
         {
             using var lease = InstanceLease.Acquire(Runtime, new());
-            var database = StateDatabase.CreateFresh(Runtime);
+            var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
             _ = new StartupJournalRecovery(Runtime, new(), database,
                 new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions"))).Recover(lease);
             File.WriteAllBytes(Marker, "Retained account and configuration fixture"u8.ToArray());

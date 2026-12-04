@@ -6,14 +6,14 @@ namespace NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class LogCatalogRows
 {
-    private const string SelectEntries = "SELECT position,step_id,role,raw_relative_path,raw_size_bytes,raw_sha256,observed_bytes,recorded_bytes,discarded_bytes,is_complete,part_count FROM records.execution_log_entries ";
+    private const string SelectEntries = "SELECT position,step_id,role,raw_relative_path,raw_size_bytes,raw_sha256,observed_bytes,recorded_bytes,discarded_bytes,is_complete,part_count FROM main.execution_log_entries ";
     internal static void PublishInside(SqliteConnection connection, SqliteTransaction transaction, LogCatalogSnapshot expected)
     {
         RequireCursor(connection, transaction, expected);
         if (Exists(connection, transaction, expected.Receipt.Facts.AttemptId))
         { RequireSaved(connection, transaction, expected); return; }
         using var header = Command(connection, transaction,
-            "INSERT INTO records.execution_log_catalog VALUES($0,$1,$2,$3,$4,$5);",
+            "INSERT INTO main.execution_log_catalog VALUES($0,$1,$2,$3,$4,$5);",
             expected.Receipt.Facts.AttemptId.ToString("D"), expected.Receipt.Facts.RunId.ToString("D"),
             expected.Receipt.JournalId.ToString("D"), expected.TerminalRevision, expected.TerminalSha256, expected.Entries.Count);
         header.ExecuteNonQuery();
@@ -21,7 +21,7 @@ internal static class LogCatalogRows
         {
             var item = entry.Item;
             using var insert = Command(connection, transaction,
-                "INSERT INTO records.execution_log_entries VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);",
+                "INSERT INTO main.execution_log_entries VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);",
                 item.Key.AttemptId.ToString("D"), item.Position, item.Key.StepId, (int)item.Key.Role,
                 entry.Raw.RelativePath, entry.Raw.SizeBytes, entry.Raw.Sha256, item.ObservedBytes, item.RecordedBytes,
                 item.DiscardedBytes, item.IsComplete ? 1 : 0, item.PartCount);
@@ -33,7 +33,7 @@ internal static class LogCatalogRows
     internal static bool Exists(SqliteConnection connection, SqliteTransaction transaction, Guid attempt)
     {
         using var command = Command(connection, transaction,
-            "SELECT 1 FROM records.execution_log_catalog WHERE attempt_id=$0;", attempt.ToString("D"));
+            "SELECT 1 FROM main.execution_log_catalog WHERE attempt_id=$0;", attempt.ToString("D"));
         return command.ExecuteScalar() is not null;
     }
 
@@ -42,7 +42,7 @@ internal static class LogCatalogRows
         RequireCursor(connection, transaction, expected);
         var receipt = expected.Receipt;
         using var header = Command(connection, transaction,
-            "SELECT run_id,journal_id,terminal_revision,terminal_sha256,entry_count FROM records.execution_log_catalog WHERE attempt_id=$0;",
+            "SELECT run_id,journal_id,terminal_revision,terminal_sha256,entry_count FROM main.execution_log_catalog WHERE attempt_id=$0;",
             receipt.Facts.AttemptId.ToString("D"));
         using (var row = header.ExecuteReader())
             if (!row.Read() || row.GetString(0) != receipt.Facts.RunId.ToString("D") || row.GetString(1) != receipt.JournalId.ToString("D") ||
@@ -61,9 +61,10 @@ internal static class LogCatalogRows
     internal static LogCatalogEntry ReadEntry(SqliteDataReader row, Guid run, Guid attempt)
     {
         var position = row.GetInt32(0); var step = row.GetString(1); var role = (RunLogRole)row.GetInt32(2);
-        var raw = new BlobReference(row.GetString(3), row.GetInt64(4), row.GetString(5));
-        try { StepEvidenceCodec.Plan(raw); }
-        catch (System.Text.Json.JsonException error) { throw new IOException("record_log_catalog_unbound", error); }
+        var raw = new RunLogSnapshot(row.GetString(3), row.GetInt64(4), row.GetString(5));
+        if (raw.SizeBytes is < 1 or > 2097152 || !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(raw.Sha256) ||
+            !raw.RelativePath.StartsWith("data/logs/runs/", StringComparison.Ordinal) ||
+            !raw.RelativePath.EndsWith(".log", StringComparison.Ordinal)) throw Invalid();
         if (position is < 0 or > 4095 || step is not { Length: > 0 and <= 120 } ||
             step.Any(character => character is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '-' or '_' or '.')) ||
             !Enum.IsDefined(role) || row.GetInt64(6) < 0 || row.GetInt64(7) is < 0 or > RawOutputCodec.MaximumRecordedBytes ||

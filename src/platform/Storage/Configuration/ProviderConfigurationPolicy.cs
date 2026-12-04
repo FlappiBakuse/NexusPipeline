@@ -76,7 +76,7 @@ internal static class ProviderConfigurationPolicy
     });
 
     internal static void RequireFrozenSource(ExecutionPlan total, ExecutionPlanStep step, ConfigurationRevision source,
-        ImmutableBlobStore blobs, ContractReader contracts)
+        RuntimePayloadStore blobs, ContractReader contracts)
     {
         if (step.Adapter is not null || step.Provider is not { } provider || provider.ExtensionId != step.ExtensionId)
             throw new ConfigurationException("configuration_provider_descriptor_missing");

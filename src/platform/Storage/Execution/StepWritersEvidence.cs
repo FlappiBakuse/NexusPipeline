@@ -13,14 +13,14 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal static class StepWritersEvidence
 {
     [SupportedOSPlatform("windows")]
-    internal static void RequireConfigurationStopped(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid childJournalId, AttemptWriterState? verifiedParent = null)
+    internal static void RequireConfigurationStopped(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid childJournalId, AttemptWriterState? verifiedParent = null)
     {
         Guid parentId; string stepId;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
-            command.CommandText = "SELECT s.parent_journal_id,s.step_id,o.operation_kind FROM configuration.configuration_run_resources r " +
-                "JOIN configuration.configuration_run_sessions s USING(session_id) JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
+            command.CommandText = "SELECT s.parent_journal_id,s.step_id,o.operation_kind FROM main.configuration_run_resources r " +
+                "JOIN main.configuration_run_sessions s USING(session_id) JOIN main.operation_journals p ON p.journal_id=s.parent_journal_id " +
                 "JOIN main.operations o ON o.operation_id=p.operation_id WHERE r.journal_id=$child;";
             command.Parameters.AddWithValue("$child", childJournalId.ToString("D"));
             using var row = command.ExecuteReader();
@@ -29,8 +29,8 @@ internal static class StepWritersEvidence
             if (row.GetString(2) != "execution.start") return;
             if (row.Read()) throw new IOException("execution_configuration_membership_unbound");
         }
-        using var parentRead = JournalReadScope.HoldAttempt(instance, contracts, database, parentId);
-        var registry = new RecoveryJournalRegistry(database).ReadSnapshot(parentId);
+        using var parentRead = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, parentId);
+        var registry = new OperationRecoveryStore(database).ReadSnapshot(parentId);
         var parent = registry.Journals.Single(item => item.JournalId == parentId);
         var expected = verifiedParent?.Journal;
         if (expected is not null && (expected.JournalId != parent.JournalId || expected.OperationId != parent.OperationId ||
@@ -41,7 +41,7 @@ internal static class StepWritersEvidence
         var attempt = verifiedParent?.Attempt ?? graph!.Plan;
         var child = registry.Journals.Single(item => item.JournalId == childJournalId);
         var total = verifiedParent?.Total ?? graph!.Total;
-        var journals = new JournalStore(instance, contracts);
+        var journals = new OperationStateStore(instance, contracts);
         var history = journals.ReadAllRevisions(parentId);
         var document = verifiedParent?.Latest ?? history[^1];
         using var parsed = new AttemptReadScope(history, total);
@@ -79,7 +79,7 @@ internal static class StepWritersEvidence
     }
 
     [SupportedOSPlatform("windows")]
-    internal static (StepWriterState[] Jobs, Dictionary<string, FrozenJobClosure> Closures) ReadStoppedGroup(RuntimeInstance instance, StateDatabase database,
+    internal static (StepWriterState[] Jobs, Dictionary<string, FrozenJobClosure> Closures) ReadStoppedGroup(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid parentId, string stepId)
     {
         var state = AttemptWriterState.Read(instance, database, contracts, parentId);
@@ -100,7 +100,7 @@ internal static class StepWritersEvidence
     }
 
     [SupportedOSPlatform("windows")]
-    internal static void RequireStopped(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireStopped(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         Guid parentJournalId, IEnumerable<StepWriterState> jobs)
     {
         var closures = new JobClosureStore(instance, database, contracts);

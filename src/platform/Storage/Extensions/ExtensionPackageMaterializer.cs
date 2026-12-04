@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal static class ExtensionPackageMaterializer
 {
-    internal static void Materialize(ImmutableBlobStore blobs, FrozenPayloadApply plan, string requestedDestination,
+    internal static void Materialize(RuntimePayloadStore blobs, FrozenPayloadApply plan, string requestedDestination,
         CancellationToken cancellation)
     {
         if (plan.Kind != JournalKind.ExtensionApply || plan.Action == PayloadAction.Remove) throw Invalid();
@@ -28,9 +28,8 @@ internal static class ExtensionPackageMaterializer
             if (entry.Kind == FileObjectKind.Directory) ExclusiveDirectory.Create(path);
             else
             {
-                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough);
+                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan);
                 archive.CopyFile(entry.RelativePath, output, cancellation);
-                output.Flush(flushToDisk: true);
             }
         }
     }

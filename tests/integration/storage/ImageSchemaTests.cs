@@ -25,23 +25,23 @@ public sealed class ImageSchemaTests
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
             instance = fixture.Source.Instance; root = fixture.Source.Root;
             new ImageCatalogProjection(instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
-            original = Assert.Single(new ImageCatalogReader(instance, fixture.Source.Database, new())
+            original = Assert.Single(new ImageCatalogReader(instance, fixture.Source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             Assert.Equal(RunImageOutcome.Captured, original.Outcome);
         });
         using var owner = InstanceLease.Acquire(instance, new());
         Assert.Throws<IOException>(() => InstanceLease.Acquire(instance, new()));
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "owned-image-inspection"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "owned-image-inspection"),
             new JournalStartupAdmission(instance, new()), owner);
-        var saved = Assert.Single(new ImageCatalogReader(instance, database, new())
+        var saved = Assert.Single(new ImageCatalogReader(instance, database)
             .ReadPage(new(original.Key.RunId, original.Key.AttemptId)).Items);
         Assert.Equal(original, saved);
-        using (var png = new ImageCatalogReader(instance, database, new())
+        using (var png = new ImageCatalogReader(instance, database)
             .OpenOriginal(saved.Key, saved.ResultSha256))
             Assert.Equal(saved.ImageSha256, Convert.ToHexStringLower(SHA256.HashData(png)));
-        var cold = StateDatabase.OpenExisting(instance, Path.Combine(root, "reopened-image-inspection"),
+        var cold = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reopened-image-inspection"),
             new JournalStartupAdmission(instance, new()), owner);
-        var coldReader = new ImageCatalogReader(instance, cold, new());
+        var coldReader = new ImageCatalogReader(instance, cold);
         Assert.Equal(original, Assert.Single(coldReader.ReadPage(new(original.Key.RunId, original.Key.AttemptId)).Items));
         using var reopened = coldReader.OpenOriginal(original.Key, original.ResultSha256);
         Assert.Equal(original.ImageSha256, Convert.ToHexStringLower(SHA256.HashData(reopened)));
@@ -66,9 +66,9 @@ public sealed class ImageSchemaTests
             using var original = reader.OpenOriginal(key, snapshot);
             length = original.Length; digest = Convert.ToHexStringLower(SHA256.HashData(original));
         }
-        var path = Path.Combine(instance.RuntimeRoot, "state", "runtime.db");
+        var path = Path.Combine(instance.RuntimeRoot, "state", "nexus.db");
         using var owner = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "long-log-image-inspection"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "long-log-image-inspection"),
             new JournalStartupAdmission(instance, new()), owner);
         var migrated = new ExecutionLogReader(instance, database, new());
         Assert.Equal(snapshot, migrated.Describe(key).SnapshotSha256);
@@ -83,7 +83,7 @@ public sealed class ImageSchemaTests
         RuntimeInstance instance; string root;
         using (var fixture = new PlanBuilderFixture())
         { instance = fixture.Instance; root = fixture.Root; }
-        var path = Path.Combine(instance.RuntimeRoot, "state", "runtime.db");
+        var path = Path.Combine(instance.RuntimeRoot, "state", "nexus.db");
         using (var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={path};Pooling=False;Foreign Keys=False"))
         {
             connection.Open();
@@ -94,7 +94,7 @@ public sealed class ImageSchemaTests
         var before = GroupHashes(path);
         using var owner = InstanceLease.Acquire(instance, new());
         Assert.Equal("unsupported_database_catalog", Assert.Throws<IOException>(() =>
-            StateDatabase.OpenExisting(instance, Path.Combine(root, "unknown-image-inspection"),
+            NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "unknown-image-inspection"),
                 new JournalStartupAdmission(instance, new()), owner)).Message);
         Assert.Equal(before, GroupHashes(path));
     }

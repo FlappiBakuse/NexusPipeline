@@ -41,7 +41,7 @@ internal sealed class AcceptedProviderInvocation
         [new("scheduling:state", ResourceClaimMode.Mutation), new("extension:" + extension, ResourceClaimMode.Reference),
             new("notifications:catalog", ResourceClaimMode.Reference), new("secrets:fields", ResourceClaimMode.Mutation),
             new("extension-data:" + extension, ResourceClaimMode.Mutation),
-            new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)];
+            new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)];
 
     internal static ImmutableArray<ResourceClaim> CallbackClaims(string extension) =>
         [new("extension:" + extension, ResourceClaimMode.Reference)];

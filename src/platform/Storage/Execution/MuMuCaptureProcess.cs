@@ -15,9 +15,8 @@ internal sealed class MuMuCaptureProcess : IExecutionCaptureProcess
     private readonly CapturePngSpool _png;
     private readonly PreparedCaptureContext _source;
     private readonly ExecutionTimeBudget _budget;
-    private readonly ImmutableBlobStore _blobs;
-    private readonly ExecutionPlanInterpreterImage _broker, _manager;
-    private readonly ExecutionPlanInterpreterImage? _tool;
+    private readonly ExecutionValuesInterpreterImage _broker, _manager;
+    private readonly ExecutionValuesInterpreterImage? _tool;
     private readonly AndroidCaptureFacts _facts;
     private ExecutionCaptureBinding? _binding;
     private ExecutionCaptureStore? _store;
@@ -33,9 +32,9 @@ internal sealed class MuMuCaptureProcess : IExecutionCaptureProcess
     public string JobName => _helper.Name;
 
     internal MuMuCaptureProcess(RuntimeInstance instance, Guid captureId,
-        PreparedCaptureContext source, ExecutionTimeBudget budget, ImmutableBlobStore blobs)
+        PreparedCaptureContext source, ExecutionTimeBudget budget)
     {
-        _source = source; _budget = budget; _blobs = blobs;
+        _source = source; _budget = budget;
         var frozen = source.ReadMuMuFrozen();
         _broker = frozen.Broker; _manager = frozen.Manager; _tool = frozen.Tool; _facts = frozen.Facts;
         _helper = new();
@@ -77,11 +76,10 @@ internal sealed class MuMuCaptureProcess : IExecutionCaptureProcess
                         throw new IOException("execution_capture_native_root_unbound");
                     admitRoot(_helper, root); RequireDeadline(deadline.Token);
                 }, _output)));
-            var context = _store.MuMuContext();
             var request = new MuMuCaptureRequest(MuMuCaptureProtocol.RequestFormat, 1, _binding,
-                context.Source, context.Root, Identity(_root), _manager, _tool, _facts.MuMu!.Index, _facts.Endpoint,
+                Identity(_root), _manager, _tool, _facts.MuMu!.Index, _facts.Endpoint,
                 Math.Max(1, (int)Remaining().TotalMilliseconds), Math.Clamp((int)stopTimeout.TotalMilliseconds, 1, 60000));
-            _client = new(_helper, request, _blobs, _png);
+            _client = new(_helper, request, _png);
             _error = DrainErrorAsync();
             _exchange = ExchangeAsync(_client, useParent, deadline.Token);
             await _exchange.WaitAsync(deadline.Token).ConfigureAwait(false);
@@ -111,18 +109,16 @@ internal sealed class MuMuCaptureProcess : IExecutionCaptureProcess
         var result = await client.RunAsync(_output.StandardOutput, _output.StandardInput,
             (child, write, token) =>
             {
-                BlobReference? artifact = null;
                 _source.Use(_ => useParent(parent => parent.UseObservedMember(child.ProcessIdentity, () =>
                     _helper.UseObservedMember(child.ProcessIdentity, () =>
                     {
                         RequireDeadline(token);
-                        artifact = _store!.ChildRoot(_helper, child, Primary(parent));
-                        _store.AdmitChildWrite(_helper, child, Primary(parent),
-                            current => _admissionWrite = write(artifact!, current), Remaining(), token).GetAwaiter().GetResult();
+                        _store!.AdmitChildWrite(_helper, child, Primary(parent),
+                            current => _admissionWrite = write(current), Remaining(), token);
                         return _root!;
                     }))));
-                return Task.FromResult(artifact ?? throw MuMuCaptureProtocol.Invalid());
-            }, observed => _store!.ChildObserved(_helper, observed), cancellation).ConfigureAwait(false);
+                return Task.CompletedTask;
+            }, cancellation).ConfigureAwait(false);
         _reason = result.Outcome == "completed" ? "execution_capture_frame_pending" : result.ReasonCode;
     }
 
@@ -152,27 +148,26 @@ internal sealed class MuMuCaptureProcess : IExecutionCaptureProcess
         _finished = true;
     }
 
-    public T UseStopped<T>(ImmutableBlobStore blobs,
-        Func<OwnedWorkerIdentity?, OwnedTargetInventory, BlobReference?, string, CapturePngInfo?, T> publish)
+    public T UseStopped<T>(Func<OwnedWorkerIdentity?, OwnedTargetInventory, IReadOnlyList<CapturePngSpool>, string, T> publish)
     {
         if (!_finished || _stopped is null) throw new IOException("execution_capture_collection_pending");
         return _stopped.Use(_helper, inventory =>
         {
-            BlobReference? png = null; CapturePngInfo? info = null;
+            IReadOnlyList<CapturePngSpool> frames = [];
             if (_naturalComplete && _exitCode == 0 && _reason == "execution_capture_frame_pending")
             {
                 try
                 {
-                    RequireFramePublication(); info = _png.ReadVerifiedInfo(); png = _png.VerifyAndPersist(blobs);
+                    RequireFramePublication(); _png.VerifyFrame();
                     RequireFramePublication();
+                    frames = [_png];
                 }
                 catch (IOException error)
                 {
-                    png = null; info = null;
                     _reason = error.Message == "execution_capture_deadline" ? error.Message : "execution_capture_frame_rejected";
                 }
             }
-            return publish(_root, inventory, png, png is null ? _reason : "execution_capture_frame_verified", info);
+            return publish(_root, inventory, frames, frames.Count == 0 ? _reason : "execution_capture_frame_verified");
         });
     }
 

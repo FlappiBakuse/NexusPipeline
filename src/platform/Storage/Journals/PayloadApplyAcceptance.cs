@@ -12,7 +12,7 @@ namespace NexusPipeline.Platform.Storage.Journals;
 
 public sealed record PayloadAcceptanceResult(OperationAcceptance Acceptance, Guid JournalId, BlobReference Plan);
 
-public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
     PayloadApplyRoots roots, IPayloadPersistenceObserver? observer = null)
 {
     public PayloadAcceptanceResult Accept(OperationIdentity operation, FrozenPayloadApply candidate, DateTimeOffset acceptedAt)
@@ -43,7 +43,7 @@ public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractRea
                 var origin = update.ReadMetadata(plan.MaintenanceSource ?? throw new IOException("maintenance_update_source_required"));
                 update.RequireFrozenBinding(origin, plan);
                 update.RequireAcceptedInside(connection, transaction, origin);
-                return RecoveryJournalRegistry.AcceptPreparedInside(connection, transaction, operation, registered,
+                return OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, registered,
                     effects, acceptedAt, null, JournalWriterStore.CurrentWriter);
             })
             : database.Write((connection, transaction) =>
@@ -54,14 +54,13 @@ public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractRea
                     source.JournalId != registered.JournalId) throw new IOException("extension_apply_preparation_unbound");
                 if (OperationRows.ReadExisting(connection, transaction, operation) is null)
                     PreparedExtensionPayload.RequireCurrentInside(connection, transaction, source);
-                return RecoveryJournalRegistry.AcceptPreparedInside(connection, transaction, operation, registered,
+                return OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, registered,
                     effects, acceptedAt, source.Claims, JournalWriterStore.CurrentWriter);
             });
         if (!result.Acceptance.IsNew)
         {
-            var original = new RecoveryJournalRegistry(database).ReadJournal(result.JournalId);
-            var full = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, original.PlanPath));
-            var reference = new BlobReference(original.PlanPath, new FileInfo(full).Length, original.PlanDigest);
+            var original = new OperationRecoveryStore(database).ReadJournal(result.JournalId);
+            var reference = RuntimePayloadStore.PlanReference(instance, original.PlanPath, original.PlanDigest);
             _ = codec.Read(reference, original);
             return new(result.Acceptance, original.JournalId, reference);
         }
@@ -81,7 +80,7 @@ public sealed class PayloadApplyAcceptance(RuntimeInstance instance, ContractRea
             UpdatedAt = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'"), ResourceKeys = journal.ResourceKeys,
             Participants = [], Receipts = []
         };
-        new JournalStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
         observer?.Reached(PayloadPersistencePoint.JournalCreated, journal.JournalId, 1, JournalPhase.Prepared);
     }
 }

@@ -32,10 +32,10 @@ internal sealed class ActivationFileInputs : IDisposable
     internal ReadProviderPackage ReadPackage(RuntimeInstance instance, string extensionId, byte[] manifestBytes,
         ContractReader contracts, List<IDisposable> held)
     {
-        var verifiedArchive = new ImmutableBlobStore(instance, contracts).OpenVerified(_archive);
+        var verifiedArchive = ExtensionReceiptFiles.OpenPackage(instance, _archive) ?? throw new FileNotFoundException("extension_package_missing");
         held.Add(verifiedArchive);
         held.Add(Borrow());
-        var archivePath = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, _archive.RelativePath));
+        var archivePath = ExtensionReceiptFiles.PackagePath(instance, _archive);
         var relative = Path.GetRelativePath(_target, archivePath);
         if (relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
             !Path.IsPathRooted(relative)) throw new IOException("execution_provider_archive_inside_package");

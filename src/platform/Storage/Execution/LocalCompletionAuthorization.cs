@@ -14,7 +14,7 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
 {
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly CompletionIntentSource _source;
     private readonly ExecutionRunFinality _finality;
@@ -29,11 +29,11 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
     private bool _disposed;
     private Task _nativeLifetime = Task.CompletedTask;
 
-    public LocalCompletionAuthorization(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    public LocalCompletionAuthorization(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ExecutionRunFinality finality, NativeClientBinding? native = null)
         : this(instance, database, contracts, lease, finality, native, TimeProvider.System) { }
 
-    internal LocalCompletionAuthorization(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal LocalCompletionAuthorization(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ExecutionRunFinality finality, NativeClientBinding? native, TimeProvider clock)
     {
         lease.VerifyHeld(instance);
@@ -109,7 +109,7 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
         lock (_gate)
         {
             if (_disposed || !_finality.IsFinal(receipt) || _source.Capture(receipt) is not null) return;
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var current = StartSourceRows.Read(connection, transaction, receipt.OperationId);
             var original = StartSourceRows.Original(connection, transaction, current);
@@ -141,7 +141,7 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
     {
         if (context is null || context.Sources.Length is < 1 or > 4096) throw Invalid();
         var origins = new List<Guid>();
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         foreach (var source in context.Sources)
         {

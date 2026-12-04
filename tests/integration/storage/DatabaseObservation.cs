@@ -8,9 +8,9 @@ internal sealed class DatabaseObservation : IDisposable
     private readonly SqliteConnection _connection;
     private readonly SqliteTransaction _transaction;
 
-    internal DatabaseObservation(StateDatabase database)
+    internal DatabaseObservation(NexusStateDatabase database)
     {
-        _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         try
         {
             _transaction = _connection.BeginTransaction(deferred: true);

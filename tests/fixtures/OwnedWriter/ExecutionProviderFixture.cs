@@ -108,14 +108,18 @@ internal static class ExecutionProviderFixture
                 await File.WriteAllTextAsync(marker + ".budget-hit", error.Message, deadline.Token);
             }
         }
-        if (mode is "configuration-launcher" or "terminal-after-launcher")
+        if (mode is "configuration-launcher" or "terminal-after-launcher" or "retained-child")
             while (!File.Exists(marker + ".launcher")) await Task.Delay(20, deadline.Token);
+        if (mode == "retained-child")
+            while (!File.Exists(marker + ".terminal-release")) await Task.Delay(20, deadline.Token);
         if (mode is "configuration" or "configuration-wait" or "configuration-launcher")
         {
-            var target = channel.Bootstrap.ConfigurationTargets.Single();
-            if (await File.ReadAllTextAsync(target, deadline.Token) != "{\"fixture\":true}")
-                throw new IOException("provider_fixture_not_installed");
-            await File.WriteAllTextAsync(target, "{\"fixture\":true,\"providerChanged\":true,\"count\":41}", deadline.Token);
+            foreach (var target in channel.Bootstrap.ConfigurationTargets)
+            {
+                if (await File.ReadAllTextAsync(target, deadline.Token) != "{\"fixture\":true}")
+                    throw new IOException("provider_fixture_not_installed");
+                await File.WriteAllTextAsync(target, "{\"fixture\":true,\"providerChanged\":true,\"count\":41}", deadline.Token);
+            }
         }
         if (mode is "wait" or "configuration-wait") { await Task.Delay(Timeout.InfiniteTimeSpan, deadline.Token); return 95; }
         if (mode == "no-terminal") return 0;

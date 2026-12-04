@@ -203,7 +203,7 @@ public sealed class PackagedSetTests
     {
         var connectionString = new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(host.Root, "runtime", "state", "runtime.db"),
+            DataSource = Path.Combine(host.Root, "runtime", "state", "nexus.db"),
             Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2
         }.ToString();
         var timer = Stopwatch.StartNew();

@@ -74,7 +74,7 @@ public sealed class PayloadAcceptanceTests
         using var fixture = new PayloadAcceptanceFixture();
         _ = fixture.Prepare(); var accepted = fixture.Accept();
         var catalog = fixture.Package.Catalog; var database = catalog.Database;
-        var registry = new RecoveryJournalRegistry(database); var gate = new JournalEffectGate(database);
+        var registry = new OperationRecoveryStore(database); var gate = new JournalEffectGate(database);
         using var history = new HistoryReadScope(catalog.Instance, database, catalog.Contracts);
         var before = registry.ReadSnapshot(accepted.JournalId);
         var journal = Assert.Single(before.Journals);
@@ -123,8 +123,8 @@ public sealed class PayloadAcceptanceTests
             var change = new HostSettingsChange(before.Revision, before.Values with { Extensions = [new("fixture-plugin", false)] });
             _ = store.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
         }
-        else if (changed == "catalog") fixture.Package.Catalog.Sql("UPDATE extensions.extension_catalog_heads SET sequence=1," +
-            "catalog_sha=(SELECT catalog_sha FROM extensions.extension_catalog_acceptances WHERE channel='stable' AND sequence=1) WHERE channel='stable';");
+        else if (changed == "catalog") fixture.Package.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=1," +
+            "catalog_sha=(SELECT catalog_sha FROM main.extension_catalog_acceptances WHERE channel='stable' AND sequence=1) WHERE channel='stable';");
         else if (changed == "physical") Directory.CreateDirectory(fixture.Target);
         else fixture.Package.Catalog.Index.BlockUnknown("fixture_recovery_block");
         var count = fixture.Package.Catalog.Count("operations");

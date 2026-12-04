@@ -2,14 +2,16 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using System.Collections.Immutable;
 using System.IO.Enumeration;
-using System.Security.Cryptography;
+
 using System.Text.Json;
 using System.Text.Json.Serialization;
+
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed record FileLogCandidate(int DeclarationIndex, string Path, PhysicalObjectIdentity Identity,
-    PhysicalObjectIdentity ParentIdentity, long Length, long CheckpointOffset, BlobReference? Checkpoint);
+    PhysicalObjectIdentity ParentIdentity, long Length, long CheckpointOffset, byte[] Checkpoint);
+internal sealed record FileLogBaselineReference(string RelativePath, long Start, long End);
 internal sealed record FileLogScope(int DeclarationIndex, string AncestorPath, PhysicalObjectIdentity Identity);
 internal sealed record FileLogBaseline(string Format, int Version, Guid ParentJournalId, string StepId, string JobName,
     DateTimeOffset SampledAt, ImmutableArray<ExecutionPlanLogTarget> Targets, ImmutableArray<FileLogCandidate> Candidates,
@@ -19,12 +21,13 @@ internal static class LogBaselineCodec
 {
     internal const string Format = "nexus.execution.file-log-baseline";
     internal const int CheckpointBytes = 65536;
+    private const long MaximumBaselineBytes = 6 * 1024 * 1024;
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    internal static BlobReference Capture(ImmutableBlobStore blobs, Guid parent, string step, string job,
+    internal static FileLogBaselineReference Capture(RuntimeInstance instance, string log, Guid parent, string step, string job,
         IReadOnlyList<ExecutionLogSelector> selectors, List<IDisposable> held)
     {
         var candidates = ImmutableArray.CreateBuilder<FileLogCandidate>();
@@ -44,25 +47,34 @@ internal static class LogBaselineCodec
                 var bytes = new byte[checked((int)(length - offset))]; input.ReadExactly(bytes);
                 total += bytes.Length;
                 if (total > 4 * 1024 * 1024) throw new IOException("execution_log_checkpoint_limit");
-                var checkpoint = bytes.Length == 0 ? null : blobs.PersistContent(bytes, default);
-                if (checkpoint is not null) held.Add(blobs.OpenVerified(checkpoint));
                 if (PhysicalObjectIdentity.Read(path) != identity || input.Length != length) throw new IOException("execution_log_baseline_changed");
                 candidates.Add(new(checked((int)selector.Target.DeclarationIndex), path, identity,
-                    PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), length, offset, checkpoint));
+                    PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), length, offset, bytes));
             }
         }
         var value = new FileLogBaseline(Format, 1, parent, step, job, DateTimeOffset.UtcNow,
             selectors.Select(selector => selector.Target).ToImmutableArray(), candidates.ToImmutable(), scopes.ToImmutable());
-        var reference = blobs.PersistPlan(BoundedJson.Serialize(value, Options));
-        held.Add(blobs.OpenVerified(reference)); return reference;
+        var relative = Path.GetRelativePath(instance.RuntimeRoot, log).Replace('\\', '/');
+        var logPath = RunLogFile.PathFor(instance, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+        using var output = new FileStream(RunLogFile.MetadataPath(logPath), FileMode.Append, FileAccess.Write, FileShare.Read, 65536);
+        var start = output.Position;
+        JsonSerializer.Serialize(output, value, Options);
+        output.WriteByte((byte)'\n');
+        return new(relative, start, output.Position);
     }
 
-    internal static FileLogBaseline Read(ImmutableBlobStore blobs, BlobReference reference, Guid parent, string step, string job,
+    internal static FileLogBaseline Read(RuntimeInstance instance, FileLogBaselineReference reference, Guid parent, string step, string job,
         IReadOnlyList<ExecutionPlanLogTarget> expected)
     {
-        StepEvidenceCodec.Plan(reference);
-        using var input = blobs.OpenVerified(reference); var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-        using var json = StrictJson.Parse(bytes);
+        RequireReference(reference);
+        using var input = RunLogFile.OpenMetadata(instance, reference.RelativePath);
+        if (reference.End > input.Length) throw Invalid();
+        input.Position = reference.Start;
+        var bytes = new byte[checked((int)(reference.End - reference.Start))];
+        input.ReadExactly(bytes);
+        if (bytes[^1] != (byte)'\n') throw Invalid();
+        using var json = JsonDocument.Parse(bytes);
         var value = json.RootElement.Deserialize<FileLogBaseline>(Options) ?? throw Invalid();
         if (!JsonElement.DeepEquals(json.RootElement, JsonSerializer.SerializeToElement(value, Options)) || value.Format != Format || value.Version != 1 ||
             value.ParentJournalId != parent || value.StepId != step || value.JobName != job || value.SampledAt.Offset != TimeSpan.Zero ||
@@ -80,17 +92,19 @@ internal static class LogBaselineCodec
         {
             if (candidate is null || candidate.DeclarationIndex < 0 || candidate.DeclarationIndex >= expected.Count || candidate.Length < 0 ||
                 candidate.CheckpointOffset != Math.Max(0, candidate.Length - CheckpointBytes) ||
-                !seen.Add((candidate.DeclarationIndex, candidate.Path)) || (candidate.Length == 0) != (candidate.Checkpoint is null)) throw Invalid();
+                !seen.Add((candidate.DeclarationIndex, candidate.Path)) || candidate.Checkpoint is null || candidate.Checkpoint.Length != candidate.Length - candidate.CheckpointOffset) throw Invalid();
             RequireIdentity(candidate.Identity); RequireIdentity(candidate.ParentIdentity);
             RequirePath(expected[candidate.DeclarationIndex].ScopePath, candidate.Path);
-            if (candidate.Checkpoint is { } content)
-            {
-                if (content.RelativePath != $"blobs/content/{content.Sha256}.bin" || content.SizeBytes != candidate.Length - candidate.CheckpointOffset) throw Invalid();
-                checkpoints += content.SizeBytes;
-            }
+            checkpoints += candidate.Checkpoint.Length;
         }
         if (checkpoints > 4 * 1024 * 1024) throw Invalid();
         return value;
+    }
+
+    internal static void RequireReference(FileLogBaselineReference reference)
+    {
+        if (reference.RelativePath is not { Length: > 0 and <= 4096 } || reference.Start < 0 ||
+            reference.End <= reference.Start || reference.End - reference.Start > MaximumBaselineBytes) throw Invalid();
     }
 
     internal static FileStream Open(string path)
@@ -186,14 +200,13 @@ internal static class FileLogCandidates
 
 internal static class FileLogEvidence
 {
-    internal static FileLogBaseline? Require(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs,
-        ExecutionPlan total, StepEvidenceBinding binding, BlobReference? expectedBaseline, RawOutputManifest raw)
+    internal static FileLogBaseline? Require(RuntimeInstance instance, ContractReader contracts,
+        ExecutionPlan total, StepEvidenceBinding binding, FileLogBaselineReference? expectedBaseline, RawOutputManifest raw)
     {
         var step = total.Steps.Single(item => item.StepId == binding.StepId);
         if (raw.FileLogBaseline != expectedBaseline || (expectedBaseline is not null) != (step.LogTargets.Count != 0)) throw Invalid();
         if (expectedBaseline is null) return null;
-        var before = LogBaselineCodec.Read(blobs, expectedBaseline, binding.ParentJournalId, binding.StepId, binding.JobName, step.LogTargets);
-        foreach (var checkpoint in before.Candidates.Select(candidate => candidate.Checkpoint).OfType<BlobReference>().Distinct()) blobs.Verify(checkpoint);
+        var before = LogBaselineCodec.Read(instance, expectedBaseline, binding.ParentJournalId, binding.StepId, binding.JobName, step.LogTargets);
         var selectors = ExecutionLogSelectors.Read(instance, contracts, total, binding.StepId);
         var seen = new HashSet<(int, PhysicalObjectIdentity)>();
         foreach (var epoch in raw.FileSources)
@@ -213,17 +226,6 @@ internal static class FileLogEvidence
                 epoch.Reason == "rewritten" && first) throw Invalid();
         }
         return before;
-    }
-
-    internal static IReadOnlyList<BlobReference> References(ImmutableBlobStore blobs, RawOutputManifest raw)
-    {
-        var result = raw.Parts.Select(part => part.Content).ToList();
-        if (raw.FileLogBaseline is { } reference)
-        {
-            result.Add(reference);
-            // The registered baseline owner validates its identity; discovery never opens checkpoint content under a GC DELETE guard.
-        }
-        return result;
     }
 
     private static IOException Invalid() => new("execution_file_log_evidence_unbound");

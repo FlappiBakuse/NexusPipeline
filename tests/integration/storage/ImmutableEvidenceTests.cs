@@ -3,6 +3,7 @@ using System.Text.Json;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Execution;
 using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -23,7 +24,7 @@ public sealed class ImmutableEvidenceTests
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
         var artifact = proof.Use(binding, value => value.Artifact);
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         var before = source.Snapshot();
         using (blobs.OpenVerified(artifact))
         {
@@ -31,7 +32,6 @@ public sealed class ImmutableEvidenceTests
             Assert.Equal(document, StepEvidenceCodec.Read(blobs, binding, artifact));
             var foreign = binding with { WriterId = Guid.NewGuid() };
             Assert.Throws<JsonException>(() => StepEvidenceCodec.Read(blobs, foreign, artifact));
-            using var rawProtection = blobs.OpenVerified(document.RawOutput!);
             var raw = RawOutputCodec.Read(blobs, binding, document.RawOutput!);
             Assert.Equal(raw.ObservedBytes, RawOutputCodec.Read(blobs, binding, document.RawOutput!).ObservedBytes);
             Assert.Equal(raw.Parts.ToArray(), RawOutputCodec.Read(blobs, binding, document.RawOutput!).Parts.ToArray());
@@ -40,23 +40,28 @@ public sealed class ImmutableEvidenceTests
         var after = source.Snapshot();
         Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
 
-        var instance = new InstanceRoot(new()).OpenOrCreate(source.Root + "-evidence");
-        var isolated = new ImmutableBlobStore(instance, new());
-        var codec = new JobClosureCodec(instance, new(), isolated);
-        var closure = stopped.Closure with { InstanceId = instance.InstanceId };
-        var reference = codec.Write(closure);
-        var path = Path.Combine(instance.RuntimeRoot, reference.RelativePath);
-        var bytes = File.ReadAllBytes(path);
-        using (isolated.OpenVerified(reference))
+        var closures = new JobClosureStore(source.Instance, source.Database, new());
+        var closure = closures.ReadForExecutionEvidence(state.Journal.JournalId, binding.WriterId, binding.JobName, binding.SessionId);
+        Assert.NotNull(closure);
+        Assert.Equal(stopped.Closure.Family.ToArray(), closure.Family.ToArray());
+        var reference = closures.RequireStoredReference(state.Journal.JournalId, closure);
+        Assert.False(File.Exists(Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath)));
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath);
+        using var corrupt = DatabaseConnections.Command(connection, null,
+            "UPDATE main.journal_writer_job_closures SET closure_json=zeroblob(plan_size) WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;");
+        corrupt.Parameters.AddWithValue("$journal", state.Journal.JournalId.ToString("D"));
+        corrupt.Parameters.AddWithValue("$writer", binding.WriterId.ToString("D"));
+        corrupt.Parameters.AddWithValue("$job", binding.JobName);
+        Assert.Equal(1, corrupt.ExecuteNonQuery());
+        try
         {
-            Assert.Equal(closure.JobName, codec.Read(reference).JobName);
-            Assert.Equal(closure.Family.ToArray(), codec.Read(reference).Family.ToArray());
-            Assert.Throws<IOException>(() => new JobClosureCodec(instance with { InstanceId = Guid.NewGuid() }, new(), isolated).Read(reference));
-            Assert.Throws<IOException>(() => File.WriteAllBytes(path, bytes));
-            Assert.Throws<IOException>(() => File.Delete(path));
+            Assert.Throws<IOException>(() => closures.ReadForExecutionEvidence(state.Journal.JournalId, binding.WriterId, binding.JobName, binding.SessionId));
         }
-        bytes[^1] ^= 1; File.WriteAllBytes(path, bytes);
-        Assert.Throws<IOException>(() => codec.Read(reference));
-        Assert.Equal(bytes, File.ReadAllBytes(path));
+        finally
+        {
+            corrupt.CommandText = "UPDATE main.journal_writer_job_closures SET closure_json=$bytes WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
+            corrupt.Parameters.AddWithValue("$bytes", new JobClosureCodec(source.Instance, new()).Encode(closure).Bytes);
+            corrupt.ExecuteNonQuery();
+        }
     }
 }

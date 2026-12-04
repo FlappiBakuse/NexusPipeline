@@ -37,7 +37,7 @@
       "pattern": "^NexusExecutionProvider-[0-9a-f]{64}$"
     },
     "upstream": {
-      "$ref": "execution-plan.schema.json#/$defs/interpreterImage"
+      "$ref": "execution-values.schema.json#/$defs/interpreterImage"
     },
     "upstreamArguments": {
       "type": "array",

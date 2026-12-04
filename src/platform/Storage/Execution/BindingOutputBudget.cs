@@ -11,9 +11,9 @@ internal static class BindingOutputBudget
     internal static long MaximumForStep(ExecutionPlanStep step) => step.Target?.Kind == "android"
         ? AndroidControlCapacity.MaximumBindingRawBytes : RawOutputCodec.MaximumRecordedBytes;
 
-    internal static long Remaining(RuntimeInstance instance, StateDatabase database, ContractReader contracts, StepEvidenceBinding binding)
+    internal static long Remaining(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, StepEvidenceBinding binding)
     {
-        var registered = new RecoveryJournalRegistry(database).ReadJournal(binding.ParentJournalId);
+        var registered = new OperationRecoveryStore(database).ReadJournal(binding.ParentJournalId);
         var attempt = AttemptPreparedBinding.ReadPlan(instance, contracts, registered);
         var total = new ExecutionPlanCodec(instance, contracts, new(instance, contracts))
             .Read(AttemptPlanCodec.Reference(attempt.ExecutionPlan)).ReadWire();
@@ -21,14 +21,14 @@ internal static class BindingOutputBudget
             Used(instance, database, contracts, attempt, total, binding.StepId);
     }
 
-    internal static void RequireReplacement(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireReplacement(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         AttemptWriterState state, StepEvidenceBinding binding, string role, BlobReference artifact)
     {
         var input = state.Total.Steps.Single(step => step.StepId == binding.StepId);
         if (input.Hooks is not { Count: > 0 } && input.Target?.Kind != "android") return;
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        BlobReference? previousRaw;
-        BlobReference? nextRaw;
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        RawOutputReference? previousRaw;
+        RawOutputReference? nextRaw;
         if (ExecutionBindingRoles.IsHook(role))
         {
             var prior = HookResultCodec.Read(state.Latest.Root, state.Total).SingleOrDefault(item => item.StepId == binding.StepId && item.Role == role);
@@ -44,35 +44,35 @@ internal static class BindingOutputBudget
         var total = Used(instance, database, contracts, binding.ParentJournalId, binding.StepId) - Count(previousRaw) + Count(nextRaw);
         if (total > MaximumForStep(input)) throw new IOException("execution_binding_output_limit");
 
-        long Count(BlobReference? raw) => raw is null ? 0 : RawOutputCodec.Read(blobs, binding, raw).Parts.Sum(part => part.Content.SizeBytes);
+        long Count(RawOutputReference? raw) => raw is null ? 0 : RawOutputCodec.Read(blobs, binding, raw).Parts.Sum(part => part.Content.SizeBytes);
     }
 
-    internal static long Used(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid parentJournalId, string stepId)
+    internal static long Used(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid parentJournalId, string stepId)
     {
-        var registered = new RecoveryJournalRegistry(database).ReadJournal(parentJournalId);
+        var registered = new OperationRecoveryStore(database).ReadJournal(parentJournalId);
         var attempt = AttemptPreparedBinding.ReadPlan(instance, contracts, registered);
         var total = new ExecutionPlanCodec(instance, contracts, new(instance, contracts)).Read(AttemptPlanCodec.Reference(attempt.ExecutionPlan)).ReadWire();
         return Used(instance, database, contracts, attempt, total, stepId);
     }
 
-    internal static long Used(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static long Used(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RunAttemptPlan attempt, ExecutionPlan total, string stepId)
     {
         var parentJournalId = Guid.Parse(attempt.JournalId);
-        var document = new JournalStore(instance, contracts).Read(parentJournalId);
+        var document = new OperationStateStore(instance, contracts).Read(parentJournalId);
         return UsedCore(instance, database, contracts, attempt, total, document, null, stepId);
     }
 
-    internal static long UsedFromValidatedRead(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static long UsedFromValidatedRead(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RegisteredJournal registered, RunAttemptPlan attempt, ExecutionPlan total, JournalDocument latest, string stepId,
         AndroidControlEvidence? android = null) =>
         UsedCore(instance, database, contracts, attempt, total, latest, registered, stepId, android);
 
-    private static long UsedCore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static long UsedCore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RunAttemptPlan attempt, ExecutionPlan total, JournalDocument document, RegisteredJournal? registered, string stepId,
         AndroidControlEvidence? android = null)
     {
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var invocationViews = ExecutionInvocationCodec.Views(document.Root).GroupBy(view => ExecutionInvocationCodec.Ordinal(view, stepId)).Select(group => group.Last());
         long used = invocationViews.Sum(view => (android ?? new AndroidControlEvidence(instance, database, contracts))
             .OutputBytes(view, total, attempt.ExecutionPlan.Sha256, stepId));
@@ -95,7 +95,7 @@ internal static class BindingOutputBudget
             throw new IOException("execution_binding_output_limit");
         return used;
 
-        long Count(StepEvidenceBinding binding, BlobReference raw) =>
+        long Count(StepEvidenceBinding binding, RawOutputReference raw) =>
             RawOutputCodec.Read(blobs, binding, raw).Parts.Sum(part => part.Content.SizeBytes);
     }
 }

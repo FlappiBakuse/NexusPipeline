@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Execution;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
-internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class JobClosureStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal void RecordRoot(Guid operationId, IReadOnlyList<Guid> journals, string jobName, ProcessIdentity root) => RecordRoot(operationId, journals, jobName, root, run: false);
     internal void RecordRunRoot(Guid operationId, IReadOnlyList<Guid> journals, string jobName, ProcessIdentity root, AttemptWriterState? parent = null) =>
@@ -35,10 +35,10 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
             foreach (var id in journals)
             {
                 using var command = Key(connection, transaction, id, writer.WriterId, jobName);
-                var owner = run ? "EXISTS(SELECT 1 FROM main.operation_journals j JOIN configuration.configuration_run_resources r ON r.journal_id=j.journal_id AND r.operation_id=j.operation_id " +
-                    "JOIN configuration.configuration_run_sessions s ON s.session_id=r.session_id JOIN main.operations o ON o.operation_id=s.session_id WHERE j.journal_id=$journal " +
+                var owner = run ? "EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.configuration_run_resources r ON r.journal_id=j.journal_id AND r.operation_id=j.operation_id " +
+                    "JOIN main.configuration_run_sessions s ON s.session_id=r.session_id JOIN main.operations o ON o.operation_id=s.session_id WHERE j.journal_id=$journal " +
                     "AND j.operation_kind='configExchange' AND j.phase='applied' AND s.session_id=$operation AND s.phase=1 AND s.writer_gate=0 AND o.operation_kind='configuration.run.begin') " :
-                    "EXISTS(SELECT 1 FROM main.operation_journals j JOIN configuration.configuration_edit_sessions s ON s.session_id=j.operation_id JOIN main.operations o ON o.operation_id=s.session_id " +
+                    "EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.configuration_edit_sessions s ON s.session_id=j.operation_id JOIN main.operations o ON o.operation_id=s.session_id " +
                     "WHERE j.journal_id=$journal AND j.operation_id=$operation AND j.operation_kind='configEdit' AND j.phase='applied' AND s.phase=1 AND s.writer_gate=0 " +
                     "AND o.operation_kind IN ('configuration.edit.begin','configuration.edit.begin-draft')) ";
                 command.CommandText = "INSERT INTO main.journal_writer_job_roots SELECT $journal,$writer,$job,$pid,$created,$path,$hash,$sid,$elevated WHERE " + owner +
@@ -54,21 +54,20 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
     internal BlobReference RecordClosed(FrozenJobClosure closure)
     {
         var attempt = ReadAttemptBinding(closure);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var reference = new JobClosureCodec(instance, contracts, blobs).Write(closure);
-        using var plans = StableDirectoryLease.Acquire(Path.Combine(instance.RuntimeRoot, "blobs/plans"));
-        using var held = blobs.OpenVerified(reference);
+        var (reference, bytes) = new JobClosureCodec(instance, contracts).Encode(closure);
         database.Write((connection, transaction) =>
         {
             foreach (var id in closure.JournalIds)
             {
                 VerifyBinding(connection, transaction, closure, id, closure.WriterId, closure.JobName, closure.SessionId, attempt);
                 using var command = Key(connection, transaction, id, closure.WriterId, closure.JobName);
-                command.CommandText = "INSERT INTO main.journal_writer_job_closures VALUES($journal,$writer,$job,$path,$digest,$size) ON CONFLICT DO NOTHING;";
+                command.CommandText = "INSERT INTO main.journal_writer_job_closures VALUES($journal,$writer,$job,$path,$digest,$size,$bytes) ON CONFLICT DO NOTHING;";
                 command.Parameters.AddWithValue("$path", reference.RelativePath); command.Parameters.AddWithValue("$digest", reference.Sha256);
-                command.Parameters.AddWithValue("$size", reference.SizeBytes); command.ExecuteNonQuery();
+                command.Parameters.AddWithValue("$size", reference.SizeBytes);
+                command.Parameters.AddWithValue("$bytes", bytes);
+                command.ExecuteNonQuery();
                 command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job " +
-                    "AND plan_path=$path AND plan_digest=$digest AND plan_size=$size);";
+                    "AND plan_path=$path AND plan_digest=$digest AND plan_size=$size AND closure_json=$bytes);";
                 if ((long)command.ExecuteScalar()! != 1) throw new IOException("writer_job_closure_conflict");
             }
             return true;
@@ -79,6 +78,24 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
     internal FrozenJobClosure? Read(Guid journalId, Guid writerId, string jobName, int sessionId)
         => ReadCore(journalId, writerId, jobName, sessionId);
 
+    internal FrozenJobClosure ReadForConfiguration(Guid journalId, BlobReference expected, AttemptWriterState? verifiedParent)
+    {
+        FrozenJobClosure closure;
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var command = DatabaseConnections.Command(connection, null,
+            "SELECT closure_json FROM main.journal_writer_job_closures WHERE journal_id=$journal AND plan_path=$path AND plan_digest=$digest AND plan_size=$size;"))
+        {
+            command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+            command.Parameters.AddWithValue("$path", expected.RelativePath);
+            command.Parameters.AddWithValue("$digest", expected.Sha256);
+            command.Parameters.AddWithValue("$size", expected.SizeBytes);
+            var bytes = command.ExecuteScalar() as byte[] ?? throw new IOException("writer_job_closure_missing");
+            closure = new JobClosureCodec(instance, contracts).Read(expected, bytes);
+        }
+        return ReadCore(journalId, closure.WriterId, closure.JobName, closure.SessionId, verifiedParent, expected, closure)
+            ?? throw new IOException("writer_job_closure_missing");
+    }
+
     internal FrozenJobClosure? ReadForExecutionEvidence(Guid journalId, Guid writerId, string jobName, int sessionId,
         BlobReference? expectedReference = null)
         => HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
@@ -86,26 +103,27 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
                 expectedReference: expectedReference));
 
     private FrozenJobClosure? ReadCore(Guid journalId, Guid writerId, string jobName, int sessionId,
-        AttemptWriterState? verifiedParent = null, BlobReference? expectedReference = null)
+        AttemptWriterState? verifiedParent = null, BlobReference? expectedReference = null, FrozenJobClosure? prepared = null)
     {
         _ = verifiedParent?.RequireValidatedRead();
-        FrozenJobClosure? closure = null;
+        var closure = prepared;
         if (verifiedParent is null)
         {
-            BlobReference reference;
-            using (var stored = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
-            using (var command = Key(stored, null, journalId, writerId, jobName))
+            if (closure is null)
             {
-                command.CommandText = "SELECT plan_path,plan_digest,plan_size FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
+                using var stored = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+                using var command = Key(stored, null, journalId, writerId, jobName);
+                command.CommandText = "SELECT plan_path,plan_digest,plan_size,closure_json FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
                 using var row = command.ExecuteReader();
                 if (!row.Read()) return null;
-                reference = new(row.GetString(0), row.GetInt64(2), row.GetString(1));
+                var reference = new BlobReference(row.GetString(0), row.GetInt64(2), row.GetString(1));
+                if (expectedReference is not null && reference != expectedReference) throw new IOException("writer_job_closure_reference_unbound");
+                closure = new JobClosureCodec(instance, contracts).Read(reference, row.GetFieldValue<byte[]>(3));
+                expectedReference = reference;
             }
-            if (expectedReference is not null && reference != expectedReference) throw new IOException("writer_job_closure_reference_unbound");
-            closure = new JobClosureCodec(instance, contracts, new(instance, contracts)).Read(reference);
-            verifiedParent = ReadAttemptBinding(closure); expectedReference = reference;
+            verifiedParent = ReadAttemptBinding(closure);
         }
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadInside(connection, transaction, journalId, writerId, jobName, sessionId, executionEvidence: false,
             verifiedParent, expectedReference, closure);
@@ -117,15 +135,15 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
         BlobReference? expectedReference = null, FrozenJobClosure? prepared = null)
     {
         using var command = Key(connection, transaction, journalId, writerId, jobName);
-        command.CommandText = "SELECT plan_path,plan_digest,plan_size FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
-        BlobReference reference;
+        command.CommandText = "SELECT plan_path,plan_digest,plan_size,closure_json FROM main.journal_writer_job_closures WHERE journal_id=$journal AND writer_id=$writer AND job_name=$job;";
+        FrozenJobClosure result;
         using (var row = command.ExecuteReader())
         {
             if (!row.Read()) return null;
-            reference = new(row.GetString(0), row.GetInt64(2), row.GetString(1));
+            var reference = new BlobReference(row.GetString(0), row.GetInt64(2), row.GetString(1));
+            if (expectedReference is not null && reference != expectedReference) throw new IOException("writer_job_closure_reference_unbound");
+            result = prepared ?? new JobClosureCodec(instance, contracts).Read(reference, row.GetFieldValue<byte[]>(3));
         }
-        if (expectedReference is not null && reference != expectedReference) throw new IOException("writer_job_closure_reference_unbound");
-        var result = prepared ?? new JobClosureCodec(instance, contracts, new(instance, contracts)).Read(reference);
         verifiedParent?.RequireClosure(result);
         if (executionEvidence)
         {
@@ -152,7 +170,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
     internal BlobReference RequireStoredReference(Guid journalId, FrozenJobClosure closure)
     {
         BlobReference reference;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = Key(connection, null, journalId, closure.WriterId, closure.JobName))
         {
             command.CommandText = "SELECT plan_path,plan_digest,plan_size FROM main.journal_writer_job_closures " +
@@ -165,22 +183,22 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
         return reference;
     }
 
-    internal static void VerifyInventory(RuntimeInstance instance, StateDatabase database, ContractReader contracts, int pageSize = 128)
+    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize = 128)
         => VerifyInventory(instance, database, contracts, pageSize, configurationsOnly: false);
 
-    internal static void VerifyConfigurations(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyConfigurations(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
         => VerifyInventory(instance, database, contracts, 128, configurationsOnly: true);
 
-    private static void VerifyInventory(RuntimeInstance instance, StateDatabase database, ContractReader contracts, int pageSize, bool configurationsOnly)
+    private static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, int pageSize, bool configurationsOnly)
     {
         if (pageSize is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(pageSize));
-        using var parents = JournalReadScope.HoldParents(instance, contracts);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
         var store = new JobClosureStore(instance, database, contracts);
         var after = (Journal: "", Writer: "", Job: "");
         while (true)
         {
             var keys = new List<(Guid Journal, Guid Writer, string Job, int Session)>();
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -208,7 +226,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
     internal void VerifyAttempt(AttemptWriterState state)
     {
         _ = state.RequireValidatedRead();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT c.writer_id,c.job_name,j.session_id FROM main.journal_writer_job_closures c LEFT JOIN main.journal_writer_jobs j " +
@@ -247,12 +265,12 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
         if (run) command.Parameters.AddWithValue("$elapsed", value.RunElapsedMilliseconds!.Value);
         var grouped = run && VerifyGroupClosure(connection, transaction, value, attempt);
         command.CommandText = run ? grouped
-            ? "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE session_id=$operation);"
-            : "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE session_id=$operation AND writer_gate=1 AND closed_elapsed_milliseconds=$elapsed);" :
-            "SELECT EXISTS(SELECT 1 FROM configuration.configuration_edit_sessions WHERE session_id=$operation AND writer_gate=1);";
+            ? "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation);"
+            : "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$operation AND writer_gate=1 AND closed_elapsed_milliseconds=$elapsed);" :
+            "SELECT EXISTS(SELECT 1 FROM main.configuration_edit_sessions WHERE session_id=$operation AND writer_gate=1);";
         if ((long)command.ExecuteScalar()! != 1) throw new IOException("writer_job_closure_gate_unbound");
-        command.CommandText = run ? "SELECT journal_id,operation_id FROM configuration.configuration_run_resources WHERE session_id=$operation ORDER BY journal_id;" :
-            "SELECT journal_id,$operation FROM configuration.configuration_edit_resources WHERE session_id=$operation ORDER BY journal_id;";
+        command.CommandText = run ? "SELECT journal_id,operation_id FROM main.configuration_run_resources WHERE session_id=$operation ORDER BY journal_id;" :
+            "SELECT journal_id,$operation FROM main.configuration_edit_resources WHERE session_id=$operation ORDER BY journal_id;";
         var members = new Dictionary<Guid, Guid>();
         using (var rows = command.ExecuteReader()) while (rows.Read()) members.Add(Guid.Parse(rows.GetString(0)), Guid.Parse(rows.GetString(1)));
         if (!members.TryGetValue(journalId, out var childOperation) || !members.Keys.OrderBy(id => id.ToString("D"), StringComparer.Ordinal).SequenceEqual(value.JournalIds))
@@ -275,7 +293,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
     internal AttemptWriterState? ReadAttemptBinding(FrozenJobClosure value)
     {
         string? kind;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT operation_kind FROM main.operations WHERE operation_id=$operation;";
@@ -288,7 +306,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
 
     internal void RequireAttemptStart(AttemptWriterState state, StepWriterState step)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireAttemptOpen(connection, transaction, state, step);
         transaction.Commit();
@@ -380,7 +398,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
         else
         {
             using var session = connection.CreateCommand(); session.Transaction = transaction;
-            session.CommandText = "SELECT parent_journal_id,step_id FROM configuration.configuration_run_sessions WHERE session_id=$session;";
+            session.CommandText = "SELECT parent_journal_id,step_id FROM main.configuration_run_sessions WHERE session_id=$session;";
             session.Parameters.AddWithValue("$session", value.OperationId.ToString("D"));
             Guid parentId; string stepId;
             using (var row = session.ExecuteReader())
@@ -388,11 +406,11 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
                 if (!row.Read()) throw new IOException("configuration_group_parent_unbound");
                 parentId = Guid.Parse(row.GetString(0)); stepId = row.GetString(1);
             }
-            parent = RecoveryJournalRegistry.ReadInside(connection, transaction, parentId);
+            parent = OperationRecoveryStore.ReadInside(connection, transaction, parentId);
             var inputs = AttemptPreparedBinding.ReadPlanGraph(instance, contracts, parent, database);
             total = inputs.Total;
             if (total.Steps.Single(item => item.StepId == stepId).Hooks is not { Count: > 0 }) return false;
-            var history = new JournalStore(instance, contracts).ReadAllRevisions(parentId);
+            var history = new OperationStateStore(instance, contracts).ReadAllRevisions(parentId);
             var projected = history.SingleOrDefault(item => item.Revision == parent.Revision);
             if (projected is null || projected.PlanPath != parent.PlanPath || projected.PlanDigest != parent.PlanDigest ||
                 projected.Phase != parent.Phase) throw new IOException("configuration_group_parent_unbound");
@@ -408,7 +426,7 @@ internal sealed class JobClosureStore(RuntimeInstance instance, StateDatabase da
             gate.Kind != JournalKind.RunAttempt) throw new IOException("configuration_group_parent_unbound");
         AttemptWriterState.RequireCursor(connection, transaction, parent, gate.State);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE session_id=$session AND owner_operation_id=$owner " +
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE session_id=$session AND owner_operation_id=$owner " +
             "AND parent_journal_id=$parent AND step_id=$step AND invocation_ordinal=$invocation AND ($primary=0 OR primary_job_name=$job));";
         command.Parameters.AddWithValue("$invocation", ExecutionInvocationCodec.Ordinal(
             ExecutionInvocationCodec.ForJob(latest.Root, total, job.JobName), job.StepId));

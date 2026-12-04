@@ -23,7 +23,7 @@ public sealed record BindingEditorSelection(Guid SessionId, Guid BindingId, long
 public sealed record BindingEditorOpen(ConfigurationEditStatus? Session, IReadOnlyList<BindingEditorOption> Options, string? Issue, bool CanResume = false);
 
 [SupportedOSPlatform("windows")]
-internal sealed class BindingEditorService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class BindingEditorService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     ResourceLeaseManager resources, ConfigurationEditController controller, NativeEditorService native, ScriptSourceService sources)
 {
     private readonly ConfigurationRevisionStore _revisions = new(instance, database, contracts);
@@ -56,7 +56,7 @@ internal sealed class BindingEditorService(RuntimeInstance instance, StateDataba
         if (resources.ReadConfigurationRecovery(selection.BindingId) is { } recoveryIssue)
             return new(null, [], recoveryIssue);
         using var definitions = resources.TryAcquire(Guid.NewGuid(), [new("automation:definitions", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)]).Lease ?? throw new ConfigurationException("configuration_resource_conflict");
+            new("runtime:payloads", ResourceClaimMode.Reference)]).Lease ?? throw new ConfigurationException("configuration_resource_conflict");
         var baseline = _revisions.ReadCurrentRevisions(selection.BindingId);
         var catalog = new AutomationDefinitionStore(database).Read();
         var binding = selection.Draft is { } draft ? DraftBindingOwner.Resolve(catalog, selection.BindingId, draft) :
@@ -74,7 +74,7 @@ internal sealed class BindingEditorService(RuntimeInstance instance, StateDataba
         if (prior is not null)
         {
             var source = prior.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId);
-            binding = BindingConfigurationSource.Apply(new(instance, contracts), contracts, binding, script, source.Tree);
+            binding = BindingConfigurationSource.Apply(new(instance, contracts), binding, script, source.Tree);
         }
         var extensionId = script.ExtensionId ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
         var (revision, exclusiveInUserSession) = sources.ReadEditorPolicy(extensionId);
@@ -124,6 +124,7 @@ internal sealed class BindingEditorService(RuntimeInstance instance, StateDataba
                 throw new ConfigurationException("configuration_revision_conflict");
             if (snapshot is null) continue;
             ConfigurationRevisionPolicy.RequireCurrentContract(snapshot, AdapterConfigurationPolicy.Contract(resolved, resource));
+            if (change is null) _revisions.FreezeProfileContent(snapshot);
             var path = resolved.ConfigurationPaths[resource.DeclarationIndex];
             if (path.RootId != script.RootId || resource.RelativePath.Length != 0)
                 throw new ConfigurationException("configuration_source_resources_unbound");

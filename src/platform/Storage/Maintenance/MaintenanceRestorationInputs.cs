@@ -1,7 +1,6 @@
-using System.Globalization;
-using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Maintenance;
@@ -17,7 +16,7 @@ internal sealed class MaintenanceRestorationInputs : IDisposable
         List<IDisposable> held)
     { _instance = instance; _plan = plan; _verifier = verifier; _held = held; }
 
-    internal static MaintenanceRestorationInputs Hold(RuntimeInstance instance, StateDatabase database,
+    internal static MaintenanceRestorationInputs Hold(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, UpdateFeedVerifier verifier, BoundMaintenancePayload bound)
     {
         var held = new List<IDisposable>();
@@ -29,22 +28,12 @@ internal sealed class MaintenanceRestorationInputs : IDisposable
                 .Concat(bound.Restoration.Select(item => item.Intent.Artifact))
                 .Prepend(bound.PlanReference).Prepend(bound.Plan.MaintenanceSource!).Distinct().ToArray();
             if (references.Length > checked(2 * 4096 + 32)) throw new IOException("maintenance_restoration_content_limit");
-            var blobs = new ImmutableBlobStore(instance, contracts);
-            foreach (var directory in references.Select(reference => Path.GetDirectoryName(
-                Path.Combine(instance.RuntimeRoot, reference.RelativePath))!).Distinct(StringComparer.OrdinalIgnoreCase))
-                held.Add(StableDirectoryLease.Acquire(directory));
+            var blobs = new RuntimePayloadStore(instance, contracts);
             foreach (var reference in references) held.Add(blobs.OpenVerified(reference));
             _ = new UpdateSourceCodec(instance, contracts).RequireTrustedContents(bound.Source, bound.Plan,
                 database, verifier, CancellationToken.None);
-            foreach (var document in bound.History)
-            {
-                var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals",
-                    document.JournalId.ToString("D"), document.Revision.ToString("D10", CultureInfo.InvariantCulture) + ".json"));
-                var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                held.Add(input); var expected = document.Export();
-                if (input.Length != expected.Length || !SHA256.HashData(input).AsSpan().SequenceEqual(SHA256.HashData(expected)))
-                    throw new IOException("maintenance_restoration_history_changed");
-            }
+            if (!new OperationStateStore(instance, contracts).Read(bound.Latest.JournalId).HasSameBytes(bound.Latest))
+                throw new IOException("maintenance_restoration_history_changed");
             return new(instance, bound.PlanReference, verifier, held);
         }
         catch { for (var i = held.Count - 1; i >= 0; i--) held[i].Dispose(); throw; }

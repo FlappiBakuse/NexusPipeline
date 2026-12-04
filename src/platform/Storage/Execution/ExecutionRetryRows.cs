@@ -77,7 +77,7 @@ internal static class ExecutionRetryRows
     {
         var f = value.Frozen;
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM records.attempt_receipts r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.attempt_id=$attempt AND r.run_id=$run AND r.ordinal=$ordinal AND r.journal_id=$journal AND r.operation_id=$operation AND r.source_receipt_digest=$digest AND o.subject_id=$subject AND o.status='completed');";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.attempt_receipts r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.attempt_id=$attempt AND r.run_id=$run AND r.ordinal=$ordinal AND r.journal_id=$journal AND r.operation_id=$operation AND r.source_receipt_digest=$digest AND o.subject_id=$subject AND o.status='completed');";
         command.Parameters.AddWithValue("$attempt", f.PreviousAttemptId.ToString("D")); command.Parameters.AddWithValue("$run", f.RunId.ToString("D"));
         command.Parameters.AddWithValue("$ordinal", f.NextOrdinal - 1); command.Parameters.AddWithValue("$journal", value.PreviousJournalId.ToString("D"));
         command.Parameters.AddWithValue("$operation", value.PreviousOperationId.ToString("D")); command.Parameters.AddWithValue("$digest", f.PreviousReceiptDigest);

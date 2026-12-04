@@ -35,14 +35,14 @@ internal sealed class PayloadAcceptanceFixture : IDisposable
                     before.Values with { Extensions = [new("fixture-plugin", savedEnabled.Value)] });
                 _ = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
             }
-            var registry = new RecoveryJournalRegistry(Package.Catalog.Database);
+            var registry = new OperationRecoveryStore(Package.Catalog.Database);
             var snapshot = registry.ReadSnapshot(); _ = registry.PublishVerified(snapshot.Revision);
             var parent = Path.Combine(Package.Root, "installed"); Directory.CreateDirectory(parent);
             Roots = new(Path.Combine(Package.Root, "host-payload"), parent); Target = Path.Combine(parent, "fixture-plugin");
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
-                new("blobs:content", ResourceClaimMode.Reference),
+                new("runtime:payloads", ResourceClaimMode.Reference),
                 new("settings:host", mutation ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference)
             }.Concat(PhysicalResourceAdmission.Read(Target)).Concat(PhysicalResourceAdmission.Read(
                 ExtensionWorkspacePath.For(Target, Package.OperationId))));

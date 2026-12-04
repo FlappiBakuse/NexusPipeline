@@ -35,7 +35,7 @@ public sealed class PatchBatchTests
             Assert.Equal(originals[index].Replace("true", "false", StringComparison.Ordinal), fixture.SavedText(request[index].Address, request[index].RelativePath));
         fixture.AssertSavedBaselines(2);
         Assert.Equal(preview.OperationId, result.OperationId);
-        var reopened = StateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Base.Instance, new()));
         var replay = new PatchBatchService(fixture.Base.Instance, reopened, new(), fixture.Lease, fixture.Resources)
             .Apply("fixture", request, DateTimeOffset.UtcNow);
@@ -209,7 +209,7 @@ public sealed class PatchBatchTests
         Assert.Null(fixture.Base.Revisions.ReadCurrentRevision(fixture.Extra));
         File.Delete(Path.Combine(fixture.Content, old.Sha256 + ".bin"));
         var before = fixture.Fingerprints();
-        var database = StateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Base.Instance, new()));
         var replay = new PatchBatchService(fixture.Base.Instance, database, new(), fixture.Lease, fixture.Resources)
             .Apply("fixture", request, DateTimeOffset.UtcNow);
@@ -235,9 +235,6 @@ public sealed class PatchBatchTests
         finally { fixture.Base.Execute("DROP TRIGGER " + triggerName + ";"); }
         fixture.AssertSavedBaselines(1);
         foreach (var saved in initial) AssertSnapshot(saved, fixture.Base.Revisions.Read(saved.Address)!);
-        var index = new BlobReferenceIndex(fixture.Base.Instance, new(), fixture.Base.Database, new(fixture.Base.Instance, new()));
-        Assert.Equal(previous.OrderBy(item => item.Sha256, StringComparer.Ordinal),
-            index.ReadReferenced(candidates).OrderBy(item => item.Sha256, StringComparer.Ordinal));
         Assert.Null(fixture.Base.Batches.Lookup(operation, batch));
         var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow);
         Assert.True(result.IsNew); Assert.Equal(operation.OperationId, result.OperationId);
@@ -265,15 +262,15 @@ public sealed class PatchBatchTests
         var id = operation.ToString("D");
         fixture.Base.Execute(damage switch
         {
-            "tail" => $"DELETE FROM configuration.configuration_batch_items WHERE operation_id='{id}' AND ordinal=1;",
-            "header" => $"DELETE FROM configuration.configuration_batch_results WHERE operation_id='{id}';",
-            "all-items" => $"DELETE FROM configuration.configuration_batch_items WHERE operation_id='{id}';",
-            "null-digest" => $"UPDATE configuration.configuration_batch_results SET source_request_digest=NULL WHERE operation_id='{id}';",
-            "invalid-digest" => $"UPDATE configuration.configuration_batch_results SET source_request_digest='{new string('z', 64)}' WHERE operation_id='{id}';",
+            "tail" => $"DELETE FROM main.configuration_batch_items WHERE operation_id='{id}' AND ordinal=1;",
+            "header" => $"DELETE FROM main.configuration_batch_results WHERE operation_id='{id}';",
+            "all-items" => $"DELETE FROM main.configuration_batch_items WHERE operation_id='{id}';",
+            "null-digest" => $"UPDATE main.configuration_batch_results SET source_request_digest=NULL WHERE operation_id='{id}';",
+            "invalid-digest" => $"UPDATE main.configuration_batch_results SET source_request_digest='{new string('z', 64)}' WHERE operation_id='{id}';",
             _ => $"UPDATE main.operations SET operation_kind='configuration.run.sync' WHERE operation_id='{id}';"
         });
         var before = fixture.Fingerprints();
-        Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
+        Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Base.Instance, new())));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);
     }
@@ -288,7 +285,7 @@ public sealed class PatchBatchTests
         var replacementDigest = different.Use((batch, _, _) => Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(
             batch.Changes.Select(change => new { change.Address, Digest = change.SourceRequestDigest }).ToArray()))));
         fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
-        fixture.Base.Execute($"UPDATE configuration.configuration_batch_results SET source_request_digest='{replacementDigest}' WHERE operation_id='{operation:D}';");
+        fixture.Base.Execute($"UPDATE main.configuration_batch_results SET source_request_digest='{replacementDigest}' WHERE operation_id='{operation:D}';");
         var before = fixture.Fingerprints();
         Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", altered, DateTimeOffset.UtcNow));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);

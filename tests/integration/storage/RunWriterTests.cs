@@ -33,9 +33,9 @@ public sealed class RunWriterTests
         try
         {
             var journal = fixture.Session.Resources[0].JournalId;
-            var before = new JournalStore(fixture.Base.Source.Instance, new()).Read(journal).Export();
+            var before = new OperationStateStore(fixture.Base.Source.Instance, new()).Read(journal).Export();
             Assert.Equal("configuration_multiple_links_rejected", Assert.Throws<IOException>(() => fixture.Recorder.Seal(journal, stopped)).Message);
-            Assert.Equal(before, new JournalStore(fixture.Base.Source.Instance, new()).Read(journal).Export());
+            Assert.Equal(before, new OperationStateStore(fixture.Base.Source.Instance, new()).Read(journal).Export());
             Assert.False(File.Exists(blob));
             foreach (var resource in fixture.Session.Resources)
                 Assert.Equal(1, new ConfigurationRevisionStore(fixture.Base.Source.Instance, fixture.Base.Source.Database, new()).Read(resource.Address)!.Revision);
@@ -86,9 +86,9 @@ public sealed class RunWriterTests
         await using var second = new RunWriterFixture();
         var stopped = await first.StopAsync();
         var journal = second.Session.Resources[0].JournalId;
-        var before = new JournalStore(second.Base.Source.Instance, new()).Read(journal).Export();
+        var before = new OperationStateStore(second.Base.Source.Instance, new()).Read(journal).Export();
         Assert.Equal("configuration_editor_stop_proof_unbound", Assert.Throws<IOException>(() => second.Recorder.Seal(journal, stopped)).Message);
-        Assert.Equal(before, new JournalStore(second.Base.Source.Instance, new()).Read(journal).Export());
+        Assert.Equal(before, new OperationStateStore(second.Base.Source.Instance, new()).Read(journal).Export());
     }
 
     [Fact(DisplayName = "Closing Run Writer Admission Rejects Another Job Before It Can Register Or Execute")]
@@ -150,9 +150,6 @@ public sealed class RunWriterTests
         var blob = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         var instance = fixture.Base.Source.Instance; var blobs = fixture.Base.Source.Blobs;
         var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [blob]).Items);
-        var cleanup = new BlobCleanup(instance, blobs, new(instance, new(), fixture.Base.Source.Database, blobs));
-        Assert.Equal(CleanupItemState.Referenced, cleanup.Inspect(candidate));
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(candidate));
         blobs.Verify(blob);
     }
 

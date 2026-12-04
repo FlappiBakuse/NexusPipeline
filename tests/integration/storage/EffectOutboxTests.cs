@@ -87,13 +87,13 @@ public sealed class EffectOutboxTests
         var journal = fixture.Journal;
         fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow);
         new JournalEffectGate(fixture.Database).Enter(journal, 1);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "UPDATE main.resource_isolations SET reason_code=$reason;";
         command.Parameters.AddWithValue("$reason", oldReason);
         command.ExecuteNonQuery();
-        var before = RecoveryJournalRegistry.ReadSnapshot(connection, transaction);
+        var before = OperationRecoveryStore.ReadSnapshot(connection, transaction);
         var original = Assert.Single(before.Isolations);
         Assert.Equal(oldReason, original.ReasonCode);
         fixture.Registry.AdvanceInside(connection, transaction, journal with { Revision = 2, Phase = JournalPhase.Applying }, 1);
@@ -113,7 +113,7 @@ public sealed class EffectOutboxTests
     {
         var fixture = Create();
         fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.Parameters.AddWithValue("$id", fixture.Journal.JournalId.ToString("D"));
@@ -123,13 +123,12 @@ public sealed class EffectOutboxTests
             "missing" => "DELETE FROM main.journal_resource_claims WHERE journal_id=$id; " +
                 "DELETE FROM main.journal_resources WHERE journal_id=$id;",
             "resources" => "INSERT INTO main.journal_resources" + rows + "SELECT $id,'fixture:extra-'||i FROM n;",
-            _ => "UPDATE main.recovery_capacity_reservations SET effect_limit=4097,remaining_effects=4096 WHERE owner_journal_id=$id; " +
-                "INSERT INTO main.file_effects" + rows +
+            _ => "INSERT INTO main.file_effects" + rows +
                 "SELECT journal_id,'extra-'||i,action,state,intent_digest,receipt_digest FROM main.file_effects,n WHERE journal_id=$id;"
         };
         command.ExecuteNonQuery();
         Assert.Equal(fault == "effects" ? "file_effect_limit" : "recovery_registry_resource_limit",
-            Assert.Throws<IOException>(() => RecoveryJournalRegistry.ReadSnapshot(connection, transaction, fixture.Journal.JournalId)).Message);
+            Assert.Throws<IOException>(() => OperationRecoveryStore.ReadSnapshot(connection, transaction, fixture.Journal.JournalId)).Message);
     }
 
     [Fact(DisplayName = "An Applied Journal With Pending Effect Stays Isolated And Cannot Start Late Effects")]
@@ -244,7 +243,7 @@ public sealed class EffectOutboxTests
         var fixture = Create();
         var journal = fixture.Journal with { Kind = kind };
         fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE main.file_effects SET state='reverted',receipt_digest=$digest WHERE journal_id=$id;";
         command.Parameters.AddWithValue("$id", journal.JournalId.ToString("D"));
@@ -274,7 +273,7 @@ public sealed class EffectOutboxTests
         Assert.Null(fixture.Registry.FindJournal(fixture.Journal.JournalId));
         Assert.Empty(fixture.Outbox.Read(fixture.Journal.JournalId));
         Assert.DoesNotContain(fixture.Registry.ReadSnapshot().Isolations, item => item.JournalId == fixture.Journal.JournalId);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadExisting(connection, transaction, fixture.Operation));
     }
@@ -283,7 +282,7 @@ public sealed class EffectOutboxTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(root);
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture-subject", new string('a', 64), "fixture.file-operation");
         var journal = new RegisteredJournal(Guid.NewGuid(), operation.OperationId, JournalKind.RunAttempt, JournalPhase.Prepared, 1,
             $"blobs/plans/{new string('b', 64)}.json", new string('b', 64), ["fixture:configuration"]);
@@ -291,6 +290,6 @@ public sealed class EffectOutboxTests
         return new(database, operation, journal, effect, new(database), new(database));
     }
 
-    private sealed record Fixture(StateDatabase Database, OperationIdentity Operation, RegisteredJournal Journal,
-        FileEffect Effect, RecoveryJournalRegistry Registry, FileEffectOutbox Outbox);
+    private sealed record Fixture(NexusStateDatabase Database, OperationIdentity Operation, RegisteredJournal Journal,
+        FileEffect Effect, OperationRecoveryStore Registry, FileEffectOutbox Outbox);
 }

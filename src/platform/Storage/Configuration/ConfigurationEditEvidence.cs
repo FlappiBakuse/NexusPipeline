@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Configuration;
 
-internal sealed class ConfigurationEditEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ConfigurationEditEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal IDisposable Hold(ConfigurationEditStatus session, bool installed, ConfigurationRevisionBatch? save = null) =>
         new ConfigurationSceneEvidence(instance, database, contracts).Hold(session.Resources.Select(resource => new ConfigurationSceneResource(session.SessionId,

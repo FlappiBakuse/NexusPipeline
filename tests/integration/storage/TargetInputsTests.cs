@@ -15,8 +15,8 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class TargetInputsTests
 {
-    [Fact(DisplayName = "A PC Preview And Start Each Read The Shared Image Once And Respect The Admission Lifetime")]
-    public void ReadsPcImageOnce()
+    [Fact(DisplayName = "A PC Preview And Start Freeze The Executable Path Without Reading Or Holding The Image")]
+    public void FreezesPcImagePath()
     {
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
@@ -37,8 +37,8 @@ public sealed class TargetInputsTests
         using var draft = fixture.Service.DryRun(request, PlanBuilderFixture.CreatedAt);
         var read = ReadBytes() - before;
         var pc = Assert.Single(draft.ReadPlan()!.ReadWire().Steps).Target!.Pc!;
-        Assert.Equal(pc.Launch.Source.Sha256, pc.ReadyImage.Sha256);
-        Assert.InRange(read, (ulong)size, (ulong)(size * 3 / 2));
+        Assert.Equal(pc.Launch.SourcePath, pc.ReadyExecutable);
+        Assert.True(read < (ulong)size, $"Read {read} bytes while preparing the PC target.");
         using (var writable = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None)) writable.WriteByte(1);
 
         var operation = Guid.NewGuid();
@@ -46,12 +46,12 @@ public sealed class TargetInputsTests
         var accepted = fixture.Service.Start(operation, "pc-image-fixture", request, PlanBuilderFixture.CreatedAt);
         read = ReadBytes() - before;
         Assert.True(accepted.Acceptance.IsNew);
-        Assert.InRange(read, (ulong)size, (ulong)(size * 3 / 2));
+        Assert.True(read < (ulong)size, $"Read {read} bytes while preparing the PC target.");
         using (var owner = fixture.Take(operation))
         {
-            var ready = Assert.Single(owner.Prepared.Total.Plan.ReadWire().Steps).Target!.Pc!.ReadyImage;
-            Assert.NotEqual(pc.ReadyImage.Sha256, ready.Sha256);
-            Assert.Throws<IOException>(() => File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read).Dispose());
+            var ready = Assert.Single(owner.Prepared.Total.Plan.ReadWire().Steps).Target!.Pc!.ReadyExecutable;
+            Assert.Equal(pc.ReadyExecutable, ready);
+            using var writable = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None);
         }
         using var released = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None);
     }
@@ -89,7 +89,7 @@ public sealed class TargetInputsTests
         Assert.Contains(draft.Explanation.Items, item => item.ReasonCode == "execution_mumu_discovery_required");
         Assert.False(File.Exists(fixture.Marker + ".started"));
         Assert.Equal(before, fixture.Base.Counts());
-        var blobs = new ImmutableBlobStore(source.Instance, new());
+        var blobs = new RuntimePayloadStore(source.Instance, new());
         Assert.Throws<IOException>(() => ExecutionTargetInputs.Capture(target, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
             blobs, source.Instance.InstanceId));
         Assert.False(File.Exists(fixture.Marker + ".started"));
@@ -104,7 +104,7 @@ public sealed class TargetInputsTests
         await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
         var before = fixture.Base.Counts();
         var (root, definition) = Definition(fixture);
-        var blobs = new ImmutableBlobStore(fixture.Base.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
         var target = Assert.IsType<WireTarget>(ExecutionTargetInputs.Capture(definition,
             new Dictionary<Guid, AutomationRoot> { [root.Id] = root }, blobs, fixture.Base.Source.Instance.InstanceId, discovery));
         Assert.Equal("mumu", target.Android!.Driver);
@@ -148,7 +148,7 @@ public sealed class TargetInputsTests
         using var discovery = fixture.Prepare();
         await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
         var (root, definition) = Definition(fixture);
-        var blobs = new ImmutableBlobStore(fixture.Base.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
         var target = ExecutionTargetInputs.Capture(definition, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
             blobs, fixture.Base.Source.Instance.InstanceId, discovery)!;
         using var draft = fixture.Base.Source.Prepare(new BindingTarget(fixture.Base.Source.OtherBinding));

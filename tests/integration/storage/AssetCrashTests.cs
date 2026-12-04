@@ -32,7 +32,7 @@ public sealed class AssetCrashTests(ITestOutputHelper output)
         Assert.Equal(identity.ProcessId, report.GetProperty("processId").GetInt32());
         var instance = report.GetProperty("Instance").Deserialize<RuntimeInstance>()!;
         Assert.Equal(Path.Combine(root, "runtime"), instance.RuntimeRoot);
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "before-stop"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "before-stop"));
         var journalId = report.GetProperty("journalId").GetGuid();
         Assert.Equal(new WriterStopObservation(true, WriterState.Running), new JournalWriterStore(database).Observe(journalId));
         var reference = report.GetProperty("plan").Deserialize<BlobReference>()!;
@@ -46,9 +46,9 @@ public sealed class AssetCrashTests(ITestOutputHelper output)
         Assert.Equal(new WriterStopObservation(true, WriterState.Stopped), new JournalWriterStore(database).Observe(journalId));
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var reopened = StateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"), new JournalStartupAdmission(instance, new(), roots));
+        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"), new JournalStartupAdmission(instance, new(), roots));
         var index = new StartupJournalRecovery(instance, new(), reopened, roots).Recover(lease);
-        var final = Assert.Single(new RecoveryJournalRegistry(reopened).ReadSnapshot().Journals);
+        var final = Assert.Single(new OperationRecoveryStore(reopened).ReadSnapshot().Journals);
         Assert.Equal(expectedPhase, final.Phase);
         Assert.Equal(published ? 1 : 0, new AutomationDefinitionStore(reopened).Read().Scripts.Length);
         Assert.Equal(before, File.Exists(target) ? PhysicalObjectIdentity.Read(target) : null);

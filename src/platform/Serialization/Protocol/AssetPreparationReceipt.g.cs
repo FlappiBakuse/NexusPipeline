@@ -43,8 +43,8 @@ public sealed record AssetPreparationReceipt
     /// <summary>Schema field <c>identity</c>; constraints are owned by asset-preparation-receipt.schema.json.</summary>
     [JsonPropertyName("identity")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public FileTreePhysicalIdentity? Identity { get; init; }
+    public ExecutionValuesPhysicalIdentity? Identity { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by asset-preparation-receipt.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
 }

@@ -5,8 +5,8 @@ using NexusPipeline.Platform.Storage.Extensions;
 
 namespace NexusPipeline.Platform.Storage.Journals;
 
-internal sealed class FileCleanupProjection(JournalStore store, RecoveryJournalRegistry registry, FileEffectOutbox outbox,
-    ICleanupPersistenceObserver? observer, StateDatabase? database = null, ExtensionWorkExecution? work = null)
+internal sealed class FileCleanupProjection(OperationStateStore store, OperationRecoveryStore registry, FileEffectOutbox outbox,
+    ICleanupPersistenceObserver? observer, NexusStateDatabase? database = null, ExtensionWorkExecution? work = null)
 {
     internal void Synchronize(FrozenFileCleanup plan, bool verifiedRecovery, JournalDocument? justAppended = null)
     {
@@ -28,17 +28,6 @@ internal sealed class FileCleanupProjection(JournalStore store, RecoveryJournalR
             {
                 registry.AdvanceInside(connection, transaction, registered with { Revision = next.Revision, Phase = next.Phase },
                     next.Revision - 1, noEffects ? new(true, false, false, false) : null, verifiedRecovery);
-                if (next.Phase == JournalPhase.Committed)
-                {
-                    using var command = connection.CreateCommand(); command.Transaction = transaction;
-                    command.CommandText = "UPDATE main.operations SET status='completed' WHERE initial_journal_id=$journal " +
-                        "AND operation_id=$operation AND operation_kind IN ($kind,$content) AND status='accepted';";
-                    command.Parameters.AddWithValue("$journal", plan.JournalId.ToString("D"));
-                    command.Parameters.AddWithValue("$operation", plan.OperationId.ToString("D"));
-                    command.Parameters.AddWithValue("$kind", ExtensionArchiveCleanup.OperationKind);
-                    command.Parameters.AddWithValue("$content", ExtensionArchiveCleanup.ContentOperationKind);
-                    command.ExecuteNonQuery();
-                }
                 return true;
             });
             observer?.Reached(CleanupPersistencePoint.SqlProjectionCommitted, plan.JournalId, next.Revision, next.Phase);
@@ -55,7 +44,7 @@ internal sealed class FileCleanupProjection(JournalStore store, RecoveryJournalR
             database.Write((connection, transaction) =>
             {
                 work.RequireInside(connection, transaction);
-                var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, plan.JournalId);
+                var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, plan.JournalId);
                 if (current.Revision != next.Revision - 1 || current.PlanDigest != registered.PlanDigest ||
                     current.PlanPath != registered.PlanPath || !current.ResourceKeys.SequenceEqual(registered.ResourceKeys))
                     throw new IOException("extension_work_projection_cursor_changed");
@@ -88,8 +77,8 @@ internal sealed class FileCleanupProjection(JournalStore store, RecoveryJournalR
     private IEnumerable<JournalDocument> PendingRevisions(Guid journalId, long revision, JournalDocument? justAppended)
     {
         if (justAppended is not null && justAppended.JournalId == journalId && justAppended.Revision == revision + 1 &&
-            store.HasProtectedHead(justAppended)) return [justAppended];
-        return store.ReadAllRevisions(journalId).Where(item => item.Revision > revision);
+            store.Read(journalId).HasSameBytes(justAppended)) return [justAppended];
+        return store.ReadAfter(journalId, revision);
     }
 
     private static Dictionary<string, JsonElement> LatestReceipts(JournalDocument document)

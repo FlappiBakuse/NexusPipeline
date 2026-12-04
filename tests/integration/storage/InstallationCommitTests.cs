@@ -60,18 +60,18 @@ public sealed class InstallationCommitTests
         finally { fixture.Package.Catalog.Sql("DROP TRIGGER main.fixture_commit_failure;"); }
         Assert.True(System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(before),
             System.Text.Json.JsonSerializer.SerializeToElement(new HostSettingsStore(fixture.Package.Catalog.Database).Read())));
-        using (var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
-        var physical = new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(fixture.Accepted.JournalId);
+        var physical = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(fixture.Accepted.JournalId);
         Assert.Equal(JournalPhase.Committed, physical.Phase);
-        Assert.Equal(JournalPhase.Applied, new RecoveryJournalRegistry(fixture.Package.Catalog.Database).ReadJournal(fixture.Accepted.JournalId).Phase);
+        Assert.Equal(JournalPhase.Applied, new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(fixture.Accepted.JournalId).Phase);
         var target = PhysicalObjectIdentity.Read(fixture.Target);
         var result = store.Commit(fixture.Prepared, inventory, activation, default);
         _ = activation.CompleteCommitted();
         Assert.Equal(activation.ActivationId, result.Commit!.ActivationId);
         Assert.Equal(target, PhysicalObjectIdentity.Read(fixture.Target));
-        Assert.Equal(physical.Export(), new JournalStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
+        Assert.Equal(physical.Export(), new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)
             .Read(fixture.Accepted.JournalId).Export());
         Assert.Equal(before.Revision + 1, new HostSettingsStore(fixture.Package.Catalog.Database).Read().Revision);
         inventory.Dispose();

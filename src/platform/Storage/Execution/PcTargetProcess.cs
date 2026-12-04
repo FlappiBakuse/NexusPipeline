@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class PcTargetProcess : IDisposable
 {
     private readonly object _gate = new();
-    private readonly OwnedWorkerJob _job = new();
+    private readonly OwnedWorkerJob _job = new(kernelIdentityOnly: true);
     private readonly TargetJobStore _store;
     private readonly string _stepId;
     private PreparedGameRole? _authority;
@@ -60,14 +60,14 @@ internal sealed class PcTargetProcess : IDisposable
         lock (_gate) { RequireStarted(); _store.RecordReady(Authority(), _job, readiness); }
     }
 
-    internal T UseReady<T>(PcTargetReadiness readiness, Func<ImmutableArray<ProcessIdentity>, T> callback)
+    internal T UseReady<T>(PcTargetReadiness readiness, Func<ImmutableArray<KernelProcessIdentity>, T> callback)
     {
         lock (_gate)
         {
             RequireStarted(); var authority = Authority();
             return authority.Use(_job, authority.Binding, facts =>
             {
-                readiness.RequireExpected(facts.ReadyImage, facts.ReadinessMode);
+                readiness.RequireExpected(facts.ReadyExecutable, facts.ReadinessMode);
                 return readiness.UseOwned(_job, callback);
             });
         }

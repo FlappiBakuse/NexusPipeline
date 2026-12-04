@@ -16,7 +16,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class PcTargetStage : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly AcceptedExecutionAdmission _accepted;
     private readonly TargetJobStore _store;
@@ -24,7 +24,7 @@ internal sealed class PcTargetStage : IDisposable
     private readonly RunAttemptPlan _attempt;
     private readonly ExecutionPlanStep _step;
     private readonly PcStageBinding _binding;
-    private readonly PcTargetImage _image;
+    private readonly string _image;
     private readonly PcReadinessMode _mode;
     private readonly TimeSpan _stopTimeout;
     private readonly Func<bool>? _bindingExpired;
@@ -41,7 +41,7 @@ internal sealed class PcTargetStage : IDisposable
     private string? _reason;
     private bool _attempted, _targetStopped, _cleanupFinished, _disposed;
 
-    internal PcTargetStage(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal PcTargetStage(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, ExecutionPlanStep step, ITargetPersistenceObserver? observer = null, Func<bool>? bindingExpired = null)
     {
         lease.VerifyHeld(instance); accepted.Prepared.RequireLive(); _bindingExpired = bindingExpired;
@@ -55,8 +55,7 @@ internal sealed class PcTargetStage : IDisposable
         _binding = new(instance.InstanceId, accepted.Receipt.JournalId, accepted.Identity.OperationId,
             Guid.Parse(accepted.Prepared.Attempt.Plan.ReadWire().AttemptId), step.StepId, accepted.Prepared.Attempt.Plan.ReadWire().ExecutionPlan.Sha256);
         var pc = _step.Target.Pc;
-        _image = new(pc.ReadyImage.Path, pc.ReadyImage.SizeBytes, pc.ReadyImage.Sha256,
-            new(pc.ReadyImage.Identity.VolumeSerial, pc.ReadyImage.Identity.FileId));
+        _image = pc.ReadyExecutable;
         _mode = pc.ReadinessMode == "process" ? PcReadinessMode.Process : PcReadinessMode.VisibleWindow;
         _stopTimeout = TimeSpan.FromSeconds(Math.Min(total.Budget.StopTimeoutSeconds, 60));
         _store = TargetJobStore.ForAccepted(instance, database, contracts, lease, resources, accepted, observer);
@@ -238,7 +237,7 @@ internal sealed class PcTargetStage : IDisposable
         }
     }
 
-    private T UseCurrentReady<T>(Func<ImmutableArray<ProcessIdentity>, T> read)
+    private T UseCurrentReady<T>(Func<ImmutableArray<KernelProcessIdentity>, T> read)
     {
         var observation = _outcome == TargetExecutionOutcome.Skipped ? _captureReadiness : _readiness;
         if (observation is null) throw new IOException("execution_capture_observation_missing");
@@ -325,7 +324,7 @@ internal sealed class PcTargetStage : IDisposable
             Verify();
             if (!ReferenceEquals(_proof, proof) || binding != _binding || _outcome is null || _reason is null)
                 throw new IOException("execution_target_stage_proof_unbound");
-            T CaptureDocument(ImmutableArray<ProcessIdentity> members)
+            T CaptureDocument(ImmutableArray<KernelProcessIdentity> members)
             {
                 var job = _process is null ? null : _store.CurrentForStage(_step.StepId);
                 _frozenDocument ??= new(PcStageCodec.Format + "-evidence", 1, _binding, _outcome.Value, _reason,
@@ -359,7 +358,7 @@ internal sealed class PcTargetStage : IDisposable
 
     private ExecutionCancellationIntent? AcceptedClose()
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ExecutionCancellationRows.Read(connection, transaction, _parent, _attempt);
     }
@@ -394,7 +393,7 @@ internal sealed class PreparedPcStage
 }
 
 internal sealed record PcWindowFacts(PcStageBinding Binding,
-    TargetExecutionOutcome Ownership, BlobReference ReadyArtifact, ProcessIdentity Process,
+    TargetExecutionOutcome Ownership, BlobReference ReadyArtifact, KernelProcessIdentity Process,
     long WindowHandle, int Width, int Height);
 
 [SupportedOSPlatform("windows")]

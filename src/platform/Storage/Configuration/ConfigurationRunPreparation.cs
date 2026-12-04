@@ -14,12 +14,12 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 public sealed class ConfigurationRunPreparation
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _instanceLease;
     private readonly ResourceLeaseManager _resources;
 
-    public ConfigurationRunPreparation(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationRunPreparation(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ResourceLeaseManager resources)
     {
         instanceLease.VerifyHeld(instance);
@@ -69,15 +69,16 @@ public sealed class ConfigurationRunPreparation
             return borrow.Use(() =>
             {
                 VerifySourceAuthority();
-                var blobs = new ImmutableBlobStore(_instance, _contracts);
+                var blobs = new RuntimePayloadStore(_instance, _contracts);
                 var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
-                var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+                var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
                 foreach (var resource in request.Resources)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var source = historical is null ? revisions.Read(resource.Target.Address) ?? throw new ConfigurationException("configuration_required") :
                         historical[resource.Target.Address].State.Source;
                     RequireSource(source, step, resource.Target);
+                    if (historical is null) revisions.FreezeProfileContent(source, cancellationToken);
                     if (step.Provider is not null && step.Adapter is null)
                         ProviderConfigurationPolicy.RequireFrozenSource(plan, step, source, blobs, _contracts);
                     if (step.Adapter is not null) ExecutionAdapterBinding.RequireFrozenConfiguration(plan, step, source, blobs, _contracts);
@@ -91,11 +92,12 @@ public sealed class ConfigurationRunPreparation
                         InitialPublicationRevision = historical?[resource.Target.Address].Publication.Revision.Revision ?? source.Revision, InputTree = inputTree });
                     var selected = new ConfigurationTaskTransformation(blobs).Select(resource.OperationId, source, captured, cancellationToken, inputTree);
                     var targetPath = ConfigurationTargetPaths.Canonical(resource.Target.TargetPath);
-                    var before = archive.Capture(targetPath, cancellationToken);
+                    var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(targetPath)!);
+                    using var original = archive.CaptureProtected(targetPath, parent, cancellationToken, out var before);
                     var candidate = new ArchivedFileTree(selected, [], selected.Entries.Where(entry => entry.Kind == FileObjectKind.File)
                         .Select(entry => new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!)).Distinct().ToArray());
                     var childPlan = new ConfigurationPlanCodec(_instance, _contracts, blobs).Freeze(new(_instance.InstanceId, resource.OperationId,
-                        resource.JournalId, JournalKind.ConfigExchange, targetPath, PhysicalObjectIdentity.Read(Path.GetDirectoryName(targetPath)!), before, candidate)
+                        resource.JournalId, JournalKind.ConfigExchange, targetPath, parent, before, candidate)
                         { RunState = state.Reference, EditPolicy = resource.Target.WritePolicy, PhysicalClaims = PhysicalResourceAdmission.Read(targetPath) });
                     plans.Add(childPlan); held.Add(childPlan);
                 }
@@ -105,7 +107,7 @@ public sealed class ConfigurationRunPreparation
                 if (historical is null)
                     foreach (var resource in request.Resources) RequireSource(revisions.Read(resource.Target.Address)!, step, resource.Target);
                 _instanceLease.VerifyHeld(_instance);
-                return new PreparedConfigurationRun(_instance, ownerOperationId, request, borrow, plans, held);
+                return new PreparedConfigurationRun(_instance, Guid.Parse(plan.RunId), ownerOperationId, request, borrow, plans, held);
             });
         }
         catch { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); throw; }
@@ -113,9 +115,9 @@ public sealed class ConfigurationRunPreparation
         void VerifySourceAuthority()
         {
             if (origin is null) { VerifyDefinitions(plan, step, request); return; }
-            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
-            origin.RequireCurrentInside(connection, transaction);
+            origin.RequireCurrentInside(_database, connection, transaction);
         }
     }
 
@@ -189,6 +191,6 @@ public sealed class ConfigurationRunPreparation
 
     private static ImmutableArray<ResourceClaim> Claims(ExecutionPlanStep step, ConfigurationRunRequest request, IEnumerable<ResourceClaim> physical) =>
         PhysicalResourceAdmission.Merge(physical.Concat(request.Resources.Select(item => new ResourceClaim(ConfigurationRevisionService.ResourceKey(item.Target.Address), ResourceClaimMode.Mutation)))
-            .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+            .Concat([new("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new($"configuration:script:{step.ScriptId}", ResourceClaimMode.Mutation)]));
 }

@@ -39,7 +39,7 @@ public sealed class ScheduledOwnerTests
 
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), new JournalStartupAdmission(instance, new(), roots));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), new JournalStartupAdmission(instance, new(), roots));
         var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         var before = Read(instance, database); Assert.Null(before.Result); Assert.NotNull(before.Begin);
@@ -59,13 +59,13 @@ public sealed class ScheduledOwnerTests
         Assert.Equal(after.Source.Reference, repeated.Source.Reference); Assert.Equal(after.BeginReference, repeated.BeginReference);
         Assert.Equal(after.CloseReference, repeated.CloseReference); Assert.Equal(after.ResultReference, repeated.ResultReference);
         Assert.Equal(after.Result, repeated.Result);
-        _ = StateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new JournalStartupAdmission(instance, new(), roots));
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All); using var count = connection.CreateCommand();
-        count.CommandText = "SELECT (SELECT COUNT(*) FROM main.scheduled_provider_pending)+(SELECT COUNT(*) FROM records.attempt_receipts)+(SELECT COUNT(*) FROM notifications.notification_deliveries);";
+        _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new JournalStartupAdmission(instance, new(), roots));
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true); using var count = connection.CreateCommand();
+        count.CommandText = "SELECT (SELECT COUNT(*) FROM main.scheduled_provider_pending)+(SELECT COUNT(*) FROM main.attempt_receipts)+(SELECT COUNT(*) FROM main.notification_deliveries);";
         Assert.Equal(0L, count.ExecuteScalar());
     }
 
-    private static ScheduledProviderState Read(RuntimeInstance instance, StateDatabase database)
+    private static ScheduledProviderState Read(RuntimeInstance instance, NexusStateDatabase database)
     {
         var states = new List<ScheduledProviderState>(); ScheduledProviderInventory.Visit(instance, database, new(), states.Add);
         return Assert.Single(states);

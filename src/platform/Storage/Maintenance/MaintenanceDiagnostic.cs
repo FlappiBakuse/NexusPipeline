@@ -14,15 +14,11 @@ internal static class MaintenanceDiagnostic
             stage.Any(value => !(char.IsAsciiLetterOrDigit(value) || value == '-'))) throw new ArgumentException("Invalid maintenance stage");
         try
         {
-            var directory = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "diagnostics"));
-            Directory.CreateDirectory(directory);
-            var name = $"maintenance-{component}-{operationId:D}-{Environment.ProcessId}-{(error is null ? stage : "failed")}.json";
-            using var output = new FileStream(Path.Combine(directory, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
             var code = error is null ? null : error.Message.Length is > 0 and <= 120 &&
                 (error.Message.StartsWith("maintenance_", StringComparison.Ordinal) ||
                  error.Message.StartsWith("host_restart_", StringComparison.Ordinal)) && error.Message.All(value =>
                 value is >= 'a' and <= 'z' or >= '0' and <= '9' or '_') ? error.Message : "startup_failed";
-            JsonSerializer.Serialize(output, new { instance.InstanceId, operationId, stage, code,
+            var text = JsonSerializer.Serialize(new { instance.InstanceId, operationId, component, stage, code,
                 errorType = error?.GetType().Name, errorCode = error?.HResult,
                 causes = error is null ? null : ExecutionFailureTrace.Describe(error),
                 cleanup = cleanup is null ? null : ExecutionFailureTrace.Describe(cleanup), exitCode,
@@ -32,6 +28,7 @@ internal static class MaintenanceDiagnostic
                     .Select(method => method!.DeclaringType!.FullName + "." + method.Name).Take(12).ToArray(),
                 processId = Environment.ProcessId, recordedAt = DateTimeOffset.UtcNow },
                 new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull });
+            new RuntimeDiagnosticLog(instance, maintenance: true).Append(text, newLine: true);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
     }

@@ -43,20 +43,16 @@ public sealed class LogHistoryTests
     [InlineData(true)]
     public async Task SelectsSavedFiles(bool configuration)
     {
-        await using var fixture = new FileLogFixture("append", configuration: configuration, script: true);
+        await using var fixture = new FileLogFixture("append", configuration: configuration, script: true, judgementScript: """
+            function nexusJudge(input) {
+                const actual = input.log.includes('file-failure') && !input.log.includes('old-file-success') && !input.log.includes('pipe-success');
+                return {outcome:actual ? 'failed' : 'unverified',reason:'saved file log'};
+            }
+            """);
         var original = File.ReadAllBytes(fixture.Source.Configuration); var identity = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
         fixture.Prepare(); await fixture.Start(); await fixture.WaitExit(); var document = await fixture.Collect();
-        Assert.Equal(BusinessOutcome.Failed, document.Business); Assert.NotNull(document.Judgement);
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
-        var transcript = JudgementEvidenceCodec.Read(blobs, fixture.Binding, document.Judgement!);
-        var invocations = transcript.Exchanges.Select(exchange => JudgementInvocationArchive.Decode(blobs, exchange.Invocation)).ToArray();
-        Assert.NotEmpty(invocations);
-        Assert.Contains(invocations, invocation => invocation.Input.GetProperty("log").GetString()!.Contains("file-failure", StringComparison.Ordinal));
-        Assert.All(invocations, invocation =>
-        {
-            Assert.DoesNotContain("old-file-success", invocation.Input.GetProperty("log").GetString());
-            Assert.DoesNotContain("pipe-success", invocation.Input.GetProperty("log").GetString());
-        });
+        Assert.Equal(BusinessOutcome.Failed, document.Business);
+        Assert.Equal("saved file log", RunJudgementStore.Read(fixture.Source.Instance, fixture.Binding)?.Decision?.Reason);
         RequireClosedJobs(fixture);
         await fixture.Complete();
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
@@ -64,19 +60,12 @@ public sealed class LogHistoryTests
         var reader = new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new());
         Assert.Equal(BusinessOutcome.Failed, reader.Read(fixture.Binding,
             Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.Total)).Latest.Artifact, true).Business);
-        using var outputLog = new JudgementLogReader();
-        var inputs = new JudgementInputBuilder(fixture.Source.Instance, fixture.Source.Database, new());
-        foreach (var invocation in invocations)
-        {
-            var exchange = transcript.Exchanges.Single(item => JudgementInvocationArchive.Read(blobs, item.Invocation).Generation == invocation.Generation);
-            inputs.VerifyHistorical(fixture.Total, invocation, exchange.RawOutput, outputLog);
-        }
     }
 
     private static void RequireClosedJobs(FileLogFixture fixture)
     {
         var state = fixture.State;
-        Assert.Equal(new[] { "judgement", "process" }, state.Jobs.Select(job => job.Role).Order(StringComparer.Ordinal));
+        Assert.Equal("process", Assert.Single(state.Jobs).Role);
         var store = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new());
         foreach (var job in state.Jobs)
         {
@@ -97,7 +86,7 @@ public sealed class LogHistoryTests
     {
         await using var fixture = new FileLogFixture("append"); fixture.Prepare(); await fixture.Start(); await fixture.WaitExit();
         var document = await fixture.Collect(); await fixture.Complete();
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new()); var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new()); var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
         var epoch = Assert.Single(raw.FileSources);
         var changed = damage switch
         {
@@ -109,37 +98,51 @@ public sealed class LogHistoryTests
         };
         var journal = Path.Combine(fixture.Source.Instance.RuntimeRoot, "journals", fixture.Binding.ParentJournalId.ToString("D"));
         var original = Directory.GetFiles(journal).ToDictionary(path => path, File.ReadAllBytes);
-        var failure = Record.Exception(() =>
+        var metadata = RunLogFile.MetadataPath(RunLogFile.PathFor(fixture.Source.Instance, document.RawOutput!.RelativePath));
+        var savedMetadata = File.ReadAllBytes(metadata);
+        Exception? failure;
+        try
         {
-            var altered = RawOutputCodec.Write(blobs, raw with { FileSources = [changed] });
+            var lines = File.ReadLines(metadata).Select(line =>
+            {
+                var node = System.Text.Json.Nodes.JsonNode.Parse(line)!.AsObject();
+                if (node["kind"]!.GetValue<string>() == "file")
+                    node["file"] = JsonSerializer.SerializeToNode(changed, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                return node.ToJsonString();
+            }).ToArray();
+            File.WriteAllText(metadata, string.Join('\n', lines) + '\n');
+            var altered = document.RawOutput with { MetadataEnd = new FileInfo(metadata).Length };
             var artifact = StepEvidenceCodec.Write(blobs, document with { RawOutput = altered });
-            new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Binding, artifact, true);
-        });
+            failure = Record.Exception(() => new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
+                .Read(fixture.Binding, artifact, true));
+        }
+        finally { File.WriteAllBytes(metadata, savedMetadata); }
         Assert.True(failure is IOException or JsonException, failure?.ToString());
         foreach (var item in original) Assert.Equal(item.Value, File.ReadAllBytes(item.Key));
         Assert.Equal(BusinessOutcome.Failed, new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Binding,
             Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.Total)).Latest.Artifact, true).Business);
     }
 
-    [Fact(DisplayName = "A Registered Step Baseline Retains Its Unique Checkpoint Through The Actual Gc Delete Guard")]
+    [Fact(DisplayName = "A Registered File Baseline Is Stored With The Direct Log Metadata")]
     public async Task ProtectsRegisteredBaselines()
     {
         await using var fixture = new FileLogFixture("append");
         File.AppendAllText(fixture.LogPath, "baseline-only-unique\n");
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new()); BlobReference checkpoint = null!;
+        var instance = fixture.Source.Instance;
+        FileLogBaselineReference? reference = null;
         fixture.Prepare(() =>
         {
-            var job = Assert.Single(fixture.State.Steps);
-            var before = LogBaselineCodec.Read(blobs, job.FileLogBaseline!, fixture.Binding.ParentJournalId,
-                fixture.Binding.StepId, fixture.Binding.JobName, Assert.Single(fixture.Total.Steps).LogTargets);
-            checkpoint = Assert.Single(before.Candidates.Where(item => item.Path == fixture.LogPath)).Checkpoint!;
-            var candidate = Assert.Single(new CleanupPlanCodec(fixture.Source.Instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [checkpoint]).Items);
-            var cleanup = new BlobCleanup(fixture.Source.Instance, blobs, new(fixture.Source.Instance, new(), fixture.Source.Database, blobs));
-            Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(candidate));
+            reference = Assert.Single(fixture.State.Steps).FileLogBaseline;
+            var baseline = Read();
+            var candidate = Assert.Single(baseline.Candidates, item => item.Path == fixture.LogPath);
+            Assert.Contains("baseline-only-unique\n", System.Text.Encoding.UTF8.GetString(candidate.Checkpoint));
         });
-        blobs.Verify(checkpoint); await fixture.Start(); await fixture.WaitExit(); _ = await fixture.Collect(); await fixture.Complete();
-        var result = Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.Total));
-        using var blocked = new FileStream(Path.Combine(fixture.Source.Instance.RuntimeRoot, checkpoint.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None);
-        Assert.Contains(checkpoint, new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).ReadReferences(fixture.Binding, result.Latest.Artifact));
+        await fixture.Start(); await fixture.WaitExit(); _ = await fixture.Collect(); await fixture.Complete();
+        Assert.Contains("baseline-only-unique\n", System.Text.Encoding.UTF8.GetString(
+            Assert.Single(Read().Candidates, item => item.Path == fixture.LogPath).Checkpoint));
+
+        FileLogBaseline Read() => LogBaselineCodec.Read(instance, Assert.IsType<FileLogBaselineReference>(reference),
+            fixture.Binding.ParentJournalId, fixture.Binding.StepId, fixture.Binding.JobName,
+            Assert.Single(fixture.Total.Steps).LogTargets);
     }
 }

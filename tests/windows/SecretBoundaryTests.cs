@@ -30,10 +30,6 @@ public sealed class SecretBoundaryTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
             await fixture.Store.ApplyAsync(operation, key, 0, disposition, disposition == SecretDisposition.Set ? material : null, default));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => { using var ignored = await fixture.Service.ReadAsync(key, default); });
-        Assert.Throws<UnauthorizedAccessException>(() =>
-            new PreparationPlanCodec(fixture.Instance, new(), fixture.Database).Freeze(
-                SecretFieldStore.Identity(operation, key, 0, SecretDisposition.Set),
-                Guid.NewGuid(), key, 0, material));
         Assert.Equal(commits, fixture.Database.CommitSequence);
         Assert.Equal(before, RuntimeFiles(fixture));
         Assert.Equal(existing, await fixture.Service.GetStateAsync(fixture.Key, default));

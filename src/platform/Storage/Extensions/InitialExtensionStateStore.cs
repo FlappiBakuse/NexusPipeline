@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Extensions;
 
@@ -12,9 +13,8 @@ internal sealed record InitialExtensionState(string Format, int Version, Guid In
     bool PreferencesPrepared, bool Complete, Guid CatalogOperation, Guid OperationId, ExtensionApplyRequest? Request,
     Guid PreferenceOperation, HostSettingsChange? PreferenceChange);
 
-internal sealed class InitialExtensionStateStore(RuntimeInstance instance, InstanceLease? lease)
+internal sealed class InitialExtensionStateStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease)
 {
-    private readonly string _path = Path.Combine(instance.RuntimeRoot, "initial-extensions.json");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -23,41 +23,30 @@ internal sealed class InitialExtensionStateStore(RuntimeInstance instance, Insta
 
     internal InitialExtensionState? Read()
     {
-        lease?.VerifyHeld(instance);
-        PhysicalPathPolicy.NormalizeWithoutLinks(_path);
-        if (!File.Exists(_path)) return null;
-        using var input = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is < 1 or > 1048576) throw Invalid();
-        using var strict = StrictJson.Parse(ReadBytes(input));
+        lease.VerifyHeld(instance);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var command = DatabaseConnections.Command(connection, null, "SELECT state_json FROM initial_extension_state WHERE singleton=1;");
+        if (command.ExecuteScalar() is not byte[] bytes) return null;
+        using var strict = StrictJson.Parse(bytes, 1048576, 262144);
         var value = strict.RootElement.Deserialize<InitialExtensionState>(Json) ?? throw Invalid();
         Validate(value); return value;
     }
 
     internal InitialExtensionState Save(InitialExtensionState value)
     {
-        Validate(value); (lease ?? throw Invalid()).VerifyHeld(instance);
-        var pending = PhysicalPathPolicy.NormalizeWithoutLinks(_path + "." + Guid.NewGuid().ToString("N") + ".tmp");
-        try
+        Validate(value); lease.VerifyHeld(instance);
+        var bytes = BoundedJson.Serialize(value, Json, 1048576);
+        return database.Write((connection, transaction) =>
         {
-            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            { JsonSerializer.Serialize(output, value, Json); output.Flush(flushToDisk: true); }
-            PhysicalPathPolicy.NormalizeWithoutLinks(_path);
-            File.Move(pending, _path, overwrite: true);
-        }
-        finally { if (File.Exists(pending)) File.Delete(pending); }
-        return value;
+            DatabaseConnections.Execute(connection, transaction,
+                "INSERT INTO initial_extension_state VALUES(1,$0) ON CONFLICT(singleton) DO UPDATE SET state_json=excluded.state_json;", bytes);
+            return value;
+        }, durable: true);
     }
 
     internal static byte[] ReadBytes(Stream input)
     {
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes); return bytes;
-    }
-
-    internal static IReadOnlyList<BlobReference> PendingContent(RuntimeInstance instance)
-    {
-        var state = new InitialExtensionStateStore(instance, null).Read();
-        return state is null || state.Complete ? [] : state.Files.Where(file => file.Name.EndsWith(".zip", StringComparison.Ordinal))
-            .Select(file => new BlobReference("blobs/content/" + file.Sha256 + ".bin", file.SizeBytes, file.Sha256)).ToArray();
     }
 
     private void Validate(InitialExtensionState value)

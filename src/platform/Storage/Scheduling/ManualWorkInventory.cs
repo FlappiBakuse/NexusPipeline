@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 
 internal static class ManualWorkInventory
 {
-    internal static void VerifyStopped(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyStopped(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         Visit(instance, database, contracts, state =>
         {
@@ -16,9 +16,9 @@ internal static class ManualWorkInventory
         });
     }
 
-    internal static void Visit(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Action<ManualWorkState> visit)
+    internal static void Visit(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Action<ManualWorkState> visit)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         Visit(instance, contracts, connection, transaction, visit);
         transaction.Commit();

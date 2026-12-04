@@ -10,7 +10,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class HookOutputCapture : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly StepEvidenceBinding _binding;
@@ -19,7 +19,7 @@ internal sealed class HookOutputCapture : IDisposable
     private readonly ConfigurationRunController? _controller;
     private readonly AuxiliaryOutputCapture _capture;
 
-    internal HookOutputCapture(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal HookOutputCapture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, string role, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
         BindingRawAllowance? bindingAllowance = null, AttemptWriterState? preparedState = null)
     {
@@ -27,9 +27,10 @@ internal sealed class HookOutputCapture : IDisposable
         _instance = instance; _database = database; _contracts = contracts; _lease = lease;
         _binding = binding; _role = role; _writer = writer; _controller = controller;
         var reader = new StepEvidenceReader(instance, database, contracts);
-        _ = preparedState is null ? reader.Context(binding, role) : reader.ContextFromValidatedRead(binding,
+        var context = preparedState is null ? reader.Context(binding, role) : reader.ContextFromValidatedRead(binding,
             preparedState.Journal, preparedState.Attempt, preparedState.Total, preparedState.Latest, role);
-        _capture = new(new(instance, contracts), binding, bindingAllowance is null ? BindingOutputBudget.Remaining(instance, database, contracts, binding) : RawOutputCodec.MaximumRecordedBytes,
+        var path = RunFileLocation.ArtifactStem(instance, database, contracts, binding, context.Total) + "_" + role + ".log";
+        _capture = new(instance, path, binding, bindingAllowance is null ? BindingOutputBudget.Remaining(instance, database, contracts, binding) : RawOutputCodec.MaximumRecordedBytes,
             "execution_hook_start_closed", "execution_hook_output_collection_pending", bindingAllowance,
             lease.LiveLogs.Register(instance, database, contracts, binding, role));
     }

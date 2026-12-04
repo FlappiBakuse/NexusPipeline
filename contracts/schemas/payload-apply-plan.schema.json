@@ -79,7 +79,7 @@
       "maxLength": 32767
     },
     "parentIdentity": {
-      "$ref": "file-tree.schema.json#/$defs/physicalIdentity"
+      "$ref": "execution-values.schema.json#/$defs/physicalIdentity"
     },
     "before": {
       "$ref": "file-tree.schema.json"
@@ -114,7 +114,7 @@
             "maxLength": 1024
           },
           "identity": {
-            "$ref": "file-tree.schema.json#/$defs/physicalIdentity"
+            "$ref": "execution-values.schema.json#/$defs/physicalIdentity"
           }
         }
       }

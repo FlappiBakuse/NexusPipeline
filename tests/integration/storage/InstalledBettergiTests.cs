@@ -52,7 +52,7 @@ public sealed class InstalledBettergiTests
         var step = Assert.Single(state.Total.Steps); Assert.Equal("process", step.EngineKind); Assert.Null(step.Provider);
         Assert.Equal(1, Assert.Single(step.Adapter!.Resources).Revision);
         var evidence = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, evidence.Binding, evidence.Latest.Artifact);
         Assert.NotNull(document.TaskAdapter);
         var observed = AdapterObservationCodec.Read(blobs, evidence.Binding, document.RawOutput!, step, document.TaskAdapter!);
@@ -80,7 +80,7 @@ public sealed class InstalledBettergiTests
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter!);
         Assert.Equal(AdapterObservationState.Succeeded, Assert.Single(observed.Observations).State); Assert.Empty(observed.ProposedRetry);
@@ -162,7 +162,7 @@ public sealed class InstalledBettergiTests
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(fixture.Source.Instance, new());
+        var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var tasks = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
         Assert.Equal(AdapterObservationState.Unknown, Assert.Single(tasks.Observations).State); Assert.Empty(tasks.ProposedRetry);

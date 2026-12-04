@@ -13,7 +13,7 @@ using NexusPipeline.Platform.Storage.Scheduling;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InitialConfigurationSnapshots(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class InitialConfigurationSnapshots(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ResourceLeaseManager resources)
 {
     internal void Establish(string subject, ExecutionSelectionRequest request, DateTimeOffset createdAt)

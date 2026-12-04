@@ -14,12 +14,12 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
 {
     private readonly RuntimeInstance _instance;
     private readonly ContractReader _contracts;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly Func<Guid, ConfigurationWriterObservation> _writers;
     private readonly InstanceLease? _executionLease;
     public JournalKind Kind { get; }
 
-    public ConfigurationRecoveryHandler(RuntimeInstance instance, ContractReader contracts, StateDatabase database, JournalKind kind,
+    public ConfigurationRecoveryHandler(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, JournalKind kind,
         Func<Guid, ConfigurationWriterObservation> writers, InstanceLease? executionLease = null)
     {
         if (kind is not (JournalKind.ConfigExchange or JournalKind.ConfigEdit)) throw new ArgumentException("configuration_recovery_kind_invalid");
@@ -31,24 +31,27 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
     {
         if (journal.Kind != Kind) throw new InvalidOperationException("configuration_recovery_handler_unbound");
         var frozen = journal with { ResourceKeys = Array.AsReadOnly(journal.ResourceKeys.ToArray()) };
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_instance.RuntimeRoot, "journals", journal.JournalId.ToString("D")));
         var initial = new InitialConfigurationJournal(_instance, _contracts, _database);
-        if (Directory.Exists(path)) _ = CreateSession(journal.JournalId);
+        if (new OperationStateStore(_instance, _contracts).Exists(journal.JournalId)) _ = CreateSession(journal.JournalId);
         else initial.VerifyPreparedPlan(journal);
-        var parent = RunRecoveryBinding.Read(_instance, _database, _contracts, journal.JournalId)?.ParentJournalId;
+        var run = RunRecoveryBinding.Read(_instance, _database, _contracts, journal.JournalId, out var runId);
         return new Work(() =>
         {
             initial.MaterializeIfAbsent(frozen);
-            using var history = OperatingSystem.IsWindows() && _executionLease is not null
-                ? JournalReadScope.Hold(new(_instance, _contracts), frozen.JournalId, requireFreshInventory: true) : null;
+            var backups = _executionLease is null || run is null && Kind != JournalKind.ConfigEdit
+                ? null : new ActiveRunBackups(_instance, _database, _executionLease);
             if (_executionLease is not null)
             {
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                new EditOutputRecorder(_instance, _database, _contracts, _executionLease).SealRecoveredRun(frozen.JournalId);
+                var trusted = run is not null && backups?.Contains(runId, frozen.JournalId) == true ? backups : null;
+                new EditOutputRecorder(_instance, _database, _contracts, _executionLease).SealRecoveredRun(frozen.JournalId,
+                    trusted is null ? null : target => trusted.MatchesStoppedScene(frozen.JournalId, target));
             }
-            var session = CreateSession(frozen.JournalId);
+            var session = CreateSession(frozen.JournalId, backups);
             var retry = _executionLease is not null && frozen.Phase == JournalPhase.Quarantined && session.Inspect() is { CanRestore: true };
-            return new ConfigurationRecovery(session).Recover(retry) switch
+            var result = new ConfigurationRecovery(session).Recover(retry);
+            if (result != ConfigurationRecoveryResult.Quarantined) backups?.ReleaseRestored(frozen.JournalId, session.TargetPath);
+            return result switch
             {
                 ConfigurationRecoveryResult.NotExecuted => JournalRecoveryResult.NotExecuted,
                 ConfigurationRecoveryResult.Restored => JournalRecoveryResult.Restored,
@@ -56,10 +59,11 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
                 ConfigurationRecoveryResult.AlreadyCompleted => JournalRecoveryResult.AlreadyCompleted,
                 _ => throw new InvalidOperationException("configuration_recovery_result_unknown")
             };
-        }, parent is { } id ? [id] : []);
+        }, run is not null ? [run.ParentJournalId] : []);
     }
 
-    private ConfigurationRecoverySession CreateSession(Guid id) => new(_instance, id, _contracts, _database, () => _writers(id));
+    private ConfigurationRecoverySession CreateSession(Guid id, ActiveRunBackups? backups = null) =>
+        new(_instance, id, _contracts, _database, () => _writers(id), null, new(_instance, _contracts), backups: backups);
 
     private sealed class Work(Func<JournalRecoveryResult> execute, IReadOnlyList<Guid> dependencies) : IJournalRecoveryWork
     {
@@ -71,8 +75,8 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
 public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
 {
     private readonly FrozenConfigurationExchange _plan;
-    private readonly JournalStore _store;
-    private readonly RecoveryJournalRegistry _registry;
+    private readonly OperationStateStore _store;
+    private readonly OperationRecoveryStore _registry;
     private readonly FileEffectOutbox _outbox;
     private readonly ConfigurationSwap _swap;
     private readonly FileTreeScanner _scanner;
@@ -82,24 +86,26 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
     private readonly BoundConfigurationJournal _binding;
     private readonly JsonObject _journal;
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly Action<string>? _phase;
+    private readonly ActiveRunBackups? _backups;
+    internal string TargetPath => _plan.TargetPath;
 
-    public ConfigurationRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, StateDatabase database,
+    public ConfigurationRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         Func<ConfigurationWriterObservation> observeWriters, IConfigurationPersistenceObserver? observer = null)
         : this(instance, journalId, contracts, database, observeWriters, observer, new(instance, contracts))
     {
     }
 
-    internal ConfigurationRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, StateDatabase database,
-        Func<ConfigurationWriterObservation> observeWriters, IConfigurationPersistenceObserver? observer, JournalStore store,
-        Action<string>? phase = null)
+    internal ConfigurationRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
+        Func<ConfigurationWriterObservation> observeWriters, IConfigurationPersistenceObserver? observer, OperationStateStore store,
+        Action<string>? phase = null, ActiveRunBackups? backups = null)
     {
         if (database.InstanceId != instance.InstanceId) throw new IOException("configuration_database_instance_unbound");
         _instance = instance; _database = database; _contracts = contracts;
         _observeWriters = observeWriters;
-        _observer = observer; _phase = phase;
+        _observer = observer; _phase = phase; _backups = backups;
         _store = store;
         _registry = new(database);
         _outbox = new(database);
@@ -109,7 +115,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         _plan = _binding.Plan;
         _prepared = _binding.Prepared;
         _scanner = new(SnapshotBudget.Default);
-        _swap = new(_scanner, new(_scanner, new ImmutableBlobStore(instance, contracts)));
+        _swap = new(_scanner, new(_scanner, new RuntimePayloadStore(instance, contracts)));
     }
 
     public ConfigurationRecoveryInspection Inspect()
@@ -143,12 +149,13 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
             _phase?.Invoke("configuration-scene");
             try
             {
+                var hasTrustedCopy = _backups?.Verify(_plan.JournalId, _plan.TargetPath) == true;
                 if (_prepared is null) noEffects = VerifyNoEffects() &&
                     (phase == JournalPhase.Prepared ? _outbox.Read(_plan.JournalId).All(effect => effect.State == FileEffectState.Pending) :
                         phase == JournalPhase.Committed && IsUnexecutedCommit());
                 else
                 {
-                    var scene = _swap.InspectRestoration(_prepared, writers);
+                    var scene = _swap.InspectRestoration(_prepared, writers, hasTrustedCopy);
                     restorationFailure = scene.FailureCode;
                     canRestore = restorationFailure is null;
                     if (canRestore && (_phase is null || phase is JournalPhase.Reverted or JournalPhase.Committed))
@@ -157,6 +164,10 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
                         catch (IOException) when (_phase is null) { }
                     }
                 }
+            }
+            catch (IOException error) when (_phase is null && error.Message.StartsWith("configuration_backup_", StringComparison.Ordinal))
+            {
+                restorationFailure = error.Message;
             }
             catch (Exception error) when (_phase is null && error is IOException or UnauthorizedAccessException) { }
         }
@@ -184,7 +195,8 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
         var writers = RequireStopped();
         _phase?.Invoke("configuration-scene");
         var prepared = _prepared ?? throw new IOException("configuration_workspace_unverified");
-        var scene = _swap.InspectRestoration(prepared, writers);
+        var hasTrustedCopy = _backups?.Verify(_plan.JournalId, _plan.TargetPath) == true;
+        var scene = _swap.InspectRestoration(prepared, writers, hasTrustedCopy);
         if (scene.FailureCode is not null) throw new IOException(scene.FailureCode);
         ReconcileAcceptedHistory();
         if (CurrentPhase != JournalPhase.Reverting || !HasReceipt("retire-candidate", "started"))
@@ -196,7 +208,8 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
                 Save(JournalPhase.Reverting, ConfigurationRestorationProof.Step, "started", detailCode: ConfigurationRestorationProof.Intent);
                 prepared = prepared with { ReconstructionStarted = true };
             }
-            var proof = _swap.StageOriginal(prepared, RequireStopped());
+            var proof = _swap.StageOriginal(prepared, RequireStopped(), hasTrustedCopy ?
+                destination => _backups!.StageOriginal(_plan.JournalId, _plan.TargetPath, destination) : null);
             var participants = _journal["participants"]!.AsArray();
             participants.Add(proof.Participant(_plan.JournalId, _binding.Physical.PlanDigest, participants[0]!["resourceKey"]!.GetValue<string>()));
             _prepared = prepared with { Reconstruction = proof };
@@ -299,7 +312,7 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
     {
         _phase?.Invoke("configuration-publication");
         var registered = _registry.ReadJournal(_plan.JournalId);
-        foreach (var next in _store.ReadAllRevisions(_plan.JournalId).Where(item => item.Revision > registered.Revision))
+        foreach (var next in _store.ReadAfter(_plan.JournalId, registered.Revision))
         {
             if (next.Phase == JournalPhase.Committed && !allowCommitted) throw new IOException("committed_journal_requires_reconciliation");
             var receipt = next.Root.GetProperty("receipts").EnumerateArray().Last();

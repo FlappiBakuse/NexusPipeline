@@ -53,7 +53,7 @@ internal static class MaaPreparationSource
         Assert.True(File.Exists(marker + ".launcher-returned"));
         Assert.False(state.Total.Steps[0].Target!.LaunchByHost);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
-        var blobs = new ImmutableBlobStore(catalog.Instance, new());
+        var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var raw = RawOutputCodec.Read(blobs, result.Binding, evidence.RawOutput!);
         var events = new List<TaskLogEvent>();

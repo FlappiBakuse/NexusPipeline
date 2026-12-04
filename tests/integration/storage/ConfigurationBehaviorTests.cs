@@ -30,7 +30,7 @@ public sealed class ConfigurationBehaviorTests
         blocked.Lock(0, blocked.Length);
         try
         {
-            Assert.Throws<IOException>(() => new JournalStore(source.Instance, new()).Read(journalId));
+            Assert.Throws<IOException>(() => new OperationStateStore(source.Instance, new()).Read(journalId));
             var actual = ConfigurationRunBinding.Read(source.Instance, source.Database, new(), group);
             Assert.Equal((expected.ParentJournal.JournalId, expected.ParentJournal.OperationId, expected.ParentJournal.Kind, expected.ParentJournal.Phase,
                     expected.ParentJournal.Revision, expected.ParentJournal.PlanPath, expected.ParentJournal.PlanDigest),
@@ -75,7 +75,7 @@ public sealed class ConfigurationBehaviorTests
         var saved = Assert.IsType<ConfigurationRevision>(revisions.Read(address));
         Assert.Equal(1, saved.Revision);
         var entry = Assert.Single(saved.Tree.Entries);
-        using var stream = new ImmutableBlobStore(source.Instance, new())
+        using var stream = new RuntimePayloadStore(source.Instance, new())
             .OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
         using var bytes = new MemoryStream();
         stream.CopyTo(bytes);

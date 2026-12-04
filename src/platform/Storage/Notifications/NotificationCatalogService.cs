@@ -17,7 +17,7 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 public sealed class NotificationCatalogService
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _index;
@@ -27,7 +27,7 @@ public sealed class NotificationCatalogService
     private static readonly ResourceClaim[] Claims = [new("notifications:catalog", ResourceClaimMode.Mutation),
         new("secrets:fields", ResourceClaimMode.Mutation)];
 
-    public NotificationCatalogService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public NotificationCatalogService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex index, ContractReader contracts, ISecretPreparationObserver? observer = null)
     {
         lease.VerifyHeld(instance);
@@ -40,27 +40,20 @@ public sealed class NotificationCatalogService
     public NotificationTaskCatalog Read()
     {
         _lease.VerifyHeld(_instance);
-        NotificationCatalogCursor? cursor;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications))
-            cursor = NotificationCatalogRows.ReadCurrent(connection, null);
-        if (cursor is null) return NotificationTaskCatalog.Empty;
-        var saved = new NotificationCatalogCodec(_instance, _contracts).Read(cursor.Reference);
-        if (saved.Catalog.Revision != cursor.Revision) throw new IOException("notification_catalog_cursor_unbound");
-        return saved.Catalog;
+        return NotificationConfigDocument.Read(_instance).Catalog();
     }
 
     public NotificationTargetCatalog ReadTargets()
     {
         _lease.VerifyHeld(_instance);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var cursor = NotificationCatalogRows.ReadCurrent(connection, transaction);
-        if (cursor is null) return new(0, []);
-        var saved = new NotificationCatalogCodec(_instance, _contracts).Read(cursor.Reference);
-        if (saved.Catalog.Revision != cursor.Revision) throw new IOException("notification_catalog_cursor_unbound");
-        return new(saved.Catalog.Revision, saved.Catalog.Tasks.Select(task => new NotificationTargetState(task.Id, task.Revision,
-            task.Name, task.IsEnabled, NotificationReadiness.Configured(task, field => SecretFieldRows.ReadField(connection, transaction,
-                SecretFieldKey.NotificationTask(_instance.InstanceId, task.Id, field)).SecretId is not null), task.Kind)).ToImmutableArray());
+        var document = NotificationConfigDocument.Read(connection, transaction);
+        var saved = document.Catalog();
+        return new(saved.Revision, saved.Tasks.Select(task => new NotificationTargetState(task.Id, task.Revision,
+            task.Name, task.IsEnabled, NotificationReadiness.Configured(task, field => document.SecretId(task.Id, field) is { } secret &&
+                SecretFieldRows.ReadField(connection, transaction, SecretFieldKey.NotificationTask(_instance.InstanceId, task.Id, field)).SecretId == secret),
+            task.Kind)).ToImmutableArray());
     }
 
     public ValueTask<NotificationTaskCatalog> SaveAsync(Guid operationId, string subject, long expectedCatalogRevision, Guid taskId,
@@ -90,102 +83,47 @@ public sealed class NotificationCatalogService
         NotificationCatalogPreparation.RequireEdits(request, secrets);
         _ = new OperationIdentity(operationId, subject, new string('0', 64), NotificationPublicationCodec.Kind(request.Change));
         using var flight = await _flights.EnterAsync(operationId, cancellationToken).ConfigureAwait(false);
-        var history = _lease.NotificationPublications;
-        using var instance = InstanceReadScope.Hold(_instance, _lease);
-        using var paths = history.HoldPaths(_instance);
-        using var planAccess = NotificationPlanAccess.Open(_instance, _contracts, _database.DatabasePath);
-        var mayAppend = ReferenceEquals(_lease.Database, _database) &&
-            (request.Change is NotificationCatalogChange.Limit or NotificationCatalogChange.Reorder ||
-             request.Change == NotificationCatalogChange.Save &&
-             secrets.All(edit => edit.Disposition == SecretDisposition.Keep));
-        using var writer = new DatabaseWriteScope(_database.DatabasePath);
-        using var observation = history.Inspect(_instance, _database, _contracts, mayAppend);
         var replay = Lookup(operationId, subject, request, secrets);
         if (replay is not null) return replay;
         var admitted = _resources.TryAcquire(operationId, Claims);
         using var root = admitted.Lease ?? throw new InvalidOperationException(admitted.Denial == ResourceLeaseDenial.Conflict
             ? "notification_resource_conflict" : "notification_host_unavailable");
-        using var prepared = new NotificationCatalogPreparation(_instance, _database, _contracts)
-            .Freeze(root, _resources, operationId, subject, request, secrets);
+        using var prepared = new NotificationCatalogPreparation(_instance, _database)
+            .Freeze(operationId, subject, request, secrets, _observer);
         cancellationToken.ThrowIfCancellationRequested();
-        var journalFree = prepared.Publication.Document.Secrets.All(change => change.Disposition != SecretDisposition.Set);
         using var cleanup = new SecretRetirementCleanup(_instance, _database, _contracts, _resources,
             prepared.Publication.Document.Secrets.Where(change => change.Retirement?.Plan is not null)
                 .Select(change => change.Retirement!.Plan!));
-        if (mayAppend && NotificationPublicationProof.CanAppend(prepared.Publication.Document))
-            return history.PublishAppend(_database, observation, prepared.Publication, prepared.Plans.WriteCount, Publish);
-        history.Invalidate();
-        return Publish();
-
-        NotificationTaskCatalog Publish()
+        var acceptance = new NotificationCatalogAcceptance(_instance, _database);
+        var retires = prepared.Retirements.Any();
+        if (retires) _index.BlockUnknown("notification_publication_in_progress");
+        try
         {
-            var acceptance = new NotificationCatalogAcceptance(_instance, _database);
-            if (journalFree)
-            {
-                using var completion = PreparedPublicationCommit.ReadAccepted(_instance, _database, _contracts, prepared.Publication);
-                var retires = completion.Retirements.Length != 0;
-                if (retires) _index.BlockUnknown("notification_publication_in_progress");
-                try
-                {
-                    if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow, completion, VerifyHistory,
-                        (connection, transaction) => NotificationPublicationProof.VerifyCompletedAppend(_instance, _database,
-                            _contracts, observation, prepared.Publication, connection, transaction)))
-                        return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
-                    foreach (var retirement in completion.Retirements) retirement.Materialize(_database);
-                    cleanup.Finish(_instance, _database, _contracts, _lease, _index);
-                    return prepared.Publication.After.Catalog;
-                }
-                finally { if (retires) PublishRecovery(); }
-            }
-            _index.BlockUnknown("notification_publication_in_progress");
-            try
-            {
-                if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow, verifyHistory: VerifyHistory))
-                    return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
-                foreach (var payload in prepared.Payloads)
-                {
-                    _observer?.Reached(SecretPreparationPoint.Accepted, Guid.Parse(payload.Plan.ReadWire().JournalId));
-                    _ = new SecretPreparationExecutor(_instance, _contracts, _database, _observer).WriteAcceptedCandidate(payload);
-                }
-                new NotificationBatchPublication(_instance, _database, _contracts).CloseAccepted(prepared, (connection, transaction) =>
-                    NotificationPublicationProof.RequirePublication(_instance, _database, _contracts, observation, connection, transaction));
-                cleanup.Finish(_instance, _database, _contracts, _lease, _index);
-                foreach (var payload in prepared.Payloads)
-                    _observer?.Reached(SecretPreparationPoint.Published, Guid.Parse(payload.Plan.ReadWire().JournalId));
-                return prepared.Publication.After.Catalog;
-            }
-            finally { PublishRecovery(); }
+            if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow))
+                return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
+            cleanup.Finish(_instance, _database, _contracts, _lease, _index);
+            foreach (var child in prepared.Payloads.Keys) _observer?.Reached(SecretPreparationPoint.Published, child);
+            return prepared.Publication.After.Catalog;
         }
-
-        void VerifyHistory(SqliteConnection connection, SqliteTransaction transaction) =>
-            NotificationPublicationProof.RequireAcceptance(_instance, _database, _contracts, observation, connection, transaction);
+        finally { if (retires) PublishRecovery(); }
     }
 
     private NotificationTaskCatalog? Lookup(Guid operationId, string subject, NotificationCatalogRequest request,
         IReadOnlyList<NotificationSecretEdit> secrets)
     {
-        BlobReference reference;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.Extensions | DatabaseDomain.System))
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = "SELECT o.subject_id,o.operation_kind,p.relative_path,p.size_bytes,p.sha256 " +
-                "FROM main.operations o LEFT JOIN notifications.notification_publications p ON p.operation_id=o.operation_id WHERE o.operation_id=$id;";
-            command.Parameters.AddWithValue("$id", operationId.ToString("D"));
-            using var row = command.ExecuteReader();
-            if (!row.Read()) return null;
-            if (row.GetString(0) != subject || row.GetString(1) != NotificationPublicationCodec.Kind(request.Change)) throw new OperationConflictException();
-            if (row.IsDBNull(2)) throw new IOException("notification_publication_missing");
-            reference = new(row.GetString(2), row.GetInt64(3), row.GetString(4));
-        }
-        var saved = new NotificationPublicationCodec(_instance, _contracts).Read(reference);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
+        var receipt = NotificationCatalogRows.ReadReceipt(connection, null, operationId);
+        if (receipt is null) return null;
+        if (receipt.Subject != subject) throw new OperationConflictException();
+        var saved = new NotificationPublicationCodec(_instance).Read(receipt.Reference);
+        if (saved.Document.OperationId != operationId || saved.Document.SubjectId != subject ||
+            saved.Document.RequestDigest != receipt.Digest) throw new IOException("notification_publication_unbound");
         if (!NotificationCatalogCodec.Encode(saved.Document.Request).AsSpan().SequenceEqual(NotificationCatalogCodec.Encode(request)))
             throw new OperationConflictException();
-        var source = new NotificationCatalogPreparation(_instance, _database, _contracts).ReadSecrets(request, secrets, operationId,
+        var source = new NotificationCatalogPreparation(_instance, _database).ReadSecrets(request, secrets, operationId,
             field => saved.Document.Secrets.Single(item => item.Field == field).Before);
         if (NotificationPublicationCodec.Digest(_instance.InstanceId, subject, request, source) != saved.Document.RequestDigest)
             throw new OperationConflictException();
-        if (new NotificationPublicationInventory(_instance, _database, _contracts).VerifyOne(saved) != "completed")
-            throw new IOException("notification_publication_pending");
         return saved.After.Catalog;
     }
 
@@ -193,8 +131,8 @@ public sealed class NotificationCatalogService
     {
         try
         {
-            new RecoveryCoordinator(new RecoveryJournalRegistry(_database),
-                new JournalRecoveryEvidence(_instance, new(_instance, _contracts), _database), _index).VerifyAndPublish();
+            new RecoveryCoordinator(new OperationRecoveryStore(_database),
+                new OperationStateRecoveryEvidence(_instance, new(_instance, _contracts), _database), _index).VerifyAndPublish();
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         { _index.BlockUnknown("notification_publication_reconciliation_required"); }

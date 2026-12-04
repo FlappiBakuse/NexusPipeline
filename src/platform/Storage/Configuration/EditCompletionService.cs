@@ -9,13 +9,13 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 public sealed class EditCompletionService
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _instanceLease;
     private readonly ResourceLeaseManager _resources;
     private readonly RecoveryIndex _index;
     private readonly ConfigurationEditStore _store;
 
-    public EditCompletionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public EditCompletionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index)
     {
         instanceLease.VerifyHeld(instance);
@@ -52,7 +52,7 @@ public sealed class EditCompletionService
 
     private ResourceOperationLease Acquire(ConfigurationEditStatus session)
     {
-        var registry = new RecoveryJournalRegistry(_database);
+        var registry = new OperationRecoveryStore(_database);
         if (session.Resources.Any(resource => registry.FindJournal(resource.JournalId) is not { } journal ||
             journal.OperationId != session.SessionId || journal.Kind != JournalKind.ConfigEdit || journal.Phase != JournalPhase.Committed ||
             journal.PlanPath != resource.PlanPath || journal.PlanDigest != resource.PlanDigest))

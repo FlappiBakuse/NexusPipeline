@@ -84,7 +84,7 @@ internal static class ExecutionCaptureInputs
     internal static bool IsSingleFileHost() =>
         System.Reflection.Assembly.GetEntryAssembly() is { Location.Length: 0 } entry && entry.GetName().Name == "NexusPipeline.Host";
 
-    private static void RequirePublishedImage(ExecutionPlanInterpreterImage image)
+    private static void RequirePublishedImage(ExecutionValuesInterpreterImage image)
     {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(Path.GetDirectoryName(image.Path)!, ApplicationTree.ManifestPath));
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

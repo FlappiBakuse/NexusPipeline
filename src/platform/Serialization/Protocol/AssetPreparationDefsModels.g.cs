@@ -24,11 +24,11 @@ public sealed record AssetPreparationDefsAsset
     public required bool WasPresent { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by asset-preparation-defs.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
     /// <summary>Schema field <c>existingIdentity</c>; constraints are owned by asset-preparation-defs.schema.json.</summary>
     [JsonPropertyName("existingIdentity")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public FileTreePhysicalIdentity? ExistingIdentity { get; init; }
+    public ExecutionValuesPhysicalIdentity? ExistingIdentity { get; init; }
 }
 
 /// <summary>Wire shape from asset-preparation-defs.schema.json; validate the schema before use.</summary>
@@ -76,5 +76,5 @@ public sealed record AssetPreparationDefsRoot
     public required string Path { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by asset-preparation-defs.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
 }

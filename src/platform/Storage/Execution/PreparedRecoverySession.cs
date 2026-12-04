@@ -16,11 +16,11 @@ public sealed class PreparedRecoverySession : IPreparedRecoverySession, IPrepare
 {
     private readonly RuntimeInstance _instance;
     private readonly ContractReader _contracts;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly RunAttemptPlan _plan;
     private readonly BlobReference _reference;
-    private readonly JournalStore _store;
-    private readonly RecoveryJournalRegistry _registry;
+    private readonly OperationStateStore _store;
+    private readonly OperationRecoveryStore _registry;
     private readonly JournalEffectGate _gate;
     private readonly AttemptPreparedProjection _projection;
     private readonly Func<AttemptWriterObservation> _writers;
@@ -28,7 +28,7 @@ public sealed class PreparedRecoverySession : IPreparedRecoverySession, IPrepare
     private readonly JsonObject _document;
     private readonly Guid _journalId;
 
-    public PreparedRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, StateDatabase database,
+    public PreparedRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         Func<AttemptWriterObservation> writers, IAttemptPersistenceObserver? observer = null)
     {
         if (database.InstanceId != instance.InstanceId) throw new IOException("attempt_database_instance_unbound");
@@ -81,8 +81,8 @@ public sealed class PreparedRecoverySession : IPreparedRecoverySession, IPrepare
     {
         var bound = AttemptPreparedBinding.Read(_instance, _contracts, _database, _journalId);
         if (!JsonNode.DeepEquals(bound.Document, _document)) throw new IOException("attempt_configuration_parent_changed");
-        var tail = _store.ReadAllRevisions(_journalId).Where(item => item.Revision > registered.Revision).ToArray();
-        if (tail.Length == 0 || tail.Any(item => item.Phase != JournalPhase.Prepared ||
+        var tail = _store.ReadAfter(_journalId, registered.Revision);
+        if (tail.Count == 0 || tail.Any(item => item.Phase != JournalPhase.Prepared ||
             SnapshotIntentCodec.Read(item.Root).Count == 0 || NoEffectReceipt.Recorded(item.Root))) return;
         RequireStopped();
         _projection.Synchronize(_plan, false);
@@ -129,7 +129,7 @@ public sealed class PreparedRecoverySession : IPreparedRecoverySession, IPrepare
     private NoEffectLease HoldNoEffects() => NoEffectLease.Acquire(_instance, _contracts, _database, _plan, _reference);
     private void RequireNoCancellation()
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, _journalId);
         transaction.Commit();

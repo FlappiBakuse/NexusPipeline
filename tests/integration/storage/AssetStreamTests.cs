@@ -66,12 +66,12 @@ public sealed class AssetStreamTests
         if (fault == "tampered") Assert.Equal("unknown-content-preserve", File.ReadAllText(fixture.Path));
     }
 
-    private static (StateDatabase Database, ImmutableBlobStore Blobs, RecordAssetStore Store, RecordAsset Asset, string Path) Create()
+    private static (NexusStateDatabase Database, RuntimePayloadStore Blobs, RecordAssetStore Store, RecordAsset Asset, string Path) Create()
     {
         var (database, records) = RecordStoreFixture.NewStore();
         var root = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(database.DatabasePath))!;
         var instance = new InstanceRoot(new()).OpenExisting(root);
-        var blobs = new ImmutableBlobStore(instance, new());
+        var blobs = new RuntimePayloadStore(instance, new());
         var file = System.IO.Path.Combine(root, "controlled-image.bin");
         var buffer = Enumerable.Range(0, 65536).Select(value => (byte)value).ToArray();
         using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))

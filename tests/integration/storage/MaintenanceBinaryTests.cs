@@ -39,7 +39,7 @@ public sealed class MaintenanceBinaryTests
             Assert.False(File.Exists(prefix + "parent-stopped.json"));
             Assert.False(File.Exists(prefix + "database-admitted.json"));
             Assert.Equal("original", File.ReadAllText(Path.Combine(fixture.Plan.TargetPath, "README.md")));
-            var journal = new RecoveryJournalRegistry(fixture.Database).ReadJournal(fixture.Plan.JournalId);
+            var journal = new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId);
             Assert.Equal(NexusPipeline.Core.Configuration.JournalPhase.Prepared, journal.Phase);
             Assert.Equal(13, helper.ExitCode);
         }
@@ -99,7 +99,7 @@ public sealed class MaintenanceBinaryTests
         Assert.Equal(200, (int)restoredOperation.StatusCode);
         using var restoredOutcome = JsonDocument.Parse(await restoredOperation.Content.ReadAsStringAsync(deadline.Token));
         Assert.Equal("originalRestored", restoredOutcome.RootElement.GetProperty("outcome").GetString());
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             var row = MaintenanceOperationRows.ReadOwned(connection, transaction, fixture.Plan.OperationId, fixture.Subject);
@@ -108,9 +108,9 @@ public sealed class MaintenanceBinaryTests
         }
         if (published is null) Assert.Equal("original", File.ReadAllText(Path.Combine(fixture.Plan.TargetPath, "README.md")));
         else published.VerifyPayload(fixture.Plan.TargetPath);
-        var journal = new RecoveryJournalRegistry(fixture.Database).ReadJournal(fixture.Plan.JournalId);
+        var journal = new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId);
         Assert.Equal(NexusPipeline.Core.Configuration.JournalPhase.Committed, journal.Phase);
-        using var sql = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var sql = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
         using var command = sql.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM main.journal_writers WHERE journal_id=$journal;";
         command.Parameters.AddWithValue("$journal", fixture.Plan.JournalId.ToString("D"));
@@ -219,7 +219,7 @@ public sealed class MaintenanceBinaryTests
         using var operation = JsonDocument.Parse(await completed.Content.ReadAsStringAsync(deadline.Token));
         Assert.Equal("updated", operation.RootElement.GetProperty("outcome").GetString());
         MaintenanceOperationRow? row;
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             row = MaintenanceOperationRows.ReadOwned(connection, transaction, fixture.Plan.OperationId, fixture.Subject);
@@ -230,7 +230,7 @@ public sealed class MaintenanceBinaryTests
         Assert.Equal("candidate_started", row.TerminalCode);
         if (published is null) Assert.Equal("candidate", File.ReadAllText(Path.Combine(fixture.Plan.TargetPath, "README.md")));
         else published.VerifyPayload(fixture.Plan.TargetPath);
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT process_id FROM main.journal_writers WHERE journal_id=$journal AND image_path=$path AND process_id<>$old;";
@@ -240,7 +240,7 @@ public sealed class MaintenanceBinaryTests
             Assert.NotEqual(old.Id, candidateId); fixture.TrackCandidate(candidateId);
             if (oldDesktop is not null) await VerifySuccessorAsync(fixture, oldDesktop, candidateId, deadline.Token);
         }
-        var journal = new RecoveryJournalRegistry(fixture.Database).ReadJournal(fixture.Plan.JournalId);
+        var journal = new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId);
         Assert.Equal(NexusPipeline.Core.Configuration.JournalPhase.Committed, journal.Phase);
     }
 

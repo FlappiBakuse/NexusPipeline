@@ -113,7 +113,7 @@ internal static class ExecutionProviderInputs
 {
     [SupportedOSPlatform("windows")]
     internal static ExecutionProvider Capture(ExecutionProviderRegistry.PreparedExecutionProvider prepared,
-        ExecutionPlanInterpreterImage upstream, IReadOnlyList<string> upstreamArguments) => prepared.Use(package =>
+        ExecutionValuesInterpreterImage upstream, IReadOnlyList<string> upstreamArguments) => prepared.Use(package =>
     {
         var bytes = package.ManifestBytes;
         var digest = Convert.ToHexStringLower(SHA256.HashData(bytes.Span));
@@ -170,7 +170,7 @@ internal static class ExecutionProviderInputs
 
     [SupportedOSPlatform("windows")]
     internal static BlobReference PersistManifest(ExecutionProviderRegistry.PreparedExecutionProvider prepared,
-        ExecutionProvider expected, ImmutableBlobStore blobs, List<IDisposable> held) => prepared.Use(package =>
+        ExecutionProvider expected, RuntimePayloadStore blobs, List<IDisposable> held) => prepared.Use(package =>
     {
         var reference = blobs.PersistPlan(package.ManifestBytes);
         if (reference != new BlobReference(expected.Manifest.RelativePath, expected.Manifest.SizeBytes, expected.Manifest.Sha256))
@@ -179,7 +179,7 @@ internal static class ExecutionProviderInputs
         return reference;
     });
 
-    internal static IEnumerable<ExecutionPlanInterpreterImage> Images(ExecutionPlanStep step)
+    internal static IEnumerable<ExecutionValuesInterpreterImage> Images(ExecutionPlanStep step)
     {
         if (step.Provider is not { } provider) yield break;
         yield return provider.PackageArchive;
@@ -188,8 +188,8 @@ internal static class ExecutionProviderInputs
         if (provider.Launcher is { } launcher) yield return launcher.Image;
     }
 
-    private static ExecutionPlanInterpreterImage Copy(ExecutionPlanInterpreterImage image) =>
-        System.Text.Json.JsonSerializer.Deserialize<ExecutionPlanInterpreterImage>(
+    private static ExecutionValuesInterpreterImage Copy(ExecutionValuesInterpreterImage image) =>
+        System.Text.Json.JsonSerializer.Deserialize<ExecutionValuesInterpreterImage>(
             System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(image))!;
 
     private static bool ProviderEqual(ExecutionProvider left, ExecutionProvider right) =>

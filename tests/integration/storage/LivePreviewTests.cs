@@ -39,7 +39,7 @@ public sealed class LivePreviewTests
         Guid binding; long settingsRevision;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
                 new JournalStartupAdmission(instance, new(), installation.Roots));
             var settingsStore = new HostSettingsStore(database); var savedSettings = settingsStore.Read();
             var enabled = new HostSettingsChange(savedSettings.Revision, savedSettings.Values with
@@ -123,7 +123,7 @@ public sealed class LivePreviewTests
         }
     }
 
-    private static Guid Seed(StateDatabase database, string marker)
+    private static Guid Seed(NexusStateDatabase database, string marker)
     {
         var worker = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var root = new AutomationRoot(Guid.NewGuid(), 0, "Media fixture worker", AutomationRootKind.External, Path.GetDirectoryName(worker)!);

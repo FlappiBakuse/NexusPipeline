@@ -57,7 +57,7 @@ public sealed class MuMuFaultTests
             {
                 var mapping = Assert.Single(saved.Commands);
                 var stdout = Assert.Single(mapping.Observation!.StandardOutput.Parts);
-                using var content = new ImmutableBlobStore(fixture.Source.Instance, new()).OpenVerified(stdout);
+                using var content = new RuntimePayloadStore(fixture.Source.Instance, new()).OpenVerified(stdout);
                 using var parsed = System.Text.Json.JsonDocument.Parse(content);
                 var device = parsed.RootElement.GetProperty("0");
                 Assert.Equal(16384, device.GetProperty("adb_port").GetInt32());
@@ -106,21 +106,21 @@ public sealed class MuMuFaultTests
             var receipt = await fixture.RunAsync(); var source = fixture.Source;
             var saved = AndroidCaptureTests.ReadCapture(fixture);
             Assert.Equal("captured", saved.Result!.Outcome);
-            var originalJournal = new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export();
+            var originalJournal = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
             var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
             if (fault == "sqlRollback")
             {
-                fixture.Base.Execute("CREATE TRIGGER records.fixture_mumu_image BEFORE INSERT ON execution_image_entries " +
+                fixture.Base.Execute("CREATE TRIGGER main.fixture_mumu_image BEFORE INSERT ON execution_image_entries " +
                     "BEGIN SELECT RAISE(ABORT,'fixture_mumu_image'); END;");
                 try
                 {
                     Assert.Throws<SqliteException>(() => projection.OnCommitted(receipt));
                     Assert.Equal(0, fixture.Base.Count("execution_image_catalog")); Assert.Equal(0, fixture.Base.Count("execution_image_entries"));
                 }
-                finally { fixture.Base.Execute("DROP TRIGGER records.fixture_mumu_image;"); }
+                finally { fixture.Base.Execute("DROP TRIGGER main.fixture_mumu_image;"); }
             }
             projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database, new());
+            var reader = new ImageCatalogReader(source.Instance, source.Database);
             var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
             if (fault != "sqlRollback")
             {
@@ -145,7 +145,7 @@ public sealed class MuMuFaultTests
             }
             using var verified = reader.OpenOriginal(image.Key, image.ResultSha256);
             Assert.Equal(image.SizeBytes, verified.Length);
-            Assert.Equal(originalJournal, new JournalStore(source.Instance, new()).Read(receipt.JournalId).Export());
+            Assert.Equal(originalJournal, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
             Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         });
     }
@@ -161,7 +161,7 @@ public sealed class MuMuFaultTests
             if (point == TargetPersistencePoint.CaptureParentStopped) parentStopped = fixture.State;
             if (point != TargetPersistencePoint.CaptureCollectedAppended) return;
             var state = Assert.IsType<AttemptWriterState>(parentStopped);
-            var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
+            var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
             var saved = Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
                 .ReadMetadata(state.Journal, state.Attempt, state.Total, history));
             Assert.Equal("captured", saved.Result!.Outcome);

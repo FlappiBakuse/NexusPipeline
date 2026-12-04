@@ -8,19 +8,19 @@ using NexusPipeline.Platform.Storage.Execution;
 namespace NexusPipeline.Platform.Storage.Journals;
 
 [SupportedOSPlatform("windows")]
-internal sealed class SnapshotCompletionEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class SnapshotCompletionEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     PayloadApplyRoots? admissionRoots = null)
     : ISnapshotCompletionEvidence, IRecoveryPreflight
 {
     public void VerifyAll(IReadOnlyList<RegisteredJournal> registered)
     {
-        if (admissionRoots is null) new JournalRecoveryEvidence(instance, new(instance, contracts), database).VerifyAll(registered);
+        if (admissionRoots is null) new OperationStateRecoveryEvidence(instance, new(instance, contracts), database).VerifyAll(registered);
         else new AdmissionPublicationEvidence(instance, database, contracts, admissionRoots).VerifyAll(registered);
     }
 
     public void VerifyRecognizedAll(IReadOnlyList<RegisteredJournal> registered)
     {
-        new JournalRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedScope(registered);
+        new OperationStateRecoveryEvidence(instance, new(instance, contracts), database).VerifyRecognizedScope(registered);
         new SnapshotCompletionPreflight(instance, database, contracts).Verify(registered);
     }
 

@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 internal sealed record ConfigurationSceneResource(Guid OperationId, Guid JournalId, JournalKind Kind, ConfigurationAddress Address, string PlanPath, string PlanDigest, long? ExpectedRevision = null);
 
-internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal IDisposable HoldRestored(Guid parentJournalId, IEnumerable<(string StepId, BlobReference Reference)> references,
         Func<string, BlobReference, int> readOrdinal)
@@ -17,14 +17,14 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, State
         try
         {
             using var reads = new HistoryReadScope(instance, database, contracts);
-            var registry = new RecoveryJournalRegistry(database);
+            var registry = new OperationRecoveryStore(database);
             var snapshot = registry.ReadSnapshot(parentJournalId);
             var registered = snapshot.Journals.ToDictionary(item => item.JournalId);
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             var plans = new ConfigurationPlanCodec(instance, contracts, blobs);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
             var swap = new ConfigurationSwap(scanner, new(scanner, blobs));
-            var journals = new JournalStore(instance, contracts);
+            var journals = new OperationStateStore(instance, contracts);
             foreach (var (stepId, reference) in references)
             {
                 using var opened = plans.OpenStructure(reference);
@@ -43,12 +43,12 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, State
                     HoldResource(held, member, journals, swap, resource, installed: false, opened: opened);
                     continue;
                 }
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
                 using var command = connection.CreateCommand();
-                command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step AND invocation_ordinal=$invocation);";
+                command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step AND invocation_ordinal=$invocation);";
                 command.Parameters.AddWithValue("$parent", parentJournalId.ToString("D")); command.Parameters.AddWithValue("$step", stepId);
                 command.Parameters.AddWithValue("$invocation", readOrdinal(stepId, reference));
-                if ((long)command.ExecuteScalar()! != 0 || scanner.Capture(Path.Combine(instance.RuntimeRoot, "journals", child.JournalId.ToString("D")), default).Shape != FileObjectKind.Missing ||
+                if ((long)command.ExecuteScalar()! != 0 || journals.Exists(child.JournalId) ||
                     scanner.Capture(Path.Combine(Path.GetDirectoryName(child.TargetPath)!, ".nexus-" + child.JournalId.ToString("D")), default).Shape != FileObjectKind.Missing)
                     throw new IOException("execution_unstarted_configuration_unverified");
                 held.Add(TreeReadLease.Acquire(child.TargetPath, child.ParentIdentity, child.Before));
@@ -64,8 +64,8 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, State
         var held = new Held();
         try
         {
-            var registry = new RecoveryJournalRegistry(database);
-            var journals = new JournalStore(instance, contracts);
+            var registry = new OperationRecoveryStore(database);
+            var journals = new OperationStateStore(instance, contracts);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
             var swap = new ConfigurationSwap(scanner, new(scanner, new(instance, contracts)));
             foreach (var resource in resources)
@@ -89,7 +89,7 @@ internal sealed class ConfigurationSceneEvidence(RuntimeInstance instance, State
         catch { held.Dispose(); throw; }
     }
 
-    private BoundConfigurationJournal HoldResource(Held held, RegisteredJournal? registered, JournalStore journals, ConfigurationSwap swap,
+    private BoundConfigurationJournal HoldResource(Held held, RegisteredJournal? registered, OperationStateStore journals, ConfigurationSwap swap,
         ConfigurationSceneResource resource, bool installed, ConfigurationPlanCodec.OpenedPlan? opened = null)
     {
         if (registered is null || registered.OperationId != resource.OperationId ||

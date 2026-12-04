@@ -140,7 +140,7 @@ public sealed class QueueRuntimeTests
 
     private static void RequireNoPolling(ScheduleNativeFixture fixture, StartupQueueDispatch dispatch)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath);
         using var command = connection.CreateCommand(); command.CommandText = "BEGIN EXCLUSIVE;"; command.ExecuteNonQuery();
         try { dispatch.Tick(default); }
         finally { command.CommandText = "ROLLBACK;"; command.ExecuteNonQuery(); }

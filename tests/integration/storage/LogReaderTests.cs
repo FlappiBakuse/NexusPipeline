@@ -3,6 +3,7 @@ using System.Text;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Storage.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -18,6 +19,7 @@ public sealed class LogReaderTests
     {
         using var fixture = new ExecutionHooksFixture(configuration);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var step = Assert.Single(fixture.State.Total.Steps).StepId;
         var report = reader.ReadReport(receipt.Facts.RunId, receipt.Facts.AttemptId);
@@ -46,11 +48,12 @@ public sealed class LogReaderTests
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
     }
 
-    [Fact(DisplayName = "A Bounded Slow Original Reader Keeps Utf 8 Source Bytes And Pins Every Part Without Holding Sql")]
+    [Fact(DisplayName = "A Bounded Slow Original Reader Keeps Utf 8 Source Bytes And Holds The Run For Retention")]
     public async Task StreamsPinnedParts()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "history-log-stream");
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId);
         var description = reader.Describe(key);
@@ -61,9 +64,10 @@ public sealed class LogReaderTests
         using var input = reader.OpenOriginal(key, description.SnapshotSha256);
         Assert.False(input.CanSeek); Assert.False(input.CanWrite);
         Assert.Equal(description.RecordedBytes, input.Length);
-        var paths = description.Parts.Select(part => Path.Combine(fixture.Source.Instance.RuntimeRoot,
-            "blobs", "content", part.Sha256 + ".bin")).Distinct().ToArray();
-        foreach (var path in paths) Assert.Throws<IOException>(() => File.Delete(path));
+        var log = Assert.Single(RunLogIndex.ReadAttempt(fixture.Source.Instance, key.RunId, key.AttemptId), item => item.Key == key);
+        var path = RunLogFile.PathFor(fixture.Source.Instance, log.Output.RelativePath);
+        using (var readerLease = RunMediaRetention.Hold(fixture.Source.Instance, key.RunId))
+            Assert.True(File.Exists(path));
         fixture.Base.Execute("CREATE TABLE log_reader_independent_write(value TEXT); INSERT INTO log_reader_independent_write VALUES('written');");
         var expected = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(new string('a', 1023) + "\n", 63)) +
             new string('a', 1023) + "🙂" + string.Concat(Enumerable.Repeat(new string('b', 1023) + "\n", 63)) + "tail");
@@ -78,11 +82,7 @@ public sealed class LogReaderTests
         }
         Assert.Equal(expected.LongLength, observed);
         input.Dispose();
-        foreach (var path in paths)
-        {
-            using var exclusive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
-            Assert.True(exclusive.Length > 0);
-        }
+        using (var exclusive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) Assert.True(exclusive.Length > 0);
         fixture.Base.Execute("DROP TABLE log_reader_independent_write;");
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
     }
@@ -93,11 +93,12 @@ public sealed class LogReaderTests
     [InlineData("step")]
     [InlineData("snapshot")]
     [InlineData("missing")]
-    [InlineData("tampered")]
+    [InlineData("truncated")]
     public async Task RejectsForeignSelections(string fault)
     {
         using var fixture = new ExecutionHooksFixture(false);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId);
         var description = reader.Describe(key);
@@ -108,15 +109,16 @@ public sealed class LogReaderTests
             "step" => key with { StepId = "unrelated-step" },
             _ => key
         };
-        var path = Path.Combine(fixture.Source.Instance.RuntimeRoot, "blobs", "content", description.Parts[^1].Sha256 + ".bin");
+        var log = Assert.Single(RunLogIndex.ReadAttempt(fixture.Source.Instance, key.RunId, key.AttemptId), item => item.Key == key);
+        var path = RunLogFile.PathFor(fixture.Source.Instance, log.Output.RelativePath);
         if (fault == "missing") File.Delete(path);
-        if (fault == "tampered") File.WriteAllText(path, "unknown-content-preserve");
+        if (fault == "truncated") File.WriteAllBytes(path, []);
         Assert.ThrowsAny<IOException>(() =>
         {
             using var ignored = reader.OpenOriginal(request, fault == "snapshot" ? new string('0', 64) : description.SnapshotSha256);
         });
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
-        if (fault == "tampered") Assert.Equal("unknown-content-preserve", File.ReadAllText(path));
+        if (fault == "truncated") Assert.Equal(0, new FileInfo(path).Length);
     }
 
     [Theory(DisplayName = "Actual File Epochs And Offsets Survive Historical Streaming Without Including Their Baseline")]
@@ -128,6 +130,7 @@ public sealed class LogReaderTests
         await using var fixture = new FileLogFixture(mode);
         fixture.Prepare(); await fixture.Start(); await fixture.WaitExit(); _ = await fixture.Collect(); await fixture.Complete();
         var key = new RunLogKey(fixture.Binding.RunId, fixture.Binding.AttemptId, fixture.Binding.StepId);
+        Index(fixture.Source, Assert.IsType<AttemptReceipt>(new AttemptReceiptStore(fixture.Source.Database).Read(key.AttemptId)));
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var description = reader.Describe(key);
         Assert.True(description.IsComplete);
@@ -142,4 +145,7 @@ public sealed class LogReaderTests
         Assert.InRange(tail.Slices.Sum(slice => slice.Bytes.Length), 1, 9);
         Assert.All(tail.Slices.Where(slice => slice.Source == "file"), slice => Assert.NotNull(slice.FileOffset));
     }
+
+    private static void Index(PlanBuilderFixture source, AttemptReceipt receipt) =>
+        new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
 }

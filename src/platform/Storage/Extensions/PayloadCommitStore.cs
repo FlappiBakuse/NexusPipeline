@@ -10,12 +10,12 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class PayloadCommitStore(RuntimeInstance instance, StateDatabase database,
+internal sealed class PayloadCommitStore(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots, IPayloadPersistenceObserver? observer = null)
 {
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
-    private readonly JournalStore _journals = new(instance, contracts);
-    private readonly RecoveryJournalRegistry _registry = new(database);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
+    private readonly OperationStateStore _journals = new(instance, contracts);
+    private readonly OperationRecoveryStore _registry = new(database);
     private readonly ExtensionPayloadBinding _binding = new(instance, database, contracts, roots);
 
     internal BlobReference PrepareActivation(PreparedExtensionPayload prepared,
@@ -121,7 +121,7 @@ internal sealed class PayloadCommitStore(RuntimeInstance instance, StateDatabase
         {
             var journalId = bound.Plan.JournalId;
             stop.RequireInside(connection, transaction, journalId);
-            var current = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId);
+            var current = OperationRecoveryStore.ReadJournalInside(connection, transaction, journalId);
             if (current.Kind != JournalKind.ExtensionApply || current.OperationId != bound.Source.OperationId ||
                 current.Phase != JournalPhase.Applied || current.Revision != bound.Registered.Revision ||
                 current.PlanPath != bound.PlanReference.RelativePath || current.PlanDigest != bound.PlanReference.Sha256 ||
@@ -213,8 +213,9 @@ internal sealed class PayloadCommitStore(RuntimeInstance instance, StateDatabase
             command.Parameters.AddWithValue("$operation", bound.Plan.OperationId.ToString("D"));
             command.Parameters.AddWithValue("$journal", bound.Plan.JournalId.ToString("D"));
             if (command.ExecuteNonQuery() != 1) throw Invalid();
+            new ExtensionInstallRegistry(instance).Record(bound.Source, bound.Footprint.IsInstalled);
             return true;
-        });
+        }, durable: true);
     }
 
     private void RequireCurrent(BoundExtensionPayload bound) =>

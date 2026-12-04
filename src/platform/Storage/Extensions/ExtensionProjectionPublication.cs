@@ -12,14 +12,14 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 [SupportedOSPlatform("windows")]
 internal static class ExtensionProjectionPublication
 {
-    internal static void PublishIfDirty(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static void PublishIfDirty(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery)
     {
         lease.VerifyHeld(instance);
         if (!resources.UsesRecoveryIndex(recovery)) throw new IOException("extension_publication_unbound");
         lease.PublishExecution(() =>
         {
-            var registry = new RecoveryJournalRegistry(database);
+            var registry = new OperationRecoveryStore(database);
             if (!registry.ReadActiveSnapshot().IsReady)
             {
                 new RecoveryCoordinator(registry,

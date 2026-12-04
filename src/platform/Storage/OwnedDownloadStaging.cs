@@ -36,13 +36,15 @@ internal sealed class OwnedDownloadStaging : IDisposable
         string cleanupCode, Func<Stream, CancellationToken, Task> transfer, CancellationToken cancellation)
     {
         lease.VerifyHeld(instance); cancellation.ThrowIfCancellationRequested();
-        using var runtime = PhysicalDirectoryHandle.Open(instance.RuntimeRoot);
-        using var staging = runtime.AcquireDirectory("staging");
+        var layout = new RuntimeLayout(instance);
+        Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(layout.Temp));
+        using var temp = PhysicalDirectoryHandle.Open(layout.Temp);
+        using var staging = temp.AcquireDirectory("downloads");
         StableDirectoryLease? parents = null; ResourceOperationLease? root = null; FileStream? stream = null;
         PhysicalDirectoryHandle? directory = null; OwnedDownloadStaging? owned = null;
         try
         {
-            var stagingPath = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "staging"));
+            var stagingPath = PhysicalPathPolicy.NormalizeWithoutLinks(layout.Downloads);
             parents = StableDirectoryLease.Acquire(stagingPath);
             var parent = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(stagingPath, name));
             root = resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(parent)).Lease ?? throw new IOException(invalidCode);
@@ -52,7 +54,7 @@ internal sealed class OwnedDownloadStaging : IDisposable
             owned = new(instance, lease, directory, parents, root, path, stream, sizeBytes, sha256, invalidCode);
             await transfer(stream, cancellation).ConfigureAwait(false);
             lease.VerifyHeld(instance); cancellation.ThrowIfCancellationRequested();
-            stream.Flush(flushToDisk: true); stream.Position = 0;
+            stream.Flush(); stream.Position = 0;
             if (stream.Length != sizeBytes || Convert.ToHexStringLower(SHA256.HashData(stream)) != sha256) throw owned.Invalid();
             var identity = PhysicalObjectIdentity.Read(stream.SafeFileHandle);
             stream.Dispose(); owned._stream = null;

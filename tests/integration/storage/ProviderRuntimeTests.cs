@@ -37,7 +37,7 @@ public sealed class ProviderRuntimeTests
         Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.Contains(native.Root!, closure.Family);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var capacity = JournalCapacityPolicy.Measure(state.Total);
-        var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
+        var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
         Assert.True(history.Count <= capacity.Revisions); Assert.True(history.Sum(document => document.Export().LongLength) <= capacity.HistoryBytes);
         Assert.All(history, document => Assert.True(document.Export().LongLength <= capacity.MaximumDocumentBytes));
         Assert.Equal(0, fixture.Base.Count("resource_isolations")); Assert.True(fixture.Base.Index.Current.IsReady);
@@ -105,8 +105,8 @@ public sealed class ProviderRuntimeTests
         Assert.Equal(original.Terminal, reader.Read(terminal.Binding, terminal.Artifact).Terminal);
         Assert.Contains(terminal.Artifact, refs);
         Assert.Contains(original.Archive.Bootstrap, refs);
-        Assert.All(refs, reference => { using var held = new ImmutableBlobStore(fixture.Source.Instance, new()).OpenVerified(reference); });
-        var parent = new RecoveryJournalRegistry(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == fixture.Accepted.JournalId);
+        Assert.All(refs, reference => { using var held = new RuntimePayloadStore(fixture.Source.Instance, new()).OpenVerified(reference); });
+        var parent = new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == fixture.Accepted.JournalId);
         var content = refs.Where(reference => reference.RelativePath.StartsWith("blobs/content/", StringComparison.Ordinal)).ToArray();
         Assert.NotEmpty(content);
         var retained = new PlanReferenceClosure(fixture.Source.Instance, new(),

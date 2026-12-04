@@ -15,7 +15,7 @@ internal static class ExtensionWorkClaims
             .Concat(new ResourceClaim[]
             {
                 new("extension:" + source.ExtensionId, ResourceClaimMode.Mutation),
-                new("blobs:content", ResourceClaimMode.Reference),
+                new("runtime:payloads", ResourceClaimMode.Reference),
                 new(PhysicalResourceAdmission.EntryKey(proof.ParentIdentity, Path.GetFileName(proof.WorkspacePath)), ResourceClaimMode.Mutation),
                 new(ObjectKey(proof.WorkspaceIdentity), ResourceClaimMode.Mutation)
             }).Concat(proof.Nodes.Where(node => node.Kind == FileObjectKind.File)

@@ -22,7 +22,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     internal const long MaximumBytes = 32 * 1024 * 1024;
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
@@ -31,13 +31,14 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     private readonly TimeProvider _clock;
     private readonly Dictionary<Guid, Entry> _entries = [];
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly ChangeSignal _changed = new();
     private readonly Task _sweep;
     private bool _disposed;
     private long _bytes;
     private sealed record Entry(Guid Id, string Subject, ProjectPreviewSource Source, DateTimeOffset Expires, ResourceOperationLease Root,
-        CancellationToken OwnerLifetime);
+        CancellationToken OwnerLifetime, CancellationTokenRegistration Registration);
 
-    internal ProjectPreviewService(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    internal ProjectPreviewService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         ContractReader contracts, PayloadApplyRoots roots, ExtensionActivator activator, TimeProvider? clock = null)
     {
         lease.VerifyHeld(instance); lease.RequireExtensionActivator(activator, resources);
@@ -72,9 +73,10 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
         var previewIndex = source.PreviewIndex ?? throw new IOException("project_preview_undeclared");
         var names = CompilationGraph.RequirePreview(previewIndex, source.Assets.Select(item => (item.Name, item.Kind, item.References)));
         ownerLifetime.ThrowIfCancellationRequested();
-        var id = Guid.NewGuid(); var root = _resources.TryAcquire(id, [new("blobs:content", ResourceClaimMode.Reference)]).Lease
+        var id = Guid.NewGuid(); var root = _resources.TryAcquire(id, [new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("project_preview_unavailable");
-        var entry = new Entry(id, subject, source, _clock.GetUtcNow().AddMinutes(2), root, ownerLifetime);
+        var entry = new Entry(id, subject, source, _clock.GetUtcNow().AddMinutes(2), root, ownerLifetime,
+            ownerLifetime.Register(_changed.Pulse));
         try
         {
             lock (_gate)
@@ -84,6 +86,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
                     Remove(old);
                 if (_entries.Count >= 8 || source.SizeBytes > MaximumBytes - _bytes) throw new IOException("project_preview_capacity");
                 _entries.Add(id, entry); _bytes += source.SizeBytes;
+                _changed.Pulse();
             }
             current();
             return new ProjectPreview(id, source.Fingerprint, source.CanExecute, previewIndex,
@@ -147,15 +150,28 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
             _installed.ReadCurrent(value.Provider.ExtensionId)?.Metadata != value.Provider) throw Unavailable();
         _ = _activator.RequirePublishedRuntime(value.Consumer.ExtensionId); _ = _activator.RequirePublishedRuntime(value.Provider.ExtensionId);
         if (value.Draft is not null) return;
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         new ConfigurationRevisionStore(_instance, _database, _contracts).RequireReadSet(connection, transaction, value.ReadSet);
     }
 
     private async Task SweepAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-        try { while (await timer.WaitForNextTickAsync(_lifetime.Token).ConfigureAwait(false)) lock (_gate) Expire(); }
+        try
+        {
+            while (!_lifetime.IsCancellationRequested)
+            {
+                Task changed;
+                DateTimeOffset? due;
+                lock (_gate)
+                {
+                    Expire();
+                    changed = _changed.Observe();
+                    due = _entries.Values.Select(item => (DateTimeOffset?)item.Expires).Min();
+                }
+                await ChangeSignal.WaitAsync(changed, due, _clock, _lifetime.Token).ConfigureAwait(false);
+            }
+        }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
     private void Expire()
@@ -163,7 +179,9 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     private void Remove(Entry entry)
     {
         if (_entries.Remove(entry.Id)) _bytes -= entry.Source.SizeBytes;
+        entry.Registration.Dispose();
         entry.Root.Dispose();
+        _changed.Pulse();
     }
     private static void RequireSubject(string subject)
     {

@@ -43,10 +43,10 @@ internal sealed class InstallerUninstallFixture : IDisposable
         Owner = new(Product.Paths, "test", Startup);
     }
 
-    internal StateDatabase Initialize(bool autoStart = false)
+    internal NexusStateDatabase Initialize(bool autoStart = false)
     {
         using var lease = InstanceLease.Acquire(Instance, new());
-        var database = StateDatabase.CreateFresh(Instance);
+        var database = NexusStateDatabase.OpenCurrent(Instance, lease);
         var index = new StartupJournalRecovery(Instance, new(), database, new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(lease);
         if (autoStart)
         {

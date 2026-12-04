@@ -30,7 +30,7 @@ public sealed class BaahRepairTests
         Assert.True(applied.IsNew); Assert.Equal(2, applied.Saved.Revision);
         var tree = applied.Saved.Tree;
         var file = Assert.Single(tree.Entries, entry => entry.Kind == FileObjectKind.File);
-        using var bytes = new ImmutableBlobStore(source.Instance, new()).OpenVerified(new($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!));
+        using var bytes = new RuntimePayloadStore(source.Instance, new()).OpenVerified(new($"blobs/content/{file.Sha256}.bin", file.SizeBytes, file.Sha256!));
         using var document = JsonDocument.Parse(bytes);
         Assert.True(document.RootElement.GetProperty("SAVE_LOG_TO_FILE").GetBoolean());
         Assert.Equal(0, document.RootElement.GetProperty("fixture_progress").GetInt32());

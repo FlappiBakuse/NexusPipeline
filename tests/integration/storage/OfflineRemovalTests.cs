@@ -21,7 +21,7 @@ public sealed class OfflineRemovalTests
         await using var fixture = new InstallationCrashFixture("committed");
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -60,7 +60,7 @@ public sealed class OfflineRemovalTests
         await using var fixture = new InstallationCrashFixture("committed");
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));

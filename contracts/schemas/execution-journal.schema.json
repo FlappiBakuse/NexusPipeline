@@ -49,8 +49,7 @@
         "runAttempt",
         "updateApply",
         "extensionApply",
-        "assetPrepare",
-        "secretPrepare"
+        "assetPrepare"
       ]
     },
     "phase": {

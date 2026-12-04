@@ -28,7 +28,7 @@ public sealed class SnapshotCompletionTests
         var otherHolds = index.Current.ResourceHolds.Where(item => item.Owner != RecoveryHoldOwner.CompletionActions).ToArray();
         RecoveryResourceHold[] changed = change == "remove" ? [] : [original with { ReasonCode = "fixture_current" }];
         var source = run.Source; long holdRevision = 0;
-        var actual = new InterleavedEvidence(new RecoveryJournalRegistry(source.Database),
+        var actual = new InterleavedEvidence(new OperationRecoveryStore(source.Database),
             new SnapshotCompletionEvidence(source.Instance, source.Database, new()), () =>
             {
                 index.UpdateResourceHolds(RecoveryHoldOwner.CompletionActions, changed);
@@ -40,7 +40,7 @@ public sealed class SnapshotCompletionTests
         Assert.Equal(changed.Select(item => item with { Owner = RecoveryHoldOwner.CompletionActions }),
             result.ResourceHolds.Where(item => item.Owner == RecoveryHoldOwner.CompletionActions));
         Assert.Equal(1, actual.Verifications); Assert.Equal(1, actual.Publications);
-        Assert.True(((IRecoveryRegistry)new RecoveryJournalRegistry(source.Database)).ReadSnapshot().IsReady);
+        Assert.True(((IRecoveryRegistry)new OperationRecoveryStore(source.Database)).ReadSnapshot().IsReady);
         run.VerifyOriginal();
     }
 
@@ -53,7 +53,7 @@ public sealed class SnapshotCompletionTests
         using var fixture = new SnapshotCompletionFixture();
         var run = fixture.Run; var index = run.Index; var source = run.Source;
         var isolation = new ResourceIsolation("fixture:changed", Guid.NewGuid(), "fixture_unverified");
-        var actual = new InterleavedEvidence(new RecoveryJournalRegistry(source.Database),
+        var actual = new InterleavedEvidence(new OperationRecoveryStore(source.Database),
             new SnapshotCompletionEvidence(source.Instance, source.Database, new()), () =>
             {
                 if (change == "unknown") index.BlockUnknown("recovery_verification_in_progress");
@@ -82,13 +82,13 @@ public sealed class SnapshotCompletionTests
         var source = fixture.Run.Source; var operation = Guid.NewGuid();
         if (fault == "unknown") fixture.Run.Index.BlockUnknown("fixture_unknown");
         if (fault == "quarantined") fixture.Quarantine();
-        if (fault == "child-reference") fixture.Run.Execute("UPDATE configuration.configuration_run_resources SET plan_digest='" + new string('0', 64) +
+        if (fault == "child-reference") fixture.Run.Execute("UPDATE main.configuration_run_resources SET plan_digest='" + new string('0', 64) +
             "',plan_path='blobs/plans/" + new string('0', 64) + $".json' WHERE session_id='{fixture.SessionId:D}';");
         var target = Path.Combine(fixture.Run.Request.Resources[0].Target.TargetPath, "settings.bin");
         var original = File.Exists(target) ? File.ReadAllBytes(target) : null;
         if (fault == "restored-scene") File.WriteAllBytes(target, [77]);
         var counts = Counts(fixture.Run); var revision = fixture.Session.Revision;
-        var before = new JournalStore(source.Instance, new()).Read(fixture.ParentId).Export();
+        var before = new OperationStateStore(source.Instance, new()).Read(fixture.ParentId).Export();
         try
         {
             var error = Record.Exception(() => fixture.Completion.CompleteInterrupted(operation,
@@ -96,8 +96,8 @@ public sealed class SnapshotCompletionTests
             Assert.True(error is IOException or ConfigurationException or OperationConflictException, error?.ToString() ?? "The unverified completion was accepted");
             Assert.Equal(counts, Counts(fixture.Run)); Assert.Equal(revision, fixture.Session.Revision);
             Assert.Null(fixture.Session.CompletionOperationId); Assert.Empty(fixture.Run.Index.Current.SnapshotCompletions);
-            Assert.Equal(before, new JournalStore(source.Instance, new()).Read(fixture.ParentId).Export());
-            Assert.NotEmpty(new RecoveryJournalRegistry(source.Database).ReadSnapshot().Isolations);
+            Assert.Equal(before, new OperationStateStore(source.Instance, new()).Read(fixture.ParentId).Export());
+            Assert.NotEmpty(new OperationRecoveryStore(source.Database).ReadSnapshot().Isolations);
         }
         finally
         {
@@ -110,14 +110,14 @@ public sealed class SnapshotCompletionTests
     {
         using var fixture = new SnapshotCompletionFixture();
         var run = fixture.Run; var operation = Guid.NewGuid(); var before = Counts(run);
-        run.Execute("CREATE TRIGGER configuration.fixture_finish_failure BEFORE INSERT ON configuration_run_sync_items BEGIN SELECT RAISE(ABORT,'fixture_finish_failure'); END;");
+        run.Execute("CREATE TRIGGER main.fixture_finish_failure BEFORE INSERT ON configuration_run_sync_items BEGIN SELECT RAISE(ABORT,'fixture_finish_failure'); END;");
         Assert.Throws<SqliteException>(() => fixture.Completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, fixture.SessionId));
         Assert.Equal(before, Counts(run)); Assert.False(run.Index.Current.IsReady); Assert.Null(fixture.Session.CompletionOperationId);
-        var journal = new JournalStore(run.Source.Instance, new()).Read(fixture.ParentId);
+        var journal = new OperationStateStore(run.Source.Instance, new()).Read(fixture.ParentId);
         var intent = Assert.Single(SnapshotIntentCodec.Read(journal.Root));
         Assert.Equal(operation, intent.CompletionOperationId); Assert.Equal(fixture.Session.Revision, intent.GroupRevision);
         Assert.Throws<ConfigurationException>(() => fixture.Completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, fixture.SessionId));
-        run.Execute("DROP TRIGGER configuration.fixture_finish_failure;");
+        run.Execute("DROP TRIGGER main.fixture_finish_failure;");
         fixture.Publish(completionEvidence: true);
         var grant = Assert.Single(run.Index.Current.SnapshotCompletions);
         Assert.Equal(operation, grant.CompletionOperationId);
@@ -126,7 +126,7 @@ public sealed class SnapshotCompletionTests
         var result = fixture.Completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, fixture.SessionId);
         Assert.True(result.IsNew); Assert.Equal(ConfigurationRunPhase.Interrupted, result.Session.Phase);
         Assert.Empty(run.Index.Current.ResourceHolds); Assert.Empty(run.Index.Current.SnapshotCompletions);
-        Assert.Equal(journal.Export(), new JournalStore(run.Source.Instance, new()).Read(fixture.ParentId).Export());
+        Assert.Equal(journal.Export(), new OperationStateStore(run.Source.Instance, new()).Read(fixture.ParentId).Export());
         Assert.False(fixture.Completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, fixture.SessionId).IsNew);
         run.VerifyOriginal(); ConfigurationRunInventory.VerifyReadOnly(run.Source.Instance, run.Source.Database, new());
     }
@@ -192,7 +192,7 @@ internal sealed class SnapshotCompletionFixture : IDisposable
             var operation = ConfigurationRunStore.BeginIdentity(SessionId, ConfigurationRunFixture.Subject, ParentId, Run.StepId, prepared);
             new ConfigurationRunStore(Run.Source.Instance, Run.Source.Database, new()).Begin(operation, ParentId, Run.StepId, prepared, DateTimeOffset.UtcNow);
         }
-        var registry = new RecoveryJournalRegistry(Run.Source.Database);
+        var registry = new OperationRecoveryStore(Run.Source.Database);
         var registered = registry.ReadSnapshot().Journals.Single(item => item.JournalId == ParentId);
         var gate = new JournalEffectGate(Run.Source.Database);
         if (enterParent) gate.Enter(registered, 1); else gate.SealUnentered(registered, 1);
@@ -209,8 +209,8 @@ internal sealed class SnapshotCompletionFixture : IDisposable
     {
         var source = Run.Source;
         IRecoveryEvidence evidence = completionEvidence ? new SnapshotCompletionEvidence(source.Instance, source.Database, new())
-            : new JournalRecoveryEvidence(source.Instance, new(source.Instance, new()));
-        new RecoveryCoordinator(new RecoveryJournalRegistry(source.Database), evidence, Run.Index).VerifyAndPublish();
+            : new OperationStateRecoveryEvidence(source.Instance, new(source.Instance, new()));
+        new RecoveryCoordinator(new OperationRecoveryStore(source.Database), evidence, Run.Index).VerifyAndPublish();
         ConfigurationRecoveryHolds.Publish(source.Database, Run.Index);
     }
 

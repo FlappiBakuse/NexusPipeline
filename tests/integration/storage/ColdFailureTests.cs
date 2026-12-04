@@ -25,13 +25,10 @@ public sealed class ColdFailureTests
         var before = new ExtensionPayloadBinding(fixture.Instance, fixture.Package.Catalog.Database,
             fixture.Package.Catalog.Contracts, fixture.Roots).Read(fixture.JournalId, fixture.Plan);
         var contracts = fixture.Package.Catalog.Contracts;
-        var blobs = new ImmutableBlobStore(fixture.Instance, contracts);
+        var blobs = new RuntimePayloadStore(fixture.Instance, contracts);
         var candidate = before.Source.Package!.Archive;
         var original = new PayloadSourceCodec(fixture.Instance, contracts)
             .ReadOriginalArchive(before.Source, before.Plan, fixture.Roots)!;
-        var pending = new BlobReferenceIndex(fixture.Instance, contracts, fixture.Package.Catalog.Database, blobs, fixture.Roots);
-        Assert.True(pending.IsReferenced(candidate));
-        Assert.True(pending.IsReferenced(original));
         blobs.Verify(candidate); blobs.Verify(original);
         var failure = before.Restoration[0].Record.Failure;
         Assert.NotNull(failure); Assert.Equal(fixture.Native.ProcessId, failure.Writer.Process.ProcessId);
@@ -50,7 +47,7 @@ public sealed class ColdFailureTests
         Assert.Contains(stopped.Family, item => item.ProcessId == fixture.Native.ProcessId && item.CreatedAtUtc == fixture.Native.CreatedAtUtc);
         Assert.All(stopped.Family, item => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(item)));
         using var lease = InstanceLease.Acquire(fixture.Instance, fixture.Package.Catalog.Contracts);
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, fixture.Package.Catalog.Contracts, fixture.Roots));
         var settings = new HostSettingsStore(database).Read();
         var index = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots).Recover(lease);
@@ -65,20 +62,13 @@ public sealed class ColdFailureTests
         Assert.Equal(after.Plan.Before.Snapshot.Entries, actual.Entries);
         Assert.Equal(after.Plan.Before.OriginalObjects, PhysicalTreeIdentity.Capture(after.Plan.TargetPath, actual));
         Assert.Equal(settings.Revision, new HostSettingsStore(database).Read().Revision);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Equal(1, ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
         for (var i = 0; i < bytes.Length; i++) Assert.Equal(bytes[i], after.History[i].Export());
         var final = after.Latest.Export();
         _ = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots).Recover(lease);
         Assert.Equal(final, Read().Latest.Export());
-        var references = new BlobReferenceIndex(fixture.Instance, contracts, database, blobs, fixture.Roots);
-        Assert.True(references.IsReferenced(original));
-        Assert.False(references.IsReferenced(candidate));
-        var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var cleanup = new ExtensionArchiveCleanup(fixture.Instance, database, lease, contracts, fixture.Roots, resources, index);
-        Assert.Equal("completed", cleanup.RunNextPage(fixture.JournalId, candidate, default)!.Acceptance.Status);
-        Assert.False(File.Exists(Path.Combine(fixture.Instance.RuntimeRoot, candidate.RelativePath)));
         blobs.Verify(original);
         var query = new ExtensionQueryService(fixture.Instance, lease, database, contracts, fixture.Roots);
         Assert.Equal(ExtensionApplyOutcome.OriginalRestored, query.Read(before.Plan.OperationId, before.Identity.SubjectId)!.Outcome);

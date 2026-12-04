@@ -12,12 +12,12 @@ public sealed class ExtensionQueryService : IExtensionOperationQueries
 {
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _lease;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
     private readonly OperationQueryService _operations;
 
-    public ExtensionQueryService(RuntimeInstance instance, InstanceLease lease, StateDatabase database,
+    public ExtensionQueryService(RuntimeInstance instance, InstanceLease lease, NexusStateDatabase database,
         ContractReader contracts, PayloadApplyRoots roots)
     {
         _operations = new(instance, lease, database);
@@ -30,7 +30,7 @@ public sealed class ExtensionQueryService : IExtensionOperationQueries
     {
         if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) ||
             offset is < 0 or > 10000 || limit is < 1 or > 50) throw new ArgumentException("extension_operation_page_invalid");
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT operation_id,created_at FROM main.operations WHERE subject_id=$subject AND operation_kind='extension.apply' " +
@@ -57,7 +57,7 @@ public sealed class ExtensionQueryService : IExtensionOperationQueries
         var operation = _operations.Read(operationId, subject);
         if (operation is null || operation.Kind != "extension.apply") return null;
         if (operation.InitialJournalId is not { } journalId) throw Invalid();
-        var registered = new RecoveryJournalRegistry(_database).ReadJournal(journalId);
+        var registered = new OperationRecoveryStore(_database).ReadJournal(journalId);
         if (registered.OperationId != operationId || registered.Kind != JournalKind.ExtensionApply ||
             operation.Status != (registered.Phase == JournalPhase.Committed ? "completed" : "accepted")) throw Invalid();
         var gate = new JournalEffectGate(_database).Read(journalId);
@@ -83,7 +83,7 @@ public sealed class ExtensionQueryService : IExtensionOperationQueries
             var installed = false;
             if (revision != 0)
             {
-                using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+                using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
                 using var transaction = DatabaseConnections.BeginRead(connection);
                 installed = ExtensionInstalledRows.ReadMetadataAt(connection, transaction, bound.Source.ExtensionId, revision).IsInstalled;
                 transaction.Commit();

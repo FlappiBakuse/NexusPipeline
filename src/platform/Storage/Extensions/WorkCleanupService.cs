@@ -13,7 +13,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WorkCleanupService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class WorkCleanupService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
     ExtensionActivator activator)
 {
@@ -23,11 +23,10 @@ internal sealed class WorkCleanupService(RuntimeInstance instance, StateDatabase
     internal async ValueTask<bool> RunNextPageAsync(Guid producerJournalId, CancellationToken cancellation,
         ICleanupPersistenceObserver? observer = null)
     {
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var producer = registry.ReadJournal(producerJournalId);
         if (producer.Kind != JournalKind.ExtensionApply || producer.Phase != JournalPhase.Committed) throw Invalid();
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, producer.PlanPath));
-        var reference = new BlobReference(producer.PlanPath, new FileInfo(path).Length, producer.PlanDigest);
+        var reference = RuntimePayloadStore.PlanReference(instance, producer.PlanPath, producer.PlanDigest);
         Guid? previous = null; BlobReference? previousPlan = null;
         for (var page = 0; page < ExtensionWorkHistory.MaximumPages; page++)
         {
@@ -85,20 +84,19 @@ internal sealed class WorkCleanupService(RuntimeInstance instance, StateDatabase
 
     private CleanupAcceptanceResult? ReadAccepted(OperationIdentity identity)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var acceptance = OperationRows.ReadExisting(connection, transaction, identity);
         if (acceptance is null) return null;
         var operation = OperationRows.ReadOwned(connection, transaction, identity.OperationId, identity.SubjectId) ?? throw Invalid();
         if (operation.InitialJournalId is not { } id) throw Invalid();
-        var registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, id);
+        var registered = OperationRecoveryStore.ReadJournalInside(connection, transaction, id);
         transaction.Commit();
         var plan = CleanupJournalBinding.ReadPlan(instance, contracts, registered, database, roots);
         if (plan.ExtensionWork is not { } work || identity != ExtensionWorkRequest.Identity(instance, identity.OperationId,
             identity.SubjectId, work.Origin.Proof.ProducerJournalId, work.Origin.Proof.ProducerPlan,
             work.Page.PreviousJournalId, work.Page.PreviousPlan)) throw Invalid();
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, registered.PlanPath));
-        return new(acceptance, id, new(registered.PlanPath, new FileInfo(path).Length, registered.PlanDigest));
+        return new(acceptance, id, RuntimePayloadStore.PlanReference(instance, registered.PlanPath, registered.PlanDigest));
     }
 
     private BoundExtensionWork CreateProof(Guid journalId, BlobReference reference, ExtensionWorkCodec codec)

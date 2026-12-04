@@ -20,7 +20,7 @@ public sealed class JudgementInputsTests
     {
         var primary = new StepEvidenceBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             "binding-" + Guid.NewGuid().ToString("D"), "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(), 1, new string('a', 64));
-        var identity = new JudgementWorkerIdentity(primary, "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid());
+        var identity = new JudgementWorkerIdentity(primary, Guid.NewGuid());
         JudgementInputDraft draft;
         using (var parsed = JsonDocument.Parse("{\"generation\":4095,\"isFinal\":false,\"log\":\"saved 雪\\n\",\"files\":[\"variable\"],\"locale\":\"zh-CN\",\"screenshots\":[]}"))
             draft = new(identity, parsed.RootElement);
@@ -42,72 +42,28 @@ public sealed class JudgementInputsTests
         Assert.Throws<IOException>(() => draft.Bind(first with { OwnerId = Guid.NewGuid() }));
     }
 
-    [Fact(DisplayName = "Script Preview Binds Its Source And Broker Without Persisting Inputs")]
+    [Fact(DisplayName = "Javascript Preview Freezes Its Source Without Reading An Interpreter")]
     public void FreezesPreviewAssets()
     {
         using var source = new PlanBuilderFixture(); SetScript(source, AutomationJudgementLanguage.JavaScript);
         var before = source.Snapshot();
         using var preview = Builder(source).Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
         var plan = Assert.IsType<FrozenExecutionPlan>(preview.ReadPlan()).ReadWire(); var worker = Assert.Single(plan.Steps).JudgementWorker!;
-        Assert.NotNull(worker); Assert.Null(worker.Python);
-        Assert.Equal(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE"), worker.Broker.Path);
+        Assert.NotNull(worker); Assert.Null(worker.PythonExecutable);
         var scriptBytes = "globalThis.nexusJudge = () => ({outcome:'unverified',reason:''});"u8;
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(scriptBytes)), worker.ScriptSha256);
         var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
-        using var missing = source.Builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
-        Assert.Null(missing.ReadPlan()); Assert.True(missing.Explanation.HasBlockedItems);
+        using var same = source.Builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
+        Assert.Equal(worker.ScriptSha256, Assert.Single(same.ReadPlan()!.ReadWire().Steps).JudgementWorker?.ScriptSha256);
     }
 
-    [Theory(DisplayName = "A Real Runtime Dependency Change After Preview Prevents Every Admission Write")]
-    [InlineData("bytes")]
-    [InlineData("identity")]
-    [InlineData("missing")]
-    public void RejectsChangedDependencies(string change)
+    [Fact(DisplayName = "Python Preview Freezes An Absolute Interpreter Path")]
+    public void FreezesPythonPath()
     {
-        using var source = new PlanBuilderFixture(); SetScript(source, AutomationJudgementLanguage.JavaScript);
-        var broker = CopyBroker(source.Root); var builder = Builder(source, broker);
-        using var preview = builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
-        Assert.NotNull(preview.ReadPlan()); var dependency = Path.Combine(Path.GetDirectoryName(broker)!, "Jint.dll");
-        if (change == "missing") File.Delete(dependency);
-        else if (change == "identity")
-        {
-            File.Move(dependency, dependency + ".original"); File.Copy(dependency + ".original", dependency);
-        }
-        else File.WriteAllBytes(dependency, [1, 2, 3]);
-        var before = source.Snapshot();
-        Assert.ThrowsAny<IOException>(() => builder.Freeze(preview));
-        var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
-    }
-
-    [Fact(DisplayName = "Historical Frozen Plans Remain Readable Without Opening Current Interpreter Dependencies")]
-    public void ReadsFrozenHistory()
-    {
-        using var source = new PlanBuilderFixture(); SetScript(source, AutomationJudgementLanguage.JavaScript);
-        var broker = CopyBroker(source.Root); var builder = Builder(source, broker);
-        using var preview = builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
-        BlobReference reference;
-        using (var frozen = builder.Freeze(preview)) reference = frozen.Reference;
-        File.Delete(Path.Combine(Path.GetDirectoryName(broker)!, "Jint.dll"));
-        var codec = new ExecutionPlanCodec(source.Instance, new(), new(source.Instance, new()));
-        var historical = codec.Read(reference).ReadWire();
-        Assert.Equal(broker, Assert.Single(historical.Steps).JudgementWorker!.Broker.Path);
-        Assert.ThrowsAny<IOException>(() => codec.Freeze(historical));
-    }
-
-    [Fact(DisplayName = "A Queue That Fits For Primary Jobs Alone Can Exceed Capacity With Judgement Jobs")]
-    public void BoundsNativeClosures()
-    {
-        using var source = new PlanBuilderFixture(); SetScript(source, AutomationJudgementLanguage.JavaScript);
+        using var source = new PlanBuilderFixture(); SetScript(source, AutomationJudgementLanguage.Python);
         using var preview = Builder(source).Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
-        var plan = preview.ReadPlan()!.ReadWire(); var step = Assert.Single(plan.Steps);
-        var steps = Enumerable.Range(0, 48).Select(index => step with { StepId = $"step-{index:D2}", MaximumAttempts = 1 }).ToArray();
-        var primary = steps.Select(item => item with { JudgementWorker = null }).ToArray();
-        var admitted = Enumerable.Range(1, primary.Length).Reverse().Select(count => plan with { Steps = primary[..count] })
-            .First(candidate => JournalCapacityPolicy.Measure(candidate).Fits);
-        JournalCapacityPolicy.Require(plan);
-        JournalCapacityPolicy.Require(admitted);
-        Assert.Equal(JournalCapacityPolicy.Reason, Assert.Throws<ExecutionSelectionException>(() =>
-            JournalCapacityPolicy.Require(plan with { Steps = steps[..admitted.Steps.Count] })).Message);
+        var plan = Assert.IsType<FrozenExecutionPlan>(preview.ReadPlan()).ReadWire();
+        Assert.Equal(Environment.GetEnvironmentVariable("NEXUS_TEST_PYTHON_EXE"), Assert.Single(plan.Steps).JudgementWorker?.PythonExecutable);
     }
 
     [Fact(DisplayName = "Attempt Log Tail Retains Four Mi B And Never Starts Inside A Utf 8 Character")]
@@ -134,15 +90,4 @@ public sealed class JudgementInputsTests
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "judgement-input-fixture", change), change, PlanBuilderFixture.CreatedAt);
     }
 
-    private static string CopyBroker(string ownedRoot)
-    {
-        var original = JudgementInterpreterLease.Inspect(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!);
-        var directory = Path.Combine(ownedRoot, "broker"); Directory.CreateDirectory(directory);
-        foreach (var relative in original.RuntimeFiles.Select(file => file.RelativePath).Append(Path.GetFileName(original.Path)))
-        {
-            var target = Path.Combine(directory, relative); Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(Path.Combine(Path.GetDirectoryName(original.Path)!, relative), target);
-        }
-        return Path.Combine(directory, Path.GetFileName(original.Path));
-    }
 }

@@ -25,7 +25,7 @@ internal sealed class MaintenanceEffectSession
     {
         var result = new MaintenanceEffectSession(inputs, actor, lease);
         result.RequireCurrent();
-        var registered = new RecoveryJournalRegistry(inputs.Database).ReadJournal(inputs.Plan.JournalId);
+        var registered = new OperationRecoveryStore(inputs.Database).ReadJournal(inputs.Plan.JournalId);
         var gate = new JournalEffectGate(inputs.Database).Read(inputs.Plan.JournalId);
         if (registered is not { Phase: JournalPhase.Prepared, Revision: 1 } ||
             gate is not { State: EffectGateState.Unentered, Revision: 1 }) throw Invalid();
@@ -59,7 +59,7 @@ internal sealed class MaintenanceEffectSession
         var stopped = actualJob.RequireStoppedRoot(actualRoot);
         lease.VerifyHeld(_inputs.Instance); _actor.RequireCurrent(lease);
         if (!_applied || actualRoot.InstanceId != _inputs.Instance.InstanceId || actualRoot.AttemptId != _inputs.Operation.HandoffId) throw Invalid();
-        using var connection = DatabaseConnections.Open(_inputs.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(_inputs.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers w JOIN main.journal_writer_jobs b USING(journal_id,writer_id) " +
             "WHERE w.journal_id=$journal AND b.job_name=$job AND w.process_id=$pid AND w.created_file_time=$created AND w.image_sha256=$hash);";
@@ -99,7 +99,7 @@ internal sealed class MaintenanceEffectSession
             session.RequireCurrent();
             return new(session);
         }
-        internal void Require(RuntimeInstance instance, StateDatabase database, InstanceLease lease, Guid journal)
+        internal void Require(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, Guid journal)
         {
             if (!ReferenceEquals(database, _session._inputs.Database) || !ReferenceEquals(lease, _session._lease) ||
                 instance != _session._inputs.Instance || journal != JournalId ||

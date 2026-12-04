@@ -14,7 +14,7 @@ internal sealed record ExecutionCaptureIntent(string Format, int Version, Execut
 
 internal sealed record CaptureSourceDocument(string Format, int Version, ExecutionCaptureBinding Binding,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PcWindowFacts? Window,
-    ExecutionPlanInterpreterImage HelperImage, JournalWriter Creator)
+    ExecutionValuesInterpreterImage HelperImage, JournalWriter Creator)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AndroidCaptureFacts? Android { get; init; }

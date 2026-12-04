@@ -25,8 +25,7 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var fixture = new ConfigurationBatchFixture();
         var runId = Guid.NewGuid();
         var expected = SeedReceipts(fixture.Database, runId, count);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: false,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: false);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var query = new AttemptHistoryQuery(runId, Limit: 100);
         var selects = new List<string>();
@@ -75,26 +74,25 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var reader = new AttemptHistoryReader(fixture.Database);
         void Update(Guid run, string sql, object value)
         {
-            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath,
-                domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
             using var command = DatabaseConnections.Command(connection, null, sql, value, run.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
         }
 
-        Update(runId, "UPDATE records.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", "malformed-journal");
+        Update(runId, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", "malformed-journal");
         var first = reader.ReadPage(new(runId, Limit: 1));
         Assert.Equal(expected[0], Assert.Single(first.Items)); Assert.Equal(1, first.NextOrdinal);
         Assert.Throws<FormatException>(() => reader.ReadPage(new(runId, AfterOrdinal: 1, Limit: 1)));
         Assert.Equal(expected[2], Assert.Single(reader.ReadPage(new(runId, AfterOrdinal: 2)).Items));
-        Update(runId, "UPDATE records.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", expected[1].JournalId.ToString("D"));
-        Update(runId, "UPDATE records.attempt_receipts SET reason_code=$0 WHERE run_id=$1 AND ordinal=2;", "committed_later");
+        Update(runId, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", expected[1].JournalId.ToString("D"));
+        Update(runId, "UPDATE main.attempt_receipts SET reason_code=$0 WHERE run_id=$1 AND ordinal=2;", "committed_later");
         Assert.Equal("committed_later", Assert.Single(reader.ReadPage(new(runId, AfterOrdinal: 1, Limit: 1)).Items).Facts.ReasonCode);
 
         var corruptRun = Guid.NewGuid();
         _ = SeedReceipts(fixture.Database, corruptRun, 2, malformedLastKey: true);
         const string invalid = "attempt_history_metadata_unrecognized";
         Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1))).Message);
-        Update(corruptRun, "UPDATE records.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=1;", "invalid-first-journal");
+        Update(corruptRun, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=1;", "invalid-first-journal");
         Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1))).Message);
     }
 
@@ -105,19 +103,19 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         return sql[..(sql.IndexOf("WHERE attempt_id=", StringComparison.Ordinal) + "WHERE attempt_id=".Length)] + "$id;";
     }
 
-    private static AttemptReceipt[] SeedReceipts(StateDatabase database, Guid runId, int count, bool malformedLastKey = false)
+    private static AttemptReceipt[] SeedReceipts(NexusStateDatabase database, Guid runId, int count, bool malformedLastKey = false)
     {
         var receipts = Enumerable.Range(1, count).Select(ordinal => new AttemptReceipt(Guid.NewGuid(), Guid.NewGuid(),
             new('a', 64), new('b', 64), new(runId, Guid.NewGuid(), ordinal, EngineOutcome.Succeeded,
                 BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_succeeded"))).ToArray();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(database.DatabasePath);
         using var transaction = connection.BeginTransaction();
         foreach (var receipt in receipts.Reverse())
         {
             var facts = receipt.Facts;
             var attemptId = malformedLastKey && facts.Ordinal == count ? "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" : facts.AttemptId.ToString("D");
             using var command = DatabaseConnections.Command(connection, transaction,
-                "INSERT INTO records.attempt_receipts VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);",
+                "INSERT INTO main.attempt_receipts VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11);",
                 attemptId, runId.ToString("D"), facts.Ordinal, receipt.JournalId.ToString("D"),
                 receipt.OperationId.ToString("D"), receipt.PlanDigest, receipt.SourceReceiptDigest, (int)facts.Engine,
                 (int)facts.Business, (int)facts.Lifecycle, (int)facts.Recovery, facts.ReasonCode);

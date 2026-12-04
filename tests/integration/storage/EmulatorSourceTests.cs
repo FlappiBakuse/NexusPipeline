@@ -129,12 +129,12 @@ public sealed class EmulatorSourceTests
     public void RequiresCurrentFrozenProof()
     {
         using var owner = new ExtensionCatalogFixture();
-        var blobs = new ImmutableBlobStore(owner.Instance, new());
+        var blobs = new RuntimePayloadStore(owner.Instance, new());
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var tool = ExecutionHookImages.Capture(executable, runtime: false);
         var directory = Path.GetDirectoryName(executable)!;
         var physical = PhysicalObjectIdentity.Read(directory);
-        var identity = new FileTreePhysicalIdentity { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId };
+        var identity = new ExecutionValuesPhysicalIdentity { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId };
         const string endpoint = "127.0.0.1:5555";
         var generation = EmulatorSourceLease.Hash("vendor\ninstall\ninstance\n0\nvm\n" + EmulatorSourceLease.Identity(physical));
         var selection = new EmulatorTargetSelection { Vendor = "vendor", RootId = Guid.NewGuid().ToString("D"),

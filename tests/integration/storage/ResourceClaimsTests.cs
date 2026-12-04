@@ -95,7 +95,7 @@ public sealed class ResourceClaimsTests
         {
             Assert.Throws<SqliteException>(() => fixture.Accept());
             Assert.Equal(commits, fixture.Database.CommitSequence);
-            Assert.Null(new RecoveryJournalRegistry(fixture.Database).FindJournal(fixture.JournalId));
+            Assert.Null(new OperationRecoveryStore(fixture.Database).FindJournal(fixture.JournalId));
             Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "journals", fixture.JournalId.ToString("D"))));
             Assert.Equal(target, TreeBytes(fixture.Configuration.TargetPath));
         }
@@ -128,7 +128,7 @@ public sealed class ResourceClaimsTests
         };
         Execute(fixture.Database, sql);
         var before = DatabaseBytes(fixture.Database); var site = TreeBytes(fixture.Configuration.TargetPath);
-        Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => StateDatabase.OpenExisting(fixture.Instance,
+        Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
             Path.Combine(fixture.Root, "claims-diagnostic"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
         AssertDatabaseBytes(fixture.Database, before); Assert.Equal(site, TreeBytes(fixture.Configuration.TargetPath));
         Assert.True(Directory.Exists(Path.Combine(fixture.Root, "claims-diagnostic")));
@@ -139,7 +139,7 @@ public sealed class ResourceClaimsTests
     {
         var fixture = AttemptTestFixture.Create(); fixture.Accept();
         var expected = ExecutionPlanResources.Claims(fixture.Source.Plan);
-        var snapshot = new RecoveryJournalRegistry(fixture.Database).ReadSnapshot();
+        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Equal(expected.Select(ClaimText), snapshot.Isolations.OrderBy(item => item.ResourceKey, StringComparer.Ordinal)
             .Select(item => ClaimText(new(item.ResourceKey, item.Mode))));
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, snapshot.Isolations);
@@ -233,12 +233,6 @@ public sealed class ResourceClaimsTests
         Directory.Move(fixture.Configuration.TargetPath, Path.Combine(fixture.Root, "retained-configuration"));
         var definition = fixture.Source.Plan.DefinitionBundle;
         var content = new BlobReference(definition.RelativePath, definition.SizeBytes, definition.Sha256);
-        var candidate = Assert.Single(new CleanupPlanCodec(fixture.Instance, new(), fixture.Source.Blobs)
-            .Capture(Guid.NewGuid(), Guid.NewGuid(), [content]).Items);
-        var cleanup = new BlobCleanup(fixture.Instance, fixture.Source.Blobs,
-            new(fixture.Instance, new(), fixture.Database, fixture.Source.Blobs));
-        Assert.Equal(CleanupItemState.Referenced, cleanup.Inspect(candidate));
-        Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(candidate));
         fixture.Source.Blobs.Verify(content);
     }
 
@@ -252,7 +246,7 @@ public sealed class ResourceClaimsTests
         var current = fixture.Definitions.Read();
         var binding = current.Bindings.Single(item => item.Id == fixture.OtherBinding);
         var portable = current.Scripts.Single(item => item.Id == fixture.OtherScriptId).ConfigurationPaths.Single();
-        var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(fixture.Instance, new())).Capture(path, default).Snapshot;
+        var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(fixture.Instance, new())).Capture(path, default).Snapshot;
         var saved = new ConfigurationRevisionChange(new(binding.Id, GenericConfigurationPolicy.ResourceId(portable)), 0,
             binding.Revision, GenericConfigurationPolicy.Contract(portable), tree, ConfigurationUpdateKind.Manual);
         new ConfigurationRevisionStore(fixture.Instance, fixture.Database, new()).Commit(
@@ -267,16 +261,16 @@ public sealed class ResourceClaimsTests
     }
 
     private static string ClaimText(ResourceClaim claim) => claim.ResourceKey + ":" + (int)claim.Mode;
-    private static string[] ReadClaims(StateDatabase database, Guid journal) => JournalResourceClaims.Read(database, journal)
+    private static string[] ReadClaims(NexusStateDatabase database, Guid journal) => JournalResourceClaims.Read(database, journal)
         .OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => ClaimText(new(item.Key, item.Value))).ToArray();
 
-    private static void Execute(StateDatabase database, string sql)
+    private static void Execute(NexusStateDatabase database, string sql)
     {
         using var connection = Connect(database); using var command = connection.CreateCommand();
         command.CommandText = sql; command.ExecuteNonQuery();
     }
 
-    private static SqliteConnection Connect(StateDatabase database)
+    private static SqliteConnection Connect(NexusStateDatabase database)
     {
         var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Pooling = false }.ToString());
         connection.Open(); return connection;
@@ -289,15 +283,15 @@ public sealed class ResourceClaimsTests
     private static (string[] RowsAndFiles, string[] DatabaseFiles) RuntimeState(AttemptTestFixture fixture)
     {
         var rows = RuntimeFingerprint.Capture(fixture.Instance.RuntimeRoot);
-        Assert.Contains(rows, row => row.StartsWith("state/runtime.db:operations:", StringComparison.Ordinal) &&
+        Assert.Contains(rows, row => row.StartsWith("state/nexus.db:operations:", StringComparison.Ordinal) &&
             row.Contains(fixture.Plan.OperationId, StringComparison.Ordinal));
         var files = RuntimeFingerprint.CaptureDatabaseFiles(fixture.Database.DatabasePath, DatabaseDomain.All);
         Assert.Contains(files, value => value.StartsWith("runtime.db:", StringComparison.Ordinal));
         return (rows, files);
     }
-    private static Dictionary<string, byte[]> DatabaseBytes(StateDatabase database) => new[] { "", "-wal", "-shm", "-journal" }
+    private static Dictionary<string, byte[]> DatabaseBytes(NexusStateDatabase database) => new[] { "", "-wal", "-shm", "-journal" }
         .Where(suffix => File.Exists(database.DatabasePath + suffix)).ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(database.DatabasePath + suffix));
-    private static void AssertDatabaseBytes(StateDatabase database, Dictionary<string, byte[]> expected)
+    private static void AssertDatabaseBytes(NexusStateDatabase database, Dictionary<string, byte[]> expected)
     {
         var actual = DatabaseBytes(database); Assert.Equal(expected.Keys.Order(), actual.Keys.Order());
         foreach (var pair in expected) Assert.Equal(pair.Value, actual[pair.Key]);

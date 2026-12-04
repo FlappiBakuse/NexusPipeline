@@ -13,52 +13,12 @@ internal static class DatabaseLayout
         DatabaseDomain.Configuration, DatabaseDomain.Records, DatabaseDomain.Notifications,
         DatabaseDomain.Extensions, DatabaseDomain.System, DatabaseDomain.Content];
 
-    internal static string Name(DatabaseDomain domain) => domain switch
-    {
-        DatabaseDomain.Runtime => "runtime", DatabaseDomain.Automation => "automation",
-        DatabaseDomain.Configuration => "configuration", DatabaseDomain.Records => "records",
-        DatabaseDomain.Notifications => "notifications", DatabaseDomain.Extensions => "extensions",
-        DatabaseDomain.System => "system", DatabaseDomain.Content => "content",
-        _ => throw new ArgumentException("database_domain_invalid")
-    };
+    internal const string FileName = "nexus.db";
 
-    internal static string Alias(DatabaseDomain domain) => domain == DatabaseDomain.Runtime ? "main" : Name(domain);
+    internal static string RuntimePath(RuntimeInstance instance) => RuntimePath(instance.RuntimeRoot);
+    internal static string RuntimePath(string runtimeRoot) => Path.Combine(runtimeRoot, "state", FileName);
 
-    internal static DatabaseDomain Parse(string name) => name == "main" ? DatabaseDomain.Runtime :
-        Domains.SingleOrDefault(domain => Name(domain) == name) is var found && found != 0 ? found :
-        throw new IOException("database_domain_unknown");
-
-    internal static string PathFor(string coordinator, DatabaseDomain domain) =>
-        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(coordinator))!, Name(domain) + ".db");
-
-    internal static string RuntimePath(RuntimeInstance instance) => Path.Combine(instance.RuntimeRoot, "state", "runtime.db");
-
-    internal static DatabaseDomain Normalize(DatabaseDomain domains)
-    {
-        if ((domains & ~DatabaseDomain.All) != 0) throw new ArgumentException("database_domain_invalid");
-        return domains | DatabaseDomain.Runtime;
-    }
-
-    internal static void RejectSingleDatabase(string coordinator)
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(coordinator))!;
-        if (File.Exists(Path.Combine(directory, "nexus.db")))
-            throw new IOException("legacy_database_layout_requires_new_instance");
-    }
-
-    internal static void RequireFiles(string coordinator)
-    {
-        RejectSingleDatabase(coordinator);
-        foreach (var domain in Domains)
-        {
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(PathFor(coordinator, domain));
-            if (!File.Exists(path)) throw new IOException("database_set_incomplete");
-            if (File.Exists(path + "-wal") || File.Exists(path + "-shm"))
-                throw new IOException("database_set_journal_unrecognized");
-        }
-    }
-
-    internal static void RequireInstance(StateDatabase database, RuntimeInstance instance)
+    internal static void RequireInstance(NexusStateDatabase database, RuntimeInstance instance)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
             !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, RuntimePath(instance)))

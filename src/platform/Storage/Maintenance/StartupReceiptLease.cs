@@ -7,17 +7,17 @@ namespace NexusPipeline.Platform.Storage.Maintenance;
 internal sealed class StartupReceiptLease : IDisposable
 {
     private readonly MaintenanceStartupInputs _inputs;
-    private FileStream? _receipt;
+    private Stream? _receipt;
     internal BlobReference Reference { get; }
     internal Guid StartupGeneration { get; }
     internal ProcessIdentity Host { get; }
     internal string JobName { get; }
 
-    internal StartupReceiptLease(MaintenanceStartupInputs inputs, FileStream receipt, BlobReference reference,
+    internal StartupReceiptLease(MaintenanceStartupInputs inputs, Stream receipt, BlobReference reference,
         Guid startupGeneration, ProcessIdentity host, string jobName)
     { _inputs = inputs; _receipt = receipt; Reference = reference; StartupGeneration = startupGeneration; Host = host; JobName = jobName; }
 
-    internal void RequireCurrent(Sqlite.StateDatabase database, MaintenanceStartupBinding binding)
+    internal void RequireCurrent(Sqlite.NexusStateDatabase database, MaintenanceStartupBinding binding)
     {
         if (_receipt is not { CanRead: true }) throw new IOException("maintenance_startup_receipt_closed");
         _inputs.RequireCurrent(database, binding);

@@ -70,11 +70,11 @@ public sealed class ExecutionPublicationTests
         var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
         var observer = new Observer(() =>
         {
-            var before = new JournalStore(source.Instance, new()).Read(fixture.JournalId).Export();
+            var before = new OperationStateStore(source.Instance, new()).Read(fixture.JournalId).Export();
             Assert.Throws<IOException>(() => fixture.Scope.RequireStart());
             Assert.Equal("execution_publication_reentrancy", Assert.Throws<IOException>(() => terminal.RecordObservation(fixture.JournalId, proof)).Message);
             Assert.Equal("execution_publication_reentrancy", Assert.Throws<IOException>(() => fixture.Scope.CloseAdmission(0)).Message);
-            Assert.Equal(before, new JournalStore(source.Instance, new()).Read(fixture.JournalId).Export());
+            Assert.Equal(before, new OperationStateStore(source.Instance, new()).Read(fixture.JournalId).Export());
         });
         _ = await Task.Run(() => Cancel(fixture, observer)).WaitAsync(TimeSpan.FromSeconds(10));
         var state = fixture.Scope.VerifyReadOnly(); Assert.True(state.IsDispatchClosed);
@@ -140,7 +140,7 @@ public sealed class ExecutionPublicationTests
     {
         var source = fixture.Base.Source; var initial = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(initial.Latest.Root, Assert.Single(initial.Steps));
-        var raw = new RawOutputRecorder(new(source.Instance, new()), binding);
+        var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding);
         var capture = new ProcessOutputCapture(fixture.Output, raw);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
         Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));

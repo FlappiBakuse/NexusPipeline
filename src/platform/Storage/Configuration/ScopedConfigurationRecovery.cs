@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal IReadOnlyList<ResourceIsolation> Project(RecoveryRegistrySnapshot verified)
     {
@@ -52,12 +52,12 @@ internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, Stat
         error is IOException io && (io.Message.StartsWith("file_tree_lease_", StringComparison.Ordinal) ||
             io.Message.StartsWith("directory_lease_", StringComparison.Ordinal) ||
             io.Message is "configuration_tree_or_identity_changed" or "configuration_work_identity_changed" or
-                "configuration_work_unknown_entry" or "configuration_destination_not_empty" or
+                "configuration_work_unknown_entry" or "configuration_destination_not_empty" or "configuration_file_in_use" or
                 "configuration_edit_journal_not_settled" or "configuration_parent_identity_changed");
 
     private Dictionary<Guid, IReadOnlyDictionary<string, Claim>>? ReadRun(RegisteredJournal parent)
     {
-        var journals = new JournalStore(instance, contracts);
+        var journals = new OperationStateStore(instance, contracts);
         if (!HasReason(journals.Read(parent.JournalId), "attempt_configuration_not_restored")) return null;
         var state = AttemptWriterState.Read(instance, database, contracts, parent.JournalId);
         if (!IsStoppedConfigurationFault(state)) return null;
@@ -65,7 +65,7 @@ internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, Stat
         var references = ExecutionInvocationCodec.Plans(state.Latest.Root, state.Total, state.Attempt)
             .Select(item => AttemptPlanCodec.Reference(item.Plan)).ToHashSet();
         var plans = new ConfigurationPlanCodec(instance, contracts, new(instance, contracts));
-        var registry = new RecoveryJournalRegistry(database);
+        var registry = new OperationRecoveryStore(database);
         var scopes = new Dictionary<Guid, IReadOnlyDictionary<string, Claim>>();
         var parentClaims = new Dictionary<string, Claim>(StringComparer.Ordinal);
         foreach (var (childId, address) in ReadMembers(parent))
@@ -104,11 +104,10 @@ internal sealed class ScopedConfigurationRecovery(RuntimeInstance instance, Stat
 
     private IReadOnlyList<(Guid JournalId, ConfigurationAddress Address)> ReadMembers(RegisteredJournal parent)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT r.journal_id,s.binding_id,r.resource_id,s.writer_gate,s.owner_operation_id " +
-            "FROM configuration.configuration_run_sessions s JOIN configuration.configuration_run_resources r USING(session_id) " +
+            "FROM main.configuration_run_sessions s JOIN main.configuration_run_resources r USING(session_id) " +
             "WHERE s.parent_journal_id=$parent AND s.phase IN (0,1) ORDER BY r.journal_id LIMIT 4097;";
         command.Parameters.AddWithValue("$parent", parent.JournalId.ToString("D"));
         using var rows = command.ExecuteReader();

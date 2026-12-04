@@ -82,7 +82,7 @@ public sealed class OperationQueryTests
             upgrade ? PayloadAction.Upgrade : null, upgrade ? "candidate-moved" : "candidate-materialized");
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
         Assert.True(new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease).Current.IsReady);
         var query = new ExtensionQueryService(fixture.Instance, lease, database, new(), fixture.Roots);

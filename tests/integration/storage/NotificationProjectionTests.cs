@@ -9,7 +9,7 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class NotificationProjectionTests(ITestOutputHelper output)
 {
-    [Theory(DisplayName = "A Warm Notification Release Verifies Changed Rows Without Rescanning Settled History")]
+    [Theory(DisplayName = "Notification Settlement Rechecks Changed Data Without Connection-Local Triggers")]
     [InlineData(128)]
     [InlineData(2048)]
     [InlineData(12000)]
@@ -19,7 +19,6 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         var source = fixture.Source;
         source.Lease.BindDatabase(source.Database);
         var path = source.Database.DatabasePath;
-        const DatabaseDomain domains = DatabaseDomain.Runtime | DatabaseDomain.Notifications;
         var last = $"fa7293c7-28de-41ef-b83b-{history:D12}";
         const string orphan = "fa7293c7-28de-41ef-b83b-000000012001";
         using (var writer = DatabaseConnections.Open(path))
@@ -30,31 +29,30 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
                 INSERT INTO main.operations(operation_id,subject_id,request_digest,operation_kind,status,created_at)
                 SELECT printf('fa7293c7-28de-41ef-b83b-%012d',n),'fixture:notification-history',printf('%064d',n),
                        'notification.delivery','completed','2026-01-01T00:00:00Z' FROM numbers;
-                INSERT INTO notifications.notification_deliveries
-                SELECT operation_id,operation_id,NULL,'fa7293c7-28de-41ef-b83c-000000000001','blobs/plans/fixture.json',1,request_digest
+                INSERT INTO main.notification_deliveries(operation_id,acceptance_id,task_id,relative_path,size_bytes,sha256,
+                    document_json,state,updated_at,terminal_json,receipt_json)
+                SELECT operation_id,operation_id,'fa7293c7-28de-41ef-b83c-000000000001','blobs/plans/fixture.json',1,request_digest,
+                    X'7B7D','Sent',created_at,'{"state":"succeeded"}','{"state":"succeeded"}'
                 FROM main.operations WHERE subject_id='fixture:notification-history';
-                INSERT INTO notifications.notification_delivery_transitions
-                SELECT operation_id,0,'{"state":"succeeded"}' FROM notifications.notification_deliveries
-                WHERE operation_id LIKE 'fa7293c7-28de-41ef-b83b-%';
+                INSERT INTO main.operation_deduplication(subject,operation_id,request_digest,receipt_json)
+                SELECT subject_id,operation_id,request_digest,'{"state":"succeeded"}'
+                FROM main.operations WHERE subject_id='fixture:notification-history';
                 """, history);
             seed.ExecuteNonQuery();
             transaction.Commit();
         }
         var queue = new NotificationRuntimeQueue(source.Instance, source.Database, new());
         Assert.True(queue.VerifySettled());
-        var unchanged = CountInstructions(expectIncremental: true);
-        const string update = "UPDATE notifications.notification_delivery_transitions SET document_json=$0 WHERE operation_id=$1;";
-        Change(update, "{\"state\":\"failed\"}", last);
-        var changed = CountInstructions(expectIncremental: true);
-        using (var other = DatabaseConnections.Open(path, allowPooling: false, domains: domains))
-        using (var restore = DatabaseConnections.Command(other, null, update, "{\"state\":\"succeeded\"}", last))
+        RequireNoTriggers(readOnly: false);
+        RequireNoTriggers(readOnly: true);
+        var unchanged = CountInstructions();
+        const string update = "UPDATE main.notification_deliveries SET updated_at=$0 WHERE operation_id=$1;";
+        Change(update, "2026-01-02T00:00:00Z", last);
+        var changed = CountInstructions();
+        using (var other = DatabaseConnections.Open(path, allowPooling: false))
+        using (var restore = DatabaseConnections.Command(other, null, update, "2026-01-01T00:00:00Z", last))
             Assert.Equal(1, restore.ExecuteNonQuery());
-        var full = CountInstructions(expectIncremental: false);
-
-        Change(update, "{\"state\":\"unknown\"}", last);
-        Assert.Throws<IOException>(() => queue.VerifySettled());
-        Change(update, "{\"state\":\"succeeded\"}", last);
-        Assert.True(queue.VerifySettled());
+        var full = CountInstructions();
 
         Change("""
             INSERT INTO main.operations(operation_id,subject_id,request_digest,operation_kind,status,created_at)
@@ -64,16 +62,24 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         Change("DELETE FROM main.operations WHERE operation_id=$0;", orphan);
         Assert.True(queue.VerifySettled());
 
-        using (var other = DatabaseConnections.Open(path, allowPooling: false, domains: domains))
+        using (var other = DatabaseConnections.Open(path, allowPooling: false))
         using (var remove = DatabaseConnections.Command(other, null,
-            "DELETE FROM notifications.notification_delivery_transitions WHERE operation_id=$0;", last))
+            "UPDATE main.notification_deliveries SET receipt_json=NULL WHERE operation_id=$0;", last))
             Assert.Equal(1, remove.ExecuteNonQuery());
         Assert.Throws<IOException>(() => queue.VerifySettled());
         output.WriteLine($"settled notification verification: {history} historical deliveries, SQLite progress callbacks at 100 VM instructions" +
             $" full={full}, unchanged={unchanged}, one changed delivery={changed}");
         Assert.InRange(unchanged, 0, 12);
-        Assert.InRange(changed, 1, 12);
-        Assert.True(full > changed);
+        Assert.True(changed > unchanged);
+        Assert.True(full > unchanged);
+
+        void RequireNoTriggers(bool readOnly)
+        {
+            using var connection = DatabaseConnections.Open(path, readOnly);
+            using var query = DatabaseConnections.Command(connection, null,
+                "SELECT count(*) FROM temp.sqlite_schema WHERE type='trigger';");
+            Assert.Equal(0L, query.ExecuteScalar());
+        }
 
         void Change(string sql, params object[] parameters)
         {
@@ -82,26 +88,14 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
             Assert.Equal(1, command.ExecuteNonQuery());
         }
 
-        int CountInstructions(bool expectIncremental)
+        int CountInstructions()
         {
             var batches = 0;
-            bool? incremental = null;
-            SQLitePCL.strdelegate_trace trace = (_, sql) =>
-            {
-                if (sql.Contains("LEFT JOIN notifications.notification_delivery_transitions t", StringComparison.Ordinal))
-                    incremental = sql.Contains("temp.notification_projection_changed", StringComparison.Ordinal);
-            };
             SQLitePCL.sqlite3 handle;
-            using (var connection = DatabaseConnections.Open(path)) handle = connection.Handle!;
+            using (var connection = DatabaseConnections.Open(path, readOnly: true)) handle = connection.Handle!;
             SQLitePCL.raw.sqlite3_progress_handler(handle, 100, _ => { batches++; return 0; }, null);
-            SQLitePCL.raw.sqlite3_trace(handle, trace, null);
             try { Assert.True(queue.VerifySettled()); }
-            finally
-            {
-                SQLitePCL.raw.sqlite3_progress_handler(handle, 0, null, null);
-                SQLitePCL.raw.sqlite3_trace(handle, (SQLitePCL.strdelegate_trace?)null, null);
-            }
-            Assert.Equal(expectIncremental, incremental);
+            finally { SQLitePCL.raw.sqlite3_progress_handler(handle, 0, null, null); }
             return batches;
         }
     }

@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScriptSourceService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ScriptSourceService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots, ExtensionActivator activator)
 {
     internal bool IsRootDirectory(string rootPath, Action requireCaller, CancellationToken cancellation)
@@ -43,7 +43,7 @@ internal sealed class ScriptSourceService(RuntimeInstance instance, StateDatabas
     {
         requireCaller(); lease.VerifyHeld(instance); cancellation.ThrowIfCancellationRequested();
         using var use = resources.TryAcquire(operationId, [new("extension:" + extensionId, ResourceClaimMode.Reference),
-            new("settings:host", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)]).Lease
+            new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("script_source_extension_busy");
         using var installed = new ProjectCompilerInstallation(instance, database, contracts, roots, activator, extensionId);
         if (installed.Metadata.Revision != revision) throw new IOException("script_source_extension_changed");

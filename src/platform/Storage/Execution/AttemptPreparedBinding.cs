@@ -27,18 +27,17 @@ internal static class AttemptPreparedBinding
 {
     internal static BlobReference Reference(RuntimeInstance instance, RegisteredJournal journal)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, journal.PlanPath));
-        return new(journal.PlanPath, new FileInfo(path).Length, journal.PlanDigest);
+        return RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
     }
 
-    internal static RunAttemptPlan ReadPlan(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal, StateDatabase? database = null)
+    internal static RunAttemptPlan ReadPlan(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal, NexusStateDatabase? database = null)
         => ReadPlanGraph(instance, contracts, journal, database).Plan;
 
-    internal static AttemptMetadataPlan ReadPlanGraph(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal, StateDatabase? database = null)
+    internal static AttemptMetadataPlan ReadPlanGraph(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal, NexusStateDatabase? database = null)
     {
         if (database?.AttemptReads?.Find(journal.JournalId)?.ReadPlanMetadata(journal, Reference(instance, journal)) is { } saved)
             return saved;
-        if (JournalReadScope.ReadPlanGraph(instance, contracts, journal) is { } held) return held;
+        if (AttemptPlanReadScope.ReadPlanGraph(instance, contracts, journal) is { } held) return held;
         using var inputs = ReadPlanInputs(instance, contracts, journal);
         return new(inputs.Plan, inputs.Total);
     }
@@ -65,19 +64,18 @@ internal static class AttemptPreparedBinding
             !plan.ResourceKeys.SequenceEqual(journal.ResourceKeys)) throw new IOException("attempt_plan_registration_unbound");
     }
 
-    internal static BoundPreparedAttempt Read(RuntimeInstance instance, ContractReader contracts, StateDatabase database, Guid journalId,
-        JournalStore? protectedHistory = null)
+    internal static BoundPreparedAttempt Read(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, Guid journalId,
+        OperationStateStore? protectedHistory = null)
         => database.AttemptReads?.Find(journalId) is { } owner
             ? owner.ReadBinding((journals, inputs) => ReadCurrent(instance, contracts, database, journalId, journals, inputs))
             : ReadCurrent(instance, contracts, database, journalId, protectedHistory);
 
-    private static BoundPreparedAttempt ReadCurrent(RuntimeInstance instance, ContractReader contracts, StateDatabase database, Guid journalId,
-        JournalStore? protectedHistory, AttemptBoundInputs? heldInputs = null)
+    private static BoundPreparedAttempt ReadCurrent(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, Guid journalId,
+        OperationStateStore? protectedHistory, AttemptBoundInputs? heldInputs = null)
     {
         using var reads = new HistoryReadScope(instance, database, contracts);
         using var paths = OperatingSystem.IsWindows() ? DirectoryAttributeScope.Hold(instance) : null;
-        using var blobLease = OperatingSystem.IsWindows() ? BlobReadScope.Hold(instance) : null;
-        JournalReadScope.SelectParent(instance, contracts, journalId);
+        AttemptPlanReadScope.SelectParent(instance, contracts, journalId);
         if (protectedHistory is not null && protectedHistory.Instance != instance)
             throw new IOException("attempt_journal_owner_unbound");
         var sql = ReadSql(database, journalId);
@@ -90,8 +88,7 @@ internal static class AttemptPreparedBinding
         var plan = inputs.Plan; var total = inputs.Total;
         RequireRegistration(registered, plan);
         JournalResourceClaims.VerifyAttempt(registered, plan, total, sql.Claims);
-        var journals = protectedHistory ?? new JournalStore(instance, contracts);
-        using var historyScope = JournalReadScope.Hold(journals, journalId);
+        var journals = protectedHistory ?? new OperationStateStore(instance, contracts);
         var history = journals.ReadAllRevisions(journalId);
         using var parsedHistory = new AttemptReadScope(history, total, database.AttemptReads?.Find(journalId)?.ParsedHistory);
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw new IOException("attempt_sql_prefix_missing");
@@ -143,10 +140,8 @@ internal static class AttemptPreparedBinding
             var writers = WriterIntentCodec.ReadJobs(physical.Root, total);
             foreach (var writer in writers.Where(item => item.FileLogBaseline is not null && baselines.Add(item.FileLogBaseline!)))
             {
-                var blobs = new ImmutableBlobStore(instance, contracts);
-                var baseline = LogBaselineCodec.Read(blobs, writer.FileLogBaseline!, journalId, writer.StepId, writer.JobName,
+                _ = LogBaselineCodec.Read(instance, writer.FileLogBaseline!, journalId, writer.StepId, writer.JobName,
                     total.Steps.Single(step => step.StepId == writer.StepId).LogTargets);
-                foreach (var checkpoint in baseline.Candidates.Select(candidate => candidate.Checkpoint).OfType<BlobReference>().Distinct()) blobs.Verify(checkpoint);
             }
             var cancellation = DispatchIntentCodec.Read(physical.Root, total);
             var results = StepResultCodec.Read(physical.Root, total);
@@ -294,7 +289,7 @@ internal static class AttemptPreparedBinding
             TargetRootFacts.Verify(instance, database, contracts, journalId, total, plan.ExecutionPlan.Sha256, history[^1].Root, gate.State);
             AttemptWriterState.VerifySql(database, registered, projected, total, plan.ExecutionPlan.Sha256, gate);
             _ = ExecutionCancellationRows.Verify(database, registered, plan, total, history[^1].Root, projected.Root);
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             ExecutionStepAdmission.RequireUndispatchedInside(connection, transaction,
                 new(registered, plan, total, history[^1], gate, WriterIntentCodec.Read(history[^1].Root, total)) { IsExecutionStart = true }, history[^1]);
@@ -309,7 +304,7 @@ internal static class AttemptPreparedBinding
             new AttemptValidatedRead(history, captures, total, plan.ExecutionPlan.Sha256, previousInvocations));
     }
 
-    private static void VerifyHistoricalEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static void VerifyHistoricalEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RegisteredJournal registered, RunAttemptPlan plan, ExecutionPlan total, JournalDocument latest,
         IEnumerable<HookResultIntent> hooks, IEnumerable<StepResultState> results)
     {
@@ -333,11 +328,11 @@ internal static class AttemptPreparedBinding
     }
 
     private static (RecoveryRegistrySnapshot Registry, IReadOnlyDictionary<string, ResourceClaimMode> Claims,
-        EffectGateSnapshot Gate, bool Start) ReadSql(StateDatabase database, Guid journalId)
+        EffectGateSnapshot Gate, bool Start) ReadSql(NexusStateDatabase database, Guid journalId)
     {
         return HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
         {
-            var registry = RecoveryJournalRegistry.ReadSnapshot(connection, transaction, journalId);
+            var registry = OperationRecoveryStore.ReadSnapshot(connection, transaction, journalId);
             var claims = JournalResourceClaims.ReadInside(connection, transaction, journalId);
             var gate = new JournalEffectGate(database).ReadInside(connection, transaction, journalId);
             using var command = connection.CreateCommand(); command.Transaction = transaction;

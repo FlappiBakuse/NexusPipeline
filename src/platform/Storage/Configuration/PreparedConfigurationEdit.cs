@@ -34,6 +34,15 @@ public sealed class PreparedConfigurationEdit : IDisposable
         }
     }
 
+    internal IReadOnlyList<PreparedRunConfiguration> BackupPlans()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_plans is null, this);
+            return _plans.Select((plan, index) => new PreparedRunConfiguration(Request.Targets[index].Address, plan.Plan, plan.Reference)).ToArray();
+        }
+    }
+
     internal PreparedConfigurationEdit(RuntimeInstance instance, Guid sessionId, ConfigurationEditRequest request, List<PreparedConfigurationPlan> plans)
     { Instance = instance; SessionId = sessionId; Request = request; _plans = plans; }
 

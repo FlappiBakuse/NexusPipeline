@@ -158,7 +158,7 @@ internal static class RetryHookProjection
                 if (previous.RunId != current.RunId || previous.Identity.SubjectId != current.Identity.SubjectId ||
                     previous.AttemptOrdinal >= current.AttemptOrdinal || previous.JournalId != source.JournalId)
                     throw RetryHookEvidence.Invalid();
-                var parent = RecoveryJournalRegistry.ReadInside(connection, transaction, source.JournalId);
+                var parent = OperationRecoveryStore.ReadInside(connection, transaction, source.JournalId);
                 if (parent.Phase != JournalPhase.Committed || parent.PlanPath != source.Attempt.RelativePath ||
                     parent.PlanDigest != source.Attempt.Sha256) throw RetryHookEvidence.Invalid();
                 var receipt = AttemptReceiptStore.ReadInside(connection, transaction, source.Result.Binding.AttemptId)

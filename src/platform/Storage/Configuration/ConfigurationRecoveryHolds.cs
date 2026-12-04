@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 public static class ConfigurationRecoveryHolds
 {
-    public static void Publish(StateDatabase database, RecoveryIndex index, PayloadApplyRoots? payloadRoots = null)
+    public static void Publish(NexusStateDatabase database, RecoveryIndex index, PayloadApplyRoots? payloadRoots = null)
     {
         try
         {
@@ -23,17 +23,17 @@ public static class ConfigurationRecoveryHolds
         catch { index.BlockUnknown("configuration_holds_reconciliation_required"); throw; }
     }
 
-    private static IReadOnlyList<RecoveryResourceHold> Read(StateDatabase database, PayloadApplyRoots? payloadRoots,
+    private static IReadOnlyList<RecoveryResourceHold> Read(NexusStateDatabase database, PayloadApplyRoots? payloadRoots,
         RecoveryProjection projection)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var groups = new List<(Guid Session, Guid Owner, Guid? Parent)>();
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT session_id,session_id,NULL FROM configuration.configuration_edit_sessions WHERE phase IN (0,1) " +
-                "UNION ALL SELECT session_id,owner_operation_id,parent_journal_id FROM configuration.configuration_run_sessions WHERE phase IN (0,1) LIMIT 4097;";
+            command.CommandText = "SELECT session_id,session_id,NULL FROM main.configuration_edit_sessions WHERE phase IN (0,1) " +
+                "UNION ALL SELECT session_id,owner_operation_id,parent_journal_id FROM main.configuration_run_sessions WHERE phase IN (0,1) LIMIT 4097;";
             using var rows = command.ExecuteReader();
             while (rows.Read()) groups.Add((rows.GetGuid(0), rows.GetGuid(1), rows.IsDBNull(2) ? null : rows.GetGuid(2)));
         }
@@ -51,7 +51,7 @@ public static class ConfigurationRecoveryHolds
             var keys = narrowed ? scoped[group.Parent!.Value].ToHashSet(StringComparer.Ordinal) : null;
             foreach (var journalId in journals)
             {
-                var (journal, claims) = RecoveryJournalRegistry.ReadWithClaimsInside(connection, transaction, journalId);
+                var (journal, claims) = OperationRecoveryStore.ReadWithClaimsInside(connection, transaction, journalId);
                 registered.Add(journal);
                 claimsByJournal[journalId] = claims;
                 if ((run || claims.Count > 0) && claims.Count != journal.ResourceKeys.Count)
@@ -78,9 +78,9 @@ public static class ConfigurationRecoveryHolds
     private static IReadOnlyList<Guid> Members(SqliteConnection connection, SqliteTransaction transaction, Guid session, bool run)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = run ? "SELECT r.journal_id,j.operation_id=r.operation_id FROM configuration.configuration_run_resources r LEFT JOIN main.operation_journals j " +
+        command.CommandText = run ? "SELECT r.journal_id,j.operation_id=r.operation_id FROM main.configuration_run_resources r LEFT JOIN main.operation_journals j " +
             "ON j.journal_id=r.journal_id WHERE r.session_id=$session LIMIT 33;" :
-            "SELECT r.journal_id,j.operation_id=r.session_id FROM configuration.configuration_edit_resources r LEFT JOIN main.operation_journals j " +
+            "SELECT r.journal_id,j.operation_id=r.session_id FROM main.configuration_edit_resources r LEFT JOIN main.operation_journals j " +
             "ON j.journal_id=r.journal_id WHERE r.session_id=$session LIMIT 33;";
         command.Parameters.AddWithValue("$session", session.ToString("D"));
         var result = new List<Guid>(); using var rows = command.ExecuteReader();

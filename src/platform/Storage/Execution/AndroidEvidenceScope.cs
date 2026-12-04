@@ -4,14 +4,14 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class AndroidEvidenceScope(ExecutionPlan ownedTotal, StateDatabase? database = null) : IDisposable
+internal sealed class AndroidEvidenceScope(ExecutionPlan ownedTotal, NexusStateDatabase? database = null) : IDisposable
 {
     private readonly ExecutionSqlScope? _sql = database is null ? null : new(database);
 
-    internal T ReadSql<T>(StateDatabase requestedDatabase, Func<SqliteConnection, T> read)
+    internal T ReadSql<T>(NexusStateDatabase requestedDatabase, Func<SqliteConnection, T> read)
     {
         if (_sql is not null) return _sql.Read(requestedDatabase, read);
-        using var connection = DatabaseConnections.Open(requestedDatabase.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(requestedDatabase.DatabasePath, readOnly: true);
         return read(connection);
     }
 

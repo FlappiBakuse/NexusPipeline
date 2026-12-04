@@ -96,7 +96,7 @@ internal sealed class PublishedUpdateInputs : IDisposable
         VerifyPayload(target);
     }
 
-    internal FrozenPayloadApply BindOwnedCandidate(RuntimeInstance instance, StateDatabase database, FrozenPayloadApply plan, string candidate,
+    internal FrozenPayloadApply BindOwnedCandidate(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan, string candidate,
         HostUpdateTiming timing, bool desktop)
     {
         var readme = Path.Combine(candidate, "README.md");
@@ -130,13 +130,13 @@ internal sealed class PublishedUpdateInputs : IDisposable
         }
     }
 
-    internal FrozenPayloadApply Bind(RuntimeInstance instance, StateDatabase database, FrozenPayloadApply plan, string candidate,
+    internal FrozenPayloadApply Bind(RuntimeInstance instance, NexusStateDatabase database, FrozenPayloadApply plan, string candidate,
         HostUpdateTiming timing, bool desktop)
     {
         Assert.Empty(_derived);
         var bytes = File.ReadAllBytes(Path.Combine(candidate, ApplicationTree.ManifestPath));
         using var manifest = JsonDocument.Parse(bytes);
-        Assert.Equal(2, manifest.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(1, manifest.RootElement.GetProperty("schemaVersion").GetInt32());
         return UpdateSourceSeed.BindArchive(instance, database, plan, candidate, _archive, bytes,
             UpdateSourceSeed.StoreBinding(), "0.18.0", "test", timing,
             new(desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Headless, desktop, desktop ? "/settings" : "/"));

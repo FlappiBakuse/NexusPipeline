@@ -14,7 +14,7 @@ internal sealed record ExtensionApplyCompletion(PayloadAcceptanceResult Acceptan
     PayloadApplyResult? Result, bool WasReplay);
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, StateDatabase database,
+internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, NexusStateDatabase database,
     InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources,
     RecoveryIndex recovery, ExtensionCatalogStore? catalogs, ExtensionActivator activator,
     StoreHttpTransport? transport, IPayloadPersistenceObserver? observer = null)
@@ -37,24 +37,20 @@ internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, StateData
         if (request.LocalApproval is null && (catalogs is null || transport is null))
             throw new IOException("extension_release_trust_unprovisioned");
         using var packageRoot = await AcquireAsync(operationId, () => request.Catalog is null
-            ? [new("blobs:content", ResourceClaimMode.Reference)]
-            : [new("extensions:catalog", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference)],
+            ? [new("runtime:payloads", ResourceClaimMode.Reference)]
+            : [new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)],
             hostCancellation).ConfigureAwait(false);
         var entry = request.Candidate!;
         var catalog = request.Catalog is null ? null : catalogs!.ReadCached(request.Catalog.Channel) ?? throw Invalid();
         if (catalog is not null && (catalog.Identity != request.Catalog ||
             catalog.Entries.SingleOrDefault(item => item.ExtensionId == request.ExtensionId) != entry)) throw Invalid();
         using var draft = input?.PrepareArchive(entry, hostCancellation);
-        var blobs = new ImmutableBlobStore(instance, contracts);
-        var archivePath = Path.Combine(instance.RuntimeRoot, $"blobs/content/{entry.ArtifactSha256}.bin");
+        var blobs = new RuntimePayloadStore(instance, contracts);
+        var reference = BlobReference.Content(entry.ArtifactSha256, entry.ArtifactBytes);
+        var archivePath = ExtensionReceiptFiles.PackagePath(instance, reference);
         if (draft is not null)
-        {
-            var content = blobs.PersistContent(draft.Path, new(Path.GetFileName(draft.Path),
-                FileObjectKind.File, entry.ArtifactBytes, entry.ArtifactSha256), hostCancellation);
-            archivePath = Path.Combine(instance.RuntimeRoot, content.RelativePath);
-        }
-        using var cached = File.Exists(archivePath) ? blobs.OpenVerified(new($"blobs/content/{entry.ArtifactSha256}.bin",
-            entry.ArtifactBytes, entry.ArtifactSha256)) : null;
+            ExtensionReceiptFiles.SavePackage(instance, draft.Path, reference, hostCancellation);
+        using var cached = ExtensionReceiptFiles.OpenPackage(instance, reference);
         using var downloaded = cached is null ? await OwnedExtensionDownload.Receive(instance, lease, resources, operationId,
             entry, (destination, cancellation) => transport!.Artifact(catalog ?? throw Invalid(), request.ExtensionId,
                 destination, cancellation), hostCancellation).ConfigureAwait(false) : null;
@@ -76,7 +72,7 @@ internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, StateData
             });
             if (request.ImportTarget)
             {
-                var captured = new FileTreeArchive(new(new(4096, 268435456)), blobs).Capture(input.Path, hostCancellation);
+                var captured = new RuntimeTreeTransfer(new(new(4096, 268435456)), blobs).Capture(input.Path, hostCancellation);
                 if (!captured.OriginalObjects.SequenceEqual(tree.OriginalObjects) ||
                     !captured.Snapshot.Entries.SequenceEqual(tree.Snapshot.Entries)) throw Invalid();
                 import = captured;
@@ -129,7 +125,7 @@ internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, StateData
         var logical = new List<ResourceClaim>
         {
             new("extension:" + request.ExtensionId, ResourceClaimMode.Mutation),
-            new("blobs:content", ResourceClaimMode.Reference),
+            new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", settings.InitializeEnabledPreference ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference)
         };
         if (request.Catalog is not null) logical.Add(new("extensions:catalog", ResourceClaimMode.Reference));
@@ -144,13 +140,16 @@ internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, StateData
         while (true)
         {
             cancellation.ThrowIfCancellationRequested(); lease.VerifyHeld(instance);
+            var released = resources.ObserveRelease();
             var selection = claims();
             // Recovery proof temporarily suspends admission while its publication is in progress.
             var admission = lease.PublishExecution(() => resources.TryAcquire(operationId, selection));
             if (admission.Lease is { } root) return root;
             if (admission.Denial != ResourceLeaseDenial.Conflict) throw new IOException("extension_apply_host_unavailable");
-            if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMinutes(15)) throw new IOException("extension_apply_resource_wait_expired");
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellation).ConfigureAwait(false);
+            var remaining = TimeSpan.FromMinutes(15) - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) throw new IOException("extension_apply_resource_wait_expired");
+            try { await released.WaitAsync(remaining, cancellation).ConfigureAwait(false); }
+            catch (TimeoutException) { throw new IOException("extension_apply_resource_wait_expired"); }
         }
     }
 

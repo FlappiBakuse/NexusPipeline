@@ -6,6 +6,33 @@ namespace NexusPipeline.CoreTests;
 
 public sealed class EventFeedTests
 {
+    [Fact]
+    public async Task BroadcastsTheSamePublishedSequenceToAllSubscribers()
+    {
+        long revision = 0;
+        var feed = new ControlEventFeed(Guid.NewGuid(), () => new(Interlocked.Read(ref revision), 0), () => new { revision });
+        var initial = JsonSerializer.SerializeToElement(feed.Snapshot());
+        var stream = initial.GetProperty("streamId").GetGuid();
+        var sequence = initial.GetProperty("sequence").GetInt64();
+        using var stopping = new CancellationTokenSource();
+        var producer = feed.RunAsync(stopping.Token);
+        try
+        {
+            var first = feed.ObserveChange();
+            var second = feed.ObserveChange();
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+            Interlocked.Increment(ref revision);
+            feed.NotifyChanged();
+            await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(3));
+            var message = Assert.Single(feed.Read(stream, sequence));
+            Assert.Equal(sequence + 1, message.Sequence);
+            Assert.Equal(message, Assert.Single(feed.Read(stream, sequence)));
+            Assert.Empty(feed.Read(stream, message.Sequence));
+        }
+        finally { await stopping.CancelAsync(); await producer; }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(3)]

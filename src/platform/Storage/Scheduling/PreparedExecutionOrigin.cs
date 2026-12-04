@@ -15,7 +15,7 @@ namespace NexusPipeline.Platform.Storage.Scheduling;
 internal sealed class PreparedExecutionOrigin : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ScheduledOccurrence? _saved;
     private readonly SavedStartupQueue? _startup;
@@ -28,7 +28,7 @@ internal sealed class PreparedExecutionOrigin : IDisposable
     internal string SubjectId => _saved?.SubjectId ?? SavedStartupQueue.Subject;
     internal ExecutionSelectionRequest Request { get; }
 
-    private PreparedExecutionOrigin(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    private PreparedExecutionOrigin(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ScheduledOccurrence saved, long settingsRevision, long? catalogRevision = null, long? queueRevision = null, bool revalidated = false)
     {
         _instance = instance; _database = database; _lease = lease; _saved = saved;
@@ -36,7 +36,7 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         Request = new(new QueueTarget(saved.Frozen.QueueId), catalogRevision ?? saved.Frozen.CatalogRevision, settingsRevision);
     }
 
-    private PreparedExecutionOrigin(RuntimeInstance instance, StateDatabase database, InstanceLease lease, SavedStartupQueue saved,
+    private PreparedExecutionOrigin(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, SavedStartupQueue saved,
         long? catalogRevision = null, long? settingsRevision = null, long? queueRevision = null, bool revalidated = false)
     {
         _instance = instance; _database = database; _lease = lease; _startup = saved;
@@ -45,28 +45,28 @@ internal sealed class PreparedExecutionOrigin : IDisposable
             settingsRevision ?? saved.Occurrence.SettingsRevision);
     }
 
-    internal static PreparedExecutionOrigin CaptureStartup(RuntimeInstance instance, StateDatabase database, InstanceLease lease, Guid occurrenceId,
+    internal static PreparedExecutionOrigin CaptureStartup(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, Guid occurrenceId,
         bool allowBlocked = false, bool revalidate = false)
     {
         RequireOwner(instance, database, lease);
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: Sqlite.DatabaseDomain.Runtime | Sqlite.DatabaseDomain.Automation | Sqlite.DatabaseDomain.System);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var saved = StartupQueueRows.Read(connection, transaction, occurrenceId, instance.InstanceId);
         if (!allowBlocked && saved.BlockReason is not null || saved.Batch.Generation != lease.StartupGeneration) throw new IOException("execution_occurrence_blocked");
         if (revalidate)
         {
-            var catalog = NexusPipeline.Platform.Storage.Automation.AutomationRows.Read(connection, transaction);
+            var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
             var queue = RequireStartupQueue(catalog, saved.Occurrence.QueueId);
             return new(instance, database, lease, saved, catalog.Revision, SettingsRevision(connection, transaction), queue.Revision, true);
         }
         return new(instance, database, lease, saved);
     }
 
-    internal static PreparedExecutionOrigin Capture(RuntimeInstance instance, StateDatabase database, InstanceLease lease, Guid occurrenceId,
+    internal static PreparedExecutionOrigin Capture(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, Guid occurrenceId,
         bool allowBlocked = false, bool revalidate = false)
     {
         RequireOwner(instance, database, lease);
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: Sqlite.DatabaseDomain.Runtime | Sqlite.DatabaseDomain.Automation | Sqlite.DatabaseDomain.System);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var saved = ScheduleMinuteRows.ReadOccurrence(connection, transaction, occurrenceId, instance.InstanceId);
         if (!allowBlocked && saved.Phase == ScheduleOccurrencePhase.Blocked) throw new IOException("execution_occurrence_blocked");
@@ -77,14 +77,14 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         var document = ScheduleMinuteRows.ReadMinute(connection, transaction, Guid.ParseExact(source, "D"), instance.InstanceId) ?? throw Invalid();
         if (revalidate)
         {
-            var catalog = NexusPipeline.Platform.Storage.Automation.AutomationRows.Read(connection, transaction);
+            var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
             var queue = ScheduledSourcePolicy.RequireCurrent(saved.Frozen, catalog);
             return new(instance, database, lease, saved, SettingsRevision(connection, transaction), catalog.Revision, queue.Revision, true);
         }
         return new(instance, database, lease, saved, document.SettingsRevision);
     }
 
-    internal static void RegisterWaitingUnderRoot(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static void RegisterWaitingUnderRoot(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ResourceOperationLease root, ScheduleMinuteRows.PendingMinute pending, Guid occurrenceId)
     {
         RequireOwner(instance, database, lease);
@@ -95,17 +95,17 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         origin.RegisterQueued(resources, root);
     }
 
-    private static void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease)
+    private static void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease)
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db"))) throw Invalid();
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance))) throw Invalid();
     }
 
     internal AcceptedExecutionRun RegisterUnderRoot(ResourceLeaseManager resources, ResourceOperationLease root)
     {
         RequireRequest(Request);
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: Sqlite.DatabaseDomain.Runtime | Sqlite.DatabaseDomain.Automation | Sqlite.DatabaseDomain.System);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (_startup is not null)
         {
@@ -145,7 +145,7 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         var admission = existing is null ? resources.TryAcquire(Guid.NewGuid(), [new("scheduling:state", ResourceClaimMode.Mutation)])
             : resources.TryContinueRun(existing, OperationId, [new("scheduling:state", ResourceClaimMode.Mutation)]);
         using var metadata = admission.Lease
-            ?? throw new ExecutionSelectionException("execution_host_unavailable");
+            ?? throw new ExecutionSelectionException("execution_host_unavailable") { AdmissionAvailable = admission.ConflictReleased };
         try { return _lease.PublishExecution(() => RegisterUnderRoot(resources, metadata)); }
         catch (IOException error) when (error.Message == "execution_scheduled_already_accepted") { throw; }
         catch (ExecutionSelectionException) { throw; }
@@ -162,13 +162,13 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         var existing = resources.FindQueuedRun(RunId, OperationId, SubjectId, (QueueTarget)Request.Target);
         var admission = existing is null ? resources.TryAcquire(Guid.NewGuid(), [new("scheduling:state", ResourceClaimMode.Mutation)]) :
             resources.TryContinueRun(existing, OperationId, [new("scheduling:state", ResourceClaimMode.Mutation)]);
-        return admission.Lease ?? throw new IOException("schedule_admission_blocked");
+        return admission.Lease ?? throw new ScheduleResourceUnavailable(admission);
     }
 
     internal void ReleaseBlocked(ResourceLeaseManager resources)
     {
         RequireRequest(Request);
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: Sqlite.DatabaseDomain.Runtime);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var blocked = _startup is not null ? StartupQueueRows.Read(connection, transaction, OccurrenceId, _instance.InstanceId).BlockReason is not null :
             ScheduleMinuteRows.ReadOccurrence(connection, transaction, OccurrenceId, _instance.InstanceId).Phase == ScheduleOccurrencePhase.Blocked;
@@ -226,7 +226,7 @@ internal sealed class PreparedExecutionOrigin : IDisposable
 
     private AutomationQueue RequireCurrentSource(SqliteConnection connection, SqliteTransaction transaction)
     {
-        var catalog = NexusPipeline.Platform.Storage.Automation.AutomationRows.Read(connection, transaction);
+        var catalog = _database.AutomationConfig.Read(connection, transaction).Catalog;
         var queue = _saved is not null ? ScheduledSourcePolicy.RequireCurrent(_saved.Frozen, catalog) : RequireStartupQueue(catalog, _startup!.Occurrence.QueueId);
         if (catalog.Revision != Request.ExpectedCatalogRevision || queue.Revision != _queueRevision)
             throw new ExecutionSelectionException("execution_catalog_revision_conflict");
@@ -239,12 +239,8 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         catalog.Queues.SingleOrDefault(queue => queue.Id == id && queue.RunOnStartup && !queue.ScriptIds.IsEmpty)
             ?? throw new ExecutionSelectionException("execution_schedule_cancelled");
 
-    private static long SettingsRevision(SqliteConnection connection, SqliteTransaction transaction)
-    {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-        return command.ExecuteScalar() is long revision ? revision : throw Invalid();
-    }
+    private static long SettingsRevision(SqliteConnection connection, SqliteTransaction transaction) =>
+        HostSettingsRows.ReadCurrent(connection, transaction).Revision;
 
     internal static void RequireExplicitOrigin(SqliteConnection connection, SqliteTransaction transaction, Guid operationId,
         PreparedExecutionOrigin? origin)

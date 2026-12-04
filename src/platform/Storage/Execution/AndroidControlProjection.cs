@@ -17,7 +17,7 @@ internal sealed record AndroidControlAdmissions(IReadOnlyList<AndroidRegistratio
 
 internal static class AndroidControlProjection
 {
-    internal static AndroidControlAdmissions Read(RuntimeInstance instance, StateDatabase database,
+    internal static AndroidControlAdmissions Read(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, AttemptWriterState state, JournalDocument projected, IReadOnlyList<JournalDocument> tail)
     {
         var registrations = new List<AndroidRegistrationAdmission>();

@@ -11,10 +11,11 @@ public sealed record ConfigurationEditorCommand(string ExecutablePath, string Ex
 
 public static class EditorCommandPolicy
 {
-    public static ConfigurationEditorCommand Freeze(ConfigurationEditorCommand command)
+    public static ConfigurationEditorCommand Freeze(ConfigurationEditorCommand command, bool requireImageDigest = true)
     {
         if (command is null || !PathValue(command.ExecutablePath) || !PathValue(command.WorkingDirectory) ||
-            !FileTreePolicy.Digest(command.ExecutableSha256) || command.Arguments.IsDefault || command.Arguments.Length > 256 ||
+            (requireImageDigest ? !FileTreePolicy.Digest(command.ExecutableSha256) : command.ExecutableSha256 != string.Empty) ||
+            command.Arguments.IsDefault || command.Arguments.Length > 256 ||
             command.Arguments.Any(value => value is null || value.Length > 32767 || value.Any(char.IsControl)) ||
             command.Arguments.Sum(value => (long)value.Length + 3) > 30000 || command.ExclusiveProgramInUserSession && !command.ExclusiveProgram)
             throw new ConfigurationException("configuration_editor_command_invalid");

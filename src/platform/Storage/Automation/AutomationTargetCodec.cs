@@ -1,10 +1,6 @@
 using System.Collections.Immutable;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Serialization;
 using Target = NexusPipeline.Core.Automation.AutomationTarget;
 using WireTarget = NexusPipeline.Platform.Serialization.Protocol.AutomationTarget;
 
@@ -12,7 +8,6 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 internal static class AutomationTargetCodec
 {
-    private static readonly JsonSerializerOptions PersistedOptions = PersistenceOptions();
     internal static Target? FromWire(WireTarget? value) => value is null ? null : new(
         value.Kind switch { "pc" => AutomationTargetKind.Pc, "android" => AutomationTargetKind.Android, _ => throw Invalid() },
         value.LaunchByHost, checked((int)value.WaitSeconds), value.ForceCloseAtEnd,
@@ -46,30 +41,6 @@ internal static class AutomationTargetCodec
                 ExtensionId = emulator.ExtensionId, ProviderId = emulator.ProviderId }
         }
     };
-
-    internal static string? Encode(Target? value) => value is null ? null : JsonSerializer.Serialize(value, PersistedOptions);
-    internal static Target? Decode(string? value)
-    {
-        if (value is null) return null;
-        using var parsed = StrictJson.Parse(Encoding.UTF8.GetBytes(value));
-        var result = parsed.Deserialize<Target>(PersistedOptions) ?? throw Invalid();
-        if (result.Android?.Emulator is { } emulator && (emulator.ExtensionId is null || emulator.ProviderId is null) ||
-            !JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(result, PersistedOptions))) throw Invalid();
-        return result;
-    }
-
-    private static JsonSerializerOptions PersistenceOptions()
-    {
-        var resolver = new DefaultJsonTypeInfoResolver();
-        resolver.Modifiers.Add(type =>
-        {
-            if (type.Type != typeof(AutomationAndroidTarget)) return;
-            // Absent optional inputs must retain the original canonical target bytes.
-            foreach (var name in new[] { nameof(AutomationAndroidTarget.ScreenshotTool), nameof(AutomationAndroidTarget.Emulator) })
-                type.Properties.Single(property => property.Name == name).ShouldSerialize = static (_, value) => value is not null;
-        });
-        return new() { TypeInfoResolver = resolver };
-    }
 
     private static AutomationPath Path(AutomationPathsPortablePath value) => new(Guid.ParseExact(value.RootId, "D"), value.Relative);
     private static AutomationPathsPortablePath Path(AutomationPath value) => new() { RootId = value.RootId.ToString("D"), Relative = value.RelativePath };

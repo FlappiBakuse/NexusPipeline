@@ -10,6 +10,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
@@ -110,7 +111,7 @@ public sealed class AutomationReorderTests
         using (fixture.Resources.TryAcquire(Guid.NewGuid(), [new("automation:definitions", ResourceClaimMode.Reference)]).Lease)
             Assert.Equal("automation_resource_conflict", Assert.Throws<AutomationDefinitionException>(() => Apply()).Message);
 
-        fixture.Execute("CREATE TRIGGER automation.fixture_fail_reorder BEFORE INSERT ON automation_mutations BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        fixture.Execute("CREATE TRIGGER main.fixture_fail_reorder BEFORE INSERT ON automation_mutations BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
             Assert.Throws<SqliteException>(() => Apply());
@@ -120,15 +121,20 @@ public sealed class AutomationReorderTests
             Assert.Equal(operations, fixture.Count("operations"));
             Assert.Equal(sequence, source.Database.CommitSequence);
         }
-        finally { fixture.Execute("DROP TRIGGER automation.fixture_fail_reorder;"); }
+        finally { fixture.Execute("DROP TRIGGER main.fixture_fail_reorder;"); }
 
-        fixture.Execute("UPDATE automation.automations SET arguments_json='[';");
-        Assert.Throws<JsonException>(() => Apply());
-        Assert.Equal(operations, fixture.Count("operations"));
+        var scripts = Path.Combine(new NexusPipeline.Platform.Storage.RuntimeLayout(source.Instance).Config, "scripts.json");
+        var original = File.ReadAllBytes(scripts);
+        File.WriteAllText(scripts, "[");
+        try
+        {
+            Assert.Throws<IOException>(() => Apply());
+            Assert.Equal(operations, fixture.Count("operations"));
+            Assert.Equal(sequence, source.Database.CommitSequence);
+        }
+        finally { File.WriteAllBytes(scripts, original); }
         Assert.Equal(before.Revision, service.ReadRevision());
-        Assert.Equal(sequence, source.Database.CommitSequence);
 
-        fixture.Execute("UPDATE automation.automations SET arguments_json='[]';");
         Assert.True(Apply().IsNew);
         Assert.Equal(reorder.Ids.AsEnumerable(), service.Read().Scripts.Select(value => value.Id));
         Assert.Equal(operations + 1, fixture.Count("operations"));
@@ -156,29 +162,15 @@ public sealed class AutomationReorderTests
         var revision = definitions.ReadRevision(); var operations = fixture.Count("operations"); var id = Guid.NewGuid();
         var reorder = new AutomationReorder(revision, AutomationDefinitionKind.Queue, [selected.Id]);
         AutomationChangeResult Apply() => definitions.Reorder(id, subject, reorder, DateTimeOffset.UtcNow, () => { });
-        string path;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Notifications))
-        {
-            var saved = Assert.Single(NotificationCatalogRows.ReadTaskEntries(connection, null));
-            Assert.Equal(active, saved.TaskId);
-            path = Path.Combine(source.Instance.RuntimeRoot, saved.Definition.RelativePath);
-        }
+        var path = Path.Combine(new RuntimeLayout(source.Instance).Config, NotificationConfigDocument.FileName);
         var original = File.ReadAllBytes(path);
-        var moved = path + ".fixture";
-        File.Move(path, moved);
-        try { Assert.ThrowsAny<IOException>(() => Apply()); }
-        finally { File.Move(moved, path); }
-        var corrupted = (byte[])original.Clone(); corrupted[0] ^= 0x01;
-        File.WriteAllBytes(path, corrupted);
+        File.WriteAllText(path, "[");
         try
         {
             Assert.ThrowsAny<IOException>(() => Apply());
-            Assert.Equal(corrupted, File.ReadAllBytes(path));
+            Assert.Equal("[", File.ReadAllText(path));
         }
         finally { File.WriteAllBytes(path, original); }
-        fixture.Execute("UPDATE notifications.notification_catalog_tasks SET revision=revision+1;");
-        try { Assert.Equal("notification_catalog_task_rows_unbound", Assert.Throws<IOException>(() => Apply()).Message); }
-        finally { fixture.Execute("UPDATE notifications.notification_catalog_tasks SET revision=revision-1;"); }
         Assert.Equal(revision, definitions.ReadRevision());
         Assert.Equal(operations, fixture.Count("operations"));
 
@@ -232,7 +224,7 @@ public sealed class AutomationReorderTests
         finally { await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
     }
 
-    private static void Seed(StateDatabase database, string kind, Guid[] ids)
+    private static void Seed(NexusStateDatabase database, string kind, Guid[] ids)
     {
         var root = new AutomationRoot(Guid.NewGuid(), 0, "Fixture", AutomationRootKind.External,
             Path.Combine(Path.GetDirectoryName(database.RuntimeRoot)!, "fixture-files"));

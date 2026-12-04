@@ -10,7 +10,7 @@ using System.Runtime.Versioning;
 namespace NexusPipeline.Platform.Storage.Notifications;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScheduledNotificationSubmission(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class ScheduledNotificationSubmission(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, Func<NotificationSubmission, WorkNotificationOrigin> bind, NotificationRuntime runtime)
     : INotificationSubmissionAuthorization, INotificationSubmissionQueue
 {
@@ -19,7 +19,7 @@ internal sealed class ScheduledNotificationSubmission(RuntimeInstance instance, 
         var work = Require(submission);
         lease.PublishExecution(() =>
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             work.RequireCurrent(connection, transaction);
         });
@@ -60,7 +60,7 @@ internal sealed class ScheduledNotificationSubmission(RuntimeInstance instance, 
 
     private NotificationQueueAcceptance? ReadExisting(NotificationSubmission submission, WorkNotificationOrigin work)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         work.RequireCurrent(connection, transaction);
         var reference = NotificationScheduledRows.Lookup(connection, transaction, submission.OperationId);
@@ -94,14 +94,14 @@ internal sealed class PreparedScheduledSource : IDisposable
         List<IDisposable> held)
     { Source = source; Deliveries = deliveries; _targets = targets; _held = held; }
 
-    internal static PreparedScheduledSource Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedScheduledSource Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         WorkNotificationOrigin actualWork, NotificationSubmission submission)
     {
         var held = new List<IDisposable>();
         try
         {
             WorkStartEvidence begin;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 var invocation = WorkInvocationEvidence.ReadScheduled(instance, contracts, actualWork.Reference, connection, transaction);
@@ -109,18 +109,16 @@ internal sealed class PreparedScheduledSource : IDisposable
                 begin = started;
                 transaction.Commit();
             }
-            var targets = PreparedNotificationTargets.Capture(instance, database, contracts, submission.NotificationTaskIds); held.Add(targets);
+            var targets = PreparedNotificationTargets.Capture(instance, database, submission.NotificationTaskIds); held.Add(targets);
             var catalog = targets.Catalog;
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             held.Add(blobs.OpenVerified(actualWork.Reference)); held.Add(blobs.OpenVerified(begin.Reference));
             var codec = new NotificationScheduledCodec(instance, contracts);
             var source = codec.Persist(new(NotificationScheduledCodec.Format, 1, instance.InstanceId, submission.OperationId,
                 actualWork.Reference, begin.Reference, actualWork.ReadConsumedMilliseconds(),
                 catalog.Reference, catalog.Catalog.Revision, submission.Title, submission.Body, targets.Targets));
             var deliveries = source.Document.Targets.Where(item => item.Disposition == "queued")
-                .Select(item => new NotificationDeliveryCodec(instance, contracts).Persist(codec.Delivery(source, item))).ToImmutableArray();
-            held.Add(blobs.OpenVerified(source.Reference));
-            foreach (var delivery in deliveries) held.Add(blobs.OpenVerified(delivery.Reference));
+                .Select(item => new NotificationDeliveryCodec(instance).Prepare(codec.Delivery(source, item))).ToImmutableArray();
             return new(source, deliveries, targets, held);
         }
         catch { foreach (var item in held) item.Dispose(); throw; }
@@ -151,12 +149,12 @@ internal sealed class NotificationScheduledCodec(RuntimeInstance instance, Contr
     internal NotificationWorkSnapshot Persist(NotificationWorkDocument document)
     {
         RequireShape(document);
-        return new(document, new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document)));
+        return new(document, new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(document)));
     }
 
     internal NotificationWorkSnapshot Read(BlobReference reference, SqliteConnection connection, SqliteTransaction transaction, Guid? expectedRunId = null)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<NotificationWorkDocument>(reference);
+        var document = new NotificationCatalogCodec(instance).ReadDocument<NotificationWorkDocument>(reference);
         RequireShape(document);
         var source = new NotificationWorkSnapshot(document, reference);
         NotificationScheduledRows.RequireSaved(connection, transaction, source);
@@ -165,7 +163,7 @@ internal sealed class NotificationScheduledCodec(RuntimeInstance instance, Contr
             expectedRunId is { } run && (run == Guid.Empty || invocation.RunId != run))
             throw Invalid();
         NotificationScheduledRows.RequireOccurrence(connection, transaction, document.OperationId, invocation.OperationId);
-        NotificationWorkShape.RequireCatalog(instance, contracts, document, connection, transaction);
+        NotificationWorkShape.RequireCatalog(instance, document, connection, transaction);
         return source;
     }
 
@@ -182,10 +180,10 @@ internal sealed class NotificationScheduledCodec(RuntimeInstance instance, Contr
 
 internal static class NotificationScheduledSource
 {
-    internal static void VerifyCommitted(RuntimeInstance instance, StateDatabase database,
+    internal static void VerifyCommitted(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, BlobReference reference, Guid expectedRunId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var source = new NotificationScheduledCodec(instance, contracts).Read(reference, connection, transaction, expectedRunId);
         NotificationWorkFanout.Verify(instance, database, contracts, source, connection, transaction);

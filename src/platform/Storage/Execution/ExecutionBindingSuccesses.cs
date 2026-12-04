@@ -7,23 +7,31 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class ExecutionBindingSuccesses
 {
-    internal static IReadOnlyDictionary<Guid, int> Today(StateDatabase database, DateTimeOffset now)
+    private const string ReadableSuccesses = """
+        SELECT binding_id,started_at_utc_ticks FROM main.binding_history_successes
+        UNION ALL
+        SELECT success.binding_id,success.started_at_utc_ticks FROM main.execution_binding_successes success
+        WHERE NOT EXISTS(SELECT 1 FROM main.history_runs archived WHERE archived.run_id=success.run_id)
+        """;
+
+    internal static IReadOnlyDictionary<Guid, int> Today(NexusStateDatabase database, DateTimeOffset now)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var (start, end) = Day(now);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT binding_id,count(*) FROM main.execution_binding_successes WHERE started_at_utc_ticks>=$start AND started_at_utc_ticks<$end AND started_at_utc_ticks<=$now GROUP BY binding_id;";
+        command.CommandText = $"SELECT binding_id,count(*) FROM ({ReadableSuccesses}) " +
+            "WHERE started_at_utc_ticks>=$start AND started_at_utc_ticks<$end AND started_at_utc_ticks<=$now GROUP BY binding_id;";
         command.Parameters.AddWithValue("$start", start.UtcTicks); command.Parameters.AddWithValue("$end", end.UtcTicks); command.Parameters.AddWithValue("$now", now.UtcTicks);
         using var rows = command.ExecuteReader(); var result = new Dictionary<Guid, int>();
         while (rows.Read()) result.Add(Guid.ParseExact(rows.GetString(0), "D"), rows.GetInt32(1));
         return result;
     }
 
-    internal static long CountInWindow(StateDatabase database, Guid bindingId,
+    internal static long CountInWindow(NexusStateDatabase database, Guid bindingId,
         (DateTimeOffset Start, DateTimeOffset End) window, DateTimeOffset observed)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return CountInside(connection, transaction, bindingId.ToString("D"), window, observed);
     }
@@ -32,7 +40,7 @@ internal static class ExecutionBindingSuccesses
         (DateTimeOffset Start, DateTimeOffset End) window, DateTimeOffset observed)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT count(*) FROM main.execution_binding_successes WHERE binding_id=$binding AND started_at_utc_ticks>=$start " +
+            $"SELECT count(*) FROM ({ReadableSuccesses}) WHERE binding_id=$binding AND started_at_utc_ticks>=$start " +
             "AND started_at_utc_ticks<$end AND started_at_utc_ticks<=$observed;");
         command.Parameters.AddWithValue("$binding", bindingId);
         command.Parameters.AddWithValue("$start", window.Start.UtcTicks);

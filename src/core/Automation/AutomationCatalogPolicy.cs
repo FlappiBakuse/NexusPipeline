@@ -6,7 +6,9 @@ namespace NexusPipeline.Core.Automation;
 
 public static class AutomationCatalogPolicy
 {
-    public static void Validate(AutomationCatalog catalog)
+    public static void Validate(AutomationCatalog catalog) => Validate(catalog, requireJudgementSource: true);
+
+    public static void Validate(AutomationCatalog catalog, bool requireJudgementSource)
     {
         if (catalog.Revision is < 0 or > 9007199254740991) Reject("automation_catalog_revision_invalid");
         var roots = Unique(catalog.Roots, value => value.Id, value => value.Revision, 128);
@@ -17,7 +19,7 @@ public static class AutomationCatalogPolicy
         _ = Unique(catalog.Schedules, value => value.Id, value => value.Revision, 4096);
         foreach (var root in catalog.Roots)
             if (!Name(root.Name) || !Enum.IsDefined(root.Kind) || string.IsNullOrWhiteSpace(root.Path)) Reject("automation_root_invalid");
-        foreach (var script in catalog.Scripts) ValidateScript(script, roots);
+        foreach (var script in catalog.Scripts) ValidateScript(script, roots, requireJudgementSource);
         foreach (var user in catalog.Users)
         {
             if (!Name(user.Name) || user.Order is < 0 or > 4095 || user.Notes is null || user.Notes.Length > 4000 ||
@@ -70,7 +72,7 @@ public static class AutomationCatalogPolicy
                 Reject("automation_schedule_invalid");
     }
 
-    private static void ValidateScript(AutomationScript script, HashSet<Guid> roots)
+    private static void ValidateScript(AutomationScript script, HashSet<Guid> roots, bool requireJudgementSource)
     {
         if (script.Order is < 0 or > 4095 || !Name(script.Name) || !Enum.IsDefined(script.Kind) || !roots.Contains(script.RootId) || script.Executable is null ||
             script.Executable.RootId != script.RootId ||
@@ -94,7 +96,8 @@ public static class AutomationCatalogPolicy
         AutomationTargetPolicy.Validate(script.Target, roots);
         var judgement = script.Judgement;
         if (judgement is null || !Enum.IsDefined(judgement.Language) || !Keywords(judgement.SuccessKeywords) || !Keywords(judgement.FailureKeywords) ||
-            judgement.Script?.Length > 65536 || judgement.Language != AutomationJudgementLanguage.Keywords && string.IsNullOrWhiteSpace(judgement.Script))
+            judgement.Script?.Length > 65536 || requireJudgementSource && judgement.Language != AutomationJudgementLanguage.Keywords &&
+            string.IsNullOrWhiteSpace(judgement.Script))
             Reject("automation_judgement_invalid");
     }
 

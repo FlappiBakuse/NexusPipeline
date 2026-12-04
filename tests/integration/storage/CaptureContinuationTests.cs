@@ -125,7 +125,7 @@ public sealed class CaptureContinuationTests
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Accepted.JournalId);
         return Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
     }
 
     private static string ContentPath(AndroidRuntimeFixture fixture, BlobReference reference) =>

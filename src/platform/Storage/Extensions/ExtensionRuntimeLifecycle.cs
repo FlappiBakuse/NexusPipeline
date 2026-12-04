@@ -13,8 +13,9 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsyncDisposable
 {
     private readonly object _gate = new();
+    private readonly object _listingGate = new();
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
@@ -24,6 +25,12 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
     private readonly ExtensionFileReconciliation _files;
     private readonly InstalledExtensionFileProtection _fileProtection = new();
     private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
+    private FileSystemWatcher? _watcher;
+    private long _listingChanges;
+    private long _fileChanges;
+    private long _reconciledFiles = -1;
+    private ((DatabaseVersion Database, long Local) Revision, IReadOnlyList<ExtensionRuntimeState> Items)? _listing;
+    internal ChangeSignal FilesChanged { get; } = new();
     private Task? _start;
     private bool _stopping;
     private InstalledPortDependencies? _ports;
@@ -34,7 +41,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
     internal ExtensionReleaseTrust? ReleaseTrust { get; }
     public bool HasReleaseTrust => Catalog is not null;
 
-    public ExtensionRuntimeLifecycle(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public ExtensionRuntimeLifecycle(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
         ExecutionProviderRegistry providers, ExtensionReleaseTrust? releaseTrust = null)
     {
@@ -44,6 +51,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         _instance = instance; _database = database; _lease = lease; _contracts = contracts;
         _roots = roots; _resources = resources; _recovery = recovery;
         Activator = new(contracts, lease, resources, providers) { InstalledFiles = _fileProtection };
+        Activator.PublishedChanged += InvalidateListing;
         _files = new(instance, database, lease, contracts, roots, resources, recovery, Activator);
         ReleaseTrust = releaseTrust;
         if (releaseTrust is not null)
@@ -78,10 +86,26 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
     public IReadOnlyList<ExtensionRuntimeState> ReadStates()
     {
         _lease.VerifyHeld(_instance);
+        lock (_listingGate)
+        {
+            WatchFiles();
+            var revision = ReadListingRevision();
+            if (revision is { } value && _listing is { } cached && cached.Revision == value) return cached.Items;
+            var listed = ReadStatesCore();
+            if (revision is { } saved && ReadListingRevision() == saved) _listing = (saved, listed);
+            return listed;
+        }
+    }
+
+    private (DatabaseVersion Database, long Local)? ReadListingRevision() =>
+        _database.ReadInstallationVersion(DatabaseDomain.Extensions | DatabaseDomain.System) is { } version
+            ? (version, Interlocked.Read(ref _listingChanges)) : null;
+
+    private IReadOnlyList<ExtensionRuntimeState> ReadStatesCore()
+    {
         using var identity = InstanceReadScope.Hold(_instance, _contracts);
         using var reads = DatabaseReadScope.Hold(_database.DatabasePath);
         using var paths = DirectoryAttributeScope.Hold(_instance);
-        using var blobs = BlobReadScope.Hold(_instance);
         var settings = new HostSettingsStore(_database).Read();
         var active = Activator.ReadPublishedScopes().ToDictionary(item => item.ExtensionId, StringComparer.Ordinal);
         var result = new List<ExtensionRuntimeState>();
@@ -119,7 +143,54 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         return result.AsReadOnly();
     }
 
-    public Task ReconcileFilesAsync(CancellationToken cancellation) => _files.ReconcileAsync(cancellation);
+    public Task ReconcileFilesAsync(CancellationToken cancellation) => ReconcileFilesAsync(cancellation, force: true);
+
+    internal Task ReconcileChangedFilesAsync(CancellationToken cancellation) => ReconcileFilesAsync(cancellation, force: false);
+
+    private async Task ReconcileFilesAsync(CancellationToken cancellation, bool force)
+    {
+        lock (_listingGate) WatchFiles();
+        var revision = Interlocked.Read(ref _fileChanges);
+        if (!force && revision == Interlocked.Read(ref _reconciledFiles) && _files.ReadNotices().Waiting.Length == 0) return;
+        if (await _files.ReconcileAsync(cancellation).ConfigureAwait(false))
+            Interlocked.Exchange(ref _reconciledFiles, revision);
+    }
+
+    private void WatchFiles()
+    {
+        if (_watcher is not null || _stopping || !Directory.Exists(_roots.ExtensionPayloadRoot)) return;
+        var watcher = new FileSystemWatcher(_roots.ExtensionPayloadRoot)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName | NotifyFilters.LastWrite
+        };
+        watcher.Changed += (_, _) => FileChanged();
+        watcher.Created += (_, _) => FileChanged();
+        watcher.Deleted += (_, _) => FileChanged();
+        watcher.Renamed += (_, _) => FileChanged();
+        watcher.Error += (_, _) => FileChanged();
+        try { watcher.EnableRaisingEvents = true; _watcher = watcher; }
+        catch { watcher.Dispose(); throw; }
+    }
+
+    private void FileChanged()
+    {
+        Interlocked.Increment(ref _fileChanges);
+        InvalidateListing();
+        FilesChanged.Pulse();
+    }
+
+    private void InvalidateListing() => Interlocked.Increment(ref _listingChanges);
+
+    private void SetFailure(string id, string? failure)
+    {
+        lock (_gate)
+        {
+            if (failure is null) _failures.Remove(id);
+            else _failures[id] = failure;
+            InvalidateListing();
+        }
+    }
 
     public async Task<ExtensionRuntimeState> ReconcileAsync(ExtensionRuntimeSelection selection,
         CancellationToken acceptedHostCancellation)
@@ -142,7 +213,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             throw new IOException("extension_release_trust_unprovisioned");
         IReadOnlyList<ResourceClaim> claims = installed.Metadata.IsInstalled ? InstalledActivationOrigin.Claims(_instance, installed) :
             [new("extension:" + selection.ExtensionId, ResourceClaimMode.Mutation), new("settings:host", ResourceClaimMode.Reference),
-                new("blobs:content", ResourceClaimMode.Reference)];
+                new("runtime:payloads", ResourceClaimMode.Reference)];
         using var root = await ReservePreferenceAsync(claims, acceptedHostCancellation).ConfigureAwait(false);
         var fresh = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(selection.ExtensionId);
         if (fresh?.Metadata != installed.Metadata || new HostSettingsStore(_database)
@@ -155,11 +226,11 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             try { _ = await _activation.ActivateReservedAsync(root, inventory, selection.ExtensionId, acceptedHostCancellation).ConfigureAwait(false); }
             catch
             {
-                lock (_gate) _failures[selection.ExtensionId] = "extension_preference_activation_failed";
+                SetFailure(selection.ExtensionId, "extension_preference_activation_failed");
                 throw;
             }
         }
-        lock (_gate) _failures.Remove(selection.ExtensionId);
+        SetFailure(selection.ExtensionId, null);
         return ReadStates().Single(item => item.ExtensionId == selection.ExtensionId);
     }
 
@@ -190,6 +261,8 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         await Task.Yield();
         cancellationToken.ThrowIfCancellationRequested();
         ExtensionProjectionPublication.PublishIfDirty(_instance, _database, _lease, _contracts, _roots, _resources, _recovery);
+        await new ExtensionRegistryRecovery(_instance, _database, _lease, _contracts, _roots, _resources, _recovery, this)
+            .RestoreAsync(cancellationToken, SetFailure).ConfigureAwait(false);
         await ReconcileFilesAsync(cancellationToken).ConfigureAwait(false);
         var evidence = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots);
         foreach (var id in ExtensionInstalledRows.ReadIds(_database, installedOnly: true))
@@ -197,9 +270,10 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             cancellationToken.ThrowIfCancellationRequested();
             try { if (evidence.ReadCurrent(id) is { } installed) _fileProtection.ProtectExisting(installed); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            { lock (_gate) _failures[id] = "extension_file_protection_failed"; }
+            { SetFailure(id, "extension_file_protection_failed"); }
         }
-        var selected = ReadEnabledInstallations();
+        var published = Activator.ReadPublishedScopes().Select(scope => scope.ExtensionId).ToHashSet(StringComparer.Ordinal);
+        var selected = ReadEnabledInstallations().Where(id => !published.Contains(id) && !_database.ExtensionRecoveryBlocked(id));
         var executor = _lease.ExecutorIdentity;
         await Parallel.ForEachAsync(selected, new ParallelOptions
         {
@@ -211,14 +285,14 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
             catch (Exception)
             {
-                lock (_gate) _failures[id] = "extension_startup_activation_failed";
+                SetFailure(id, "extension_startup_activation_failed");
             }
         }).ConfigureAwait(false);
     }
 
     private string[] ReadEnabledInstallations()
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         // Larger installation evidence starts earlier so expensive activation does not occupy the final slot alone.
         var selected = HostSettingsRows.ReadCurrent(connection, transaction).Values.Extensions
@@ -237,6 +311,7 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         lock (_gate) { _stopping = true; start = _start ?? Task.CompletedTask; }
         var close = Activator.StopAllAsync(timeout);
         await Task.WhenAll(start, close).WaitAsync(timeout).ConfigureAwait(false);
+        lock (_listingGate) { _watcher?.Dispose(); _watcher = null; }
         _fileProtection.Dispose();
     }
 

@@ -65,10 +65,10 @@ public sealed class WorkRecoveryTests(ITestOutputHelper output)
         var before = scanner.Capture(workspace, default);
         var beforeIds = PhysicalTreeIdentity.Capture(workspace, before);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(package.Root, "inspection"),
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(package.Root, "inspection"),
             new JournalStartupAdmission(instance, new(), roots));
         var recovery = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
-        var registered = new RecoveryJournalRegistry(database).ReadJournal(journalId);
+        var registered = new OperationRecoveryStore(database).ReadJournal(journalId);
         Assert.Equal(expected, registered.Phase);
         Assert.Equal(ExtensionWorkRequest.PageOperation(instance.InstanceId, producerId, null), registered.OperationId);
         var doctor = new RuntimeDoctor(instance, database, recovery);
@@ -86,13 +86,13 @@ public sealed class WorkRecoveryTests(ITestOutputHelper output)
         }
         if (expected == JournalPhase.Quarantined)
         {
-            Assert.Contains(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, value => value.JournalId == journalId);
+            Assert.Contains(new OperationRecoveryStore(database).ReadSnapshot().Isolations, value => value.JournalId == journalId);
             Assert.Contains(effects, value => value.State is FileEffectState.Started or FileEffectState.Pending);
         }
         else if (point != "accepted") Assert.All(effects, value => Assert.Equal(FileEffectState.Completed, value.State));
         var bytes = JournalBytes(instance, journalId);
         _ = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
-        Assert.Equal(expected, new RecoveryJournalRegistry(database).ReadJournal(journalId).Phase);
+        Assert.Equal(expected, new OperationRecoveryStore(database).ReadJournal(journalId).Phase);
         Assert.Equal(bytes, JournalBytes(instance, journalId));
         if (point == "accepted")
         {
@@ -101,7 +101,7 @@ public sealed class WorkRecoveryTests(ITestOutputHelper output)
             var service = new WorkCleanupService(instance, database, lease, new(), roots, resources, recovery, activator);
             Assert.True(await service.RunNextPageAsync(producerId, default));
             Assert.False(Directory.Exists(workspace));
-            var continuation = Assert.Single(new RecoveryJournalRegistry(database).ReadHistory(),
+            var continuation = Assert.Single(new OperationRecoveryStore(database).ReadHistory(),
                 item => item.OperationId == ExtensionWorkRequest.PageOperation(instance.InstanceId, producerId, journalId));
             Assert.Equal(JournalPhase.Committed, continuation.Phase);
             Assert.Equal(0L, doctor.ReadCounts().PendingOperations);

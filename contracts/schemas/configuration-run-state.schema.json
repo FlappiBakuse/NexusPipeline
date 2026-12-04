@@ -54,7 +54,7 @@
     "autoSyncEnabled": {"type": "boolean"},
     "syncInitially": {"type": "boolean"}, "syncAtFinish": {"type": "boolean"},
     "initialPublicationRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-    "inputSnapshot": {"$ref": "execution-plan.schema.json#/$defs/planReference"},
+    "inputSnapshot": {"$ref": "execution-values.schema.json#/$defs/planReference"},
     "source": {
       "type": "object", "additionalProperties": false,
       "required": ["bindingId", "resourceId", "revision", "bindingRevision", "userId", "scriptId", "contract", "snapshot"],
@@ -64,7 +64,7 @@
         "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "bindingRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "userId": {"$ref": "common.schema.json#/$defs/uuid"}, "scriptId": {"$ref": "common.schema.json#/$defs/uuid"},
-        "snapshot": {"$ref": "execution-plan.schema.json#/$defs/planReference"},
+        "snapshot": {"$ref": "execution-values.schema.json#/$defs/planReference"},
         "contract": {
           "type": "object", "additionalProperties": false, "required": ["revision", "definitionSha256", "requiresInstance"],
           "properties": {

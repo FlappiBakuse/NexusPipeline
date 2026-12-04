@@ -19,7 +19,7 @@ public sealed class PayloadCompletionTests
         using var actual = resources.TryCompletePayload(drain).Lease;
         Assert.NotNull(actual);
         Assert.Equal(drain.OperationId, actual.OperationId);
-        Assert.Equal(new[] { "blobs:content", "maintenance:feed", "maintenance:host-payload" }, actual.Claims.Select(claim => claim.ResourceKey));
+        Assert.Equal(new[] { "runtime:payloads", "maintenance:feed", "maintenance:host-payload" }, actual.Claims.Select(claim => claim.ResourceKey));
         Assert.Equal(new[] { ResourceClaimMode.Reference, ResourceClaimMode.Reference, ResourceClaimMode.Mutation }, actual.Claims.Select(claim => claim.Mode));
         actual.Dispose(); Assert.True(drain.ReleaseFinishedEffect());
     }

@@ -14,7 +14,7 @@ using NexusPipeline.Platform.Storage.Journals;
 namespace NexusPipeline.Platform.Storage.Execution;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstance instance, StateDatabase database,
+internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, InstanceLease lease, ResourceLeaseManager resources, RecoveryIndex index, ExecutionPlanBuilder builder, PayloadApplyRoots roots)
 {
     internal PreparedExecutionAdmission Freeze(OperationIdentity identity, ExecutionAdmissionDraft draft, ResourceOperationLease root, PreparedExecutionRetry? retry = null)
@@ -75,10 +75,10 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
     {
         var wire = total.Plan.ReadWire(); var attemptId = (retry?.Frozen.NextAttemptId ?? Guid.NewGuid()).ToString("D");
         var journalId = retry?.Frozen.NextJournalId ?? Guid.NewGuid();
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var start = blobs.PersistPlan(StartRequestCodec.Encode(identity, request, Guid.Parse(wire.RunId), journalId, retry?.Intent.PreviousOperationId));
         held.Add(blobs.OpenVerified(start));
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), new(instance, contracts));
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(instance, contracts));
         var logs = wire.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
         {
             var before = archive.Capture(path, default);

@@ -9,7 +9,7 @@ using System.Collections.Immutable;
 
 namespace NexusPipeline.Platform.Storage.Execution;
 
-internal sealed class ImageCatalogCapture(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ImageCatalogCapture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal ImageCatalogSnapshot Read(AttemptReceipt expected) => Read(expected, metadataOnly: false);
     internal ImageCatalogSnapshot ReadMetadata(AttemptReceipt expected) => Read(expected, metadataOnly: true);
@@ -22,12 +22,12 @@ internal sealed class ImageCatalogCapture(RuntimeInstance instance, StateDatabas
             throw ImageCatalogRows.Invalid();
         RegisteredJournal registered;
         FrozenStartSource source;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             if (AttemptReceiptStore.ReadInside(connection, transaction, expected.Facts.AttemptId) != expected)
                 throw ImageCatalogRows.Invalid();
-            registered = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, expected.JournalId);
+            registered = OperationRecoveryStore.ReadJournalInside(connection, transaction, expected.JournalId);
             source = StartSourceRows.Read(connection, transaction, expected.OperationId);
             if (source.RunId != expected.Facts.RunId || source.JournalId != expected.JournalId ||
                 registered.Phase != JournalPhase.Committed) throw ImageCatalogRows.Invalid();
@@ -87,14 +87,14 @@ internal sealed class ImageCatalogCapture(RuntimeInstance instance, StateDatabas
 internal sealed record ExecutionImageMetadata(RunAttemptPlan Plan, ExecutionPlan Total,
     IReadOnlyList<JournalDocument> History, ImmutableArray<CaptureSavedEvidence> Captures);
 
-internal sealed class ImageMetadataRead(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ImageMetadataRead(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal ExecutionImageMetadata Read(RegisteredJournal journal)
     {
         if (journal.Kind != JournalKind.RunAttempt || journal.Phase != JournalPhase.Committed) throw Invalid();
         var metadata = AttemptPreparedBinding.ReadPlanMetadata(instance, contracts, journal);
         var attempt = metadata.Plan; var total = metadata.Total;
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journal.JournalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journal.JournalId);
         PreviewDomainCodec.RequireHistory(history, total, attempt.ExecutionPlan.Sha256);
         var latest = history[^1];
         if (latest.Revision != journal.Revision || latest.Phase != journal.Phase) throw Invalid();

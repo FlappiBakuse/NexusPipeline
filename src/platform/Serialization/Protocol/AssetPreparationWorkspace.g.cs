@@ -33,8 +33,8 @@ public sealed record AssetPreparationWorkspace
     public required string RelativePath { get; init; }
     /// <summary>Schema field <c>identity</c>; constraints are owned by asset-preparation-workspace.schema.json.</summary>
     [JsonPropertyName("identity")]
-    public required FileTreePhysicalIdentity Identity { get; init; }
+    public required ExecutionValuesPhysicalIdentity Identity { get; init; }
     /// <summary>Schema field <c>parentIdentity</c>; constraints are owned by asset-preparation-workspace.schema.json.</summary>
     [JsonPropertyName("parentIdentity")]
-    public required FileTreePhysicalIdentity ParentIdentity { get; init; }
+    public required ExecutionValuesPhysicalIdentity ParentIdentity { get; init; }
 }

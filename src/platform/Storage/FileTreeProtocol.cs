@@ -23,7 +23,7 @@ internal static class FileTreeProtocol
         return new(new(Enum.Parse<FileObjectKind>(tree.Shape, true), entries), identities, contents);
     }
 
-    internal static FileTreePhysicalIdentity ToWire(PhysicalObjectIdentity identity) => new()
+    internal static ExecutionValuesPhysicalIdentity ToWire(PhysicalObjectIdentity identity) => new()
         { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId };
-    internal static PhysicalObjectIdentity FromWire(FileTreePhysicalIdentity identity) => new(identity.VolumeSerial, identity.FileId);
+    internal static PhysicalObjectIdentity FromWire(ExecutionValuesPhysicalIdentity identity) => new(identity.VolumeSerial, identity.FileId);
 }

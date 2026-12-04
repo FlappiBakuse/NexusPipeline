@@ -57,7 +57,7 @@ internal static class FileEffectRows
         {
             var id = Guid.Parse(reader.GetString(0));
             if (id != journal) { journal = id; count = 0; }
-            if (++count > 4096 || effects.Count >= RecoveryCapacityBudget.MaximumFileEffects) throw new IOException("file_effect_limit");
+            if (++count > 4096 || effects.Count >= 65536) throw new IOException("file_effect_limit");
             effects.Add(Decode(reader, id));
         }
     }

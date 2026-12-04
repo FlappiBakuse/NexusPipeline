@@ -34,7 +34,7 @@ internal static class DailyAdapterEvidence
         _ => false
     });
 
-    internal static ImmutableArray<AdapterTaskObservation> Project(ImmutableBlobStore blobs, ExecutionPlanStep step, StepEvidenceDocument document)
+    internal static ImmutableArray<AdapterTaskObservation> Project(RuntimePayloadStore blobs, ExecutionPlanStep step, StepEvidenceDocument document)
     {
         if (document.TaskAdapter is not { } adapter || document.RawOutput is not { } output) return [];
         var observed = AdapterObservationCodec.Read(blobs, document.Binding, output, step, adapter);

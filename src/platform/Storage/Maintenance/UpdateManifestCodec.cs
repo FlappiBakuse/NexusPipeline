@@ -37,7 +37,7 @@ internal sealed class UpdateManifestCodec(ContractReader contracts)
         return result;
     }
 
-    internal ApplicationManifest RequireOriginal(ArchivedFileTree before, ImmutableBlobStore blobs, string profile)
+    internal ApplicationManifest RequireOriginal(ArchivedFileTree before, RuntimePayloadStore blobs, string profile)
     {
         var file = before.Snapshot.Entries.SingleOrDefault(entry => entry.RelativePath == ApplicationTree.ManifestPath)
             ?? throw Invalid();

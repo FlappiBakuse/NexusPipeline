@@ -15,8 +15,8 @@ public sealed class RawOutputTests
     {
         using var fixture = new StepWriterFixture("utf8-boundary");
         var state = fixture.Scope.VerifyReadOnly(); var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-        var source = fixture.Base.Source; var blobs = new ImmutableBlobStore(source.Instance, new());
-        using var raw = new RawOutputRecorder(blobs, binding);
+        var source = fixture.Base.Source; var blobs = new RuntimePayloadStore(source.Instance, new());
+        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding);
         var capture = new ProcessOutputCapture(fixture.Output, raw); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
         Assert.Equal(23, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
@@ -36,7 +36,8 @@ public sealed class RawOutputTests
         Assert.Equal(65534, count); Assert.Equal(1, emojiLines);
         var path = Path.Combine(source.Instance.RuntimeRoot, manifest.Parts[0].Content.RelativePath);
         var before = File.ReadAllBytes(path);
-        Assert.Throws<IOException>(() => File.Delete(path)); Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(131072L, before.LongLength);
+        Assert.Equal(3, File.ReadLines(RunLogFile.MetadataPath(path)).Count());
         raw.Dispose();
         using var released = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
         Assert.Equal(before.LongLength, released.Length);

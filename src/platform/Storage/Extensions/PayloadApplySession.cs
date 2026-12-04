@@ -12,7 +12,7 @@ internal sealed record PayloadApplyResult(Guid OperationId, Guid JournalId, long
     bool IsInstalled, bool IsEnabled, Guid? ActivationId);
 
 [SupportedOSPlatform("windows")]
-internal sealed class PayloadApplySession(RuntimeInstance instance, StateDatabase database,
+internal sealed class PayloadApplySession(RuntimeInstance instance, NexusStateDatabase database,
     InstanceLease lease, ContractReader contracts, PayloadApplyRoots roots,
     ExtensionActivator activator, IPayloadPersistenceObserver? observer = null)
 {
@@ -44,6 +44,7 @@ internal sealed class PayloadApplySession(RuntimeInstance instance, StateDatabas
                 (_, _, _, _, policy, _, _, _) => policy.MustActivateCandidate);
             if (required)
             {
+                if (database.ExtensionRecoveryBlocked(prepared.ExtensionId)) throw new IOException("extension_asset_recovery_unverified");
                 source = PreparedExtensionActivation.Prepare(instance, database, lease, contracts, roots,
                     prepared, inventory, acceptedCancellation);
                 activation = await inventory.PrepareCandidateAsync(source).ConfigureAwait(false);

@@ -10,6 +10,10 @@ using NexusPipeline.Platform.Storage.Automation;
 using NexusPipeline.Platform.Storage.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Networking;
+using NexusPipeline.Platform.Processes;
+using System.Diagnostics;
+using System.Security.Principal;
 
 namespace NexusPipeline.Platform.Storage.Emulation;
 
@@ -19,11 +23,12 @@ internal sealed record EmulatorDiscoveryView(string State, long CatalogRevision,
 internal sealed record EmulatorPlanSource(EmulatorTargetFrozen Target, ExecutionPlanExtensionLocksItem Lock);
 
 [SupportedOSPlatform("windows")]
-internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ResourceLeaseManager resources, PayloadApplyRoots payloadRoots, ExtensionActivator activator,
     Func<IEnumerable<string>>? registry = null, string? sharedDataRoot = null, Func<BlueStacksDesktopInstallation?>? desktopReader = null) : IDisposable
 {
     private sealed record DiscoveryRoots(IReadOnlyList<EmulatorRoot> Roots, BlueStacksDesktopInstallation? Desktop);
+    internal sealed record RuntimeEndpoint(string InstallationRoot, int? ProcessId, IReadOnlyList<string> Workers);
     private readonly EmulatorInstalledReader _installed = new(instance, database, contracts, payloadRoots, activator);
     private readonly BlueStacksAdbServer _blueStacksAdb = new();
 
@@ -94,7 +99,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatab
                 target.Installation.Adb is null || PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root.Path, android.Tool.RelativePath)) != target.Installation.Adb.Path)
                 throw new IOException("emulator_selection_changed");
             current();
-            var blobs = new ImmutableBlobStore(instance, contracts); var manifest = installed.PersistManifest(blobs);
+            var blobs = new RuntimePayloadStore(instance, contracts); var manifest = installed.PersistManifest(blobs);
             var identity = PhysicalObjectIdentity.Read(directory);
             var extensionLock = new ExecutionPlanExtensionLocksItem { ExtensionId = installed.Installed.ExtensionId, PackageVersion = installed.Installed.Package.PackageVersion,
                 SdkVersion = installed.SdkVersion, ContractFingerprint = installed.ContractFingerprint,
@@ -132,21 +137,18 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatab
 
     internal async ValueTask RequireRuntimeAsync(ExecutionTargetAndroid android, Guid scriptId, CancellationToken cancellation, bool waitForRunning = false)
     {
-        while (!await ConfirmRuntimeAsync(android, scriptId, cancellation).ConfigureAwait(false) && waitForRunning)
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellation).ConfigureAwait(false);
-    }
-
-    private async ValueTask<bool> ConfirmRuntimeAsync(ExecutionTargetAndroid android, Guid scriptId, CancellationToken cancellation)
-    {
         cancellation.ThrowIfCancellationRequested();
         var frozen = android.Emulator ?? throw new IOException("emulator_selection_required");
         var catalog = new AutomationDefinitionStore(database).Read();
         var script = catalog.Scripts.SingleOrDefault(value => value.Id == scriptId) ?? throw new IOException("emulator_script_missing");
         RequireCurrent(frozen, script);
-        var proof = EmulatorTargetProof.Read(frozen, android, new ImmutableBlobStore(instance, contracts));
+        var proof = EmulatorTargetProof.Read(frozen, android, new RuntimePayloadStore(instance, contracts));
         var root = catalog.Roots.SingleOrDefault(value => value.Id.ToString("D") == frozen.Selection.RootId) ?? throw new IOException("emulator_root_missing");
         var owner = activator.Emulators.Select(frozen.ExtensionId, frozen.ProviderId);
-        return await UseAsync(ReadRoots([root], owner), () => lease.VerifyHeld(instance), (provider, inventory, found, current, installed) =>
+        var roots = ReadRoots([root], owner, frozen.Selection.Vendor);
+        ValueTask<RuntimeEndpoint> Resolve() =>
+            UseAsync(roots, () => lease.VerifyHeld(instance),
+            (provider, inventory, found, current, installed) =>
         {
             var target = provider.Select(found.Sources, frozen.Selection.TargetId, android.Endpoint, true);
             var description = provider.Describe(target);
@@ -166,8 +168,73 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatab
                 _blueStacksAdb.Attach(transport, android.Tool, target.Endpoint, player!, cancellation);
                 if (player != BlueStacksDesktopAttachment.Read(target)) throw new IOException("emulator_desktop_listener_changed");
             }
-            current(); return ValueTask.FromResult(target.Instance.ProcessId is > 0);
-        }, cancellation, owner).ConfigureAwait(false);
+            var workers = provider.Layouts.Single(layout => StringComparer.OrdinalIgnoreCase.Equals(layout.Vendor, target.Installation.Vendor)).WorkerNames;
+            current();
+            return ValueTask.FromResult(new RuntimeEndpoint(target.Installation.RootPath, target.Instance.ProcessId, workers.ToArray()));
+        }, cancellation, owner, frozen.Selection.Vendor);
+        var admission = await Resolve().ConfigureAwait(false);
+        if (!waitForRunning) return;
+
+        var endpoint = ExecutionAndroidCommands.Endpoint(android.Endpoint);
+        var port = int.Parse(endpoint.AsSpan(endpoint.LastIndexOf(':') + 1), System.Globalization.CultureInfo.InvariantCulture);
+        await WaitForEndpointAsync(port, frozen.InstanceDirectory, admission, Resolve,
+            () => RequireCurrent(frozen, script), TimeProvider.System, cancellation).ConfigureAwait(false);
+    }
+
+    internal static async ValueTask WaitForEndpointAsync(int port, string directory, RuntimeEndpoint admission,
+        Func<ValueTask<RuntimeEndpoint>> resolve, Action requireCurrent, TimeProvider clock, CancellationToken cancellation)
+    {
+        var installRoot = admission.InstallationRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var sourceIdentity = PhysicalObjectIdentity.Read(directory);
+        using var self = Process.GetCurrentProcess();
+        using var user = WindowsIdentity.GetCurrent();
+        while (true)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (PhysicalObjectIdentity.Read(directory) != sourceIdentity)
+                throw new IOException("emulator_instance_generation_changed");
+            var listener = LoopbackTcpPeer.ObserveListener(port);
+            if (listener is { Status: TcpOwnerStatus.Matched, ProcessId: { } pid } && OwnsProcess(pid))
+            {
+                if (admission.ProcessId != pid)
+                {
+                    var current = await resolve().ConfigureAwait(false);
+                    if (!StringComparer.OrdinalIgnoreCase.Equals(current.InstallationRoot, admission.InstallationRoot))
+                        throw new IOException("emulator_mapping_changed");
+                    admission = current;
+                }
+                if (admission.ProcessId is > 0 and int mapped && OwnsProcess(mapped) &&
+                    (mapped == pid || OwnsProcess(pid)) && LoopbackTcpPeer.ObserveListener(port) == listener)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (PhysicalObjectIdentity.Read(directory) != sourceIdentity)
+                        throw new IOException("emulator_instance_generation_changed");
+                    requireCurrent();
+                    return;
+                }
+            }
+            await Task.Delay(TimeSpan.FromSeconds(1), clock, cancellation).ConfigureAwait(false);
+        }
+
+        bool OwnsProcess(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                using var handle = JobNative.OpenProcess(0x101000, false, pid);
+                if (handle.IsInvalid) return false;
+                var identity = ProcessIdentityReader.ReadMetadata(handle, pid);
+                var image = PhysicalPathPolicy.NormalizeWithoutLinks(identity.ImagePath);
+                return identity.UserSid == user.User?.Value && process.SessionId == self.SessionId &&
+                    image.StartsWith(installRoot, StringComparison.OrdinalIgnoreCase) &&
+                    (pid == admission.ProcessId ||
+                     admission.Workers.Contains(Path.GetFileName(image), StringComparer.OrdinalIgnoreCase) ||
+                     admission.Workers.Contains(Path.GetFileNameWithoutExtension(image), StringComparer.OrdinalIgnoreCase)) &&
+                    process.StartTime.ToUniversalTime() == identity.CreatedAtUtc && JobNative.WaitForSingleObject(handle, 0) == 258;
+            }
+            catch (Exception error) when (error is IOException or ArgumentException or InvalidOperationException or
+                System.ComponentModel.Win32Exception or UnauthorizedAccessException) { return false; }
+        }
     }
 
     internal void RequireActivation(EmulatorTargetFrozen target, Guid scriptId)
@@ -179,7 +246,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatab
 
     private async ValueTask<T> UseAsync<T>(DiscoveryRoots roots, Action authorize,
         Func<IEmulatorProvider, EmulatorInventoryScope, EmulatorDiscoveryResult, Action, EmulatorInstalledSource, ValueTask<T>> callback,
-        CancellationToken cancellation, (string ExtensionId, string ProviderId) selected)
+        CancellationToken cancellation, (string ExtensionId, string ProviderId) selected, string? vendor = null)
     {
         using var installed = _installed.Open(selected.ExtensionId, "emulator.provide");
         return await activator.Emulators.UseAsync(selected.ExtensionId, selected.ProviderId, async (provider, active) =>
@@ -187,16 +254,17 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, StateDatab
             void Current() { authorize(); lease.VerifyHeld(instance); active(); _installed.Require(installed); }
             Current();
             await using var inventory = EmulatorInventoryScope.Prepare(instance, lease, resources,
-                roots.Roots.Select(value => value.Path).ToArray(), Current, TimeSpan.FromMinutes(1), roots.Desktop);
+                roots.Roots.Select(value => value.Path).ToArray(), Current, TimeSpan.FromMinutes(1), roots.Desktop, vendor);
             var found = await provider.DiscoverAsync(inventory, true, cancellation).ConfigureAwait(false);
             return await callback(provider, inventory, found, Current, installed).ConfigureAwait(false);
         }, cancellation).ConfigureAwait(false);
     }
 
-    private DiscoveryRoots ReadRoots(IReadOnlyList<AutomationRoot> roots, (string ExtensionId, string ProviderId) selected)
+    private DiscoveryRoots ReadRoots(IReadOnlyList<AutomationRoot> roots, (string ExtensionId, string ProviderId) selected, string? vendor = null)
     {
         var layouts = activator.Emulators.UseAsync(selected.ExtensionId, selected.ProviderId,
-            (provider, current) => { current(); return ValueTask.FromResult(provider.Layouts.Select(layout => layout with {
+            (provider, current) => { current(); return ValueTask.FromResult(provider.Layouts
+                .Where(layout => vendor is null || StringComparer.OrdinalIgnoreCase.Equals(vendor, layout.Vendor)).Select(layout => layout with {
                 InstallHints = layout.InstallHints.ToArray() }).ToArray()); },
             default).AsTask().GetAwaiter().GetResult();
         var hints = layouts.SelectMany(layout => layout.InstallHints).Distinct().ToArray();

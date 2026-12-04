@@ -9,6 +9,7 @@ internal sealed class ControlledStartupRegistration : IStartupRegistrationEffect
 {
     internal string Path { get; }
     internal int Deletes;
+    internal int Inspections;
     internal Action? BeforeCreate { get; set; }
     internal Action? BeforeMutation { get; set; }
     internal bool FailValidation { get; set; }
@@ -28,6 +29,7 @@ internal sealed class ControlledStartupRegistration : IStartupRegistrationEffect
 
     public StartupRegistrationInspection Inspect(StartupRegistrationDefinition expected)
     {
+        Interlocked.Increment(ref Inspections);
         if (!File.Exists(Path)) return new(StartupRegistrationState.Missing, null);
         var actual = File.ReadAllText(Path);
         return new(actual == StartupTaskXml.Encode(expected) ? StartupRegistrationState.Matches : StartupRegistrationState.Foreign,

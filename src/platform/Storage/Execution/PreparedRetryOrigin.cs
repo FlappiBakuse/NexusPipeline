@@ -28,7 +28,7 @@ internal sealed class PreparedRetryOrigin
         string totalDigest, ImmutableDictionary<string, ImmutableDictionary<ConfigurationAddress, ConfigurationRetrySource>> sources)
     { _instance = instance; _nextOperation = operation; _previousJournal = previousJournal; _subject = subject; _totalDigest = totalDigest; _sources = sources; }
 
-    internal static PreparedRetryOrigin CaptureInvocation(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedRetryOrigin CaptureInvocation(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, AttemptWriterState state, string subject, string stepId, ExecutionTaskRetry? taskRetry = null) =>
         new(instance, state.Journal.OperationId, state.Journal.JournalId, subject, state.Attempt.ExecutionPlan.Sha256,
             ReadSources(instance, database, contracts, state.Journal.JournalId, state.Journal.OperationId, subject,
@@ -40,7 +40,7 @@ internal sealed class PreparedRetryOrigin
         };
 
     [SupportedOSPlatform("windows")]
-    internal static PreparedRetryOrigin Capture(RuntimeInstance instance, StateDatabase database,
+    internal static PreparedRetryOrigin Capture(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, InstanceLease lease, ExecutionRetryIntent retry, ExecutionPlan total)
     {
         lease.VerifyHeld(instance);
@@ -49,12 +49,12 @@ internal sealed class PreparedRetryOrigin
     }
 
     private static ImmutableDictionary<string, ImmutableDictionary<ConfigurationAddress, ConfigurationRetrySource>> ReadSources(
-        RuntimeInstance instance, StateDatabase database, ContractReader contracts, ExecutionRetryIntent intent, ExecutionPlan total, string? onlyStep = null)
+        RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, ExecutionRetryIntent intent, ExecutionPlan total, string? onlyStep = null)
         => ReadSources(instance, database, contracts, intent.PreviousJournalId, intent.PreviousOperationId, intent.SubjectId,
             intent.Frozen.PreviousAttemptId.ToString("D"), intent.TotalPlan, total, onlyStep);
 
     private static ImmutableDictionary<string, ImmutableDictionary<ConfigurationAddress, ConfigurationRetrySource>> ReadSources(
-        RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid previousJournal, Guid previousOperation,
+        RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid previousJournal, Guid previousOperation,
         string subject, string previousAttempt, BlobReference totalReference, ExecutionPlan total, string? onlyStep = null, int? invocation = null, RunAttemptPlan? verifiedParent = null)
     {
         var snapshots = new ConfigurationSnapshotCodec(new(instance, contracts));
@@ -64,13 +64,13 @@ internal sealed class PreparedRetryOrigin
         var slotCounts = total.ConfigurationSlots.GroupBy(slot => slot.StepId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var sessions = new List<(string Step, Guid Id, ConfigurationRunStatus Session)>();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             foreach (var step in steps)
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "SELECT session_id FROM configuration.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step AND ($ordinal IS NULL OR invocation_ordinal=$ordinal) ORDER BY invocation_ordinal DESC LIMIT 1;";
+                command.CommandText = "SELECT session_id FROM main.configuration_run_sessions WHERE parent_journal_id=$parent AND step_id=$step AND ($ordinal IS NULL OR invocation_ordinal=$ordinal) ORDER BY invocation_ordinal DESC LIMIT 1;";
                 command.Parameters.AddWithValue("$parent", previousJournal.ToString("D"));
                 command.Parameters.AddWithValue("$step", step.StepId); command.Parameters.AddWithValue("$ordinal", (object?)invocation ?? DBNull.Value);
                 var sessionId = Guid.ParseExact(command.ExecuteScalar() as string ?? throw Invalid(), "D");
@@ -88,7 +88,7 @@ internal sealed class PreparedRetryOrigin
                 Resources: bound.Resources.ToDictionary(resource => resource.State.Source.Address, resource => resource.State));
         }).ToArray();
         var publications = new Dictionary<(Guid Session, ConfigurationAddress Address), StoredConfigurationRevision>();
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             foreach (var item in bindings)
@@ -111,7 +111,7 @@ internal sealed class PreparedRetryOrigin
                 if (publication.Revision.UserId != original.Source.UserId || publication.Revision.ScriptId != original.Source.ScriptId ||
                     publication.Revision.Contract != original.Source.Contract || publication.Revision.Tree.Shape != original.Source.Tree.Shape)
                     throw Invalid();
-                var child = new BlobReference(resource.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, resource.PlanPath)).Length, resource.PlanDigest);
+                var child = RuntimePayloadStore.PlanReference(instance, resource.PlanPath, resource.PlanDigest);
                 var input = invocation is null ? null : RetryConfigurationInput.Read(instance, database, contracts, resource, original);
                 items.Add(resource.Address, new(original, publication, item.Id, child, input));
             }
@@ -154,7 +154,7 @@ internal sealed class PreparedRetryOrigin
         }
     }
 
-    internal void RequireCurrentInside(SqliteConnection connection, SqliteTransaction transaction)
+    internal void RequireCurrentInside(NexusStateDatabase database, SqliteConnection connection, SqliteTransaction transaction)
     {
         var sessions = new Dictionary<Guid, (ConfigurationRunStatus Status, Dictionary<ConfigurationAddress, RunResourceStatus> Resources)>();
         foreach (var step in _sources)
@@ -171,16 +171,16 @@ internal sealed class PreparedRetryOrigin
             if (!session.Resources.TryGetValue(item.Key, out var resource)) throw Invalid();
             if (resource.CurrentRevision != source.Publication.Revision.Revision || resource.PlanPath != source.PreviousChild.RelativePath ||
                 resource.PlanDigest != source.PreviousChild.Sha256) throw Invalid();
-            ConfigurationRevisionRows.RequireHistoricalFrozen(connection, transaction, source.State.Source, source.State.BindingRevision,
+            ConfigurationRevisionRows.RequireHistoricalFrozen(database, connection, transaction, source.State.Source, source.State.BindingRevision,
                 source.State.SnapshotReference ?? throw Invalid(), source.Publication);
         }
     }
 
-    internal static void RequireSaved(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireSaved(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RunAttemptPlan parent, ExecutionPlan total, string stepId, IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
     {
-        using var history = JournalReadScope.HoldAttempt(instance, contracts, database, Guid.Parse(parent.JournalId));
-        var latest = new JournalStore(instance, contracts).Read(Guid.Parse(parent.JournalId));
+        using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, Guid.Parse(parent.JournalId));
+        var latest = new OperationStateStore(instance, contracts).Read(Guid.Parse(parent.JournalId));
         var childCodec = new ConfigurationPlanCodec(instance, contracts, new(instance, contracts));
         var operationIds = states.Values.Select(state => state.ConfigurationOperationId).ToHashSet();
         var invocation = ExecutionInvocationCodec.Read(latest.Root, total).SingleOrDefault(item => item.StepId == stepId &&
@@ -197,7 +197,7 @@ internal sealed class PreparedRetryOrigin
             return;
         }
         ExecutionRetryIntent intent;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var id = ExecutionRetryRows.ForNext(connection, transaction, Guid.Parse(parent.OperationId)) ?? throw Invalid();
@@ -219,11 +219,11 @@ internal sealed class PreparedRetryOrigin
         }
     }
 
-    internal static void RequireInvocationSource(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static void RequireInvocationSource(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         RunAttemptPlan parent, ExecutionPlan total, ExecutionInvocation invocation, IReadOnlyDictionary<ConfigurationAddress, FrozenRunState> states)
     {
         string subject;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$operation;";

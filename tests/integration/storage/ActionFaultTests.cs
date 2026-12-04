@@ -141,7 +141,7 @@ public sealed class ActionFaultTests
 
     private static long EffectEntries(CompletionActionFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM main.completion_action_transitions WHERE json_extract(snapshot_json,'$.phase')='Entered';";
         return (long)command.ExecuteScalar()!;

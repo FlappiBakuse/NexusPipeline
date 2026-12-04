@@ -64,7 +64,7 @@ internal sealed class MaintenanceCommitCodec(RuntimeInstance instance, ContractR
     private MaintenanceCommitEntry ReadReceipt(MaintenanceCommitIntent intent, FrozenPayloadApply plan,
         BlobReference planReference, HostUpdateSource source, MaintenancePhysicalRecord installed)
     {
-        using var input = new ImmutableBlobStore(instance, contracts).OpenVerified(intent.Receipt);
+        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(intent.Receipt);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
         using var document = contracts.Read(bytes, "update-receipt.schema.json");
         var root = document.RootElement;
@@ -82,7 +82,7 @@ internal sealed class MaintenanceCommitCodec(RuntimeInstance instance, ContractR
             store.GetProperty("generationId").GetGuid() != binding.GenerationId || store.GetProperty("sequence").GetInt64() != binding.Sequence ||
             store.GetProperty("catalogUrl").GetString() != binding.CatalogUrl || store.GetProperty("catalogSha256").GetString() != binding.CatalogSha256 ||
             store.GetProperty("signatureUrl").GetString() != binding.SignatureUrl) throw Invalid();
-        using var manifestInput = new ImmutableBlobStore(instance, contracts).OpenVerified(source.PayloadManifest);
+        using var manifestInput = new RuntimePayloadStore(instance, contracts).OpenVerified(source.PayloadManifest);
         var manifestBytes = new byte[checked((int)manifestInput.Length)]; manifestInput.ReadExactly(manifestBytes);
         var manifest = new UpdateManifestCodec(contracts).Read(manifestBytes, release, requiredProfile: null);
         var host = root.GetProperty("process");

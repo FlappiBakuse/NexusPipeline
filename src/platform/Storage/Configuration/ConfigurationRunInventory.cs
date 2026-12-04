@@ -11,12 +11,12 @@ namespace NexusPipeline.Platform.Storage.Configuration;
 
 internal static class ConfigurationRunInventory
 {
-    internal static void VerifyReadOnly(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+    internal static void VerifyReadOnly(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {
         try
         {
-            using var parents = JournalReadScope.HoldParents(instance, contracts);
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             foreach (var item in ReadSessions(connection, transaction))
@@ -37,8 +37,8 @@ internal static class ConfigurationRunInventory
                     throw new IOException("configuration_run_parent_subject_unbound");
             }
             command.Parameters.Clear();
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_sync_items i LEFT JOIN configuration.configuration_run_syncs s ON s.operation_id=i.operation_id " +
-                "LEFT JOIN configuration.configuration_run_sessions g ON g.completion_operation_id=i.operation_id WHERE s.operation_id IS NULL AND g.session_id IS NULL);";
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_sync_items i LEFT JOIN main.configuration_run_syncs s ON s.operation_id=i.operation_id " +
+                "LEFT JOIN main.configuration_run_sessions g ON g.completion_operation_id=i.operation_id WHERE s.operation_id IS NULL AND g.session_id IS NULL);";
             if ((long)command.ExecuteScalar()! != 0) throw new IOException("configuration_run_sync_result_orphaned");
         }
         catch (Exception error) when (error is ConfigurationException or ArgumentException or InvalidOperationException or FormatException)
@@ -52,7 +52,7 @@ internal static class ConfigurationRunInventory
         while (true)
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM configuration.configuration_run_sessions s " +
+            command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM main.configuration_run_sessions s " +
                 "LEFT JOIN main.operations o ON o.operation_id=s.session_id WHERE s.session_id>$after ORDER BY s.session_id LIMIT 128;";
             command.Parameters.AddWithValue("$after", after);
             var page = new List<(Guid Id, string Subject, string Kind, string Status)>();
@@ -68,12 +68,12 @@ internal static class ConfigurationRunInventory
         }
     }
 
-    internal static ImmutableArray<ConfigurationRunStatus> ReadCompletion(RuntimeInstance instance, StateDatabase database,
+    internal static ImmutableArray<ConfigurationRunStatus> ReadCompletion(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, RegisteredJournal parent, IReadOnlyList<RegisteredJournal> registered,
         IEnumerable<(string StepId, BlobReference Reference)> references)
     {
         var groups = ReadCompletionGroups(database, parent);
-        var blobs = new ImmutableBlobStore(instance, contracts);
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var plans = new ConfigurationPlanCodec(instance, contracts, blobs);
         var expected = references.Select(item =>
         {
@@ -99,14 +99,13 @@ internal static class ConfigurationRunInventory
                 if (journal.Phase == JournalPhase.Quarantined) throw new IOException("attempt_configuration_child_quarantined");
                 if (writers.ObserveForCurrentExecutor(resource.JournalId) is not { IsComplete: true, State: WriterState.Stopped })
                     throw new IOException("attempt_writer_stop_unconfirmed");
-                var journalPath = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "journals", resource.JournalId.ToString("D")));
-                if (!Directory.Exists(journalPath))
+                var state = new OperationStateStore(instance, contracts);
+                if (!state.Exists(resource.JournalId))
                 {
-                    if (File.Exists(journalPath)) throw new IOException("attempt_configuration_child_projection_unbound");
                     new InitialConfigurationJournal(instance, contracts, database).VerifyPreparedPlan(journal);
                     continue;
                 }
-                var physical = new JournalStore(instance, contracts).Read(resource.JournalId);
+                var physical = state.Read(resource.JournalId);
                 if (physical.Phase == JournalPhase.Quarantined) throw new IOException("attempt_configuration_child_quarantined");
                 _ = ConfigurationJournalBinding.ReadForRestoration(instance, physical, contracts, database);
             }
@@ -115,7 +114,7 @@ internal static class ConfigurationRunInventory
             throw new IOException("attempt_configuration_membership_unbound");
         foreach (var journal in registered.Where(item => item.Kind == JournalKind.ConfigExchange))
         {
-            var child = plans.ReadStructure(new(journal.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, journal.PlanPath)).Length, journal.PlanDigest), out var state);
+            var child = plans.ReadStructure(RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest), out var state);
             if (child.RunState is null) continue;
             if (state is null) throw new IOException("attempt_configuration_membership_unbound");
             if (state.OwnerOperationId == parent.OperationId && (!expected.ContainsKey(journal.JournalId) || !covered.Contains(journal.JournalId)))
@@ -124,15 +123,15 @@ internal static class ConfigurationRunInventory
         return groups;
     }
 
-    private static ImmutableArray<ConfigurationRunStatus> ReadCompletionGroups(StateDatabase database, RegisteredJournal parent)
+    private static ImmutableArray<ConfigurationRunStatus> ReadCompletionGroups(NexusStateDatabase database, RegisteredJournal parent)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$owner AND status='accepted';";
         command.Parameters.AddWithValue("$owner", parent.OperationId.ToString("D"));
         var subject = command.ExecuteScalar() as string ?? throw new IOException("attempt_configuration_parent_operation_unbound");
-        command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM configuration.configuration_run_sessions s " +
+        command.CommandText = "SELECT s.session_id,o.subject_id,o.operation_kind,o.status FROM main.configuration_run_sessions s " +
             "JOIN main.operations o ON o.operation_id=s.session_id WHERE s.parent_journal_id=$parent OR s.owner_operation_id=$owner LIMIT 4097;";
         command.Parameters.AddWithValue("$parent", parent.JournalId.ToString("D"));
         var ids = new List<Guid>();
@@ -184,7 +183,7 @@ internal static class ConfigurationRunInventory
             if (child.MayBeUnregistered && count == 0) continue;
             if (count != 1) throw new IOException("attempt_configuration_membership_unbound");
             expected++;
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s ON s.session_id=r.session_id " +
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s ON s.session_id=r.session_id " +
                 "JOIN main.operation_journals j ON j.journal_id=r.journal_id AND j.operation_id=r.operation_id " +
                 "WHERE s.owner_operation_id=$owner AND s.parent_journal_id=$parent AND s.step_id=$step " +
                 "AND ($complete=0 OR (s.phase IN (2,3) AND s.writer_gate=1 AND s.closed_elapsed_milliseconds IS NOT NULL AND s.completion_operation_id IS NOT NULL)) " +
@@ -199,19 +198,19 @@ internal static class ConfigurationRunInventory
         command.Parameters.Clear(); command.Parameters.AddWithValue("$owner", parent.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$parent", parent.JournalId.ToString("D"));
         command.Parameters.AddWithValue("$selectedStep", (object?)stepId ?? DBNull.Value);
-        command.CommandText = "SELECT count(*) FROM configuration.configuration_run_resources r JOIN configuration.configuration_run_sessions s ON s.session_id=r.session_id " +
+        command.CommandText = "SELECT count(*) FROM main.configuration_run_resources r JOIN main.configuration_run_sessions s ON s.session_id=r.session_id " +
             "WHERE (s.owner_operation_id=$owner OR s.parent_journal_id=$parent) AND ($selectedStep IS NULL OR s.step_id=$selectedStep);";
         if ((long)command.ExecuteScalar()! != expected) throw new IOException("attempt_configuration_membership_unbound");
         return restored;
     }
 
-    private static void VerifyWriterAdmission(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private static void VerifyWriterAdmission(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         SqliteConnection connection, SqliteTransaction transaction, ConfigurationRunStatus session, BoundConfigurationRun binding)
     {
         if (session.IsWriterAdmissionClosed != session.ClosedElapsedMilliseconds.HasValue)
             throw new IOException("configuration_run_elapsed_unbound");
         using var command = ConfigurationRunRows.Command(connection, transaction, session.SessionId);
-        command.CommandText = "SELECT r.journal_id,b.writer_id,b.job_name,b.session_id FROM configuration.configuration_run_resources r LEFT JOIN main.journal_writer_jobs b " +
+        command.CommandText = "SELECT r.journal_id,b.writer_id,b.job_name,b.session_id FROM main.configuration_run_resources r LEFT JOIN main.journal_writer_jobs b " +
             "ON b.journal_id=r.journal_id WHERE r.session_id=$session ORDER BY r.journal_id LIMIT 98;";
         var jobs = new List<(Guid Journal, Guid Writer, string Job, int Session)>();
         using (var rows = command.ExecuteReader())
@@ -223,11 +222,12 @@ internal static class ConfigurationRunInventory
                 throw new IOException("configuration_run_job_unbound");
             if (!session.IsWriterAdmissionClosed) return;
             if (session.ClosedElapsedMilliseconds != 0) throw new IOException("configuration_run_elapsed_unbound");
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM configuration.configuration_run_resources r JOIN main.journal_writer_job_roots b ON b.journal_id=r.journal_id WHERE r.session_id=$session);";
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.configuration_run_resources r JOIN main.journal_writer_job_roots b ON b.journal_id=r.journal_id WHERE r.session_id=$session);";
             if ((long)command.ExecuteScalar()! != 0) throw new IOException("configuration_run_job_unbound");
             foreach (var resource in session.Resources)
             {
-                var physical = new JournalStore(instance, contracts).Read(resource.JournalId);
+                var physical = OperationStateRows.Read(connection, transaction, instance.InstanceId, resource.JournalId)
+                    ?? throw new IOException("attempt_configuration_child_projection_unbound");
                 command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operation_journals WHERE journal_id=$journal AND phase='committed' AND revision=$revision);";
                 command.Parameters.Clear(); command.Parameters.AddWithValue("$journal", resource.JournalId.ToString("D"));
                 command.Parameters.AddWithValue("$revision", physical.Revision);

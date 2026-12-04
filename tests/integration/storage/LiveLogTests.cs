@@ -22,7 +22,7 @@ public sealed class LiveLogTests
         var state = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
         using var live = source.Lease.LiveLogs.Register(source.Instance, source.Database, new(), binding);
-        using var raw = new RawOutputRecorder(new(source.Instance, new()), binding, live: live);
+        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding, live: live);
         var capture = new ProcessOutputCapture(fixture.Output, raw);
         var lines = Drain(capture);
         var reader = new LiveLogReader(source.Instance, source.Lease);
@@ -48,7 +48,10 @@ public sealed class LiveLogTests
         Assert.Equal(Convert.ToHexStringLower(expected.GetHashAndReset()), result.Hash);
         var tail = reader.ReadTail(key); Assert.True(tail.PrefixOmitted); Assert.True(tail.IsComplete);
         Assert.InRange(tail.Frames.Count, 1, 32); Assert.InRange(tail.Frames.Sum(frame => frame.Bytes.Length), 1, 65536);
-        raw.Dispose(); Assert.Throws<IOException>(() => reader.ReadTail(key));
+        raw.Dispose();
+        Assert.True(reader.ReadTail(key).IsComplete);
+        source.Lease.LiveLogs.Release(binding.RunId, binding.AttemptId);
+        Assert.Throws<IOException>(() => reader.ReadTail(key));
 
         async Task<(long Bytes, string Hash)> Consume()
         {

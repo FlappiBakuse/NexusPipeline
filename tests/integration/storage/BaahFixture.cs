@@ -73,7 +73,7 @@ internal sealed class BaahFixture : IAsyncDisposable
         foreach (var resource in script.AdapterResources)
         {
             var path = resource.ResourceId == "main" ? Configuration : software;
-            var tree = new FileTreeArchive(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(path, default).Snapshot;
+            var tree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new())).Capture(path, default).Snapshot;
             var saved = new ConfigurationRevisionChange(new(binding.Id, resource.ResourceId), 0, binding.Revision,
                 AdapterConfigurationPolicy.Contract(script, resource), tree, ConfigurationUpdateKind.Manual);
             new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(

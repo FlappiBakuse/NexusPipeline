@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 public sealed record AttemptAcceptanceResult(OperationAcceptance Acceptance, Guid JournalId, BlobReference Plan) : IExecutionAdmissionReceipt;
 
-public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReader contracts, StateDatabase database, IAttemptPersistenceObserver? observer = null)
+public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database, IAttemptPersistenceObserver? observer = null)
 {
     public AttemptAcceptanceResult Accept(OperationIdentity operation, RunAttemptPlan candidate, DateTimeOffset acceptedAt)
     {
@@ -60,7 +60,6 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             prepared.Reference.RelativePath, prepared.Reference.Sha256, Array.AsReadOnly(plan.ResourceKeys.ToArray()));
         var total = new ExecutionPlanCodec(instance, contracts, new(instance, contracts)).Read(AttemptPlanCodec.Reference(plan.ExecutionPlan));
         var wire = total.ReadWire();
-        var capacity = ExecutionRecoveryCapacity.Measure(wire);
         if (request is not null && wire.SettingsRevision != request.ExpectedSettingsRevision)
             throw new ExecutionSelectionException("execution_settings_revision_conflict");
         var configurations = request is null ? null : ExecutionConfigurationCursors.Read(instance, contracts, plan, wire);
@@ -86,19 +85,19 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
                 {
                     scheduledOrigin?.RequireCurrentInside(connection, transaction, operation, request, plan, wire);
                     RequireSourceCursors(connection, transaction, request);
-                    configurations!.RequireCurrent(connection, transaction);
+                    configurations!.RequireCurrent(database, connection, transaction);
                     JudgementNetworkBinding.RequireCurrent(connection, transaction, wire);
                     ExecutionRetryAuthority.RequireFrozenSettings(connection, transaction, wire);
                 }
             }
-            var receipt = RecoveryJournalRegistry.AcceptPreparedInside(connection, transaction, operation, journal, [], acceptedAt, claims, writer, capacity);
+            var receipt = OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, journal, [], acceptedAt, claims, writer);
             if (request is not null && receipt.Acceptance.IsNew)
                 StartSourceRows.Insert(connection, transaction, operation, request, plan, retryIntent?.PreviousOperationId);
             return receipt;
         });
         if (!result.Acceptance.IsNew)
         {
-            var original = new RecoveryJournalRegistry(database).ReadJournal(result.JournalId);
+            var original = new OperationRecoveryStore(database).ReadJournal(result.JournalId);
             if (request is null && original.PlanDigest != prepared.Reference.Sha256) throw new OperationConflictException();
             var reference = AttemptPreparedBinding.Reference(instance, original);
             JournalResourceClaims.VerifyAttempt(instance, database, contracts, original);
@@ -115,7 +114,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             throw new IOException("attempt_acceptance_identity_unbound");
         OperationAcceptance accepted;
         RegisteredJournal journal;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var existing = OperationRows.ReadExisting(connection, transaction, operation);
@@ -125,7 +124,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
             command.CommandText = "SELECT initial_journal_id FROM main.operations WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$operation", operation.OperationId.ToString("D"));
             var id = command.ExecuteScalar() as string ?? throw new IOException("accepted_operation_requires_reconciliation");
-            journal = RecoveryJournalRegistry.ReadInside(connection, transaction, Guid.Parse(id));
+            journal = OperationRecoveryStore.ReadInside(connection, transaction, Guid.Parse(id));
             if (journal.OperationId != operation.OperationId || journal.Kind != JournalKind.RunAttempt)
                 throw new IOException("attempt_acceptance_identity_unbound");
             var source = StartSourceRows.Read(connection, transaction, operation.OperationId);
@@ -138,15 +137,14 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
         return new(accepted, journal.JournalId, AttemptPreparedBinding.Reference(instance, journal));
     }
 
-    private static void RequireSourceCursors(SqliteConnection connection, SqliteTransaction transaction, ExecutionSelectionRequest request)
+    private void RequireSourceCursors(SqliteConnection connection, SqliteTransaction transaction, ExecutionSelectionRequest request)
     {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT revision FROM automation.automation_catalog_state WHERE singleton=1;";
-        if ((long?)command.ExecuteScalar() != request.ExpectedCatalogRevision)
+        if (database.AutomationConfig.ReadRevision(connection, transaction) != request.ExpectedCatalogRevision)
             throw new ExecutionSelectionException("execution_catalog_revision_conflict");
-        command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-        if ((long?)command.ExecuteScalar() != request.ExpectedSettingsRevision)
+        var settings = HostSettingsRows.ReadCurrent(connection, transaction);
+        if (settings.Revision != request.ExpectedSettingsRevision)
             throw new ExecutionSelectionException("execution_settings_revision_conflict");
+        HostSettingsRows.EnsureFrozen(connection, transaction, settings);
     }
 
     public AttemptAcceptanceResult? Lookup(OperationIdentity operation, RunAttemptPlan candidate)
@@ -154,11 +152,11 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
         RejectDirectStart(operation);
         if (database.InstanceId != instance.InstanceId || operation.OperationId.ToString("D") != candidate.OperationId)
             throw new IOException("attempt_acceptance_identity_unbound");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var accepted = OperationRows.ReadExisting(connection, transaction, operation);
         if (accepted is null) return null;
-        var journal = new RecoveryJournalRegistry(database).ReadOperationJournal(operation.OperationId);
+        var journal = new OperationRecoveryStore(database).ReadOperationJournal(operation.OperationId);
         if (Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(candidate))) != journal.PlanDigest)
             throw new OperationConflictException();
         JournalResourceClaims.VerifyAttempt(instance, database, contracts, journal);
@@ -173,7 +171,7 @@ public sealed class RunAttemptAcceptance(RuntimeInstance instance, ContractReade
     internal void MaterializeInitial(RegisteredJournal journal, RunAttemptPlan plan)
     {
         var document = ExecutionInitialJournal.Create(instance.InstanceId, journal, plan.RunId, plan.AttemptId);
-        new JournalStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
+        new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
         observer?.Reached(AttemptPersistencePoint.JournalCreated, journal.JournalId, 1, JournalPhase.Prepared);
     }
 }

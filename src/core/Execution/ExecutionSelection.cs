@@ -13,7 +13,10 @@ public sealed record ScriptUserTarget(Guid ScriptId, Guid UserId) : ExecutionTar
 public sealed record QueueTarget(Guid QueueId) : ExecutionTarget;
 
 public sealed record ExecutionSelectionRequest(ExecutionTarget Target, long ExpectedCatalogRevision, long ExpectedSettingsRevision);
-public sealed class ExecutionSelectionException(string code) : Exception(code);
+public sealed class ExecutionSelectionException(string code) : Exception(code)
+{
+    public Task? AdmissionAvailable { get; init; }
+}
 
 public enum ExecutionSelectionDisposition { Candidate, Skipped, Blocked }
 public enum ExecutionExplanationDisposition { Runnable, Skipped, Blocked }

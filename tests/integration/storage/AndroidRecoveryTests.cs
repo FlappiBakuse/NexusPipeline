@@ -26,7 +26,7 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var index = recovery.Recover(lease);
@@ -59,7 +59,7 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var recovery = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
         var index = recovery.Recover(lease);
@@ -76,17 +76,12 @@ public sealed class AndroidRecoveryTests
         Assert.False(index.IsBlocked(state.Journal.ResourceKeys.ToHashSet(StringComparer.Ordinal), out _));
         var collected = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
         Assert.NotEmpty(new AndroidResultEvidence(instance, database, new()).RequireCollected(state, collected, true));
-        var blobs = new ImmutableBlobStore(instance, new());
+        var blobs = new RuntimePayloadStore(instance, new());
         var reader = new AndroidControlEvidence(instance, database, new());
         var document = reader.Read<AndroidCollectedDocument>(collected.Artifact);
         var command = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[0];
         var commandClosure = reader.Collection(state, command, document.Commands[0].Collection, false);
         var raw = reader.Observation(state, command, commandClosure.Observation, false).Parts[0].Content;
-        var references = new BlobReferenceIndex(instance, new(), database, blobs);
-        using (var exclusive = new FileStream(Path.Combine(instance.RuntimeRoot, raw.RelativePath), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.True(references.IsReferenced(raw));
-        var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [raw]).Items);
-        Assert.Equal(CleanupStepResult.SkippedReferenced, new BlobCleanup(instance, blobs, references).RemoveVerified(candidate));
         blobs.Verify(raw);
         Assert.Equal(observed, fixture.ObservedCommands());
         _ = recovery.Recover(lease);

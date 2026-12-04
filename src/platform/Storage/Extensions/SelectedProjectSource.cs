@@ -24,9 +24,9 @@ internal sealed record CapturedProjectSource(Guid BindingId, long BindingRevisio
 internal sealed class SelectedProjectSource : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly Guid? _bindingId;
     private readonly Guid? _scriptId;
     private readonly string _extensionId;
@@ -46,7 +46,8 @@ internal sealed class SelectedProjectSource : IDisposable
     private readonly HashSet<string> _missing = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SourceResourceArchive> _archives = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TreeReadLease> _resourceLeases = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ProjectResourceSubset> _subsets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ProjectProgramSubset> _subsets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PhysicalObjectIdentity> _readOnlyResources = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _inputs = new(StringComparer.OrdinalIgnoreCase);
     private long _bytes;
     private long _definitionsRevision;
@@ -60,23 +61,23 @@ internal sealed class SelectedProjectSource : IDisposable
     internal bool IsScriptAuthority => _binding is null;
     internal DraftBindingIdentity? Draft { get; }
 
-    internal void RequireOwner(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
+    internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
     {
         if (!ReferenceEquals(instance, _instance) || !ReferenceEquals(database, _database) || !ReferenceEquals(lease, _lease) ||
             !ReferenceEquals(resources, _manager)) throw new IOException("project_source_owner_unbound");
         RequireCurrent();
     }
 
-    internal SelectedProjectSource(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    internal SelectedProjectSource(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         Guid bindingId, long expectedBindingRevision, string extensionId, Action requireCaller, ResourceOperationLease? actualRoot = null,
         DraftBindingIdentity? draft = null)
         : this(instance, database, lease, resources, bindingId, null, expectedBindingRevision, extensionId, requireCaller, actualRoot, draft) { }
 
-    internal static SelectedProjectSource ForScript(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal static SelectedProjectSource ForScript(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, Guid scriptId, long expectedScriptRevision, string extensionId, Action requireCaller) =>
         new(instance, database, lease, resources, null, scriptId, expectedScriptRevision, extensionId, requireCaller, null);
 
-    private SelectedProjectSource(RuntimeInstance instance, StateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
+    private SelectedProjectSource(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
         Guid? bindingId, Guid? scriptId, long expectedRevision, string extensionId, Action requireCaller, ResourceOperationLease? actualRoot,
         DraftBindingIdentity? draft = null)
     {
@@ -91,7 +92,7 @@ internal sealed class SelectedProjectSource : IDisposable
         if (!Directory.Exists(_path)) throw Changed();
         _identity = PhysicalObjectIdentity.Read(_path);
         var claims = PhysicalResourceAdmission.Read(_path, ResourceClaimMode.Reference, includeDescendants: false)
-            .Concat([new ResourceClaim("automation:definitions", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+            .Concat([new ResourceClaim("automation:definitions", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new("extension:" + extensionId, ResourceClaimMode.Reference)]);
         _resources = ProjectReadLease.Acquire(resources, claims, actualRoot);
         try { _held.Add(StableDirectoryLease.Acquire(_path)); RequireCurrent(); }
@@ -203,6 +204,19 @@ internal sealed class SelectedProjectSource : IDisposable
     internal SourceResourceArchive InspectResource(string relative, CancellationToken cancellation)
         => CaptureResource(relative, null, cancellation, persist: false);
 
+    internal PhysicalObjectIdentity BindReadOnlyResource(string relative, CancellationToken cancellation)
+    {
+        RequireMutable();
+        cancellation.ThrowIfCancellationRequested();
+        PhysicalPathPolicy.ValidateRelativePath(relative);
+        var path = Resolve(relative);
+        var identity = ProjectResourceSubset.DirectoryIdentity(path);
+        _held.Add(ProjectReadLease.Acquire(_manager,
+            PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, includeDescendants: false), _actualRoot));
+        _readOnlyResources.Add(path, identity);
+        return identity;
+    }
+
     private SourceResourceArchive CaptureResource(string relative, IReadOnlyList<string>? included, CancellationToken cancellation, bool persist)
     {
         RequireMutable(); ProjectSubsetPolicy.Require(relative, included); cancellation.ThrowIfCancellationRequested();
@@ -216,7 +230,7 @@ internal sealed class SelectedProjectSource : IDisposable
         if (_archives.Count >= (IsScriptAuthority ? 256 : 8)) throw Limit();
         if (subset is not null)
         {
-            var captured = ProjectResourceSubset.Capture(Resolve(relative), subset, _manager, _actualRoot, _blobs, cancellation);
+            var captured = ProjectProgramSubset.Capture(Resolve(relative), subset, _manager, _actualRoot, cancellation);
             if (_archives.Values.Sum(value => value.Archive.Snapshot.Entries.Sum(entry => entry.SizeBytes)) + captured.Archive.Snapshot.Entries.Sum(entry => entry.SizeBytes) > 1_073_741_824)
             { captured.Dispose(); throw Limit(); }
             var result = new SourceResourceArchive(relative, captured.Archive); _subsets.Add(relative, captured); _archives.Add(relative, result); _held.Add(captured); return result;
@@ -229,7 +243,7 @@ internal sealed class SelectedProjectSource : IDisposable
         {
             foreach (var batch in claims.Chunk(4096))
                 held.Add(ProjectReadLease.Acquire(_manager, batch, _actualRoot));
-            var store = new FileTreeArchive(scanner, _blobs);
+            var store = new RuntimeTreeTransfer(scanner, _blobs);
             var archive = persist ? store.Capture(path, cancellation) : store.Inspect(path, cancellation);
             if (archive.Snapshot.Shape != before.Shape || !archive.Snapshot.Entries.SequenceEqual(before.Entries) ||
                 !PhysicalResourceAdmission.ReadTree(path, archive.Snapshot).SequenceEqual(claims)) throw Changed();
@@ -271,6 +285,8 @@ internal sealed class SelectedProjectSource : IDisposable
             if (_subsets.TryGetValue(resource.Path, out var subset)) { subset.RequireCurrent(); continue; }
             using var current = _resourceLeases[resource.Path].Borrow();
         }
+        foreach (var (path, identity) in _readOnlyResources)
+            if (ProjectResourceSubset.DirectoryIdentity(PhysicalPathPolicy.NormalizeWithoutLinks(path)) != identity) throw Changed();
     }
 
     internal string Fingerprint()

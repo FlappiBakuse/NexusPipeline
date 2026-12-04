@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Serialization;
 
 namespace NexusPipeline.Platform.Storage.Automation;
 
-public sealed class AssetPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+public sealed class AssetPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
     public PreparedAssetPreparation Freeze(AutomationImportPreview preview, ReadOnlyMemory<byte> input, Guid journalId)
     {
@@ -41,10 +41,10 @@ public sealed class AssetPlanCodec(RuntimeInstance instance, ContractReader cont
     {
         var document = contracts.Read<AutomationBundle>(input, "automation-bundle.schema.json");
         var frozenInput = blobs.PersistPlan(input);
-        var contentRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "blobs", "content"));
+        var contentRoot = PhysicalPathPolicy.NormalizeWithoutLinks(AutomationAttachmentFiles.DirectoryFor(instance));
         Directory.CreateDirectory(contentRoot);
         var parent = PhysicalObjectIdentity.Read(contentRoot);
-        var workspaceParent = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "asset-preparations"));
+        var workspaceParent = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(new RuntimeLayout(instance).Temp, "asset-preparations"));
         Directory.CreateDirectory(workspaceParent);
         var workspace = Path.Combine(workspaceParent, journalId.ToString("D"));
         if (File.Exists(workspace) || Directory.Exists(workspace)) throw new IOException("asset_preparation_workspace_not_exclusive");
@@ -72,12 +72,12 @@ public sealed class AssetPlanCodec(RuntimeInstance instance, ContractReader cont
     private AssetPreparationDefsAsset CaptureAsset(AutomationImportAttachment asset, PhysicalObjectIdentity parent, List<IDisposable> held)
     {
         var content = new BlobReference($"blobs/content/{asset.Sha256}.bin", asset.SizeBytes, asset.Sha256);
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, content.RelativePath));
+        var path = AutomationAttachmentFiles.PathFor(instance, content);
         if (Directory.Exists(path)) throw new IOException("asset_preparation_target_shape_invalid");
-        FileTreePhysicalIdentity? identity = null;
+        ExecutionValuesPhysicalIdentity? identity = null;
         if (File.Exists(path))
         {
-            var file = blobs.OpenVerified(content);
+            var file = AutomationAttachmentFiles.Open(instance, content);
             held.Add(file);
             identity = Wire(PhysicalObjectIdentity.Read(file.SafeFileHandle));
         }
@@ -132,7 +132,7 @@ public sealed class AssetPlanCodec(RuntimeInstance instance, ContractReader cont
         .Append("automation:definitions").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     internal static BlobReference Reference(AssetPreparationDefsBlob value) => new(value.RelativePath, value.SizeBytes, value.Sha256);
     private static AssetPreparationDefsBlob Wire(BlobReference value) => new() { RelativePath = value.RelativePath, SizeBytes = value.SizeBytes, Sha256 = value.Sha256 };
-    private static FileTreePhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
+    private static ExecutionValuesPhysicalIdentity Wire(PhysicalObjectIdentity value) => new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };
 
     private byte[] ReadBytes(BlobReference reference, List<IDisposable> held)
     {

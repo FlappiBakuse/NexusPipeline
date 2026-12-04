@@ -1,30 +1,46 @@
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Storage.Sqlite;
 using Microsoft.Data.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
+internal sealed class ScheduleResourceUnavailable(ResourceLeaseAdmission admission) : IOException("schedule_admission_blocked")
+{
+    internal Task? Released { get; } = admission.ConflictReleased;
+}
+
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
 internal sealed class ScheduleRuntimeService(IScheduleOccurrenceStore store, IScheduledExecutionAdmission admission, TimeProvider clock,
     StartupQueueDispatch? startup = null, NexusPipeline.Core.Maintenance.HostLifecycle? lifecycle = null,
-    ScheduledProviderDispatch? providers = null, RunDaysMaintenance? runDays = null)
+    ScheduledProviderDispatch? providers = null, RunDaysMaintenance? runDays = null, Func<bool>? automaticAllowed = null,
+    NexusStateDatabase? database = null,
+    NexusPipeline.Core.Configuration.RecoveryIndex? recovery = null, Settings.RuntimeConfigStore? config = null)
 {
     private readonly ScheduleTick _ticks = new();
     private readonly CancellationTokenSource _stopping = new();
     private Task _loop = Task.CompletedTask;
     private int _started;
     private long? _highestCommittedMinute;
+    private readonly ChangeSignal _inputs = new();
+    private readonly List<Task> _conflicts = [];
+    private DateTimeOffset? _retryAt;
 
     internal void Initialize()
     {
+        if (automaticAllowed?.Invoke() == false) return;
         try
         {
             runDays?.Tick();
             startup?.Initialize();
             CommitMinute();
         }
-        catch (SqliteException error) when (error.SqliteErrorCode == 5) { }
+        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6)
+        { _retryAt = clock.GetUtcNow().AddSeconds(1); }
+        catch (ScheduleResourceUnavailable) { }
+        catch (AutomationConfigurationUnavailable) { }
     }
 
     internal Task RunAsync()
@@ -35,31 +51,48 @@ internal sealed class ScheduleRuntimeService(IScheduleOccurrenceStore store, ISc
 
     internal Task TickAsync() => _ticks.Run(async () =>
     {
-        if (_stopping.IsCancellationRequested || lifecycle?.Phase == NexusPipeline.Core.Maintenance.HostLifecyclePhase.ClosePermitted) return;
+        _conflicts.Clear();
+        _retryAt = null;
+        if (_stopping.IsCancellationRequested || automaticAllowed?.Invoke() == false ||
+            lifecycle?.Phase == NexusPipeline.Core.Maintenance.HostLifecyclePhase.ClosePermitted) return;
         try
         {
             var canCommit = lifecycle is null || lifecycle.Phase == NexusPipeline.Core.Maintenance.HostLifecyclePhase.Running;
-            if (canCommit) runDays?.Tick();
-            startup?.Tick(_stopping.Token, canCommit);
-            if (canCommit) CommitMinute();
-            if (providers is not null) await providers.TickAsync(canCommit).ConfigureAwait(false);
+            if (canCommit)
+            {
+                runDays?.Tick();
+                if (runDays?.ConflictReleased is { } released) _conflicts.Add(released);
+            }
+            try { startup?.Tick(_stopping.Token, canCommit, _conflicts); }
+            catch (ScheduleResourceUnavailable error) { WaitForRelease(error); }
+            if (canCommit)
+                try { CommitMinute(); }
+                catch (ScheduleResourceUnavailable error) { WaitForRelease(error); }
+            if (providers is not null) await providers.TickAsync(canCommit, _conflicts).ConfigureAwait(false);
             foreach (var occurrence in store.ReadWaiting(64))
             {
-                if (_stopping.IsCancellationRequested) break;
+                if (_stopping.IsCancellationRequested || automaticAllowed?.Invoke() == false) break;
                 try { _ = await admission.StartAsync(occurrence, _stopping.Token).ConfigureAwait(false); }
                 catch (ExecutionSelectionException error) when (error.Message is "execution_resource_conflict" or "execution_host_unavailable" or "execution_admission_inbox_full" or
                     "execution_catalog_revision_conflict" or "execution_settings_revision_conflict")
-                { }
+                { if (error.AdmissionAvailable is { } available) _conflicts.Add(available); }
                 catch (ExecutionSelectionException error) when (error.Message == "execution_schedule_cancelled")
                 { _ = store.BlockWaiting(occurrence, "schedule_source_cancelled"); }
                 catch (ExecutionSelectionException) { _ = store.BlockWaiting(occurrence, "schedule_source_unavailable"); }
                 catch (NexusPipeline.Core.Configuration.ConfigurationException)
                 { _ = store.BlockWaiting(occurrence, "schedule_source_unavailable"); }
+                catch (ScheduleResourceUnavailable error) { WaitForRelease(error); }
                 catch (IOException error) when (error.Message == "execution_budget_continuity_unknown")
                 { _ = store.BlockWaiting(occurrence, "schedule_budget_continuity_unknown"); }
             }
         }
-        catch (SqliteException error) when (error.SqliteErrorCode == 5) { }
+        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6)
+        { _retryAt = clock.GetUtcNow().AddSeconds(1); }
+
+        catch (ScheduleResourceUnavailable error) { WaitForRelease(error); }
+
+        void WaitForRelease(ScheduleResourceUnavailable error)
+        { if (error.Released is { } released) _conflicts.Add(released); }
     });
 
     private void CommitMinute()
@@ -84,17 +117,59 @@ internal sealed class ScheduleRuntimeService(IScheduleOccurrenceStore store, ISc
 
     private async Task RunCoreAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
+        using var clockEvents = database is null ? null : new ScheduleClockEvents();
+        if (clockEvents is not null) await clockEvents.Ready.ConfigureAwait(false);
+        if (recovery is not null) recovery.Changed += Wake;
+        if (config is not null) config.Changed += Wake;
+        if (lifecycle is not null) lifecycle.PhaseChanged += Wake;
+        long clockVersion = 0, resumeVersion = 0;
         try
         {
             while (!_stopping.IsCancellationRequested)
             {
-                try { await TickAsync().ConfigureAwait(false); }
-                catch (IOException error) when (error.Message == "schedule_admission_blocked") { }
-                catch (InvalidOperationException error) when (_stopping.IsCancellationRequested && error.Message == "schedule_stopping") { break; }
-                if (_stopping.IsCancellationRequested || !await timer.WaitForNextTickAsync(_stopping.Token).ConfigureAwait(false)) break;
+                var changed = _inputs.Observe();
+                var clockChanged = clockEvents?.Changed.Observe();
+                var configured = database?.ScheduleChanged.Observe();
+                var providerChanged = providers?.Changed.Observe();
+                var now = clock.GetUtcNow();
+                if (clockEvents is not null)
+                {
+                    var resume = clockEvents.ResumeVersion;
+                    if (resume != resumeVersion)
+                    {
+                        resumeVersion = resume;
+                        _highestCommittedMinute = Math.Max(_highestCommittedMinute ?? 0, now.ToUnixTimeSeconds() / 60);
+                    }
+                    var version = clockEvents.ClockVersion;
+                    if (version != clockVersion) { clockVersion = version; providers?.InvalidatePlans(); }
+                }
+                DateTimeOffset? due = null;
+                try
+                {
+                    if (clockEvents?.IsSuspended != true && automaticAllowed?.Invoke() != false)
+                    {
+                        await TickAsync().ConfigureAwait(false);
+                        var canCommit = lifecycle is null || lifecycle.Phase == HostLifecyclePhase.Running;
+                        var deadlines = new[] { canCommit ? (store as ScheduleOccurrenceStore)?.NextDue(now) : null,
+                            canCommit ? runDays?.NextDue(now) : null, providers?.NextDue(canCommit), _retryAt };
+                        due = deadlines.Min();
+                    }
+                    else _conflicts.Clear();
+                }
+                catch (AutomationConfigurationUnavailable) { _conflicts.Clear(); }
+                var wakeups = new[] { changed, clockChanged, configured, providerChanged };
+                await ChangeSignal.WaitForAnyAsync(wakeups.OfType<Task>().Concat(_conflicts), due, clock, _stopping.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
+        catch (InvalidOperationException error) when (_stopping.IsCancellationRequested && error.Message == "schedule_stopping") { }
+        finally
+        {
+            if (recovery is not null) recovery.Changed -= Wake;
+            if (config is not null) config.Changed -= Wake;
+            if (lifecycle is not null) lifecycle.PhaseChanged -= Wake;
+        }
+
+        void Wake() => _inputs.Pulse();
     }
 }

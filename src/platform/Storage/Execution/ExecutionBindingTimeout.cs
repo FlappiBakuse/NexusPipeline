@@ -63,7 +63,7 @@ internal static class BindingTimeoutCodec
     internal static IOException Invalid() => new("execution_binding_timeout_unbound");
 }
 
-internal sealed class BindingTimeoutStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease)
+internal sealed class BindingTimeoutStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
 {
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal void Record(Guid parentJournalId, string stepId, TimeSpan consumed) => lease.PublishExecution(() =>
@@ -83,7 +83,7 @@ internal sealed class BindingTimeoutStore(RuntimeInstance instance, StateDatabas
         document["participants"]!.AsArray().Add(BindingTimeoutCodec.Participant(item, state.Total.Steps.Single(step => step.StepId == stepId).ScriptId));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document);
         _ = BindingTimeoutCodec.Read(JournalDocument.Read(bytes, contracts).Root, state.Total);
-        new JournalStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, bytes);
+        new OperationStateStore(instance, contracts).Append(parentJournalId, state.Latest.Revision, bytes);
         ExecutionAttemptProjection.Synchronize(instance, database, contracts, AttemptWriterState.Read(instance, database, contracts, parentJournalId));
     });
 }

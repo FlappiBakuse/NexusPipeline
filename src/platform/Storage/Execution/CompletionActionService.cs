@@ -18,7 +18,9 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
     private readonly CompletionActionStore _store;
     private readonly CompletionActionEffects _effects;
     private readonly RecoveryIndex _recovery;
-    private readonly TimeProvider _clock;
+    private readonly HostLifecycle _lifecycle;
+    private readonly ResourceLeaseManager _resources;
+    private readonly ChangeSignal _availability = new();
     private readonly ICompletionLocalAuthorization _authorization;
     private readonly Channel<byte> _pulse = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stopping = new();
@@ -32,12 +34,12 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
     public string? FailureCode { get; private set; }
     internal bool HasQueuedOrRunningPulse => _pulse.Reader.TryPeek(out _) || Volatile.Read(ref _processingPulse);
 
-    public CompletionActionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    public CompletionActionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality, ICompletionLocalAuthorization authorization,
         IHostCompletionExit hostExit, TimeProvider? clock = null)
         : this(instance, database, contracts, lease, lifecycle, resources, recovery, finality, authorization, hostExit, new WindowsCompletionCalls(), clock ?? TimeProvider.System) { }
 
-    internal CompletionActionService(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal CompletionActionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality, ICompletionLocalAuthorization authorization,
         IHostCompletionExit hostExit, IWindowsCompletionCalls native, TimeProvider clock)
     {
@@ -46,7 +48,7 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
             throw CompletionActionCodec.Invalid();
         var source = new CompletionIntentSource(instance, database, contracts, lease, finality);
         CompletionActionStartup.Verify(instance, database, lease, source);
-        _clock = clock; _recovery = recovery; _authorization = authorization;
+        _lifecycle = lifecycle; _resources = resources; _recovery = recovery; _authorization = authorization;
         _candidates = new(database, lease, source, Guid.NewGuid(), clock);
         _store = new(database, lease, _candidates, source, authorization, clock, new(database, lease, resources, lifecycle));
         _effects = new(_store, native, hostExit, clock);
@@ -113,6 +115,8 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
 
     private async Task LoopAsync()
     {
+        _recovery.Changed += Wake;
+        _lifecycle.PhaseChanged += Wake;
         try
         {
             while (await _pulse.Reader.WaitToReadAsync(_stopping.Token).ConfigureAwait(false))
@@ -125,7 +129,14 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
         catch (Exception error) when (IsMetadataFailure(error))
         { ReportFailure("completion_reconciliation_required"); }
-        finally { Volatile.Write(ref _processingPulse, false); }
+        finally
+        {
+            Volatile.Write(ref _processingPulse, false);
+            _recovery.Changed -= Wake;
+            _lifecycle.PhaseChanged -= Wake;
+        }
+
+        void Wake() => _availability.Pulse();
     }
 
     private async Task ProcessPulseAsync()
@@ -133,15 +144,22 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
         while (_pulse.Reader.TryRead(out _)) { }
         while (!_stopping.IsCancellationRequested && FailureCode is null)
         {
+            var availability = _availability.Observe();
+            var released = _resources.ObserveRelease();
+            var drained = _lifecycle.ObserveWorkRelease();
             _store.BeginPending();
             if (_store.PendingOperationId is not { } operation)
             {
                 if (!_candidates.HasPending()) break;
-                await Task.Delay(TimeSpan.FromSeconds(1), _clock, _stopping.Token).ConfigureAwait(false); continue;
+                await Task.WhenAny(released, availability).WaitAsync(_stopping.Token).ConfigureAwait(false);
+                continue;
             }
             if (_store.HasEnteredOrFinished) break;
             if (!_store.IsReadyToPrepare())
-            { await Task.Delay(TimeSpan.FromMilliseconds(100), _clock, _stopping.Token).ConfigureAwait(false); continue; }
+            {
+                await Task.WhenAny(drained, availability).WaitAsync(_stopping.Token).ConfigureAwait(false);
+                continue;
+            }
             var pending = _candidates.ReadPending();
             using var countdown = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
             lock (_gate) { _countdown = countdown; _countdownOperation = operation; }

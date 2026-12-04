@@ -10,7 +10,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledImagePort(StateDatabase database, ResourceLeaseManager resources,
+internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLeaseManager resources,
     InstalledExtensionConsumption consumption, string extensionId, bool allowed) : IExtensionImages
 {
     private void Require()
@@ -20,8 +20,8 @@ internal sealed class InstalledImagePort(StateDatabase database, ResourceLeaseMa
     {
         Require(); ExtensionDataNames.Require(documentName); cancellationToken.ThrowIfCancellationRequested();
         using var use = consumption.Begin();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
-        _ = ExtensionDocumentRows.Read(connection, null, extensionId, documentName);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        _ = ExtensionDocumentRows.Read(connection, null, extensionId, documentName, database.ExtensionAssets);
         var result = ExtensionImageRows.List(connection, null, extensionId, documentName);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult(result);
@@ -31,8 +31,8 @@ internal sealed class InstalledImagePort(StateDatabase database, ResourceLeaseMa
     {
         Require(); ExtensionImageBytes.RequireId(imageId); cancellationToken.ThrowIfCancellationRequested();
         using var use = consumption.Begin();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Extensions | DatabaseDomain.System);
-        var result = ExtensionImageRows.Read(connection, null, extensionId, imageId);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        var result = ExtensionImageRows.Read(connection, null, extensionId, imageId, database.ExtensionAssets);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested(); return ValueTask.FromResult(result);
     }
 
@@ -69,8 +69,8 @@ internal sealed class InstalledImagePort(StateDatabase database, ResourceLeaseMa
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionImageRows.Write(connection, transaction, identity, extensionId, documentName,
-                    expectedRevision, bytes, ids, image);
-            });
+                    expectedRevision, bytes, ids, image, database.ExtensionAssets);
+            }, durable: true);
             return ValueTask.FromResult(result);
         }
         finally

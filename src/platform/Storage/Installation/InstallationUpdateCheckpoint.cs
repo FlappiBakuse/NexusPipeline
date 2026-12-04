@@ -22,7 +22,7 @@ internal sealed class InstallationUpdateCheckpoint(RuntimeInstance instance, Con
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, NumberHandling = JsonNumberHandling.Strict,
         RespectRequiredConstructorParameters = true
     };
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal BlobReference Prepare(InstallationUpdateSource source, HostUpdateSource update, FrozenPayloadApply plan, ProcessIdentity host)
     {

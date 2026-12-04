@@ -15,7 +15,7 @@ internal static class DocumentCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = StateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance);
             using var lease = InstanceLease.Acquire(instance, new());
             var index = new StartupJournalRecovery(instance, new(), database,
                 new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
@@ -28,7 +28,7 @@ internal static class DocumentCrashFixture
                 .Select(field => new SecretDocumentEdit(subject, field, 0, SecretDisposition.Set, new SecretValue("synthetic-" + field))).ToArray();
             try
             {
-                service = new(instance, database, lease, resources, index, new(), new Observer(instance, database, operation, subject, point, report));
+                service = new(instance, database, lease, resources, index, new(), new Observer(instance, operation, subject, point, report));
                 _ = service.WriteAsync(operation, "fixture:editor", "fixture-plugin", "tasks", 1,
                     "{\"formatVersion\":1,\"name\":\"after\"}"u8.ToArray(), edits, () => { }, default).GetAwaiter().GetResult();
             }
@@ -42,16 +42,13 @@ internal static class DocumentCrashFixture
         }
     }
 
-    private sealed class Observer(RuntimeInstance instance, StateDatabase database, Guid operationId, Guid subjectId,
+    private sealed class Observer(RuntimeInstance instance, Guid operationId, Guid subjectId,
         SecretPreparationPoint target, string report) : ISecretPreparationObserver
     {
         public void Reached(SecretPreparationPoint point, Guid journalId)
         {
             if (point != target) return;
-            BlobReference parent;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System))
-                parent = SecretDocumentRows.Find(connection, null, operationId) ?? throw new IOException("fixture_parent_missing");
-            OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", instance, operationId, subjectId, journalId, parent,
+            OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", instance, operationId, subjectId,
                 point = point.ToString(), processId = Environment.ProcessId });
             Thread.Sleep(Timeout.Infinite);
         }

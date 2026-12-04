@@ -78,7 +78,7 @@ public sealed class InstallerPayloadTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "installer-payload-" + Guid.NewGuid().ToString("N"));
         ApplicationPayloadSeed.Prepare(root);
         var source = PublishedRoot();
-        foreach (var entry in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry })
+        foreach (var entry in new[] { ApplicationTree.HostEntry, ApplicationTree.MaintenanceEntry, ApplicationTree.LauncherEntry })
             File.Copy(Path.Combine(source, entry), Path.Combine(root, entry), overwrite: true);
         ApplicationPayloadSeed.Write(root);
         return root;

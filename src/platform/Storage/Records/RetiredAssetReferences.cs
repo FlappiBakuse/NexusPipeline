@@ -5,15 +5,14 @@ namespace NexusPipeline.Platform.Storage.Records;
 
 internal static class RetiredAssetReferences
 {
-    internal static HashSet<BlobReference> ReadReferenced(RuntimeInstance instance, StateDatabase database,
+    internal static HashSet<BlobReference> ReadReferenced(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, IReadOnlySet<BlobReference> content)
     {
         var referenced = new HashSet<BlobReference>();
         if (content.Count == 0) return referenced;
         var digests = content.GroupBy(item => item.Sha256).ToDictionary(group => group.Key, group => group.ToArray());
         string afterDigest = "", afterRun = ""; var afterKind = -1;
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true,
-            domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Content);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         while (true)
         {
             var rows = new List<(string Digest, Guid Run, int Kind)>();
@@ -23,8 +22,8 @@ internal static class RetiredAssetReferences
                 {
                     var name = "$digest" + index; command.Parameters.AddWithValue(name, digest); return name;
                 }).ToArray();
-                command.CommandText = "SELECT a.digest,a.run_id,a.kind,b.size_bytes,b.relative_path FROM records.record_assets a " +
-                    "LEFT JOIN content.blobs b USING(digest) WHERE a.digest IN (" + string.Join(',', parameters) + ") " +
+                command.CommandText = "SELECT a.digest,a.run_id,a.kind,b.size_bytes,b.relative_path FROM main.record_assets a " +
+                    "LEFT JOIN main.file_payload_catalog b USING(digest) WHERE a.digest IN (" + string.Join(',', parameters) + ") " +
                     "AND (a.digest,a.run_id,a.kind)>($afterDigest,$afterRun,$afterKind) ORDER BY a.digest,a.run_id,a.kind LIMIT 128;";
                 command.Parameters.AddWithValue("$afterDigest", afterDigest);
                 command.Parameters.AddWithValue("$afterRun", afterRun);

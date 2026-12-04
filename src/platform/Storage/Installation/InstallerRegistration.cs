@@ -169,8 +169,12 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
         if (runtime.InstanceId != identity.RuntimeId || PhysicalObjectIdentity.Read(runtime.RuntimeRoot) != identity.RuntimeIdentity)
             throw InstallationIdentityCodec.Invalid();
         using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), frame.SetupOwner);
-        if (initialExtensions is not null && original is null)
-            InstallerInitialExtensions.InstallAsync(runtime, lease, root, initialExtensions).GetAwaiter().GetResult();
+        var database = RuntimeStorage.Initialize(runtime, lease);
+        if (original is null && initialExtensions is not null)
+            InstallerInitialExtensions.InstallAsync(runtime, lease, database, root, initialExtensions).GetAwaiter().GetResult();
+        else if (original is null || database.Recovery.Reason is not null)
+            _ = new Journals.StartupJournalRecovery(runtime, new(), database,
+                new(root, Path.Combine(runtime.RuntimeRoot, "extensions"))).Recover(lease);
         publication.Publish(frame);
         _store.Observe(root, transactionId);
         var installed = new InstallationAnchor(paths.ManagerRoot, paths.RegistryKey).Read(root);

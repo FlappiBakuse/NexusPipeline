@@ -7,7 +7,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal static class RunConfigurationBinding
 {
-    internal static void Require(FrozenRunState state, string stepId, string targetPath, RunAttemptPlan attempt, ExecutionPlan total, ImmutableBlobStore? blobs = null, ContractReader? contracts = null, bool laterInvocation = false, ExecutionTaskRetry? taskRetry = null)
+    internal static void Require(FrozenRunState state, string stepId, string targetPath, RunAttemptPlan attempt, ExecutionPlan total, RuntimePayloadStore? blobs = null, ContractReader? contracts = null, bool laterInvocation = false, ExecutionTaskRetry? taskRetry = null)
     {
         var step = total.Steps.SingleOrDefault(item => item.StepId == stepId)
             ?? throw new IOException("run_attempt_configuration_step_unknown");

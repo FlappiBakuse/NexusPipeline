@@ -17,7 +17,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class AndroidControlStore : IDisposable
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceOperationBorrow _root;
@@ -34,16 +34,16 @@ internal sealed class AndroidControlStore : IDisposable
     private PreparedCaptureContext? _capture;
     private PreparedAndroidDevice? _device;
     private readonly List<IDisposable> _held = [];
-    internal ImmutableBlobStore Blobs { get; }
+    internal RuntimePayloadStore Blobs { get; }
 
-    private AndroidControlStore(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    private AndroidControlStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceOperationBorrow root, PreparedExecutionAdmission prepared, Guid journalId, Guid operationId, string stepId, AndroidControlClock clock, ITargetPersistenceObserver? observer)
     {
         _instance = instance; _database = database; _contracts = contracts; _lease = lease; _root = root; _prepared = prepared;
         _journalId = journalId; _operationId = operationId; _stepId = stepId; _clock = clock; _observer = observer; Blobs = new(instance, contracts);
     }
 
-    internal static AndroidControlStore ForAccepted(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static AndroidControlStore ForAccepted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, string stepId, ITargetPersistenceObserver? observer = null)
     {
         lease.VerifyHeld(instance); accepted.Prepared.RequireLive();
@@ -460,7 +460,6 @@ internal sealed class AndroidControlStore : IDisposable
     private T Publish<T>(Func<T> action) => _lease.PublishExecution(() =>
     {
         using var paths = DirectoryAttributeScope.Hold(_instance);
-        using var blobs = BlobReadScope.Hold(_instance);
         return action();
     });
 

@@ -19,9 +19,8 @@ internal static class PayloadPreparedBinding
         RegisteredJournal journal, out BlobReference reference, bool verifyContents)
     {
         if (journal.Kind is not (JournalKind.UpdateApply or JournalKind.ExtensionApply)) throw new IOException("payload_kind_unbound");
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, journal.PlanPath));
         var codec = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots);
-        reference = new(journal.PlanPath, new FileInfo(path).Length, journal.PlanDigest);
+        reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
         return verifyContents ? codec.Read(reference, journal) : codec.ReadRegistered(reference, journal, out _);
     }
 
@@ -41,10 +40,10 @@ internal static class PayloadPreparedBinding
         return gate;
     }
 
-    internal static BoundPreparedPayload Read(RuntimeInstance instance, ContractReader contracts, StateDatabase database,
+    internal static BoundPreparedPayload Read(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
         PayloadApplyRoots roots, Guid journalId, bool verifyContents = true)
     {
-        var snapshot = new RecoveryJournalRegistry(database).ReadSnapshot(journalId);
+        var snapshot = new OperationRecoveryStore(database).ReadSnapshot(journalId);
         RecoveryRegistryPolicy.Verify(snapshot);
         var registered = snapshot.Journals.Single(item => item.JournalId == journalId);
         var plan = ReadPlan(instance, contracts, roots, registered, out var reference,
@@ -53,12 +52,12 @@ internal static class PayloadPreparedBinding
         {
             var sourceCodec = new UpdateSourceCodec(instance, contracts);
             var source = sourceCodec.ReadMetadata(plan.MaintenanceSource ?? throw new IOException("maintenance_update_source_required"));
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             sourceCodec.RequireAcceptedInside(connection, transaction, source);
             transaction.Commit();
         }
-        var history = new JournalStore(instance, contracts).ReadAllRevisions(journalId);
+        var history = new OperationStateStore(instance, contracts).ReadAllRevisions(journalId);
         var projected = history.SingleOrDefault(item => item.Revision == registered.Revision) ?? throw new IOException("payload_sql_prefix_missing");
         if (projected.Phase != registered.Phase) throw new IOException("payload_sql_phase_unbound");
         var gate = RequireGate(plan, reference, new JournalEffectGate(database).Read(journalId));

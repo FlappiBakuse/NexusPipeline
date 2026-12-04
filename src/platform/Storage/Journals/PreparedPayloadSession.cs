@@ -15,9 +15,9 @@ public sealed class PreparedPayloadSession : IPayloadRecoverySession
     private readonly RuntimeInstance _instance;
     private readonly FrozenPayloadApply _plan;
     private readonly BlobReference _reference;
-    private readonly ImmutableBlobStore _blobs;
-    private readonly JournalStore _store;
-    private readonly RecoveryJournalRegistry _registry;
+    private readonly RuntimePayloadStore _blobs;
+    private readonly OperationStateStore _store;
+    private readonly OperationRecoveryStore _registry;
     private readonly JournalEffectGate _gate;
     private readonly FileEffectOutbox _outbox;
     private readonly PayloadPreparedProjection _projection;
@@ -26,7 +26,7 @@ public sealed class PreparedPayloadSession : IPayloadRecoverySession
     private readonly JsonObject _document;
     private (Type Type, int HResult)? _lastProofFailure;
 
-    public PreparedPayloadSession(RuntimeInstance instance, Guid journalId, ContractReader contracts, StateDatabase database,
+    public PreparedPayloadSession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         PayloadApplyRoots roots, Func<PayloadWriterObservation> writers, IPayloadPersistenceObserver? observer = null)
     {
         if (database.InstanceId != instance.InstanceId) throw new IOException("payload_database_instance_unbound");

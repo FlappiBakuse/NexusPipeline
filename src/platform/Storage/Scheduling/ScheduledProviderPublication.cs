@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScheduledProviderPublication(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class ScheduledProviderPublication(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ResourceLeaseManager resources, TimeProvider clock)
 {
     internal AcceptedProviderInvocation? Accept(ObservedWorkPlans plans, ScheduledProviderOccurrence occurrence,
@@ -23,15 +23,15 @@ internal sealed class ScheduledProviderPublication(RuntimeInstance instance, Sta
         }
         else if (manual is not null || plans.Entry.SupportsManual) throw ScheduledProviderCodec.Invalid();
         var operation = occurrence.Invocation.OccurrenceId;
-        using var root = resources.TryAcquire(operation, AcceptedProviderInvocation.Claims(plans.Entry.ExtensionId)).Lease ??
-            throw new IOException("schedule_admission_blocked");
+        var admission = resources.TryAcquire(operation, AcceptedProviderInvocation.Claims(plans.Entry.ExtensionId));
+        using var root = admission.Lease ?? throw new ScheduleResourceUnavailable(admission);
         return lease.PublishExecution(() =>
         {
             var now = clock.GetUtcNow();
             if (now.Offset != TimeSpan.Zero || now.ToUnixTimeSeconds() / 60 != occurrence.TriggerUtcMinute ||
                 counter.Read().IsExhausted) return null;
             plans.Entry.Use(() => true);
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 if (ScheduledProviderRows.Find(connection, transaction, operation) is { } prior)
@@ -99,7 +99,7 @@ internal sealed class ScheduledProviderPublication(RuntimeInstance instance, Sta
             {
                 if (NexusPipeline.Platform.Processes.WriterStopEvidence.ObserveProcess(before.Source.Document.Creator.Process) != WriterState.Stopped)
                     throw new IOException("scheduled_provider_owner_unconfirmed");
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.All);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
                 using var transaction = DatabaseConnections.BeginRead(connection);
                 var current = new ScheduledProviderEvidence(instance, contracts).Read(before.Source.Reference, connection, transaction);
                 transaction.Commit();
@@ -133,7 +133,7 @@ internal sealed class ScheduledProviderPublication(RuntimeInstance instance, Sta
     internal ScheduledProviderState Read(AcceptedProviderInvocation invocation)
     {
         Require();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var state = new ScheduledProviderEvidence(instance, contracts).Read(invocation.Source.Reference, connection, transaction);
         if (state.Source.Document.Creator != JournalWriterStore.CurrentWriter ||
@@ -231,7 +231,7 @@ internal sealed class ScheduledProviderPublication(RuntimeInstance instance, Sta
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw ScheduledProviderCodec.Invalid();
     }
 }

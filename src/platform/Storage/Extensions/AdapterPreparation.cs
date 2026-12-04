@@ -12,8 +12,8 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AdapterPreparation(StateDatabase database, ExtensionActivator activator, SecretAccessPolicy secrets,
-    ProjectCompilationService compilation, ImmutableBlobStore blobs)
+internal sealed class AdapterPreparation(NexusStateDatabase database, ExtensionActivator activator, SecretAccessPolicy secrets,
+    ProjectCompilationService compilation, RuntimePayloadStore blobs)
 {
     internal ValueTask<TaskAdapter> ExecuteAsync(ResolvedAdapterSelection source, string phase, CancellationToken cancellation,
         IReadOnlyList<TaskDefinitionsResource>? candidateResources = null)

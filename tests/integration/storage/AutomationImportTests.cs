@@ -170,7 +170,7 @@ public sealed class AutomationImportTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-import-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var store = new AutomationDefinitionStore(database);
         if (populate)
         {
@@ -181,5 +181,5 @@ public sealed class AutomationImportTests
     }
 
     private static string[] Fingerprints(string root) => RuntimeFingerprint.Capture(root);
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, AutomationDefinitionStore Store);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, AutomationDefinitionStore Store);
 }

@@ -47,7 +47,7 @@ public sealed class BindingSuccessTests
         var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Cancelled, DispatchIntentCodec.Reason);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal(1, ExecutionBindingSuccesses.Today(fixture.Source.Database, DateTimeOffset.UtcNow).GetValueOrDefault(binding));
-        var history = new JournalStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.ParentId);
+        var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.ParentId);
         fixture.Source.Database.Write((connection, transaction) =>
         {
             ExecutionBindingSuccesses.Project(connection, transaction, fixture.State, history[^1], history);

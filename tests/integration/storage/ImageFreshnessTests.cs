@@ -17,7 +17,7 @@ public sealed class ImageFreshnessTests
         {
             var receipt = await fixture.RunAsync(); var source = fixture.Source;
             new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database, new());
+            var reader = new ImageCatalogReader(source.Instance, source.Database);
             var query = new NexusPipeline.Core.Records.ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
             var original = Assert.Single(reader.ReadPage(query).Items);
             var state = fixture.State;

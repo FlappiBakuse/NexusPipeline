@@ -15,7 +15,7 @@ internal sealed class InstallationUpdateFixture : IDisposable
     internal InstallerRegistrationFixture Product { get; } = new();
     internal InstallationIdentity Original { get; }
     internal RuntimeInstance Instance { get; }
-    internal StateDatabase Database { get; }
+    internal NexusStateDatabase Database { get; }
     internal FrozenPayloadApply Plan { get; }
     internal HostUpdateSource Source { get; }
     internal InstallationUpdateSource Installation { get; }
@@ -31,11 +31,11 @@ internal sealed class InstallationUpdateFixture : IDisposable
         Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", Product.Root);
         Instance = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
         using var lease = InstanceLease.Acquire(Instance, new());
-        Database = StateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance);
         _ = new StartupJournalRecovery(Instance, new(), Database,
             new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(lease);
-        var blobs = new ImmutableBlobStore(Instance, new());
-        var archive = new FileTreeArchive(new(SnapshotBudget.Default), blobs);
+        var blobs = new RuntimePayloadStore(Instance, new());
+        var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var before = archive.CaptureApplication(Product.Application, default);
         archive.MaterializeNew(before, Path.Combine(Product.Root, "candidate-update"), default);
         var candidate = Path.Combine(Product.Root, "candidate-update");

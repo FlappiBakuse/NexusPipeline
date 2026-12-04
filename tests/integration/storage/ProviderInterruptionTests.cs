@@ -27,7 +27,7 @@ public sealed class ProviderInterruptionTests
         Assert.Equal(RecoveryOutcome.Restored, first.Facts.Recovery);
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
         RequireStopped(fixture, first);
-        var journal = new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
+        var journal = new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
         var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
         retries.Tick(DateTimeOffset.UtcNow);
         if (!declared || !approved)
@@ -57,7 +57,7 @@ public sealed class ProviderInterruptionTests
             Assert.True(new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()).IsFinal(second));
         }
         Assert.Equal(first, new AttemptReceiptStore(fixture.Source.Database).Read(first.Facts.AttemptId));
-        Assert.Equal(journal, new JournalStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
+        Assert.Equal(journal, new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export());
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
         Assert.True(fixture.Base.Index.Current.IsReady);

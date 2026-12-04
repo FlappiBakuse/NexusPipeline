@@ -123,8 +123,8 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Null(await fixture.Consumer.RunNextAsync());
         Assert.Equal(count * 3, fixture.Count("execution_run_budget_observations"));
 
-        var reopened = StateDatabase.ObserveMaintenancePeer(source.Instance);
-        using (var connection = DatabaseConnections.Open(reopened.DatabasePath, readOnly: true, allowPooling: false, domains: DatabaseDomain.Runtime))
+        var reopened = NexusStateDatabase.ObserveMaintenancePeer(source.Instance);
+        using (var connection = DatabaseConnections.Open(reopened.DatabasePath, readOnly: true, allowPooling: false))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             foreach (var occurrence in scheduled)
@@ -253,6 +253,12 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
                     "DELETE FROM main.operations WHERE operation_id BETWEEN $0 AND $1;",
                     "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004096");
                 Assert.Equal(4096, removeStarts.ExecuteNonQuery());
+                using var enqueue = DatabaseConnections.Command(writer, setup, """
+                    INSERT INTO main.scheduled_occurrences_waiting
+                    SELECT occurrence_id, trigger_utc_minute FROM main.scheduled_occurrences
+                    WHERE start_operation_id BETWEEN $0 AND $1;
+                    """, "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004096");
+                Assert.Equal(4096, enqueue.ExecuteNonQuery());
             }
             ScheduledProviderRows.RequireCapacity(writer, setup, 0);
             setup.Commit();
@@ -286,186 +292,72 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.InRange(batches, 0, 60);
     }
 
-    [Fact(DisplayName = "A Due Minute Reuses An Unchanged Catalog And Rejects An Edit Before Its Write Lock")]
+    [Fact(DisplayName = "A Due Minute Rechecks The Schedule File Before Its Write Transaction")]
     public void ChecksCatalogAtMinuteCommit()
     {
         var clock = new ScheduleNativeFixture.FrozenScheduleClock(PlanBuilderFixture.CreatedAt);
         using var fixture = new ScheduleNativeFixture(clock);
         var source = fixture.Source;
         source.Lease.BindDatabase(source.Database);
-        var path = source.Database.DatabasePath;
-        var catalogRevision = source.Definitions.ReadRevision();
-        using (var writer = DatabaseConnections.Open(path))
-        using (var command = writer.CreateCommand())
+        var path = Path.Combine(new NexusPipeline.Platform.Storage.RuntimeLayout(source.Instance).Config, "schedules.json");
+        var bytes = File.ReadAllBytes(path);
+        var schedules = System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsArray();
+        Assert.Single(schedules)!["isEnabled"] = false;
+        var injected = false;
+        Exception? writeError = null;
+        SQLitePCL.strdelegate_trace inject = (_, sql) =>
         {
-            command.CommandText = "SELECT seq FROM pragma_database_list WHERE name='automation';";
-            var automation = Assert.IsType<long>(command.ExecuteScalar());
-            command.CommandText = "EXPLAIN BEGIN IMMEDIATE;";
-            using var plan = command.ExecuteReader();
-            var reservesAutomation = false;
-            while (plan.Read())
-                reservesAutomation |= plan.GetString(1) == "Transaction" && plan.GetInt64(2) == automation && plan.GetInt64(3) == 1;
-            Assert.True(reservesAutomation);
-            output.WriteLine($"due-minute writer-reserves-automation={reservesAutomation}");
+            if (injected || !sql.StartsWith("BEGIN IMMEDIATE", StringComparison.Ordinal)) return;
+            injected = true;
+            try { File.WriteAllText(path, schedules.ToJsonString()); }
+            catch (Exception error) { writeError = error; }
+        };
+        SQLitePCL.sqlite3 handle;
+        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath))
+        {
+            handle = writer.Handle!;
+            SQLitePCL.raw.sqlite3_trace(handle, inject, null);
         }
-
-        var changed = TraceWrite(() => Assert.Equal("schedule_source_revision_conflict",
-            Assert.Throws<IOException>(() => fixture.Store.CommitCurrentMinute()).Message), disableBeforeBegin: true);
-        Assert.Equal(catalogRevision, source.Definitions.ReadRevision());
+        try
+        {
+            Assert.Equal("schedule_source_revision_conflict",
+                Assert.Throws<IOException>(() => fixture.Store.CommitCurrentMinute()).Message);
+        }
+        finally { SQLitePCL.raw.sqlite3_trace(handle, (SQLitePCL.strdelegate_trace?)null, null); }
+        Assert.True(injected);
+        Assert.Null(writeError);
         Assert.Equal(0, fixture.Store.ReadCheckpoint().Watermark.Revision);
-        Assert.Equal(0, fixture.Count("schedule_minute_claims"));
         Assert.Equal(0, fixture.Count("scheduled_occurrences"));
-        fixture.Sql("UPDATE automation.schedules SET enabled=1;");
 
-        int catalogBytes;
-        using (var connection = DatabaseConnections.Open(path, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-            catalogBytes = BoundedJson.Serialize(AutomationRows.Read(connection, transaction)).Length;
-
-        ScheduledOccurrence? accepted = null;
-        var stable = TraceWrite(() => accepted = Assert.Single(fixture.Store.CommitCurrentMinute()));
-        Assert.NotNull(accepted);
-        Assert.Equal(catalogRevision, accepted.Frozen.CatalogRevision);
-        Assert.Equal(ScheduleOccurrencePhase.WaitingForAdmission, accepted.Phase);
+        File.WriteAllBytes(path, bytes);
+        var accepted = Assert.Single(fixture.Store.CommitCurrentMinute());
         Assert.Equal(accepted, Assert.Single(fixture.Store.CommitCurrentMinute()));
         Assert.Equal(1, fixture.Count("schedule_minute_claims"));
-        Assert.Equal(1, fixture.Count("scheduled_occurrences"));
-        output.WriteLine($"due-minute changed-catalog-selects={changed.Length} stable-catalog-selects={stable.Length} catalog-document-bytes={catalogBytes}");
-        Assert.Equal(17, changed.Length);
-        Assert.Empty(stable);
-
-        string[] TraceWrite(Action commit, bool disableBeforeBegin = false)
-        {
-            var statements = new List<string>();
-            Exception? writeError = null;
-            var injected = false;
-            SQLitePCL.strdelegate_trace capture = (_, sql) =>
-            {
-                statements.Add(sql);
-                if (!disableBeforeBegin || injected || !sql.StartsWith("BEGIN IMMEDIATE", StringComparison.Ordinal)) return;
-                injected = true;
-                try
-                {
-                    // This second SQLite connection commits after the scan, before the writer acquires its reservation.
-                    using var other = DatabaseConnections.Open(path, allowPooling: false, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation);
-                    using var command = DatabaseConnections.Command(other, null,
-                        "UPDATE automation.schedules SET enabled=0 WHERE schedule_id=$0;", fixture.ScheduleId.ToString("D"));
-                    if (command.ExecuteNonQuery() != 1) throw new IOException("Fixture schedule did not change");
-                }
-                catch (Exception error) { writeError = error; }
-            };
-            SQLitePCL.sqlite3 handle;
-            using (var writer = DatabaseConnections.Open(path))
-            {
-                handle = writer.Handle!;
-                SQLitePCL.raw.sqlite3_trace(handle, capture, null);
-            }
-            var started = Stopwatch.GetTimestamp();
-            try { commit(); }
-            finally { SQLitePCL.raw.sqlite3_trace(handle, (SQLitePCL.strdelegate_trace?)null, null); }
-            var elapsed = Stopwatch.GetElapsedTime(started);
-            Assert.Equal(disableBeforeBegin, injected);
-            Assert.Null(writeError);
-            output.WriteLine($"due-minute changed={injected} traced-writer-statements={statements.Count} elapsed-ms={elapsed.TotalMilliseconds:F3}");
-            return statements.Where(sql => sql.Contains("FROM automation.", StringComparison.Ordinal) &&
-                !sql.Contains(".sqlite_schema", StringComparison.Ordinal)).ToArray();
-        }
     }
 
-    [Fact(DisplayName = "Idle Minutes Reuse The Verified Catalog And Detect Changes Without A New Catalog Revision")]
+    [Fact(DisplayName = "Idle Minutes Observe Manually Edited Schedule Files And Recover After Correction")]
     public void RefreshesIdleCatalog()
     {
         var clock = new MovingScheduleClock(PlanBuilderFixture.CreatedAt);
         using var fixture = new ScheduleNativeFixture(clock);
         var source = fixture.Source;
-        source.Lease.BindDatabase(source.Database);
-        const DatabaseDomain domains = DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.System;
-        var cold = TraceIdle();
-        var warm = TraceIdle();
-        Assert.Equal(17, CatalogReads(cold).Length);
-        using (var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: domains))
-        using (var transaction = DatabaseConnections.BeginRead(reader))
-        {
-            var coldRows = CatalogReads(cold).Sum(sql => Rows(reader, transaction, sql));
-            var warmRows = CatalogReads(warm).Sum(sql => Rows(reader, transaction, sql));
-            output.WriteLine($"idle-catalog cold-selects={CatalogReads(cold).Length} cold-rows={coldRows} warm-selects={CatalogReads(warm).Length} warm-rows={warmRows} cold-role-statements={cold.Length} warm-role-statements={warm.Length}");
-            using var explain = DatabaseConnections.Command(reader, transaction,
-                "EXPLAIN QUERY PLAN " + CatalogReads(cold).Single(sql => sql.Contains("FROM automation.schedules ORDER BY", StringComparison.Ordinal)));
-            using var plan = explain.ExecuteReader();
-            while (plan.Read()) output.WriteLine(plan.GetString(3));
-        }
-
-        for (var i = 0; i < 5; i++) Idle();
-        const int iterations = 32;
-        using var process = Process.GetCurrentProcess();
-        var cpuBefore = process.TotalProcessorTime;
-        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-        var started = Stopwatch.GetTimestamp();
-        for (var i = 0; i < iterations; i++) Idle();
-        var elapsed = Stopwatch.GetElapsedTime(started);
-        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
-        var cpu = process.TotalProcessorTime - cpuBefore;
-        output.WriteLine($"idle-catalog warm-minutes={iterations} elapsed-ms={elapsed.TotalMilliseconds:F3} process-cpu-ms={cpu.TotalMilliseconds:F3} process-allocated-bytes={allocated}");
-
-        var revision = source.Definitions.ReadRevision();
-        var original = Assert.Single(source.Definitions.Read().Schedules);
-        fixture.Sql("UPDATE automation.schedules SET weekdays_json='[8]';");
-        Assert.Equal(revision, source.Definitions.ReadRevision());
-        Assert.Equal("automation_schedule_invalid", Assert.Throws<AutomationDefinitionException>(Idle).Message);
-        fixture.Sql("UPDATE automation.schedules SET weekdays_json='[" + original.Weekdays.Single() + "]';");
-        Idle();
-        var now = clock.GetUtcNow();
-        var due = original with { LocalMinute = now.Hour * 60 + now.Minute, IsEnabled = false };
-        var disabled = Save(due);
+        clock.Advance();
         Assert.Empty(fixture.Store.CommitCurrentMinute());
-        Assert.Equal(0, fixture.Store.ReadCheckpoint().Watermark.Revision);
-        var enabled = Save(disabled with { IsEnabled = true });
+        var path = Path.Combine(new NexusPipeline.Platform.Storage.RuntimeLayout(source.Instance).Config, "schedules.json");
+        var bytes = File.ReadAllBytes(path);
+        var schedules = System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsArray();
+        Assert.Single(schedules)!["weekdays"] = new System.Text.Json.Nodes.JsonArray(System.Text.Json.Nodes.JsonValue.Create(8));
+        File.WriteAllText(path, schedules.ToJsonString());
+        clock.Advance();
+        Assert.Throws<IOException>(() => fixture.Store.CommitCurrentMinute());
+
+        var restored = System.Text.Json.Nodes.JsonNode.Parse(bytes)!.AsArray();
+        var now = clock.GetUtcNow();
+        Assert.Single(restored)!["localMinute"] = now.Hour * 60 + now.Minute;
+        File.WriteAllText(path, restored.ToJsonString());
         var accepted = Assert.Single(fixture.Store.CommitCurrentMinute());
-        Assert.Equal(enabled.Revision, accepted.Frozen.ScheduleRevision);
         Assert.Equal(ScheduleOccurrencePhase.WaitingForAdmission, accepted.Phase);
         Assert.Equal(accepted, Assert.Single(fixture.Store.CommitCurrentMinute()));
-        Assert.Equal(1, fixture.Count("schedule_minute_claims"));
-        Assert.Empty(CatalogReads(warm));
-
-        AutomationSchedule Save(AutomationSchedule schedule)
-        {
-            var changes = new AutomationChanges(source.Definitions.ReadRevision(), [], [], [], [], [], [schedule], []);
-            source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "idle-schedule", changes), changes, clock.GetUtcNow());
-            return Assert.Single(source.Definitions.Read().Schedules);
-        }
-
-        void Idle()
-        {
-            clock.Advance();
-            Assert.Empty(fixture.Store.CommitCurrentMinute());
-        }
-
-        string[] TraceIdle()
-        {
-            var statements = new List<string>();
-            SQLitePCL.sqlite3 handle;
-            using (var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: domains))
-            {
-                handle = reader.Handle!;
-                SQLitePCL.strdelegate_trace capture = (_, sql) => statements.Add(sql);
-                SQLitePCL.raw.sqlite3_trace(handle, capture, null);
-            }
-            try { Idle(); }
-            finally { SQLitePCL.raw.sqlite3_trace(handle, (SQLitePCL.strdelegate_trace?)null, null); }
-            return statements.ToArray();
-        }
-
-        static string[] CatalogReads(string[] sql) => sql.Where(statement => statement.Contains("FROM automation.", StringComparison.Ordinal) &&
-            !statement.Contains(".sqlite_schema", StringComparison.Ordinal)).ToArray();
-
-        static int Rows(SqliteConnection connection, SqliteTransaction transaction, string sql)
-        {
-            using var command = DatabaseConnections.Command(connection, transaction, sql);
-            using var reader = command.ExecuteReader();
-            var count = 0;
-            while (reader.Read()) count++;
-            return count;
-        }
     }
 
     [Theory]

@@ -1,7 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
@@ -106,9 +104,9 @@ public sealed class ProxySecretTests
         using var root = Root(fixture, out var owner);
         using var credential = fixture.Service.PrepareProxyCredential(root, owner);
         Execute(fixture, fault == "revision"
-            ? "UPDATE system.secret_fields SET revision=revision+1 WHERE owner_kind='host';"
-            : "UPDATE system.secret_fields SET secret_id=NULL WHERE owner_kind='extension'; " +
-                "UPDATE system.secret_fields SET secret_id=$id WHERE owner_kind='host';", alternate.SecretId?.ToString("D"));
+            ? "UPDATE main.secret_fields SET revision=revision+1 WHERE owner_kind='host';"
+            : "UPDATE main.secret_fields SET secret_id=NULL WHERE owner_kind='extension'; " +
+                "UPDATE main.secret_fields SET secret_id=$id WHERE owner_kind='host';", alternate.SecretId?.ToString("D"));
         var before = PersistentFingerprints(fixture);
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() => credential.Use(_ =>
             throw new Exception("stale_credential_callback_reached"))).Message);
@@ -140,41 +138,6 @@ public sealed class ProxySecretTests
         Assert.Equal(before, PersistentFingerprints(fixture));
     }
 
-    [Theory(DisplayName = "Frozen Host Secret Plans Reject Unknown Or Cross Namespace Metadata Before Acceptance")]
-    [InlineData("missing-owner")]
-    [InlineData("unknown-owner")]
-    [InlineData("host-extension")]
-    [InlineData("host-field")]
-    [InlineData("host-instance")]
-    public void RejectsUnknownNamespaces(string fault)
-    {
-        using var fixture = SecretTestRuntime.Create();
-        var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
-        using var value = new SecretValue(Canary);
-        var codec = new PreparationPlanCodec(fixture.Instance, new(), fixture.Database);
-        using var prepared = codec.Freeze(SecretFieldStore.Identity(Guid.NewGuid(), host, 0, SecretDisposition.Set),
-            Guid.NewGuid(), host, 0, value);
-        var saved = prepared.Plan.Export();
-        var changed = JsonNode.Parse(saved)!.AsObject();
-        Assert.Equal("host", changed["ownerKind"]!.GetValue<string>());
-        Assert.False(changed.ContainsKey("extensionId"));
-        switch (fault)
-        {
-            case "missing-owner": changed.Remove("ownerKind"); break;
-            case "unknown-owner": changed["ownerKind"] = "system"; break;
-            case "host-extension": changed["extensionId"] = "host"; break;
-            case "host-field": changed["field"] = "arbitrary"; break;
-            case "host-instance": changed["subjectId"] = Guid.NewGuid().ToString("D"); break;
-        }
-        var before = PersistentFingerprints(fixture);
-        var error = Record.Exception(() => codec.Decode(Encoding.UTF8.GetBytes(changed.ToJsonString())));
-        Assert.True(error is IOException or JsonException, error?.ToString());
-        Assert.Equal(saved, prepared.Plan.Export());
-        Assert.Equal(before, PersistentFingerprints(fixture));
-        Assert.Empty(new RecoveryJournalRegistry(fixture.Database).ReadSnapshot().Journals);
-        AssertNoPlaintext(fixture);
-    }
-
     [Theory(DisplayName = "Startup Diagnoses Host Namespace Damage Without Repairing Source Bytes")]
     [InlineData("foreign-instance")]
     [InlineData("unknown-owner")]
@@ -188,13 +151,13 @@ public sealed class ProxySecretTests
         var foreign = Guid.NewGuid().ToString("D");
         Execute(fixture, fault switch
         {
-            "foreign-instance" => "UPDATE system.secret_fields SET owner_id=$id,subject_id=$id WHERE owner_kind='host';",
-            "unknown-owner" => "PRAGMA ignore_check_constraints=ON; UPDATE system.secret_fields SET owner_kind='system' WHERE owner_kind='host';",
-            _ => "PRAGMA ignore_check_constraints=ON; UPDATE system.secret_fields SET field='arbitrary' WHERE owner_kind='host';"
+            "foreign-instance" => "UPDATE main.secret_fields SET owner_id=$id,subject_id=$id WHERE owner_kind='host';",
+            "unknown-owner" => "PRAGMA ignore_check_constraints=ON; UPDATE main.secret_fields SET owner_kind='system' WHERE owner_kind='host';",
+            _ => "PRAGMA ignore_check_constraints=ON; UPDATE main.secret_fields SET field='arbitrary' WHERE owner_kind='host';"
         }, foreign);
         var before = PersistentFingerprints(fixture);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "namespace-diagnostics");
-        Assert.ThrowsAny<IOException>(() => StateDatabase.OpenExisting(fixture.Instance, diagnostics,
+        Assert.ThrowsAny<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics,
             new JournalStartupAdmission(fixture.Instance, new())));
         Assert.Equal(before, PersistentFingerprints(fixture));
     }
@@ -207,7 +170,7 @@ public sealed class ProxySecretTests
         var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
         var state = await fixture.Service.ApplyAsync(Guid.NewGuid(), host, 0, SecretDisposition.Set, material, default);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "valid-diagnostics");
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, diagnostics, new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics, new JournalStartupAdmission(fixture.Instance, new()));
         var service = new SecretFieldService(fixture.Instance, reopened, fixture.Lease, fixture.Resources, fixture.Index, new());
         using var root = Root(fixture, out var owner);
         using var prepared = service.PrepareProxyCredential(root, owner);
@@ -245,14 +208,14 @@ public sealed class ProxySecretTests
         var payload = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
         var ciphertext = File.ReadAllBytes(payload);
         var operation = Guid.NewGuid();
-        Execute(fixture, "CREATE TRIGGER system.fail_host_publication BEFORE UPDATE ON secret_fields WHEN NEW.owner_kind='host' " +
+        Execute(fixture, "CREATE TRIGGER main.fail_host_publication BEFORE UPDATE ON secret_fields WHEN NEW.owner_kind='host' " +
             "BEGIN SELECT RAISE(ABORT,'fixture_host_field_rollback'); END;");
         await Assert.ThrowsAsync<SqliteException>(async () =>
             await fixture.Service.ApplyAsync(operation, host, 1, SecretDisposition.Clear, null, default));
-        Assert.DoesNotContain(new RecoveryJournalRegistry(fixture.Database).ReadHistory(), journal => journal.OperationId == operation);
+        Assert.DoesNotContain(new OperationRecoveryStore(fixture.Database).ReadHistory(), journal => journal.OperationId == operation);
         Assert.Equal(state, await fixture.Service.GetStateAsync(host, default));
         Assert.Equal(ciphertext, File.ReadAllBytes(payload));
-        Execute(fixture, "DROP TRIGGER system.fail_host_publication;");
+        Execute(fixture, "DROP TRIGGER main.fail_host_publication;");
         using (var root = Root(fixture, out var owner))
         using (var prepared = fixture.Service.PrepareProxyCredential(root, owner))
             prepared.Use(secret => Assert.True(secret.SequenceEqual(Canary)));

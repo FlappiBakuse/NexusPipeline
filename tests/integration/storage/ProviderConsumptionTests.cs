@@ -37,7 +37,7 @@ public sealed class ProviderConsumptionTests
             File.WriteAllText(sibling, "{}");
             try { Assert.ThrowsAny<IOException>(() => provider.Use(package => package.Manifest.ExtensionId)); }
             finally { File.Delete(sibling); }
-            using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, domains: DatabaseDomain.Runtime | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System | DatabaseDomain.Content);
+            using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
             command.Parameters.AddWithValue("$journal", fixture.Accepted.JournalId.ToString("D"));
@@ -120,7 +120,7 @@ public sealed class ProviderConsumptionTests
         }
         Assert.Equal("execution_no_enabled_bindings", Assert.Throws<ExecutionSelectionException>(() => fixture.Start()).Message);
         Assert.Equal(0, fixture.Execution.Inbox.PendingCount); Assert.False(File.Exists(fixture.Marker));
-        Assert.Equal(JournalPhase.Committed, new RecoveryJournalRegistry(fixture.Source.Database)
+        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(fixture.Source.Database)
             .ReadJournal(fixture.Accepted.JournalId).Phase);
     }
 

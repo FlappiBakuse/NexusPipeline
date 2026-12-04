@@ -1,5 +1,6 @@
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Storage.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
@@ -7,30 +8,34 @@ namespace NexusPipeline.Platform.Storage.Notifications;
 internal sealed class NotificationAttachment : IDisposable
 {
     private readonly Stream _held;
+    private readonly IDisposable _retention;
     internal string FileName { get; }
     internal string ContentType { get; }
     internal long SizeBytes { get; }
 
-    private NotificationAttachment(Stream held, RecordAsset asset, string extension, string contentType)
-    { _held = held; FileName = asset.Sha256 + extension; ContentType = contentType; SizeBytes = asset.SizeBytes; }
+    private NotificationAttachment(Stream held, IDisposable retention, RecordAsset asset)
+    {
+        _held = held;
+        _retention = retention;
+        FileName = asset.Sha256 + ".png";
+        ContentType = "image/png";
+        SizeBytes = asset.SizeBytes;
+    }
 
-    internal static NotificationAttachment? Open(RuntimeInstance instance, StateDatabase database, ContractReader contracts, RecordAsset? asset)
+    internal static NotificationAttachment? Open(RuntimeInstance instance, RecordAsset? asset)
     {
         if (asset is null) return null;
-        var held = new RecordAssetStore(database, new(instance, contracts)).OpenVerified(asset);
+        asset.Validate();
+        if (asset.Kind != RecordAssetKind.Screenshot) throw NotificationReceiptCodec.Invalid();
+        var retention = RunMediaRetention.Hold(instance, asset.RunId);
         try
         {
-            Span<byte> header = stackalloc byte[12];
-            var read = held.Read(header); held.Position = 0;
-            if (read >= 8 && header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
-                return new(held, asset, ".png", "image/png");
-            if (read >= 3 && header[0] == 255 && header[1] == 216 && header[2] == 255)
-                return new(held, asset, ".jpg", "image/jpeg");
-            if (read >= 12 && header[..4].SequenceEqual("RIFF"u8) && header.Slice(8, 4).SequenceEqual("WEBP"u8))
-                return new(held, asset, ".webp", "image/webp");
-            throw new IOException("notification_attachment_format_unsupported");
+            using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
+            var indexed = NotificationReceiptAssets.Find(connection, null, asset.RunId, asset.Sha256);
+            if (indexed is null || indexed.Item.SizeBytes != asset.SizeBytes) throw NotificationReceiptCodec.Invalid();
+            return new(RunImageIndex.OpenVerified(instance, indexed), retention, asset);
         }
-        catch { held.Dispose(); throw; }
+        catch { retention.Dispose(); throw; }
     }
 
     internal Stream OpenRead()
@@ -39,7 +44,11 @@ internal sealed class NotificationAttachment : IDisposable
         return new BorrowedStream(_held);
     }
 
-    public void Dispose() => _held.Dispose();
+    public void Dispose()
+    {
+        try { _held.Dispose(); }
+        finally { _retention.Dispose(); }
+    }
 
     private sealed class BorrowedStream(Stream source) : Stream
     {

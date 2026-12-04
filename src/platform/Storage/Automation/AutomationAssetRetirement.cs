@@ -11,23 +11,23 @@ namespace NexusPipeline.Platform.Storage.Automation;
 
 internal sealed class AutomationAssetRetirement : IDisposable
 {
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly Guid[] _scripts;
     private readonly string _ownershipDigest;
     private readonly List<(FrozenFileCleanup Plan, BlobReference Reference)> _plans = [];
     private readonly List<IDisposable> _held = [];
     private readonly JournalWriter _writer;
 
-    private AutomationAssetRetirement(StateDatabase database, Guid[] scripts, string ownershipDigest)
+    private AutomationAssetRetirement(NexusStateDatabase database, Guid[] scripts, string ownershipDigest)
         { _database = database; _scripts = scripts; _ownershipDigest = ownershipDigest; _writer = JournalWriterStore.CurrentWriter; }
 
-    internal static AutomationAssetRetirement? Prepare(StateDatabase database, OperationIdentity operation, AutomationChanges changes)
+    internal static AutomationAssetRetirement? Prepare(NexusStateDatabase database, OperationIdentity operation, AutomationChanges changes)
     {
         if (changes.Removed.IsDefault) throw new AutomationDefinitionException("automation_changes_limit");
         var scripts = changes.Removed.Where(value => value.Kind == AutomationDefinitionKind.Script).Select(value => value.Id).Distinct().Order().ToArray();
         if (scripts.Length == 0) return null;
         IReadOnlyList<Ownership> ownership;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Content))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
         using (var transaction = DatabaseConnections.BeginRead(connection)) ownership = Read(connection, transaction, scripts);
         var result = new AutomationAssetRetirement(database, scripts, Digest(ownership));
         try
@@ -38,7 +38,7 @@ internal sealed class AutomationAssetRetirement : IDisposable
             if (candidates.Length == 0) return result;
             var instance = new InstanceRoot(new()).OpenExisting(database.RuntimeRoot);
             if (instance.InstanceId != database.InstanceId) throw new IOException("automation_retirement_instance_unbound");
-            var blobs = new ImmutableBlobStore(instance, new());
+            var blobs = new RuntimePayloadStore(instance, new());
             var codec = new CleanupPlanCodec(instance, new(), blobs);
             foreach (var batch in candidates.Chunk(256))
             {
@@ -62,20 +62,27 @@ internal sealed class AutomationAssetRetirement : IDisposable
                 item.Reference.RelativePath, item.Reference.Sha256, item.Plan.Items.Select(value => "blob:" + value.Blob.Sha256).Order(StringComparer.Ordinal).ToArray());
             var effects = item.Plan.Items.Select(value => new FileEffect(journal.JournalId, value.StepId, FileEffectAction.RemoveOwned,
                 FileEffectState.Pending, item.Reference.Sha256, null)).ToArray();
-            RecoveryJournalRegistry.RegisterInside(connection, transaction, journal, effects, _writer);
+            OperationRecoveryStore.RegisterInside(connection, transaction, journal, effects, _writer);
         }
         foreach (var script in _scripts)
-            AutomationRowWriter.Row(connection, transaction, "DELETE FROM automation.automation_asset_owners WHERE automation_id=$0;", script);
+            DatabaseConnections.Execute(connection, transaction, "DELETE FROM main.automation_asset_owners WHERE automation_id=$0;", script);
         foreach (var asset in ownership.Select(value => value.AssetId).Distinct())
-            AutomationRowWriter.Row(connection, transaction, "DELETE FROM automation.automation_assets WHERE asset_id=$0 AND NOT EXISTS " +
-                "(SELECT 1 FROM automation.automation_asset_owners WHERE asset_id=$0);", asset);
+            DatabaseConnections.Execute(connection, transaction, "DELETE FROM main.automation_assets WHERE asset_id=$0 AND NOT EXISTS " +
+                "(SELECT 1 FROM main.automation_asset_owners WHERE asset_id=$0);", asset);
+        foreach (var digest in ownership.Select(value => value.Blob.Sha256).Distinct(StringComparer.Ordinal))
+            DatabaseConnections.Execute(connection, transaction, """
+                DELETE FROM file_payload_catalog WHERE digest=$0
+                  AND NOT EXISTS(SELECT 1 FROM automation_assets WHERE digest=$0)
+                  AND NOT EXISTS(SELECT 1 FROM configuration_revision_assets WHERE digest=$0)
+                  AND NOT EXISTS(SELECT 1 FROM record_assets WHERE digest=$0);
+                """, digest);
     }
 
     internal void MaterializeInitials()
     {
         if (_plans.Count == 0) return;
         var instance = new InstanceRoot(new()).OpenExisting(_database.RuntimeRoot);
-        var registered = new RecoveryJournalRegistry(_database);
+        var registered = new OperationRecoveryStore(_database);
         foreach (var item in _plans)
         {
             var journal = registered.ReadJournal(item.Plan.JournalId);
@@ -97,9 +104,9 @@ internal sealed class AutomationAssetRetirement : IDisposable
             command.Parameters.AddWithValue(name, script.ToString("D"));
             return name;
         });
-        command.CommandText = "SELECT a.asset_id,o.automation_id,a.digest,b.size_bytes,b.relative_path FROM automation.automation_assets a " +
-            "JOIN automation.automation_asset_owners o USING(asset_id) JOIN content.blobs b USING(digest) WHERE EXISTS " +
-            "(SELECT 1 FROM automation.automation_asset_owners s WHERE s.asset_id=a.asset_id AND s.automation_id IN (" + string.Join(',', names) +
+        command.CommandText = "SELECT a.asset_id,o.automation_id,a.digest,b.size_bytes,b.relative_path FROM main.automation_assets a " +
+            "JOIN main.automation_asset_owners o USING(asset_id) JOIN main.file_payload_catalog b USING(digest) WHERE EXISTS " +
+            "(SELECT 1 FROM main.automation_asset_owners s WHERE s.asset_id=a.asset_id AND s.automation_id IN (" + string.Join(',', names) +
             ")) ORDER BY a.asset_id,o.automation_id LIMIT 65537;";
         using var reader = command.ExecuteReader();
         var result = new List<Ownership>();

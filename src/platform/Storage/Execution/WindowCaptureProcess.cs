@@ -28,11 +28,11 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
     private CancellationToken _contextCancellation;
     private string _reason = "execution_capture_unavailable";
     private int? _exitCode;
-    internal IReadOnlyList<CaptureFrameRecord> PublishedFrames { get; private set; } = [];
     public string JobName => _helper.Name;
 
     internal WindowCaptureProcess(RuntimeInstance instance, Guid captureId,
-        PreparedPcWindow window, ExecutionPlanCaptureRuntime runtime, ExecutionTimeBudget budget, OwnedPreviewJob? preview = null, string captureMethod = "printWindow")
+        PreparedPcWindow window, ExecutionPlanCaptureRuntime runtime, ExecutionTimeBudget budget, OwnedPreviewJob? preview = null,
+        string captureMethod = "printWindow", bool scalePreview = false)
     {
         if (runtime.TimeoutMilliseconds != (runtime.MaximumFramesPerStep == 1 ? ExecutionCaptureInputs.TimeoutMilliseconds :
                 ExecutionCaptureInputs.BatchTimeoutMilliseconds) || runtime.MaximumPngBytes != CapturePngSpool.MaximumBytes ||
@@ -41,19 +41,25 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
         var facts = window.Facts;
         if (facts.Binding.InstanceId != instance.InstanceId) throw new IOException("execution_capture_window_unbound");
         _window = window; _runtime = runtime; _budget = budget;
+        if (scalePreview && preview is null) throw new ArgumentException("capture_preview_domain_required", nameof(preview));
+        var count = scalePreview ? 1 : checked((int)runtime.MaximumFramesPerStep);
         _request = new(WindowCaptureRequest.CurrentFormat, WindowCaptureRequest.CurrentVersion,
             captureId, instance.InstanceId, facts.Binding.AttemptId, facts.Process, facts.WindowHandle)
-        { CaptureMethod = captureMethod == "printWindow" ? null : captureMethod, FrameCount = runtime.MaximumFramesPerStep == 1 ? null : checked((int)runtime.MaximumFramesPerStep) };
-        _preview = preview; _helper = new();
+        {
+            CaptureMethod = captureMethod == "printWindow" ? null : captureMethod,
+            FrameCount = count == 1 ? null : count,
+            Preview = scalePreview
+        };
+        _preview = preview; _helper = new(kernelIdentityOnly: true);
         try
         {
             _output = new(redirectInput: true); CapturePngSpool? spool = null;
             try
             {
-                if (runtime.MaximumFramesPerStep == 1)
-                    _png = spool = preview is null ? new(instance, captureId, facts.Width, facts.Height) :
-                        new(captureId, facts.Width, facts.Height);
-                else _batch = new(instance, captureId, facts.Width, facts.Height, checked((int)runtime.MaximumFramesPerStep),
+                var (width, height) = scalePreview ? WindowCaptureWorker.PreviewDimensions(facts.Width, facts.Height) : (facts.Width, facts.Height);
+                if (count == 1)
+                    _png = spool = preview is null ? new(instance, captureId, width, height) : new(captureId, width, height);
+                else _batch = new(instance, captureId, width, height, count,
                     preview: preview is not null);
                 _helper.ObserveProcessIdentities(_ => { });
             }
@@ -79,7 +85,7 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
                 {
                     _root = root;
                     if (root.InstanceId != _request.InstanceId || root.AttemptId != _request.AttemptId ||
-                        root.ImagePath != _runtime.Broker.Path || root.ImageSha256 != _runtime.Broker.Sha256)
+                        !StringComparer.OrdinalIgnoreCase.Equals(root.ImagePath, _runtime.Broker.Path))
                         throw new IOException("execution_capture_native_root_unbound");
                     RequireDeadline(); admitRoot(_helper, root); RequireDeadline();
                 }, _output)));
@@ -97,7 +103,8 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
         }
         catch (OperationCanceledException) { _reason = cancellation.IsCancellationRequested ? "execution_capture_context_closed" : "execution_capture_deadline"; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        { _reason = "execution_capture_unavailable"; }
+        { _reason = error.Message is "execution_capture_owner_unbound" or "execution_capture_native_root_unbound"
+                or "execution_capture_projection_unbound" ? error.Message : "execution_capture_unavailable"; }
         finally { await FinishAsync(stopTimeout).ConfigureAwait(false); }
         if (_reason == "execution_capture_frame_pending" && (cancellation.IsCancellationRequested ||
             clock.ElapsedMilliseconds >= _runtime.TimeoutMilliseconds))
@@ -125,7 +132,7 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
         try { await Task.WhenAll(_readPng, _readError, _send).WaitAsync(drainTimeout).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or TimeoutException or ObjectDisposedException or OperationCanceledException)
         {
-            _reason = "execution_capture_output_incomplete";
+            if (_reason == "execution_capture_frame_pending") _reason = "execution_capture_output_incomplete";
             _output.Dispose(); _outputClosed = true;
             try { await Task.WhenAll(_readPng, _readError, _send).WaitAsync(stopTimeout).ConfigureAwait(false); }
             catch (Exception completion) when (completion is IOException or ObjectDisposedException or OperationCanceledException) { }
@@ -133,13 +140,13 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
         _finished = true;
     }
 
-    public T UseStopped<T>(ImmutableBlobStore blobs, Func<OwnedWorkerIdentity?, OwnedTargetInventory, BlobReference?, string, CapturePngInfo?, T> publish)
+    public T UseStopped<T>(Func<OwnedWorkerIdentity?, OwnedTargetInventory, IReadOnlyList<CapturePngSpool>, string, T> publish)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_finished || _stopped is null) throw new IOException("execution_capture_collection_pending");
         return _stopped.Use(_helper, inventory =>
         {
-            BlobReference? png = null;
+            IReadOnlyList<CapturePngSpool> frames = [];
             if (_exitCode == 0 && _reason == "execution_capture_frame_pending")
             {
                 try
@@ -147,18 +154,21 @@ internal sealed class WindowCaptureProcess : IExecutionCaptureProcess
                     if (_contextCancellation.IsCancellationRequested || _clock!.ElapsedMilliseconds >= _runtime.TimeoutMilliseconds ||
                         _budget.Read().Remaining == TimeSpan.Zero)
                         throw new IOException("execution_capture_context_closed");
-                    if (_batch is null) png = _window.Use(_ => _png!.VerifyAndPersist(blobs));
-                    else PublishedFrames = _window.Use(_ => _batch.Frames());
+                    frames = _window.Use<IReadOnlyList<CapturePngSpool>>(_ =>
+                    {
+                        if (_batch is not null) return _batch.Frames();
+                        _png!.VerifyFrame();
+                        return [_png];
+                    });
                     _window.Use(_ => true);
                     if (_contextCancellation.IsCancellationRequested || _clock.ElapsedMilliseconds >= _runtime.TimeoutMilliseconds ||
                         _budget.Read().Remaining == TimeSpan.Zero)
                         throw new IOException("execution_capture_context_closed");
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                { png = null; PublishedFrames = []; _reason = "execution_capture_frame_rejected"; }
+                { frames = []; _reason = "execution_capture_frame_rejected"; }
             }
-            return publish(_root, inventory, png, png is null && PublishedFrames.Count == 0 ? _reason :
-                "execution_capture_frame_verified", null);
+            return publish(_root, inventory, frames, frames.Count == 0 ? _reason : "execution_capture_frame_verified");
         });
     }
 

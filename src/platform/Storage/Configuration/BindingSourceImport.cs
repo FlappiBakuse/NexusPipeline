@@ -9,7 +9,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class BindingSourceImport(StateDatabase database, ScriptSourceService sources, ConfigurationImportService imports)
+internal sealed class BindingSourceImport(NexusStateDatabase database, ScriptSourceService sources, ConfigurationImportService imports)
 {
     internal async ValueTask<ConfigurationBatchResult> ImportAsync(string subject, ConfigurationImportRequest request, Action current,
         CancellationToken cancellation)

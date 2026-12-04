@@ -21,7 +21,7 @@ public sealed class SettingsStoreTests
             Extensions = [new("uninstalled-extension", false), new("another-extension", true)] };
         var change = new HostSettingsChange(0, values);
         Assert.True(Save(fixture.Store, change).IsNew);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         AssertSame(HostSettingsPolicy.Next(new(0, HostSettings.Default), 0, values), new HostSettingsStore(reopened).Read());
     }
 
@@ -36,7 +36,7 @@ public sealed class SettingsStoreTests
         var accepted = fixture.Store.Commit(identity, first, DateTimeOffset.UtcNow);
         Save(fixture.Store, new(1, values with { HistoryRetentionDays = 30 }));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-port"),
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-port"),
             new JournalStartupAdmission(fixture.Instance, new()), lease);
         var store = new HostSettingsStore(reopened);
         AssertSame(accepted.Saved, store.Commit(identity, first, DateTimeOffset.UtcNow).Saved);
@@ -46,7 +46,7 @@ public sealed class SettingsStoreTests
         var automatic = store.Read().Values with { Service = values.Service with { WebPort = 0, McpEnabled = true } };
         Save(store, new(2, automatic));
         lease.Dispose();
-        var current = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-reopen"),
+        var current = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-reopen"),
             new JournalStartupAdmission(fixture.Instance, new()));
         AssertSame(new(3, automatic), new HostSettingsStore(current).Read());
     }
@@ -100,10 +100,8 @@ public sealed class SettingsStoreTests
         var values = HostSettings.Default with { HistoryRetentionDays = fault == "invalid" ? 0 : 20, AutoStart = fault == "startup-effect" };
         var change = new HostSettingsChange(0, values);
         if (fault == "sql-failure") Sql(fixture.Database,
-            "CREATE TRIGGER system.reject_settings BEFORE INSERT ON settings_mutations BEGIN SELECT RAISE(ABORT,'fixture-failure'); END;");
-        var paths = new[] { fixture.Database.DatabasePath,
-            DatabaseLayout.PathFor(fixture.Database.DatabasePath, DatabaseDomain.System) };
-        var before = paths.Select(File.ReadAllBytes).ToArray();
+            "CREATE TRIGGER main.reject_settings BEFORE INSERT ON settings_mutations BEGIN SELECT RAISE(ABORT,'fixture-failure'); END;");
+        var before = RuntimeFingerprint.Capture(fixture.Instance.RuntimeRoot);
         var operation = HostSettingsStore.Identity(id, "fixture", change);
         void SaveInvalid() => fixture.Store.Commit(operation, change, DateTimeOffset.UtcNow);
         if (fault == "sql-failure")
@@ -111,20 +109,10 @@ public sealed class SettingsStoreTests
         else
             Assert.Equal(fault == "invalid" ? "settings_retention_invalid" : "settings_startup_effect_required",
                 Assert.Throws<HostSettingsException>(SaveInvalid).Message);
-        Span<byte> journalHeader = stackalloc byte[8];
-        for (var index = 0; index < paths.Length; index++)
-        {
-            var path = paths[index];
-            Assert.Equal(before[index], File.ReadAllBytes(path));
-            Assert.False(File.Exists(path + "-wal"));
-            if (!File.Exists(path + "-journal")) continue;
-            using var journal = File.OpenRead(path + "-journal");
-            var read = journal.ReadAtLeast(journalHeader, journalHeader.Length, false);
-            Assert.False(journalHeader[..read].ContainsAnyExcept((byte)0));
-        }
+        Assert.Equal(before, RuntimeFingerprint.Capture(fixture.Instance.RuntimeRoot));
         Assert.Null(fixture.Store.Lookup(operation, change));
         AssertSame(new(0, HostSettings.Default), fixture.Store.Read());
-        if (fault == "sql-failure") Sql(fixture.Database, "DROP TRIGGER system.reject_settings;");
+        if (fault == "sql-failure") Sql(fixture.Database, "DROP TRIGGER main.reject_settings;");
         var corrected = new HostSettingsChange(0, HostSettings.Default with { HistoryRetentionDays = 40 });
         Assert.True(fixture.Store.Commit(HostSettingsStore.Identity(id, "fixture", corrected), corrected, DateTimeOffset.UtcNow).IsNew);
     }
@@ -135,11 +123,11 @@ public sealed class SettingsStoreTests
     public void PreservesUnknownSettings(string fault)
     {
         var fixture = Create();
-        Sql(fixture.Database, fault == "missing-current" ? "DELETE FROM system.settings_current;" : "UPDATE system.settings_snapshots SET proxy_url='file:///private';");
+        Sql(fixture.Database, fault == "missing-current" ? "DELETE FROM main.settings_current;" : "UPDATE main.settings_snapshots SET proxy_url='file:///private';");
         var path = fixture.Database.DatabasePath;
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
-        Assert.Contains(before, member => member.StartsWith("system.db:", StringComparison.Ordinal));
-        void Open() => StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
+        Assert.Contains(before, member => member.StartsWith("nexus.db:", StringComparison.Ordinal));
+        void Open() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Instance, new()));
         if (fault == "missing-current")
             Assert.Equal("settings_current_missing", Assert.Throws<IOException>(Open).Message);
@@ -158,11 +146,11 @@ public sealed class SettingsStoreTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "settings-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         return new(root, instance, database, new(database));
     }
 
-    private static void Sql(StateDatabase database, string sql)
+    private static void Sql(NexusStateDatabase database, string sql)
     {
         using var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open($"Data Source={database.DatabasePath};Pooling=False");
         connection.Open();
@@ -171,5 +159,5 @@ public sealed class SettingsStoreTests
         command.ExecuteNonQuery();
     }
 
-    private sealed record Fixture(string Root, RuntimeInstance Instance, StateDatabase Database, HostSettingsStore Store);
+    private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, HostSettingsStore Store);
 }

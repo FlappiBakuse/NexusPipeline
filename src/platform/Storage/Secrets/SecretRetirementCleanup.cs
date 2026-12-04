@@ -10,7 +10,7 @@ internal sealed class SecretRetirementCleanup : IDisposable
 {
     private readonly List<(FrozenFileCleanup Plan, ResourceOperationLease Lease)> _items = [];
 
-    internal SecretRetirementCleanup(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal SecretRetirementCleanup(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         ResourceLeaseManager resources, IEnumerable<BlobReference> references)
     {
         try
@@ -29,7 +29,7 @@ internal sealed class SecretRetirementCleanup : IDisposable
         catch { Dispose(); throw; }
     }
 
-    internal void Finish(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal void Finish(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, RecoveryIndex index)
     {
         foreach (var item in _items)

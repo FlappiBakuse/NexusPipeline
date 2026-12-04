@@ -6,12 +6,35 @@ using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Journals;
 using NexusPipeline.Platform.Storage.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Testing;
+using System.Runtime.Versioning;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
 
 public sealed class SettingsServiceTests
 {
+    [Fact(DisplayName = "Ordinary Settings Reads Reuse Startup Registration Until Explicit Refresh")]
+    [SupportedOSPlatform("windows")]
+    public void ReusesStartupRegistration()
+    {
+        using var fixture = Create();
+        var instance = fixture.Lease.Instance;
+        var task = Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "startup-task.xml");
+        var effects = new ControlledStartupRegistration(task);
+        var service = HostStartupSettings.CreateForInstallation(instance, fixture.Database, fixture.Lease,
+            fixture.Resources, fixture.Index, Environment.ProcessPath!, effects);
+        var change = new HostSettingsChange(0, HostSettings.Default with { AutoStart = true });
+        service.Save(Identity(change), change, DateTimeOffset.UtcNow);
+        var inspected = effects.Inspections;
+        Assert.True(inspected > 0);
+        File.Delete(task);
+        for (var read = 0; read < 100; read++) Assert.True(service.Read().Effective.AutoStart);
+        Assert.Equal(inspected, effects.Inspections);
+        Assert.False(service.RefreshStartupRegistration().Effective.AutoStart);
+        Assert.Equal(inspected + 1, effects.Inspections);
+    }
+
     [Fact(DisplayName = "Only Committed Settings Are Published And Replaying An Older Save Does Not Rewind The Running View")]
     public void PublishesCommittedSettings()
     {
@@ -163,7 +186,7 @@ public sealed class SettingsServiceTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "settings-service-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var lease = InstanceLease.Acquire(instance, new());
         try
         {
@@ -179,7 +202,7 @@ public sealed class SettingsServiceTests
         catch { lease.Dispose(); throw; }
     }
 
-    private sealed record Fixture(StateDatabase Database, InstanceLease Lease, RecoveryIndex Index, HostLifecycle Lifecycle,
+    private sealed record Fixture(NexusStateDatabase Database, InstanceLease Lease, RecoveryIndex Index, HostLifecycle Lifecycle,
         ResourceLeaseManager Resources, HostSettingsService Service) : IDisposable
     {
         public void Dispose() => Lease.Dispose();

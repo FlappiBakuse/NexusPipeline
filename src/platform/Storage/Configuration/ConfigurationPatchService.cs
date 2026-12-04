@@ -12,10 +12,10 @@ public sealed class ConfigurationPatchService
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ConfigurationRevisionStore _store;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly ConfigurationPatchReader _reader;
 
-    public ConfigurationPatchService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationPatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources)
     {
         lease.VerifyHeld(instance);
@@ -62,7 +62,7 @@ public sealed class ConfigurationPatchService
             ?? throw new ConfigurationException("configuration_resource_missing");
         if (entry.SizeBytes > StrictJson.MaximumBytes || entry.Sha256 != request.Binding.SourceSha256)
             throw new ConfigurationException("configuration_source_changed");
-        var source = _blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
+        using var source = _store.OpenCurrentFile(before, entry);
         byte[]? candidate = null;
         try
         {
@@ -81,11 +81,11 @@ public sealed class ConfigurationPatchService
                 contract, tree, ConfigurationUpdateKind.Repair)
                 { SourceRequestDigest = sourceRequestDigest ?? SourceDigest(address, expectedBindingRevision, contract, relativePath, syntax, access, request) });
             var operation = ConfigurationRevisionStore.Identity(request.Binding.OperationId, subject, change);
-            return new(_instance, change, operation, candidate, source, digest != entry.Sha256);
+            return new(_instance, change, operation, candidate, digest != entry.Sha256);
         }
         catch
         {
-            source.Dispose(); if (candidate is not null) CryptographicOperations.ZeroMemory(candidate);
+            if (candidate is not null) CryptographicOperations.ZeroMemory(candidate);
             throw;
         }
     }

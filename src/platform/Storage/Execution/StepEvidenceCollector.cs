@@ -27,7 +27,7 @@ internal sealed class StepEvidenceCollector : IDisposable
     private readonly StepJudgementWorker? _worker;
     private readonly ProviderControlSession? _provider;
     private BlobReference? _providerControl;
-    private readonly Func<BlobReference, ValueTask<BlobReference?>>? _observeAdapter;
+    private readonly Func<RawOutputReference, ValueTask<BlobReference?>>? _observeAdapter;
     private BlobReference? _adapterObservation;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly OwnedProcessOutput _output;
@@ -43,7 +43,29 @@ internal sealed class StepEvidenceCollector : IDisposable
     private bool _disposed;
     internal string? ObservationFailureCode { get; private set; }
     internal Task<BusinessJudgementDecision> BusinessAccepted => _business.Task;
-    internal Task<BlobReference> SnapshotOutputAsync() => _raw.SnapshotAsync();
+    internal ChangeSignal Changed { get; } = new();
+    internal Task JudgementPending
+    {
+        get
+        {
+            var pending = _worker?.WhenIdle;
+            return pending is { IsCompleted: false } ? pending : Changed.Observe();
+        }
+    }
+
+    internal TimeSpan NextCheckDelay()
+    {
+        var elapsed = _writer is not null ? _writer.ElapsedSinceStart : _controller!.ElapsedSinceStart;
+        var next = _limits.TotalTimeoutSeconds > 0 ? TimeSpan.FromSeconds(_limits.TotalTimeoutSeconds) - elapsed : TimeSpan.MaxValue;
+        var sinceBusiness = ElapsedSinceAcceptedBusiness;
+        var idle = _activity.Read(elapsed).Idle;
+        var evidence = sinceBusiness is { } since ? StepStopPolicy.SuccessGrace - since :
+            _observeStall && _limits.StallTimeoutSeconds > 0 ? TimeSpan.FromSeconds(_limits.StallTimeoutSeconds) - idle : TimeSpan.MaxValue;
+        var periodic = _worker?.NextCheckDelay(_raw.JudgementBytes) ?? TimeSpan.MaxValue;
+        return new TimeSpan(Math.Max(TimeSpan.TicksPerMillisecond, Math.Min(next.Ticks, Math.Min(evidence.Ticks, periodic.Ticks))));
+    }
+    internal Task<RawOutputReference> SnapshotOutputAsync() => _raw.SnapshotAsync();
+    internal void RequestFileLogRescan() => (_files ?? throw new IOException("execution_log_capture_unavailable")).RequestRescan();
     internal TimeSpan? ElapsedSinceAcceptedBusiness
     {
         get
@@ -53,20 +75,20 @@ internal sealed class StepEvidenceCollector : IDisposable
         }
     }
 
-    internal StepEvidenceCollector(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal StepEvidenceCollector(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, ConfigurationWriterProcess writer, AttemptBusinessJudgement? judgement = null, StepJudgementWorker? worker = null, BindingRawAllowance? bindingAllowance = null, ProviderControlSession? provider = null,
-        Func<BlobReference, ValueTask<BlobReference?>>? observeAdapter = null, AttemptWriterState? preparedState = null)
+        Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter = null, AttemptWriterState? preparedState = null)
         : this(instance, database, contracts, lease, binding, writer, null, judgement, worker, bindingAllowance, provider, observeAdapter, preparedState) { }
 
-    internal StepEvidenceCollector(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal StepEvidenceCollector(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, ConfigurationRunController controller, AttemptBusinessJudgement? judgement = null, StepJudgementWorker? worker = null, BindingRawAllowance? bindingAllowance = null, ProviderControlSession? provider = null,
-        Func<BlobReference, ValueTask<BlobReference?>>? observeAdapter = null, AttemptWriterState? preparedState = null)
+        Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter = null, AttemptWriterState? preparedState = null)
         : this(instance, database, contracts, lease, binding, null, controller, judgement, worker, bindingAllowance, provider, observeAdapter, preparedState) { }
 
-    private StepEvidenceCollector(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    private StepEvidenceCollector(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         StepEvidenceBinding binding, ConfigurationWriterProcess? writer, ConfigurationRunController? controller,
         AttemptBusinessJudgement? judgement, StepJudgementWorker? worker, BindingRawAllowance? bindingAllowance,
-        ProviderControlSession? provider, Func<BlobReference, ValueTask<BlobReference?>>? observeAdapter, AttemptWriterState? preparedState)
+        ProviderControlSession? provider, Func<RawOutputReference, ValueTask<BlobReference?>>? observeAdapter, AttemptWriterState? preparedState)
     {
         lease.VerifyHeld(instance); _binding = binding; _writer = writer; _controller = controller;
         var reader = new StepEvidenceReader(instance, database, contracts);
@@ -82,10 +104,11 @@ internal sealed class StepEvidenceCollector : IDisposable
         _limits = reader.Limits(context.Total, binding.StepId);
         _observeStall = true;
         _output = new(redirectInput: provider is not null);
-        _raw = new(new(instance, contracts), binding, context.Job.FileLogBaseline, decodeLines: true,
+        var log = RunFileLocation.ArtifactStem(instance, database, contracts, binding, context.Total) + "_main.log";
+        _raw = new(instance, log, binding, context.Job.FileLogBaseline, decodeLines: true,
             maximumRecordedBytes: bindingAllowance is null ? BindingOutputBudget.Remaining(instance, database, contracts, binding) : RawOutputCodec.MaximumRecordedBytes,
             bindingAllowance: bindingAllowance, live: lease.LiveLogs.Register(instance, database, contracts, binding),
-            observeLine: line => _judgement.ObserveLine(_judgement.InputIdentity, line));
+            observeLine: line => _judgement.ObserveLine(_judgement.InputIdentity, line), captureJudgementLog: worker is not null);
         _activity = new(_raw); _capture = new(_output, _activity);
         try { if (context.Job.FileLogBaseline is not null) _files = new(instance, database, contracts, binding, _raw, _activity); }
         catch
@@ -93,7 +116,7 @@ internal sealed class StepEvidenceCollector : IDisposable
             _output.CloseUnstartedEnds(); _raw.CompleteFiles("execution_log_capture_unavailable");
             _ = ReleaseCaptureAsync(); throw;
         }
-        _worker?.Bind(_raw.SnapshotAsync, PublishScriptAsync);
+        _worker?.Bind(_raw.ReadJudgementLog, AcceptBusiness);
         _pipeLines = DrainLinesAsync();
         _lines = ConsumeChangesAsync();
     }
@@ -151,7 +174,7 @@ internal sealed class StepEvidenceCollector : IDisposable
         finally { _gate.Release(); }
     }
 
-    internal async Task<BlobReference> DrainOutputAsync(TimeSpan timeout)
+    internal async Task<RawOutputReference> DrainOutputAsync(TimeSpan timeout)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_started) _output.CloseUnstartedEnds();
@@ -168,6 +191,11 @@ internal sealed class StepEvidenceCollector : IDisposable
         {
             if (_provider is not null) _providerControl = await _provider.FinishAsync(stopped, timeout).ConfigureAwait(false);
             _ = await DrainOutputAsync(timeout).ConfigureAwait(false);
+            if (_files is not null)
+            {
+                _ = UseNative(stopped, (_, _) => true);
+                await _files.FinishAsync(null).ConfigureAwait(false);
+            }
             if (_worker is not null) await _worker.FinalizeAsync().ConfigureAwait(false);
         }
         finally
@@ -177,7 +205,14 @@ internal sealed class StepEvidenceCollector : IDisposable
             catch (Exception error) { stopFailure = error; throw; }
             finally
             {
-                try { if (_files is not null) await _files.FinishAsync().ConfigureAwait(false); }
+                try
+                {
+                    if (_files is not null)
+                    {
+                        if (stopFailure is null) _ = UseNative(stopped, (_, _) => true);
+                        await _files.FinishAsync(stopFailure is null ? null : "execution_file_writer_stop_unconfirmed").ConfigureAwait(false);
+                    }
+                }
                 catch (Exception fileFailure) when (stopFailure is not null)
                 { throw new IOException("execution_stop_and_file_finalization_failed", new AggregateException(stopFailure, fileFailure)); }
             }
@@ -188,8 +223,9 @@ internal sealed class StepEvidenceCollector : IDisposable
         try
         {
             if (_observeAdapter is not null) _adapterObservation ??= await _observeAdapter(raw).ConfigureAwait(false);
-            var evidence = UseNative(stopped, (root, code) => _factory.CreateLive(_binding, raw, true, root, code, _observation, _stopProof, _worker?.Snapshot(),
-                _providerControl, _adapterObservation, _provider?.WorkspaceOutput));
+            _worker?.Publish();
+            var evidence = UseNative(stopped, (root, code) => _factory.CreateLive(_binding, raw, true, root, code, _observation, _stopProof,
+                providerControl: _providerControl, taskAdapter: _adapterObservation, workspaceOutput: _provider?.WorkspaceOutput));
             var authority = _writer is not null ? StepEvidenceAuthority.Live(_factory, _binding, evidence, _writer, stopped) :
                 StepEvidenceAuthority.Live(_factory, _binding, evidence, _controller!, stopped);
             return new(authority);
@@ -201,7 +237,11 @@ internal sealed class StepEvidenceCollector : IDisposable
     {
         await foreach (var _ in _raw.Changes.ReadAllAsync().ConfigureAwait(false))
         {
-            if (_worker is not null) { _worker.Poll(_raw.JudgementBytes); continue; }
+            if (_worker is not null)
+            {
+                if (_worker.Poll(_raw.JudgementBytes)) Changed.Pulse();
+                continue;
+            }
             if (_judgement.Decision is null || _business.Task.IsCompletedSuccessfully) continue;
             await _gate.WaitAsync().ConfigureAwait(false);
             try { Observe(await _raw.SnapshotAsync().ConfigureAwait(false)); }
@@ -224,10 +264,10 @@ internal sealed class StepEvidenceCollector : IDisposable
         finally { _raw.Dispose(); _output.Dispose(); _gate.Dispose(); }
     }
 
-    private void Observe(BlobReference raw)
+    private void Observe(RawOutputReference raw)
     {
-        var evidence = UseNative(null, (root, code) => code is null && _judgement.Decision is null ? null :
-            _factory.CreateLive(_binding, raw, false, root, code, _observation, judgementEvidence: _worker?.Snapshot()));
+        var evidence = UseNative(null, (root, code) => code is null && (_worker is not null || _judgement.Decision is null) ? null :
+            _factory.CreateLive(_binding, raw, false, root, code, _observation));
         if (evidence is null) return;
         if (evidence.Engine is EngineOutcome.Running or EngineOutcome.Unknown && evidence.Business == BusinessOutcome.Unverified ||
             _latest is not null && _latest.Engine == evidence.Engine && _latest.Business == evidence.Business) return;
@@ -237,19 +277,13 @@ internal sealed class StepEvidenceCollector : IDisposable
         _latest = evidence; _observation = evidence.Artifact;
         if (_judgement.Decision is { } decision && decision.Outcome == evidence.Business &&
             evidence.Business is BusinessOutcome.Succeeded or BusinessOutcome.Partial or BusinessOutcome.Failed)
-        {
-            Interlocked.CompareExchange(ref _businessTimestamp, System.Diagnostics.Stopwatch.GetTimestamp(), 0);
-            _business.TrySetResult(decision);
-        }
+            AcceptBusiness(decision);
     }
 
-    private async Task PublishScriptAsync()
+    private void AcceptBusiness(BusinessJudgementDecision decision)
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try { Observe(await _raw.SnapshotAsync().ConfigureAwait(false)); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { RecordFailure("execution_observation_not_persisted", error); }
-        finally { _gate.Release(); }
+        Interlocked.CompareExchange(ref _businessTimestamp, System.Diagnostics.Stopwatch.GetTimestamp(), 0);
+        _business.TrySetResult(decision);
     }
 
     private T UseNative<T>(StoppedConfigurationEditor? stopped, Func<ProcessIdentity?, int?, T> callback) => _writer is not null ?

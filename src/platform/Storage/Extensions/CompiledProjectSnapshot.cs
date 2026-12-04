@@ -11,10 +11,16 @@ namespace NexusPipeline.Platform.Storage.Extensions;
 
 internal sealed record CompiledProjectAsset(string Name, CompiledAssetKind Kind, BlobReference Content, ImmutableArray<string> References);
 internal sealed record CompiledSourceFile(string Path, PhysicalObjectIdentity Identity, BlobReference Content);
-internal sealed record CompiledResourceTree(string Name, string Path, BlobReference Archive)
+internal sealed record CompiledResourceTree(string Name, string Path,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BlobReference? Archive)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<string>? IncludedPaths { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceRoot { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PhysicalObjectIdentity? SourceIdentity { get; init; }
 }
 internal sealed record CompiledConfigMount(SourceConfiguration Configuration, BlobReference Snapshot);
 internal sealed record CompiledProjectSecret(string Key, SecretFieldReference Reference, ImmutableArray<string> OccurrenceIds);
@@ -40,14 +46,14 @@ internal sealed record CompiledProjectSnapshot(BlobReference Document, CompiledP
 {
     internal CompiledInput Wire => new() { Fingerprint = Document.Sha256, CanExecute = Value.CanExecute,
         View = Value.ExecutionView.EnumerateObject().ToDictionary(item => item.Name, item => item.Value.Clone(), StringComparer.Ordinal) };
-    internal static CompiledProjectSnapshot Persist(ImmutableBlobStore blobs, CompiledProjectDocument document,
+    internal static CompiledProjectSnapshot Persist(RuntimePayloadStore blobs, CompiledProjectDocument document,
         IReadOnlyList<BlobReference> resourceContents, IReadOnlyList<BlobReference> configurationContents, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
         var choice = document.Choice is { } selected ? new[] { selected.Snapshot, selected.Content } : [];
         var closure = document.Assets.Select(item => item.Content).Concat(document.SourceFiles.Select(item => item.Content))
             .Concat(document.ConfigurationFiles.Select(item => item.Content)).Concat(document.Configurations.Select(item => item.Snapshot))
-            .Concat(document.ResourceTrees.Select(item => item.Archive)).Concat(resourceContents).Concat(configurationContents).Concat(choice)
+            .Concat(document.ResourceTrees.Select(item => item.Archive).OfType<BlobReference>()).Concat(resourceContents).Concat(configurationContents).Concat(choice)
             .Concat([document.Consumer.Installed.Footprint, document.Consumer.Manifest,
                 document.Provider.Installed.Footprint, document.Provider.Manifest])
             .Distinct().OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToImmutableArray();

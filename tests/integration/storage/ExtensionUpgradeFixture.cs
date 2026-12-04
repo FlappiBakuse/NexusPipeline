@@ -60,7 +60,7 @@ internal sealed class ExtensionUpgradeFixture : IAsyncDisposable
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation),
-            new("extensions:catalog", ResourceClaimMode.Reference), new("blobs:content", ResourceClaimMode.Reference),
+            new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference)
         }.Concat(PhysicalResourceAdmission.Read(Original.Target)).Concat(PhysicalResourceAdmission.Read(
             ExtensionWorkspacePath.For(Original.Target, Next.OperationId))));
@@ -90,7 +90,7 @@ internal sealed class ExtensionUpgradeFixture : IAsyncDisposable
     private static void Refresh(InstallRuntimeFixture fixture)
     {
         var owner = fixture.Package.Catalog;
-        new RecoveryCoordinator(new RecoveryJournalRegistry(owner.Database),
+        new RecoveryCoordinator(new OperationRecoveryStore(owner.Database),
             new AdmissionPublicationEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots), owner.Index)
             .VerifyAndPublish();
         ConfigurationRecoveryHolds.Publish(owner.Database, owner.Index, fixture.Roots);

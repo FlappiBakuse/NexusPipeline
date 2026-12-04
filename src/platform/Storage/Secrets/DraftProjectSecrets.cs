@@ -37,23 +37,24 @@ internal sealed class DraftProjectSecrets
             if (edit is null) { fields.Add(key, before); continue; }
             Guid? id = edit.Intent.Disposition == SecretDisposition.Set ? Guid.NewGuid() : null;
             var next = SecretMutationPolicy.Apply(before.State, edit.Intent.ExpectedRevision, edit.Intent.Disposition, id);
-            var payload = id is { } selected ? new UserSecretProtector().Protect(instance.InstanceId, selected, edit.Value!) :
+            var payload = id is { } selected ? new UserSecretProtector().Protect(instance.InstanceId, selected,
+                new(provider, binding, key), edit.Value!) :
                 edit.Intent.Disposition == SecretDisposition.Keep ? before.Payload : null;
             fields.Add(key, new(next, payload));
         }
         return new(provider, binding, fields.ToImmutable(), proofs);
     }
 
-    internal static IReadOnlyDictionary<string, string> Proofs(RuntimeInstance instance, StateDatabase database,
+    internal static IReadOnlyDictionary<string, string> Proofs(RuntimeInstance instance, NexusStateDatabase database,
         Guid operation, string provider, Guid binding, IReadOnlyList<ProjectProtectedEdit> edits)
     {
         var proofs = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!edits.Any(edit => edit.Value is not null)) return proofs;
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         foreach (var edit in edits.Where(item => item.Value is not null))
         {
             var key = new SecretFieldKey(provider, binding, edit.Intent.Key);
-            proofs.Add(edit.Intent.Key, SecretReplayProof.Compute(instance, connection,
+            proofs.Add(edit.Intent.Key, CredentialIdentity.Compute(instance, connection,
                 SecretFieldStore.Identity(operation, key, edit.Intent.ExpectedRevision, edit.Intent.Disposition), edit.Value!));
         }
         return proofs;
@@ -65,7 +66,7 @@ internal sealed class DraftProjectSecrets
     internal void RequireProofs(IReadOnlyDictionary<string, string>? proofs)
     {
         if ((proofs?.Count ?? 0) != _proofs.Count || proofs?.Any(item => !_proofs.TryGetValue(item.Key, out var prior) ||
-            !SecretReplayProof.Matches(prior, item.Value)) == true)
+            !CredentialIdentity.Matches(prior, item.Value)) == true)
             throw new OperationConflictException();
     }
 
@@ -89,13 +90,13 @@ internal sealed class DraftProjectSecrets
             {
                 payload = new(secret, data.ProtectionScheme, data.OwnerSid, data.Sha256, data.Ciphertext.Length);
                 using var query = connection.CreateCommand(); query.Transaction = transaction;
-                query.CommandText = "INSERT INTO system.secret_payloads(secret_id,preparation_operation_id,protection_scheme,owner_sid,digest,size_bytes,state) VALUES($id,$operation,$scheme,$owner,$digest,$size,'prepared');";
+                query.CommandText = "INSERT INTO main.secret_payloads(secret_id,preparation_operation_id,protection_scheme,owner_sid,digest,size_bytes,state) VALUES($id,$operation,$scheme,$owner,$digest,$size,'prepared');";
                 query.Parameters.AddWithValue("$id", secret.ToString("D")); query.Parameters.AddWithValue("$operation", id.ToString("D"));
                 query.Parameters.AddWithValue("$scheme", data.ProtectionScheme); query.Parameters.AddWithValue("$owner", data.OwnerSid);
                 query.Parameters.AddWithValue("$digest", data.Sha256); query.Parameters.AddWithValue("$size", data.Ciphertext.Length);
                 query.ExecuteNonQuery();
             }
-            SecretFieldStore.WriteResult(connection, transaction, id, key, SecretMutationPolicy.Apply(new(0, null), 0, disposition,
+            SecretFieldStore.WriteResult(connection, transaction, operation, key, SecretMutationPolicy.Apply(new(0, null), 0, disposition,
                 entry.State.SecretId), payload, payload is not null, null);
         }
     }

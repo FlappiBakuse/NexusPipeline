@@ -38,7 +38,7 @@ public sealed class SequentialRecoveryTests
         Assert.All(stopped.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "sequential-restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "sequential-restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         Assert.True(index.Current.IsReady);
@@ -52,7 +52,7 @@ public sealed class SequentialRecoveryTests
         Assert.Equal(LifecycleOutcome.Interrupted, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         Assert.Equal(EngineOutcome.Failed, new StepEvidenceReader(instance, database, new()).Read(binding, result.Latest.Artifact, true).Engine);
-        Assert.DoesNotContain(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, item => item.JournalId == parentId);
+        Assert.DoesNotContain(new OperationRecoveryStore(database).ReadSnapshot().Isolations, item => item.JournalId == parentId);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(source.Configuration)); Assert.Equal(original, File.ReadAllBytes(source.Configuration));
     }
 }

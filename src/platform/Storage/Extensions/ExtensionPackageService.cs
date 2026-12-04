@@ -18,7 +18,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
 {
     private readonly RuntimeInstance _instance;
     private readonly InstanceLease _lease;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly PayloadApplyRoots _roots;
     private readonly ResourceLeaseManager _resources;
@@ -30,20 +30,19 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     private readonly LocalExtensionIntake _intake;
     private readonly ExtensionRuntimeLifecycle _runtime;
     private readonly ExtensionWorkSweep _workCleanup;
-    private readonly ExtensionArchiveCleanup _archiveCleanup;
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly SemaphoreSlim _applyAndCleanup = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
     private Task _cleanupLoop = Task.CompletedTask;
     public bool HasReleaseTrust => _catalog is not null;
 
-    public ExtensionPackageService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    public ExtensionPackageService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
         ExtensionRuntimeLifecycle runtime, Func<ProxyPreferences> readProxy, SecretFieldService secrets)
         : this(instance, database, lease, contracts, roots, resources, recovery, runtime,
             runtime.ReleaseTrust is null ? null : new ExtensionStoreNetwork(instance, database, lease, resources, readProxy, secrets).CreateClient) { }
 
-    internal ExtensionPackageService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+    internal ExtensionPackageService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
         ExtensionRuntimeLifecycle runtime, Func<HttpClient>? createClient)
     {
@@ -66,7 +65,6 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
             (directory, channel) => InstallLocalAsync(directory, channel, onlyUninstalled: true), _applyAndCleanup, _stopping.Token);
         _workCleanup = new(database, roots, recovery, runtime.Activator,
             new(instance, database, lease, contracts, roots, resources, recovery, runtime.Activator));
-        _archiveCleanup = new(instance, database, lease, contracts, roots, resources, recovery);
     }
 
     public LocalExtensionSnapshot ReadLocalIntake() => _intake.Read();
@@ -80,22 +78,38 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
 
     private async Task RunCleanupAsync(CancellationToken cancellation)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        var executor = _lease.ExecutorIdentity;
+        await Task.Yield();
+        var availability = new ChangeSignal();
+        _recovery.Changed += Wake;
+        _runtime.Activator.PublishedChanged += Wake;
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellation).ConfigureAwait(false))
+            while (!cancellation.IsCancellationRequested)
             {
+                var changed = availability.Observe();
+                var committed = _database.OperationsChanged.Observe();
+                var retention = _database.RetentionChanged.Observe();
+                var files = _runtime.FilesChanged.Observe();
                 await _intake.RunMaintenanceWhenIdleAsync(async () =>
                 {
-                    if (_runtime.ReadExternalRemovals().Waiting.Length > 0)
-                        await _runtime.ReconcileFilesAsync(cancellation).ConfigureAwait(false);
+                    await _runtime.ReconcileChangedFilesAsync(cancellation).ConfigureAwait(false);
                     await _workCleanup.SweepAsync(1, cancellation).ConfigureAwait(false);
-                    _archiveCleanup.Sweep(cancellation, executor);
                 }, cancellation).ConfigureAwait(false);
+                var due = _workCleanup.NextDue;
+                if (due <= DateTimeOffset.UtcNow) await Task.Yield();
+                var wakes = new[] { changed, committed, retention, files };
+                if (_runtime.ReadExternalRemovals().Waiting.Length > 0) wakes = [.. wakes, _resources.ObserveRelease()];
+                await ChangeSignal.WaitForAnyAsync(wakes, due, TimeProvider.System, cancellation).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally
+        {
+            _recovery.Changed -= Wake;
+            _runtime.Activator.PublishedChanged -= Wake;
+        }
+
+        void Wake() => availability.Pulse();
     }
 
     internal async Task InstallLocalAsync(string directory, ExtensionStoreChannel channel, bool onlyUninstalled = false)
@@ -130,11 +144,11 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         if (catalog is null || catalog.Identity != identity) return null;
         var entry = catalog.Entries.SingleOrDefault(item => item.ExtensionId == extensionId);
         if (entry is null) return null;
-        using var content = _resources.TryAcquire(Guid.NewGuid(), [new("blobs:content", ResourceClaimMode.Reference)]).Lease
+        using var content = _resources.TryAcquire(Guid.NewGuid(), [new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("extension_catalog_details_unavailable");
         var reference = new BlobReference($"blobs/content/{entry.ArtifactSha256}.bin", entry.ArtifactBytes, entry.ArtifactSha256);
-        using var cached = File.Exists(Path.Combine(_instance.RuntimeRoot, reference.RelativePath))
-            ? new ImmutableBlobStore(_instance, _contracts).OpenVerified(reference) : null;
+        using var cached = File.Exists(ExtensionReceiptFiles.PackagePath(_instance, reference))
+            ? new RuntimePayloadStore(_instance, _contracts).OpenVerified(reference) : null;
         using var download = cached is null ? await OwnedExtensionDownload.Receive(_instance, _lease, _resources,
             Guid.NewGuid(), entry, (destination, token) => _transport!.Artifact(catalog, extensionId, destination, token),
             cancellation.Token).ConfigureAwait(false) : null;

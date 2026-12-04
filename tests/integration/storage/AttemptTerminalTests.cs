@@ -76,7 +76,7 @@ public sealed class AttemptTerminalTests
             state.Journal.OperationId, Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId));
         new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease).Cancel(cancel, fixture.JournalId, PlanBuilderFixture.CreatedAt);
         fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), executed: false);
-        var registry = new RecoveryJournalRegistry(source.Database);
+        var registry = new OperationRecoveryStore(source.Database);
         var held = registry.ReadSnapshot().Isolations.Where(item => item.JournalId == fixture.JournalId)
             .OrderBy(item => item.ResourceKey, StringComparer.Ordinal).ToArray();
         Assert.Equal(state.Attempt.ResourceKeys.Order(StringComparer.Ordinal), held.Select(item => item.ResourceKey));
@@ -137,7 +137,7 @@ public sealed class AttemptTerminalTests
         var history = new AttemptHistoryReader(database).ReadPage(new(Guid.Parse(state.Attempt.RunId)));
         Assert.Equal(receipt, Assert.Single(history.Items));
         AssertOperation(fixture, "completed");
-        Assert.DoesNotContain(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, item => item.JournalId == fixture.JournalId);
+        Assert.DoesNotContain(new OperationRecoveryStore(database).ReadSnapshot().Isolations, item => item.JournalId == fixture.JournalId);
     }
 
     private static void AssertOperation(StepWriterFixture fixture, string status)

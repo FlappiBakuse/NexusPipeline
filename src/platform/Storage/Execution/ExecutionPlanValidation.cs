@@ -101,6 +101,9 @@ internal static class ExecutionPlanSources
     private static void ValidateStep(ExecutionPlan plan, ExecutionPlanStep step, AutomationScriptScript script, Dictionary<string, ExecutionPlanRootBindingsItem> roots)
     {
         var initialize = step.Purpose == "initialization";
+        if (step.Provider is null && (step.ImageSha256 is not null || step.ImageIdentity is not null ||
+            step.ImageSizeBytes is not null || step.ParentIdentity is not null))
+            throw new IOException("execution_image_proof_unbound");
         if (!initialize) ExecutionTargetInputs.Require(step.Target, script.Target, roots);
         if (initialize || script.Judgement.Language == "keywords")
         {
@@ -109,29 +112,13 @@ internal static class ExecutionPlanSources
         else
         {
             var worker = step.JudgementWorker ?? throw new IOException("execution_judgement_worker_unbound");
-            var brokerStem = Path.GetFileNameWithoutExtension(worker.Broker.Path);
-            if (new[] { brokerStem + ".deps.json", brokerStem + ".runtimeconfig.json", brokerStem + ".dll" }
-                .Any(required => !worker.Broker.RuntimeFiles.Any(file => file.RelativePath == required)))
-                throw new IOException("execution_judgement_broker_assets_missing");
-            if ((script.Judgement.Language == "python") != (worker.Python is not null) || script.Judgement.Script is null ||
+            if ((script.Judgement.Language == "python") != (worker.PythonExecutable is not null) || script.Judgement.Script is null ||
                 worker.ScriptSha256 != NexusPipeline.Platform.Execution.Judgement.JudgementWorkerProtocol.Hash(
                     NexusPipeline.Platform.Execution.Judgement.JudgementWorkerProtocol.Utf8.GetBytes(script.Judgement.Script)))
                 throw new IOException("execution_judgement_source_unbound");
-            foreach (var image in new[] { worker.Broker, worker.Python }.OfType<ExecutionPlanInterpreterImage>())
-            {
-                if (PhysicalPathPolicy.NormalizeSyntax(image.Path) != image.Path) throw new IOException("execution_judgement_path_not_canonical");
-                if (image.RuntimeFiles.Select(file => file.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != image.RuntimeFiles.Count)
-                    throw new IOException("execution_judgement_runtime_assets_invalid");
-                string? prior = null;
-                foreach (var file in image.RuntimeFiles)
-                {
-                    PhysicalPathPolicy.ValidateRelativePath(file.RelativePath);
-                    if (prior is not null && StringComparer.Ordinal.Compare(prior, file.RelativePath) >= 0 ||
-                        string.Equals(file.RelativePath, Path.GetFileName(image.Path), StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("execution_judgement_runtime_assets_invalid");
-                    prior = file.RelativePath;
-                }
-            }
+            if (worker.PythonExecutable is { } python && (PhysicalPathPolicy.NormalizeSyntax(python) != python ||
+                !Path.GetExtension(python).Equals(".exe", StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("execution_judgement_path_not_canonical");
         }
         if (step.UpdateConfigurationAtFinish != (!initialize && script.UpdateConfigurationAtFinish &&
             plan.Steps.Last(item => item.BindingId == step.BindingId).StepId == step.StepId) || !MatchesScriptLaunch(step, Resolve(script.Executable, roots), script.Arguments) ||

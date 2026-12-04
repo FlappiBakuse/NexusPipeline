@@ -10,16 +10,11 @@ internal static class HistoryReadSeed
 
     internal sealed record DatabaseFileSize(string Domain, long SizeBytes);
 
-    internal static (long DatabaseBytes, long SidecarBytes, DatabaseFileSize[] DatabaseFiles) MeasureDatabase(StateDatabase database)
+    internal static (long DatabaseBytes, long SidecarBytes, DatabaseFileSize[] DatabaseFiles) MeasureDatabase(NexusStateDatabase database)
     {
-        var primary = DatabaseLayout.Domains.Select(domain =>
-            (Domain: DatabaseLayout.Name(domain), Path: DatabaseLayout.PathFor(database.DatabasePath, domain))).ToArray();
-        var files = primary.Select(file => new DatabaseFileSize(file.Domain, new FileInfo(file.Path).Length)).ToArray();
-        var suffixes = new[] { "-journal", "-wal", "-shm" };
-        var sidecars = primary.SelectMany(file => suffixes.Select(suffix => file.Path + suffix))
-            .Concat(Directory.EnumerateFiles(Path.GetDirectoryName(database.DatabasePath)!, "runtime.db-mj*")
-                .Where(path => DatabaseJournals.Known(Path.GetFileName(path))));
-        return (files.Sum(file => file.SizeBytes), sidecars.Where(File.Exists).Sum(path => new FileInfo(path).Length), files);
+        var bytes = new FileInfo(database.DatabasePath).Length;
+        var sidecars = new[] { "-wal", "-shm" }.Select(suffix => database.DatabasePath + suffix);
+        return (bytes, sidecars.Where(File.Exists).Sum(path => new FileInfo(path).Length), [new("nexus", bytes)]);
     }
 
     internal static void Populate(RunRecordStore records)

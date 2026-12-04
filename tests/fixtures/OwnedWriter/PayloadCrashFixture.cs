@@ -29,7 +29,7 @@ internal static class PayloadCrashFixture
             var contracts = new ContractReader();
             var instance = new InstanceRoot(contracts).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, contracts);
-            var database = StateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"),
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"),
                 new JournalStartupAdmission(instance, contracts, roots));
             var observer = new Observer(point, revision, report);
             if (mode == "accept-extension")
@@ -46,7 +46,7 @@ internal static class PayloadCrashFixture
             else
             {
                 VerifyStopped(input, instance.InstanceId, plan.JournalId, plan.OperationId);
-                var registered = new RecoveryJournalRegistry(database).ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId);
+                var registered = new OperationRecoveryStore(database).ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId);
                 var ownership = new JournalRecoveryOwnership(database);
                 var handler = new PreparedPayloadHandler(instance, contracts, database, roots, plan.Kind, id =>
                 {
@@ -55,11 +55,11 @@ internal static class PayloadCrashFixture
                     return new(instance.InstanceId, id, actual.IsComplete, actual.State);
                 }, observer, ownership, lease);
                 using var work = handler.Prepare(registered);
-                using var executing = ownership.Begin(new RecoveryJournalRegistry(database).ReadSnapshot().Journals);
+                using var executing = ownership.Begin(new OperationRecoveryStore(database).ReadSnapshot().Journals);
                 result = work.Execute();
             }
             OwnedFixtureEvidence.WriteReport(report, new { status = "completed", result = result.ToString(), processId = Environment.ProcessId,
-                instanceId = instance.InstanceId, journalId = plan.JournalId, snapshot = new RecoveryJournalRegistry(database).ReadSnapshot() });
+                instanceId = instance.InstanceId, journalId = plan.JournalId, snapshot = new OperationRecoveryStore(database).ReadSnapshot() });
             return 0;
         }
         catch (Exception error)

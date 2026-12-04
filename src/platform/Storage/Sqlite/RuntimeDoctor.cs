@@ -4,25 +4,28 @@ using System.Runtime.InteropServices;
 using System.Globalization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Records;
+using NexusPipeline.Platform.Storage.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
 public sealed class RuntimeDoctor : IRuntimeDoctor
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly IRecoveryIndex _recovery;
     private readonly TimeProvider _clock;
     private readonly object _controlGate = new();
     private RuntimeControlSnapshot? _controlSnapshot;
     private ControlStatisticsVersion _controlVersion;
+    internal RuntimeConfigStore? Configuration { get; init; }
+    private string? _configurationVersion;
 
-    public RuntimeDoctor(RuntimeInstance instance, StateDatabase database, IRecoveryIndex recovery, TimeProvider? clock = null)
+    public RuntimeDoctor(RuntimeInstance instance, NexusStateDatabase database, IRecoveryIndex recovery, TimeProvider? clock = null)
     {
         var actual = new InstanceRoot(new()).OpenExisting(instance.RuntimeRoot);
         if (actual.InstanceId != instance.InstanceId || database.InstanceId != instance.InstanceId ||
             !StringComparer.OrdinalIgnoreCase.Equals(database.RuntimeRoot, actual.RuntimeRoot) ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(actual.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(actual)))
             throw new IOException("diagnostic_instance_unbound");
         _instance = actual; _database = database; _recovery = recovery; _clock = clock ?? TimeProvider.System;
     }
@@ -34,7 +37,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
     {
         cancellationToken.ThrowIfCancellationRequested();
         var recovery = _recovery.Current;
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireIdentity(connection, transaction);
         var pending = ReadPendingOperations(connection, transaction);
@@ -47,7 +50,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
     {
         cancellationToken.ThrowIfCancellationRequested();
         var recovery = _recovery.Current;
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Automation | DatabaseDomain.Configuration | DatabaseDomain.Records | DatabaseDomain.Extensions | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireIdentity(connection, transaction);
         var counts = ReadCounts(connection, transaction);
@@ -55,9 +58,9 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         RuntimeDiagnosticDetails? details = null;
         if (support)
         {
-            var queues = Count(connection, transaction, "SELECT COUNT(*) FROM automation.queues;");
+            var queues = _database.AutomationConfig.ReadQueueCount();
             var waiting = Count(connection, transaction, "SELECT COUNT(*) FROM main.scheduled_occurrences o WHERE NOT EXISTS(SELECT 1 FROM main.execution_start_sources s WHERE s.operation_id=o.start_operation_id) AND NOT EXISTS(SELECT 1 FROM main.schedule_occurrence_outcomes f WHERE f.occurrence_id=o.occurrence_id);");
-            var installed = " FROM extensions.extension_installations i JOIN extensions.extension_installation_revisions r ON r.extension_id=i.extension_id AND r.revision=i.revision WHERE r.is_installed=1";
+            var installed = " FROM main.extension_installations i JOIN main.extension_installation_revisions r ON r.extension_id=i.extension_id AND r.revision=i.revision WHERE r.is_installed=1";
             var extensionCount = Count(connection, transaction, "SELECT COUNT(*)" + installed + ";");
             var managed = Count(connection, transaction, "SELECT COUNT(*)" + installed + " AND r.package_kind='managed-code';");
             var data = Count(connection, transaction, "SELECT COUNT(*)" + installed + " AND r.package_kind='data-specialized';");
@@ -66,9 +69,9 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
                 !recovery.IsReady ? "unverified" : recovery.Isolations.Count != 0 ? "isolated" :
                 recovery.ResourceHolds.Count != 0 ? "pending" : "ready", queues, waiting, extensionCount, managed, data, tail)
             {
-                OpenConfigurationCount = Count(connection, transaction, "SELECT COUNT(*) FROM configuration.configuration_edit_sessions WHERE phase IN (0,1);"),
+                OpenConfigurationCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.configuration_edit_sessions WHERE phase IN (0,1);"),
                 PendingExtensionCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.operation_journals WHERE operation_kind='extensionApply' AND phase<>'committed';"),
-                PendingUpdateCount = Count(connection, transaction, "SELECT COUNT(*) FROM system.maintenance_operations WHERE state IN (0,1,4);"),
+                PendingUpdateCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.maintenance_operations WHERE state IN (0,1,4);"),
                 Extensions = ReadExtensions(connection, transaction, installed)
             };
         }
@@ -88,7 +91,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
 
     public RuntimeRecordCounts ReadCounts()
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireIdentity(connection, transaction);
         return ReadCounts(connection, transaction);
@@ -104,11 +107,14 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
             var version = _database.ReadControlVersion();
             var previous = version is not null ? _controlSnapshot : null;
             var fields = previous is null ? ControlStatisticsFields.All : version!.Value.ChangedSince(_controlVersion);
+            var configuration = Configuration?.Read(refresh: false).Revision;
+            if (configuration != _configurationVersion) fields |= ControlStatisticsFields.Catalog | ControlStatisticsFields.Settings;
             if (fields == 0) return previous!;
             var result = ReadControlSnapshot(fields, previous);
             if (version is { } stable && _database.ReadControlVersion() == stable)
             {
                 _controlVersion = stable; _controlSnapshot = result;
+                _configurationVersion = configuration;
             }
             else if (fields != ControlStatisticsFields.All)
                 result = ReadControlSnapshot(ControlStatisticsFields.All, null);
@@ -123,13 +129,12 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         if (fields.HasFlag(ControlStatisticsFields.Catalog)) domains |= DatabaseDomain.Automation;
         if (fields.HasFlag(ControlStatisticsFields.Notifications)) domains |= DatabaseDomain.Notifications;
         if (fields.HasFlag(ControlStatisticsFields.Settings)) domains |= DatabaseDomain.System;
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, domains: domains);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         RequireIdentity(connection, transaction);
         var catalog = fields.HasFlag(ControlStatisticsFields.Catalog)
             ? ReadCatalogRevision(connection, transaction) : previous!.CatalogRevision;
-        var notifications = fields.HasFlag(ControlStatisticsFields.Notifications)
-            ? NotificationCatalogRows.ReadCurrent(connection, transaction)?.Revision ?? 0 : previous!.NotificationCatalogRevision;
+        var notifications = ReadNotificationRevision(connection, transaction);
         var settings = fields.HasFlag(ControlStatisticsFields.Settings)
             ? HostSettingsRows.ReadCurrent(connection, transaction).Revision : previous!.SettingsRevision;
         var counts = new RuntimeRecordCounts(
@@ -140,25 +145,20 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         return new(catalog, settings, notifications, counts);
     }
 
-    private static long ReadCatalogRevision(SqliteConnection connection, SqliteTransaction transaction)
+    private long ReadCatalogRevision(SqliteConnection connection, SqliteTransaction transaction)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT revision FROM automation.automation_catalog_state WHERE singleton=1;";
-        return Convert.ToInt64(command.ExecuteScalar() ?? throw new IOException("automation_catalog_revision_missing"), CultureInfo.InvariantCulture);
+        try { return _database.AutomationConfig.ReadRevision(connection, transaction); }
+        catch (IOException) { return 0; }
     }
 
-    private void RequireIdentity(SqliteConnection connection, SqliteTransaction transaction)
+    private static long ReadNotificationRevision(SqliteConnection connection, SqliteTransaction transaction)
     {
-        using (var identity = connection.CreateCommand())
-        {
-            identity.Transaction = transaction;
-            identity.CommandText = "SELECT format,schema_version,instance_id FROM main.schema_info WHERE singleton=1;";
-            using var row = identity.ExecuteReader();
-            if (!row.Read() || row.GetString(0) != "nexus.state.domain" || row.GetInt64(1) != DatabaseSchema.Version ||
-                row.GetString(2) != _instance.InstanceId.ToString("D")) throw new IOException("diagnostic_state_unbound");
-        }
+        try { return Notifications.NotificationConfigDocument.Read(connection, transaction).Revision; }
+        catch (IOException) { return 0; }
     }
+
+    private void RequireIdentity(SqliteConnection connection, SqliteTransaction transaction) =>
+        DatabaseInspector.VerifyIdentity(connection, _instance.InstanceId, transaction);
 
     private static RuntimeRecordCounts ReadCounts(SqliteConnection connection, SqliteTransaction transaction) => new(
         ReadPendingOperations(connection, transaction), ReadAttemptCount(connection, transaction), ReadRunCount(connection, transaction));
@@ -167,10 +167,10 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         Count(connection, transaction, "SELECT COUNT(*) FROM main.operations WHERE status='accepted';");
 
     private static long ReadAttemptCount(SqliteConnection connection, SqliteTransaction transaction) =>
-        Count(connection, transaction, "SELECT COUNT(*) FROM records.attempt_receipts;");
+        Count(connection, transaction, "SELECT COUNT(*) FROM main.attempt_receipts;");
 
     private static long ReadRunCount(SqliteConnection connection, SqliteTransaction transaction) =>
-        Count(connection, transaction, "SELECT COUNT(*) FROM records.run_records;");
+        Count(connection, transaction, "SELECT COUNT(*) FROM main.run_records;");
 
     private static IReadOnlyList<DiagnosticExtension> ReadExtensions(SqliteConnection connection,
         SqliteTransaction transaction, string installed)
@@ -193,7 +193,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         // Only typed completion facts are safe for support export; worker text and private reason codes are never read.
-        command.CommandText = "SELECT ended_at_utc_ticks,engine_outcome,business_outcome,lifecycle_outcome,recovery_outcome FROM records.run_records ORDER BY ended_at_utc_ticks DESC,run_id DESC LIMIT 64;";
+        command.CommandText = "SELECT ended_at_utc_ticks,engine_outcome,business_outcome,lifecycle_outcome,recovery_outcome FROM main.run_records ORDER BY ended_at_utc_ticks DESC,run_id DESC LIMIT 64;";
         using var rows = command.ExecuteReader(); var result = new List<DiagnosticRunEvent>();
         while (rows.Read())
         {

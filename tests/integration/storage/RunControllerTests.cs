@@ -20,6 +20,99 @@ public sealed class RunControllerTests
     private const string Normalized = "{\"tasks\":{\"one\":false,\"new\":false},\"count\":41}";
     private const string Initial = "{\"tasks\":{\"one\":false},\"count\":17}";
 
+    [Fact]
+    public async Task KeepsTrustedOriginalsUntilRestoredAndIgnoresManifestPaths()
+    {
+        await using var fixture = new ControllerFixture();
+        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
+        var instance = fixture.Base.Source.Instance;
+        var path = Path.Combine(new RuntimeLayout(instance).Backups, "active_" + runId.ToString("N")[..8]);
+        await fixture.StartAsync();
+        var directory = Path.Combine(path, "files");
+        Assert.Equal(fixture.Base.Request.Resources.Length, Directory.GetFileSystemEntries(directory).Length);
+        using (var database = fixture.Base.Lease.OpenState().Open())
+        using (var command = DatabaseConnections.Command(database, null, """
+            SELECT backup_complete FROM active_backups WHERE run_id=$0;
+            """, runId.ToString("D")))
+            Assert.Equal(1L, command.ExecuteScalar());
+
+        var unrelated = Path.Combine(fixture.Base.Source.Root, "unrelated.txt");
+        File.WriteAllText(unrelated, "keep original");
+        File.WriteAllBytes(Path.Combine(path, "manifest.json"), JsonSerializer.SerializeToUtf8Bytes(new { target = unrelated }));
+        await fixture.FinishAsync(Guid.NewGuid());
+        fixture.Base.VerifyOriginal();
+        Assert.Equal("keep original", File.ReadAllText(unrelated));
+        Assert.False(Directory.Exists(path));
+        using var state = fixture.Base.Lease.OpenState().Open();
+        using var remaining = DatabaseConnections.Command(state, null, "SELECT count(*) FROM active_backups WHERE run_id=$0;", runId.ToString("D"));
+        Assert.Equal(0L, remaining.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task IncompleteBackupPreservesBothTheActiveTreeAndItsOriginalCopy()
+    {
+        await using var fixture = new ControllerFixture();
+        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
+        await fixture.StartAsync();
+        var source = fixture.Base.Source;
+        var resource = fixture.Base.Request.Resources[0];
+        var target = resource.Target.TargetPath;
+        var directory = Path.Combine(new RuntimeLayout(source.Instance).Backups, "active_" + runId.ToString("N")[..8], "files");
+        var original = Path.Combine(directory, resource.JournalId.ToString("N"));
+        var before = ConfigurationFileTree.Capture(original);
+        var active = ConfigurationFileTree.Capture(target);
+        Assert.NotEmpty(before);
+        Assert.Equal(Raw, File.ReadAllText(Path.Combine(target, "tasks.json")));
+        var state = fixture.Base.Lease.OpenState();
+        SetComplete(complete: false);
+        try
+        {
+            var backups = new ActiveRunBackups(source.Instance, source.Database, fixture.Base.Lease);
+            Assert.Equal("configuration_backup_incomplete", Assert.Throws<IOException>(() => backups.Verify(resource.JournalId, target)).Message);
+            Assert.Equal(before, ConfigurationFileTree.Capture(original));
+            Assert.Equal(active, ConfigurationFileTree.Capture(target));
+        }
+        finally { SetComplete(complete: true); }
+
+        await fixture.FinishAsync(Guid.NewGuid(), interrupted: true);
+        fixture.Base.VerifyOriginal();
+
+        void SetComplete(bool complete) => state.Write((connection, transaction) =>
+            DatabaseConnections.Execute(connection, transaction, "UPDATE active_backups SET backup_complete=$0 WHERE run_id=$1;", complete, runId),
+            durable: true);
+    }
+
+    [Fact]
+    public async Task DamagedBackupPreservesTheAdjacentOriginalAndActiveConfiguration()
+    {
+        await using var fixture = new ControllerFixture();
+        await fixture.StartAsync();
+        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
+        var resource = fixture.Base.Request.Resources[0];
+        var target = resource.Target.TargetPath;
+        var before = Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + resource.JournalId.ToString("D"), "before");
+        var copy = Path.Combine(new RuntimeLayout(fixture.Base.Source.Instance).Backups, "active_" + runId.ToString("N")[..8],
+            "files", resource.JournalId.ToString("N"));
+        var backup = Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).First();
+        _ = await fixture.Controller.StopWriterAsync(TimeSpan.FromSeconds(20));
+        var scanner = new FileTreeScanner(SnapshotBudget.Default);
+        var adjacent = scanner.Capture(before, default);
+        var active = scanner.Capture(target, default);
+        var adjacentId = PhysicalObjectIdentity.Read(before);
+        var activeId = PhysicalObjectIdentity.Read(target);
+        Assert.Equal(FileObjectKind.Directory, adjacent.Shape);
+        try
+        {
+            File.WriteAllText(backup, "damaged backup");
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.FinishAsync(Guid.NewGuid(), interrupted: true));
+            Assert.Equal(adjacent.Entries, scanner.Capture(before, default).Entries);
+            Assert.Equal(active.Entries, scanner.Capture(target, default).Entries);
+            Assert.Equal(adjacentId, PhysicalObjectIdentity.Read(before));
+            Assert.Equal(activeId, PhysicalObjectIdentity.Read(target));
+        }
+        finally { fixture.PreserveStoppedScene(); }
+    }
+
     [Fact(DisplayName = "Publishing Pending Configuration Holds Reads Each Journal Resource Set Once")]
     public async Task ReadsConfigurationHoldsOnce()
     {
@@ -148,7 +241,7 @@ public sealed class RunControllerTests
     public async Task ReplaysFailedFinish()
     {
         await using var fixture = new ControllerFixture();
-        fixture.Base.Execute("CREATE TRIGGER configuration.fixture_fail_run_progress BEFORE INSERT ON configuration_batch_items WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_run_progress BEFORE INSERT ON configuration_batch_items WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         var operation = Guid.NewGuid();
         try
         {
@@ -169,7 +262,7 @@ public sealed class RunControllerTests
             Assert.True(fixture.Controller.Read().IsWriterAdmissionClosed);
             AssertPendingClaims(fixture); AssertBlocked(fixture);
         }
-        finally { fixture.Base.Execute("DROP TRIGGER configuration.fixture_fail_run_progress;"); }
+        finally { fixture.Base.Execute("DROP TRIGGER main.fixture_fail_run_progress;"); }
         var roots = fixture.Base.Count("journal_writer_job_roots");
         var closures = fixture.Base.Count("journal_writer_job_closures");
         var result = await fixture.FinishAsync(operation);
@@ -262,8 +355,8 @@ public sealed class RunControllerTests
             fixture.Base.Execute($"CREATE TRIGGER {triggerName} {trigger} BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
             try { Assert.Throws<SqliteException>(() => fixture.Controller.Start()); }
             finally { fixture.Base.Execute("DROP TRIGGER " + triggerName + ";"); }
-            var journals = new JournalStore(fixture.Base.Source.Instance, new());
-            var registered = new RecoveryJournalRegistry(fixture.Base.Source.Database).ReadSnapshot().Journals;
+            var journals = new OperationStateStore(fixture.Base.Source.Instance, new());
+            var registered = new OperationRecoveryStore(fixture.Base.Source.Database).ReadSnapshot().Journals;
             foreach (var resource in session.Resources)
             {
                 Assert.Equal(JournalPhase.Applied, journals.Read(resource.JournalId).Phase);
@@ -323,6 +416,7 @@ public sealed class RunControllerTests
         internal PreparedConfigurationRun Prepared { get; }
         internal ConfigurationRunController Controller { get; }
         private bool _finished;
+        private bool _preserved;
 
         internal ControllerFixture(bool autoSync = true, bool updateAtFinish = true)
         {
@@ -366,6 +460,13 @@ public sealed class RunControllerTests
         {
             var result = await Controller.FinishAsync(operation, interrupted); _finished = true; return result;
         }
+        internal void PreserveStoppedScene()
+        {
+            _preserved = true;
+            Controller.ReleaseStoppedRecovery();
+            _finished = true;
+        }
+
         public async ValueTask DisposeAsync()
         {
             try
@@ -373,7 +474,7 @@ public sealed class RunControllerTests
                 if (!_finished) await FinishAsync(Guid.NewGuid(), interrupted: true);
                 Controller.Dispose();
             }
-            finally { Prepared.Dispose(); Root.Dispose(); Base.Dispose(); }
+            finally { Prepared.Dispose(); Root.Dispose(); Base.Dispose(verifyRestored: !_preserved); }
         }
     }
 }

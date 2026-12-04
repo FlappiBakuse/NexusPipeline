@@ -12,6 +12,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 internal sealed class AndroidTargetStage : IDisposable
 {
     private readonly AndroidControlStore _store;
+    private readonly NexusStateDatabase _database;
     private readonly ExecutionPlanStep _step;
     private readonly BindingRawAllowance _raw;
     private readonly AndroidObservationAllowance _identities;
@@ -26,13 +27,13 @@ internal sealed class AndroidTargetStage : IDisposable
     private bool _cleanupStarted;
     private bool _attempted, _startupPublished, _finished, _disposed;
 
-    internal AndroidTargetStage(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal AndroidTargetStage(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, AcceptedExecutionAdmission accepted, ExecutionPlanStep step, BindingRawAllowance raw, ITargetPersistenceObserver? observer = null, Func<TimeSpan>? bindingRemaining = null)
     {
         var total = accepted.Prepared.Total.Plan.ReadWire();
         _step = total.Steps.Single(item => item.StepId == step.StepId);
         if (_step.Target is not { Kind: "android", Android: not null, Pc: null }) throw new IOException("execution_android_target_required");
-        _bindingRemaining = bindingRemaining; _raw = raw; _identities = new(AndroidControlCapacity.Derive(_step));
+        _bindingRemaining = bindingRemaining; _raw = raw; _identities = new(AndroidControlCapacity.Derive(_step)); _database = database;
         _stopTimeout = TimeSpan.FromSeconds(Math.Min(total.Budget.StopTimeoutSeconds, 60));
         _drainTimeout = TimeSpan.FromSeconds(Math.Min(total.Budget.DrainTimeoutSeconds, 60));
         _store = AndroidControlStore.ForAccepted(instance, database, contracts, lease, resources, accepted, step.StepId, observer);
@@ -75,7 +76,7 @@ internal sealed class AndroidTargetStage : IDisposable
                 if (remaining <= TimeSpan.Zero) { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
                 if (remaining < limit) limit = remaining;
             }
-            var observed = await IssueAsync(next.Value.Purpose, next.Value.Action, limit, () => Stop(readStop, hostStopping)).ConfigureAwait(false);
+            var observed = await IssueAsync(next.Value.Purpose, next.Value.Action, limit, () => Stop(readStop, hostStopping), hostStopping).ConfigureAwait(false);
             if (Stop(readStop, hostStopping) is { } after) return Defer(after);
             _startup.Add((_store.Registration(observed.Request), observed.Meaning));
             if ((_bindingRemaining?.Invoke() ?? TimeSpan.MaxValue) <= TimeSpan.Zero && observed.Meaning.State != ExecutionAndroidState.Failed &&
@@ -247,7 +248,8 @@ internal sealed class AndroidTargetStage : IDisposable
         IssueAsync(purpose, action, _store.Remaining(cleanup: true), () => null);
 
     private async Task<(AndroidCommandRequest Request, ExecutionAndroidObservation Meaning)> IssueAsync(
-        AndroidCommandPurpose purpose, ExecutionAndroidAction action, TimeSpan timeout, Func<ExecutionStopReason?> readStop)
+        AndroidCommandPurpose purpose, ExecutionAndroidAction action, TimeSpan timeout, Func<ExecutionStopReason?> readStop,
+        CancellationToken hostStopping = default)
     {
         if (timeout <= TimeSpan.Zero) throw new IOException("execution_android_command_deadline");
         if (timeout > TimeSpan.FromDays(7)) timeout = TimeSpan.FromDays(7);
@@ -259,7 +261,7 @@ internal sealed class AndroidTargetStage : IDisposable
             if (!command.TryResolveRegistration()) await command.ReleaseUnregisteredAsync(_stopTimeout, _drainTimeout).ConfigureAwait(false);
             throw;
         }
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(hostStopping);
         cancellation.CancelAfter(timeout);
         var observed = StartObserveAsync();
         async Task<PreparedAndroidObservation?> StartObserveAsync()
@@ -272,12 +274,13 @@ internal sealed class AndroidTargetStage : IDisposable
         var requested = false;
         while (!observed.IsCompleted)
         {
+            var changed = _database.OperationsChanged.Observe();
             if (readStop() is not null)
             {
                 requested = true; cancellation.Cancel();
                 await command.StopAsync(_stopTimeout).ConfigureAwait(false); break;
             }
-            await Task.WhenAny(observed, Task.Delay(TimeSpan.FromMilliseconds(50))).ConfigureAwait(false);
+            await Task.WhenAny(observed, changed).ConfigureAwait(false);
         }
         PreparedAndroidObservation? proof;
         try { proof = await observed.ConfigureAwait(false); }

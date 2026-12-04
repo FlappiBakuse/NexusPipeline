@@ -13,7 +13,7 @@ public sealed class ConfigurationBatchService
     private readonly ResourceLeaseManager _resources;
     private readonly ConfigurationBatchStore _store;
 
-    public ConfigurationBatchService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public ConfigurationBatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease instanceLease, ResourceLeaseManager resources, IBatchPersistenceObserver? observer = null)
     {
         instanceLease.VerifyHeld(instance);

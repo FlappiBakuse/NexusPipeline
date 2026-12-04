@@ -21,7 +21,6 @@
     "NexusPipeline.StorageTests.ControlAdmissionTests",
     "NexusPipeline.StorageTests.DateFilterTests",
     "NexusPipeline.StorageTests.DeliveryReferenceTests",
-    "NexusPipeline.StorageTests.HistoryProjectionTests",
     "NexusPipeline.StorageTests.HistoryReadTests",
     "NexusPipeline.StorageTests.ImageCatalogTests",
     "NexusPipeline.StorageTests.ImageFreshnessTests",

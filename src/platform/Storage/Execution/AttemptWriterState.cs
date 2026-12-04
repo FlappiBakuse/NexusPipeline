@@ -22,14 +22,12 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
     internal ImmutableArray<StepWriterState> Jobs => ValidatedRead?.Jobs(this, all: false) ?? WriterIntentCodec.ReadJobs(Latest.Root, Total);
     internal ImmutableArray<StepWriterState> AllJobs => ValidatedRead?.Jobs(this, all: true) ?? WriterIntentCodec.ReadAllJobs(Latest.Root, Total);
     internal ImmutableArray<ExecutionStepCompletion> Coverage => ValidatedRead?.Coverage(this) ?? StepResultCodec.Coverage(Latest.Root, Total);
-    internal static AttemptWriterState Read(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid journalId)
+    internal static AttemptWriterState Read(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid journalId)
     {
         using var reads = OperatingSystem.IsWindows() ? DatabaseReadScope.Hold(database.DatabasePath) : null;
         using var paths = OperatingSystem.IsWindows() ? DirectoryAttributeScope.Hold(instance) : null;
-        using var blobs = OperatingSystem.IsWindows() ? BlobReadScope.Hold(instance) : null;
-        JournalReadScope.SelectParent(instance, contracts, journalId);
-        var journals = database.AttemptReads?.Find(journalId)?.Journals ?? new JournalStore(instance, contracts);
-        using var historyLease = OperatingSystem.IsWindows() ? JournalReadScope.Hold(journals, journalId) : null;
+        AttemptPlanReadScope.SelectParent(instance, contracts, journalId);
+        var journals = database.AttemptReads?.Find(journalId)?.Journals ?? new OperationStateStore(instance, contracts);
         var bound = AttemptPreparedBinding.Read(instance, contracts, database, journalId, journals);
         var history = journals.ReadAllRevisions(journalId);
         var latest = history[^1];
@@ -39,7 +37,7 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
         using var parsedHistory = new AttemptReadScope(history, total, database.AttemptReads?.Find(journalId)?.ParsedHistory);
         return HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
         {
-            var journal = RecoveryJournalRegistry.ReadJournalInside(connection, transaction, journalId);
+            var journal = OperationRecoveryStore.ReadJournalInside(connection, transaction, journalId);
             var projected = history.Single(item => item.Revision == journal.Revision);
             var gate = new JournalEffectGate(database).ReadInside(connection, transaction, journalId);
             if (bound.IsExecutionStart)
@@ -59,7 +57,7 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
         validated.RequireFor(this); return validated;
     }
 
-    internal static void VerifySql(StateDatabase database, RegisteredJournal journal, JournalDocument projected, ExecutionPlan total,
+    internal static void VerifySql(NexusStateDatabase database, RegisteredJournal journal, JournalDocument projected, ExecutionPlan total,
         string totalSha256, EffectGateSnapshot gate)
         => HistoryReadScope.ReadDatabase(database, (connection, transaction) =>
         {
@@ -143,7 +141,7 @@ internal sealed record AttemptWriterState(RegisteredJournal Journal, RunAttemptP
         if (names.Count > JournalCapacityLimits.MaximumOwnedJobs) throw new IOException("execution_owned_job_capacity_exceeded");
     }
 
-    internal static AttemptWriterState BindClosure(RuntimeInstance instance, StateDatabase database, ContractReader contracts, FrozenJobClosure closure)
+    internal static AttemptWriterState BindClosure(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, FrozenJobClosure closure)
     {
         if (closure.InstanceId != instance.InstanceId || closure.JournalIds.Length != 1 || closure.RunElapsedMilliseconds is null)
             throw new IOException("execution_writer_closure_unbound");

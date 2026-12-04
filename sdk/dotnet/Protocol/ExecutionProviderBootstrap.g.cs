@@ -39,7 +39,7 @@ public sealed record ExecutionProviderBootstrap
     public required string PipeName { get; init; }
     /// <summary>Schema field <c>upstream</c>; constraints are owned by execution-provider-bootstrap.schema.json.</summary>
     [JsonPropertyName("upstream")]
-    public required ExecutionPlanInterpreterImage Upstream { get; init; }
+    public required ExecutionValuesInterpreterImage Upstream { get; init; }
     /// <summary>Schema field <c>upstreamArguments</c>; constraints are owned by execution-provider-bootstrap.schema.json.</summary>
     [JsonPropertyName("upstreamArguments")]
     public required IReadOnlyList<string> UpstreamArguments { get; init; }

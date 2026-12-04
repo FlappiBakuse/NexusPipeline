@@ -10,7 +10,7 @@ using System.Runtime.Versioning;
 namespace NexusPipeline.Platform.Storage.Notifications;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ManualNotificationSubmission(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+internal sealed class ManualNotificationSubmission(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, Func<NotificationSubmission, WorkNotificationOrigin> bind, NotificationRuntime runtime)
     : INotificationSubmissionAuthorization, INotificationSubmissionQueue
 {
@@ -19,7 +19,7 @@ internal sealed class ManualNotificationSubmission(RuntimeInstance instance, Sta
         var work = Require(submission);
         lease.PublishExecution(() =>
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection); work.RequireCurrent(connection, transaction);
         });
     }
@@ -55,7 +55,7 @@ internal sealed class ManualNotificationSubmission(RuntimeInstance instance, Sta
 
     private NotificationQueueAcceptance? ReadExisting(NotificationSubmission submission, WorkNotificationOrigin work)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection); work.RequireCurrent(connection, transaction);
         var reference = NotificationManualRows.Lookup(connection, transaction, submission.OperationId);
         if (reference is null)
@@ -79,14 +79,14 @@ internal sealed class PreparedManualSource : IDisposable
     internal NotificationWorkSnapshot Source { get; private set; } = null!;
     internal ImmutableArray<NotificationDeliverySnapshot> Deliveries { get; private set; }
 
-    internal static PreparedManualSource Capture(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    internal static PreparedManualSource Capture(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         WorkNotificationOrigin actual, NotificationSubmission submission)
     {
         var prepared = new PreparedManualSource();
         try
         {
             WorkStartEvidence begin;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Notifications | DatabaseDomain.System))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 var invocation = WorkInvocationEvidence.ReadManual(instance, contracts, actual.Reference, connection, transaction);
@@ -94,18 +94,16 @@ internal sealed class PreparedManualSource : IDisposable
                 begin = started;
                 transaction.Commit();
             }
-            prepared._targets = PreparedNotificationTargets.Capture(instance, database, contracts, submission.NotificationTaskIds);
+            prepared._targets = PreparedNotificationTargets.Capture(instance, database, submission.NotificationTaskIds);
             prepared._held.Add(prepared._targets); var catalog = prepared._targets.Catalog;
-            var blobs = new ImmutableBlobStore(instance, contracts);
+            var blobs = new RuntimePayloadStore(instance, contracts);
             prepared._held.Add(blobs.OpenVerified(actual.Reference)); prepared._held.Add(blobs.OpenVerified(begin.Reference));
             var codec = new NotificationManualCodec(instance, contracts);
             prepared.Source = codec.Persist(new(NotificationManualCodec.Format, 1, instance.InstanceId, submission.OperationId,
                 actual.Reference, begin.Reference, actual.ReadConsumedMilliseconds(), catalog.Reference, catalog.Catalog.Revision,
                 submission.Title, submission.Body, prepared._targets.Targets));
             prepared.Deliveries = prepared.Source.Document.Targets.Where(item => item.Disposition == "queued")
-                .Select(item => new NotificationDeliveryCodec(instance, contracts).Persist(codec.Delivery(prepared.Source, item))).ToImmutableArray();
-            prepared._held.Add(blobs.OpenVerified(prepared.Source.Reference));
-            foreach (var delivery in prepared.Deliveries) prepared._held.Add(blobs.OpenVerified(delivery.Reference));
+                .Select(item => new NotificationDeliveryCodec(instance).Prepare(codec.Delivery(prepared.Source, item))).ToImmutableArray();
             return prepared;
         }
         catch { prepared.Dispose(); throw; }
@@ -128,12 +126,12 @@ internal sealed class NotificationManualCodec(RuntimeInstance instance, Contract
     internal NotificationWorkSnapshot Persist(NotificationWorkDocument document)
     {
         NotificationWorkShape.Require(document, Format, instance.InstanceId);
-        return new(document, new ImmutableBlobStore(instance, contracts).PersistPlan(NotificationCatalogCodec.Encode(document)));
+        return new(document, new NotificationCatalogCodec(instance).PersistPlan(NotificationCatalogCodec.Encode(document)));
     }
 
     internal NotificationWorkSnapshot Read(BlobReference reference, SqliteConnection connection, SqliteTransaction transaction, Guid? expectedRunId = null)
     {
-        var document = new NotificationCatalogCodec(instance, contracts).ReadDocument<NotificationWorkDocument>(reference);
+        var document = new NotificationCatalogCodec(instance).ReadDocument<NotificationWorkDocument>(reference);
         NotificationWorkShape.Require(document, Format, instance.InstanceId);
         var source = new NotificationWorkSnapshot(document, reference); NotificationManualRows.RequireSaved(connection, transaction, source);
         var invocation = WorkInvocationEvidence.ReadManual(instance, contracts, document.Invocation, connection, transaction);
@@ -141,7 +139,7 @@ internal sealed class NotificationManualCodec(RuntimeInstance instance, Contract
             expectedRunId is { } run && (run == Guid.Empty || invocation.RunId != run))
             throw Invalid();
         NotificationManualRows.RequireOrigin(connection, transaction, document.OperationId, invocation.OperationId);
-        NotificationWorkShape.RequireCatalog(instance, contracts, document, connection, transaction); return source;
+        NotificationWorkShape.RequireCatalog(instance, document, connection, transaction); return source;
     }
 
     internal NotificationDeliveryDocument Delivery(NotificationWorkSnapshot source, NotificationWorkTarget target) =>
@@ -152,9 +150,9 @@ internal sealed class NotificationManualCodec(RuntimeInstance instance, Contract
 
 internal static class NotificationManualSource
 {
-    internal static void VerifyCommitted(RuntimeInstance instance, StateDatabase database, ContractReader contracts, BlobReference reference, Guid expectedRunId)
+    internal static void VerifyCommitted(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, BlobReference reference, Guid expectedRunId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records | DatabaseDomain.Notifications | DatabaseDomain.System);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var source = new NotificationManualCodec(instance, contracts).Read(reference, connection, transaction, expectedRunId);
         NotificationWorkFanout.Verify(instance, database, contracts, source, connection, transaction); transaction.Commit();

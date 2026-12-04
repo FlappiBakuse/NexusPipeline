@@ -8,14 +8,14 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.WindowsTests;
 
-internal sealed record SecretTestRuntime(RuntimeInstance Instance, StateDatabase Database, InstanceLease Lease, RecoveryIndex Index,
+internal sealed record SecretTestRuntime(RuntimeInstance Instance, NexusStateDatabase Database, InstanceLease Lease, RecoveryIndex Index,
     HostLifecycle Lifecycle, ResourceLeaseManager Resources, SecretFieldStore Store, SecretFieldService Service, SecretFieldKey Key) : IDisposable
 {
     internal static SecretTestRuntime Create()
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "secret-runtime-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         var lease = InstanceLease.Acquire(instance, new());
         try
         {

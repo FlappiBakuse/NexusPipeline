@@ -15,15 +15,16 @@ using System.Text.Json;
 namespace NexusPipeline.Platform.Storage.Scheduling;
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-internal sealed class StartupQueueStore(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources, TimeProvider clock)
 {
     internal StartupQueueBatch Commit()
     {
         RequireInstance();
-        using var root = resources.TryAcquire(lease.StartupGeneration,
+        var admission = resources.TryAcquire(lease.StartupGeneration,
             [new("scheduling:state", ResourceClaimMode.Mutation), new("automation:definitions", ResourceClaimMode.Reference),
-                new("settings:host", ResourceClaimMode.Reference)]).Lease ?? throw new IOException("schedule_admission_blocked");
+                new("settings:host", ResourceClaimMode.Reference)]);
+        using var root = admission.Lease ?? throw new ScheduleResourceUnavailable(admission);
         return CommitUnderRoot(root);
     }
 
@@ -42,11 +43,10 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, StateDatabase 
         {
             var prior = StartupQueueRows.ReadBatch(connection, transaction, lease.StartupGeneration, instance.InstanceId);
             if (prior is not null) return prior;
-            var catalog = AutomationRows.Read(connection, transaction);
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT revision FROM system.settings_current WHERE singleton=1;";
-            var settings = command.ExecuteScalar() is long revision ? revision : throw StartupQueueRows.Invalid();
-            var batch = StartupQueuePolicy.Freeze(instance.InstanceId, lease.StartupGeneration, catalog, settings, clock.GetUtcNow());
+            var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
+            var settings = HostSettingsRows.ReadCurrent(connection, transaction);
+            HostSettingsRows.EnsureFrozen(connection, transaction, settings);
+            var batch = StartupQueuePolicy.Freeze(instance.InstanceId, lease.StartupGeneration, catalog, settings.Revision, clock.GetUtcNow());
             StartupQueueRows.Insert(connection, transaction, batch);
             return StartupQueueRows.ReadBatch(connection, transaction, lease.StartupGeneration, instance.InstanceId) ?? throw StartupQueueRows.Invalid();
         }));
@@ -58,7 +58,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, StateDatabase 
     {
         RequireInstance();
         if (limit is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(limit));
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT c.occurrence_id FROM main.startup_queue_occurrences c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id LEFT JOIN main.startup_queue_outcomes b ON b.occurrence_id=c.occurrence_id WHERE c.generation=$generation AND o.operation_id IS NULL AND b.occurrence_id IS NULL ORDER BY c.queue_id LIMIT $limit;";
@@ -108,7 +108,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, StateDatabase 
     internal bool HasPending()
     {
         RequireInstance();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT NOT EXISTS(SELECT 1 FROM main.startup_queue_batches WHERE generation=$generation) OR EXISTS(SELECT 1 FROM main.startup_queue_occurrences c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id LEFT JOIN main.startup_queue_outcomes b ON b.occurrence_id=c.occurrence_id WHERE c.generation=$generation AND o.operation_id IS NULL AND b.occurrence_id IS NULL);";
         command.Parameters.AddWithValue("$generation", lease.StartupGeneration.ToString("D"));
@@ -119,7 +119,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, StateDatabase 
     {
         lease.VerifyHeld(instance);
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
             throw StartupQueueRows.Invalid();
     }
 }
@@ -242,10 +242,10 @@ internal static class StartupQueueRows
 
 internal static class StartupQueueInventory
 {
-    internal static void Verify(RuntimeInstance instance, StateDatabase database)
+    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw StartupQueueRows.Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         var after = "";
@@ -274,7 +274,7 @@ internal static class StartupQueueInventory
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class StartupQueueDispatch(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class StartupQueueDispatch(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     StartupQueueStore store, ExecutionAdmissionService execution, TimeProvider clock)
 {
     private bool _registered;
@@ -284,7 +284,7 @@ internal sealed class StartupQueueDispatch(RuntimeInstance instance, StateDataba
         if (!_registered) { _ = store.Commit(); _registered = true; }
     }
 
-    internal void Tick(CancellationToken cancellation, bool canCommit = true)
+    internal void Tick(CancellationToken cancellation, bool canCommit = true, List<Task>? conflicts = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (canCommit) Initialize();
@@ -301,7 +301,8 @@ internal sealed class StartupQueueDispatch(RuntimeInstance instance, StateDataba
                 _ = execution.StartScheduled(origin, clock.GetUtcNow());
             }
             catch (ExecutionSelectionException failure) when (failure.Message is "execution_resource_conflict" or "execution_host_unavailable" or "execution_admission_inbox_full" or
-                "execution_catalog_revision_conflict" or "execution_settings_revision_conflict") { }
+                "execution_catalog_revision_conflict" or "execution_settings_revision_conflict")
+            { if (failure.AdmissionAvailable is { } available) conflicts?.Add(available); }
             catch (ExecutionSelectionException failure)
             {
                 store.Block(saved, failure.Message == "execution_settings_revision_conflict" ? "schedule_settings_changed" : "schedule_definition_changed");

@@ -15,10 +15,10 @@ public sealed class PatchBatchService
     private readonly ConfigurationRevisionStore _revisions;
     private readonly ConfigurationPatchService _patches;
     private readonly ConfigurationBatchStore _batches;
-    private readonly ImmutableBlobStore _blobs;
+    private readonly RuntimePayloadStore _blobs;
     private readonly ConfigurationPatchReader _reader;
 
-    public PatchBatchService(RuntimeInstance instance, StateDatabase database, ContractReader contracts,
+    public PatchBatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources, IBatchPersistenceObserver? observer = null)
     {
         lease.VerifyHeld(instance); _instance = instance; _lease = lease; _resources = resources;

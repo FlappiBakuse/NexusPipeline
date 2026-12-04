@@ -14,16 +14,16 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
     private readonly object _gate = new();
     private readonly Dictionary<Guid, MeasuredRun> _clocks = [];
 
-    internal DateTimeOffset? PreparedAt(StateDatabase database, Guid runId)
+    internal DateTimeOffset? PreparedAt(NexusStateDatabase database, Guid runId)
     {
         Require(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return RunBudgetRows.Read(connection, transaction, runId)?.FirstPreparedAtUtc;
     }
 
     [SupportedOSPlatform("windows")]
-    internal ExecutionTimeBudget BindScheduled(StateDatabase database, ResourceLeaseManager resources,
+    internal ExecutionTimeBudget BindScheduled(NexusStateDatabase database, ResourceLeaseManager resources,
         PreparedExecutionOrigin origin, ExecutionPlanDraft draft, TimeProvider clock, long startedTimestamp, DateTimeOffset firstPreparedAt)
     {
         Require(database); origin.RequireRequest(draft.Explanation.Selection.Request);
@@ -35,7 +35,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         return lease.PublishExecution(() =>
         {
             RunBudgetObservation? saved;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
                 saved = RunBudgetRows.Read(connection, transaction, origin.RunId);
             var budget = GetOrCreate(origin.RunId, origin.OperationId, total, deadline, saved, clock, startedTimestamp, firstPreparedAt);
@@ -56,7 +56,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         });
     }
 
-    internal void RecordAccepted(StateDatabase database, PreparedExecutionAdmission prepared, ResourceOperationLease root,
+    internal void RecordAccepted(NexusStateDatabase database, PreparedExecutionAdmission prepared, ResourceOperationLease root,
         ResourceLeaseManager resources, TimeProvider clock)
     {
         prepared.RequireLive(); var wire = prepared.Total.Plan.ReadWire(); var runId = Guid.Parse(wire.RunId);
@@ -66,7 +66,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
             Require(database);
             var saved = Read(database, runId);
             Guid initialOperation;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
                 initialOperation = StartSourceRows.Original(connection, transaction,
                     StartSourceRows.Read(connection, transaction, prepared.Identity.OperationId)).Identity.OperationId;
@@ -107,7 +107,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         });
     }
 
-    internal PreparedBudgetTerminal PrepareTerminal(StateDatabase database, AcceptedExecutionAdmission accepted,
+    internal PreparedBudgetTerminal PrepareTerminal(NexusStateDatabase database, AcceptedExecutionAdmission accepted,
         ResourceLeaseManager resources, TimeProvider clock)
     {
         Require(database);
@@ -123,7 +123,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
                 throw RunBudgetRows.Invalid();
     }
 
-    internal ExecutionBudgetSnapshot ReadForRetry(StateDatabase database, AttemptReceipt receipt, TimeProvider clock)
+    internal ExecutionBudgetSnapshot ReadForRetry(NexusStateDatabase database, AttemptReceipt receipt, TimeProvider clock)
     {
         Require(database);
         if (new AttemptReceiptStore(database).Read(receipt.Facts.AttemptId) != receipt) throw RunBudgetRows.Invalid();
@@ -139,23 +139,23 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         }
     }
 
-    internal ExecutionBudgetSnapshot? ReadWaitingBudget(StateDatabase database, Guid runId)
+    internal ExecutionBudgetSnapshot? ReadWaitingBudget(NexusStateDatabase database, Guid runId)
     {
         Require(database);
         lock (_gate) return _clocks.TryGetValue(runId, out var measured) ? measured.Budget.Read() : null;
     }
 
-    internal ExecutionTimeBudget CounterForRetry(StateDatabase database, AttemptReceipt receipt)
+    internal ExecutionTimeBudget CounterForRetry(NexusStateDatabase database, AttemptReceipt receipt)
     {
         _ = ReadForRetry(database, receipt, TimeProvider.System);
         lock (_gate) return _clocks.TryGetValue(receipt.Facts.RunId, out var measured) ? measured.Budget :
             throw new IOException("execution_retry_budget_continuity_unknown");
     }
 
-    internal void ReleaseBlockedOccurrence(StateDatabase database, NexusPipeline.Core.Scheduling.ScheduledOccurrence occurrence)
+    internal void ReleaseBlockedOccurrence(NexusStateDatabase database, NexusPipeline.Core.Scheduling.ScheduledOccurrence occurrence)
     {
         Require(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var actual = ScheduleMinuteRows.ReadOccurrence(connection, transaction, occurrence.Frozen.OccurrenceId, lease.Instance.InstanceId);
         if (actual != occurrence || actual.Phase != NexusPipeline.Core.Scheduling.ScheduleOccurrencePhase.Blocked)
@@ -163,17 +163,17 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         Remove(actual.Frozen.RunId);
     }
 
-    internal void ReleaseBlockedStartup(StateDatabase database, Guid occurrenceId)
+    internal void ReleaseBlockedStartup(NexusStateDatabase database, Guid occurrenceId)
     {
         Require(database);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var actual = StartupQueueRows.Read(connection, transaction, occurrenceId, lease.Instance.InstanceId);
         if (actual.BlockReason is null) throw RunBudgetRows.Invalid();
         Remove(actual.Occurrence.RunId);
     }
 
-    internal AcceptedExecutionRun Continuation(StateDatabase database, AttemptReceipt receipt)
+    internal AcceptedExecutionRun Continuation(NexusStateDatabase database, AttemptReceipt receipt)
     {
         _ = ReadForRetry(database, receipt, TimeProvider.System);
         lock (_gate)
@@ -183,7 +183,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         }
     }
 
-    internal AcceptedExecutionRun AcceptedForTerminal(StateDatabase database, AttemptReceipt receipt)
+    internal AcceptedExecutionRun AcceptedForTerminal(NexusStateDatabase database, AttemptReceipt receipt)
     {
         Require(database);
         if (new AttemptReceiptStore(database).Read(receipt.Facts.AttemptId) != receipt)
@@ -195,7 +195,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         }
     }
 
-    internal void ReleaseFinal(StateDatabase database, AttemptReceipt receipt, ExecutionRunFinality finality)
+    internal void ReleaseFinal(NexusStateDatabase database, AttemptReceipt receipt, ExecutionRunFinality finality)
     {
         Require(database);
         finality.RequireDatabase(database);
@@ -203,7 +203,7 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         Remove(receipt.Facts.RunId);
     }
 
-    internal void ReleaseStoppedIsolation(StateDatabase database, AcceptedExecutionAdmission accepted)
+    internal void ReleaseStoppedIsolation(NexusStateDatabase database, AcceptedExecutionAdmission accepted)
     {
         Require(database);
         RequireMeasured(accepted);
@@ -235,14 +235,14 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         }
     }
 
-    private static RunBudgetObservation? Read(StateDatabase database, Guid runId)
+    private static RunBudgetObservation? Read(NexusStateDatabase database, Guid runId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return RunBudgetRows.Read(connection, transaction, runId);
     }
 
-    private static void Append(StateDatabase database, Guid runId, string subject, ExecutionTimeBudget budget,
+    private static void Append(NexusStateDatabase database, Guid runId, string subject, ExecutionTimeBudget budget,
         DateTimeOffset observed, Guid journal, RunBudgetObservation? saved, TimeSpan total, DateTimeOffset deadline)
     {
         var value = budget.Read();
@@ -260,11 +260,11 @@ internal sealed class RunBudgetOwner(InstanceLease lease)
         foreach (var item in held) item.AcceptedRun?.Dispose();
     }
 
-    private void Require(StateDatabase database)
+    private void Require(NexusStateDatabase database)
     {
         lease.VerifyHeld(lease.Instance);
         if (database.InstanceId != lease.Instance.InstanceId || database.RuntimeRoot != lease.Instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, Path.Combine(lease.Instance.RuntimeRoot, "state", "runtime.db")))
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(lease.Instance)))
             throw RunBudgetRows.Invalid();
     }
     private sealed record MeasuredRun(ExecutionTimeBudget Budget, Guid OperationId, TimeSpan Total, DateTimeOffset Deadline)

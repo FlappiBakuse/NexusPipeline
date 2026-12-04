@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed record CompletionDrainDecision(HostCompletionDrain? Drain, bool Waiting);
 
-internal sealed class CompletionSchedulingBarrier(StateDatabase database, InstanceLease lease,
+internal sealed class CompletionSchedulingBarrier(NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources, HostLifecycle lifecycle, TimeProvider? clock = null)
 {
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

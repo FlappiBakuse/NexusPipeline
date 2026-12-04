@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Storage.Notifications;
 
-internal sealed class ExplicitSourceEvidence(RuntimeInstance instance, StateDatabase database, ContractReader contracts)
+internal sealed class ExplicitSourceEvidence(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
 {
     internal void RequireDelivery(NotificationDeliverySnapshot delivery, SqliteConnection connection, SqliteTransaction transaction)
     {
@@ -30,7 +30,7 @@ internal sealed class ExplicitSourceEvidence(RuntimeInstance instance, StateData
         }
         if (delivery.Document.Source.Kind != "savedTaskTest" || delivery.Document.Source.ExplicitSource is null)
             throw TaskTestCodec.Invalid();
-        var codec = new TaskTestCodec(instance, database, contracts);
+        var codec = new TaskTestCodec(instance, database);
         var source = codec.Read(delivery.Document.Source.ExplicitSource, connection, transaction);
         var expected = codec.Delivery(source);
         if (!NotificationCatalogCodec.Encode(delivery.Document).AsSpan().SequenceEqual(NotificationCatalogCodec.Encode(expected)))

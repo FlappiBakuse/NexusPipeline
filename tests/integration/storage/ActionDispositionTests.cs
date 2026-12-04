@@ -35,7 +35,7 @@ public sealed class ActionDispositionTests(ITestOutputHelper output)
         using var prepared = Assert.IsAssignableFrom<IPreparedCompletionAction>(
             store.Prepare(operation, CompletionActionStore.HostSubject, [candidate.Intent]));
         Assert.Equal(CompletionEffectPhase.Countdown, prepared.Snapshot.Phase);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false, domains: DatabaseDomain.Runtime))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: false))
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             var queries = new List<string>();

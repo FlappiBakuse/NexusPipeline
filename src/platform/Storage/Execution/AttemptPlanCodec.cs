@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Storage.Execution;
 
 internal sealed record AttemptMetadataPlan(RunAttemptPlan Plan, ExecutionPlan Total);
 
-public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader contracts, ImmutableBlobStore blobs)
+public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs)
 {
     public PreparedAttemptPlan Freeze(RunAttemptPlan wire) => Freeze(wire, null);
 
@@ -131,7 +131,7 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
             if (PhysicalPathPolicy.NormalizeSyntax(log.Path) != log.Path || !actual.Add(log.Path)) throw new IOException("run_attempt_log_unbound");
             var objects = Array.AsReadOnly(log.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
             var tree = FileTreeProtocol.FromWire(log.Before, objects);
-            FileTreeArchive.ValidateArchive(tree);
+            RuntimeTreeTransfer.ValidateArchive(tree);
             foreach (var target in total.Steps.SelectMany(step => step.LogTargets).Where(target => target.ScopePath == log.Path))
                 if (target.Selector == "file" && tree.Snapshot.Shape == FileObjectKind.Directory ||
                     target.Selector != "file" && tree.Snapshot.Shape == FileObjectKind.File ||
@@ -145,7 +145,7 @@ public sealed class AttemptPlanCodec(RuntimeInstance instance, ContractReader co
         if (!expected.SetEquals(actual)) throw new IOException("run_attempt_log_coverage_invalid");
     }
 
-    internal static BlobReference Reference(ExecutionPlanPlanReference value) => new(value.RelativePath, value.SizeBytes, value.Sha256);
+    internal static BlobReference Reference(ExecutionValuesPlanReference value) => new(value.RelativePath, value.SizeBytes, value.Sha256);
     private static void Release(List<IDisposable> held)
     {
         for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();

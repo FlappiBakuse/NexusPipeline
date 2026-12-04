@@ -26,7 +26,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -75,8 +75,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var binding = fixture.Binding;
         var state = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.Parent);
-        var image = state.Total.Steps.Single(step => step.StepId == binding.StepId).Target!.Pc!.ReadyImage;
-        var frozen = new PcTargetImage(image.Path, image.SizeBytes, image.Sha256, new(image.Identity.VolumeSerial, image.Identity.FileId));
+        var frozen = state.Total.Steps.Single(step => step.StepId == binding.StepId).Target!.Pc!.ReadyExecutable;
         var creator = TargetRootFacts.Creator(source.Database, binding);
         var root = TargetRootFacts.Read(source.Database, binding);
         var writer = Console.Error;
@@ -86,24 +85,24 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         {
             Console.SetError(text);
             using var profile = StartupProfile.Begin("pc-retained-image");
-            var changed = frozen with { SizeBytes = frozen.SizeBytes + 1 };
-            Assert.Equal("execution_target_recovery_native_unverified", Assert.Throws<IOException>(() =>
-                PreparedRecoveryObservation.Capture(binding.JobName, binding.SessionId, creator, root, changed).Dispose()).Message);
-            using var observation = PreparedRecoveryObservation.Capture(binding.JobName, binding.SessionId, creator, root, frozen);
+            var changed = frozen + ".foreign";
+            Assert.Throws<IOException>(() =>
+                PreparedRecoveryObservation.CapturePc(binding.JobName, binding.SessionId, creator, root, changed).Dispose());
+            using var observation = PreparedRecoveryObservation.CapturePc(binding.JobName, binding.SessionId, creator, root, frozen);
             members = observation.Use(binding.JobName, binding.SessionId, creator, root, actual =>
             {
                 Assert.Equal("retained", actual.Kind);
                 Assert.NotEmpty(actual.LivingFamily);
-                Assert.All(actual.LivingFamily, member => Assert.Equal(frozen.Sha256, member.ImageSha256));
+                Assert.All(actual.LivingFamily, member => Assert.Equal(frozen, member.ImagePath));
                 return actual.LivingFamily.Length;
             });
         }
         finally { Console.SetError(writer); }
         using var report = JsonDocument.Parse(text.ToString());
         var hashes = report.RootElement.GetProperty("steps").EnumerateArray()
-            .Single(step => step.GetProperty("name").GetString() == "process.image-hash").GetProperty("count").GetInt64();
-        output.WriteLine($"live retained family: one rejected size, {members} process identities, {hashes} protocol image hash observations");
-        Assert.Equal(1, hashes);
+            .Where(step => step.GetProperty("name").GetString() == "process.image-hash").Sum(step => step.GetProperty("count").GetInt64());
+        output.WriteLine($"live retained family: one rejected path, {members} process identities, {hashes} protocol image hash observations");
+        Assert.Equal(0, hashes);
     }
 
     [Fact(DisplayName = "A Physically Retained Game Without Its Original Job Or Recorded Handoff Cannot Be Assumed Stopped Or Owned After Owner Exit")]
@@ -119,7 +118,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -141,7 +140,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
@@ -165,7 +164,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = StateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -179,7 +178,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         Assert.Equal(fixture.OriginalBytes, File.ReadAllBytes(source.Configuration));
         Assert.Equal(fixture.OriginalIdentity, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.True(index.Current.IsReady);
-        Assert.DoesNotContain(new RecoveryJournalRegistry(database).ReadSnapshot().Isolations, isolation => isolation.JournalId == fixture.Parent);
+        Assert.DoesNotContain(new OperationRecoveryStore(database).ReadSnapshot().Isolations, isolation => isolation.JournalId == fixture.Parent);
         return state;
     }
 }

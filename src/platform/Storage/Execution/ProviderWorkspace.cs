@@ -42,8 +42,8 @@ internal sealed class ProviderWorkspace : IDisposable
 
     private static bool Hex(string value, int length) => value.Length == length &&
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
-    private static bool Valid(FileTreePhysicalIdentity? value) => value is not null && Hex(value.VolumeSerial, 16) && Hex(value.FileId, 32);
-    private static FileTreePhysicalIdentity Identity(string path)
+    private static bool Valid(ExecutionValuesPhysicalIdentity? value) => value is not null && Hex(value.VolumeSerial, 16) && Hex(value.FileId, 32);
+    private static ExecutionValuesPhysicalIdentity Identity(string path)
     {
         var value = PhysicalObjectIdentity.Read(path);
         return new() { VolumeSerial = value.VolumeSerial, FileId = value.FileId };

@@ -25,7 +25,7 @@ public sealed class ImageRetirementTests
         await ImageRetirementScenario.RunAsync(fixture =>
         {
             var source = fixture.Source; var image = fixture.Image; var path = fixture.PngPath;
-            var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+            var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var marker = ReadMarker(source, fixture.Receipt.Facts.RunId);
             var operation = Guid.NewGuid(); var page = fixture.Retire(operation);
             Assert.Equal(page, fixture.Retire(operation));
@@ -52,9 +52,9 @@ public sealed class ImageRetirementTests
             Assert.Throws<OperationConflictException>(() => fixture.Service.RetireLogsPage(operation, "image-retirement", fixture.Receipt.Facts.RunId));
             fixture.Fixture.Dispose();
             using var reopened = InstanceLease.Acquire(source.Instance, new());
-            var database = StateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "image-retirement-reopen"),
+            var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "image-retirement-reopen"),
                 new JournalStartupAdmission(source.Instance, new()));
-            var reader = new ImageCatalogReader(source.Instance, database, new());
+            var reader = new ImageCatalogReader(source.Instance, database);
             Assert.Equal(image with { ContentAvailability = RecordContentAvailability.Retired },
                 Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)).Items));
             Assert.Throws<RetiredContentException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
@@ -69,7 +69,7 @@ public sealed class ImageRetirementTests
     {
         await ImageRetirementScenario.RunAsync(fixture =>
         {
-            var source = fixture.Source; var image = fixture.Image; var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+            var source = fixture.Source; var image = fixture.Image; var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var assets = new RecordAssetStore(source.Database, new(source.Instance, new()));
             var attached = new RecordAsset(image.Key.RunId, image.ImageSha256!, image.SizeBytes!.Value, RecordAssetKind.Attachment);
             assets.AttachVerified(attached);
@@ -100,7 +100,7 @@ public sealed class ImageRetirementTests
         await ImageRetirementScenario.RunAsync(async fixture =>
         {
             var source = fixture.Source; var image = fixture.Image; var png = fixture.PngPath;
-            var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+            var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var reference = fixture.RegisterNotification();
             var deliveries = new NotificationDeliveryService(source.Instance, source.Database, new(), source.Lease);
             Assert.Equal(1, deliveries.MaterializePending());
@@ -108,7 +108,7 @@ public sealed class ImageRetirementTests
                 new(source.Instance, source.Database, source.Lease, fixture.Fixture.Base.Resources, fixture.Fixture.Base.Index, new()),
                 NotificationWebhookEndpoints.LocalSink(sink.Address));
             var delivery = Assert.Single(sender.ReadQueuedForSource(reference));
-            var saved = new NotificationDeliveryCodec(source.Instance, new()).Read(delivery);
+            var saved = new NotificationDeliveryCodec(source.Instance).Read(delivery);
             ResourceOperationLease? root = null; Task<NotificationDeliveryState>? sending = null;
             using var cancel = new CancellationTokenSource();
             try
@@ -155,7 +155,7 @@ public sealed class ImageRetirementTests
         await ImageRetirementScenario.RunAsync(fixture =>
         {
             var source = fixture.Source; var image = fixture.Image; var path = fixture.PngPath;
-            var original = new JournalStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
+            var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var operation = Guid.NewGuid();
             if (fault == "png")
             {
@@ -170,7 +170,7 @@ public sealed class ImageRetirementTests
                 if (fault == "rollback")
                 {
                     var counts = fixture.Fixture.Base.Counts();
-                    fixture.Fixture.Base.Execute("CREATE TRIGGER records.fixture_image_retire BEFORE INSERT ON record_retired_contents " +
+                    fixture.Fixture.Base.Execute("CREATE TRIGGER main.fixture_image_retire BEFORE INSERT ON record_retired_contents " +
                         "BEGIN SELECT RAISE(ABORT,'fixture_image_retire'); END;");
                     try
                     {
@@ -181,7 +181,7 @@ public sealed class ImageRetirementTests
                         using var input = fixture.Images.OpenOriginal(image.Key, image.ResultSha256);
                         Assert.Equal(image.SizeBytes!.Value, input.Length);
                     }
-                    finally { fixture.Fixture.Base.Execute("DROP TRIGGER records.fixture_image_retire;"); }
+                    finally { fixture.Fixture.Base.Execute("DROP TRIGGER main.fixture_image_retire;"); }
                 }
                 var page = fixture.Retire(operation);
                 if (fault == "proof")
@@ -189,15 +189,15 @@ public sealed class ImageRetirementTests
                     var captured = File.ReadAllBytes(path);
                     var identity = PhysicalObjectIdentity.Read(path);
                     var invalidDigest = new string('0', 64);
-                    fixture.Fixture.Base.Execute($"UPDATE records.record_content_retirements SET family_digest='{invalidDigest}' WHERE operation_id='{operation:D}';");
+                    fixture.Fixture.Base.Execute($"UPDATE main.record_content_retirements SET family_digest='{invalidDigest}' WHERE operation_id='{operation:D}';");
                     Assert.ThrowsAny<IOException>(() => RecordRetirementInventory.VerifyReadOnly(source.Instance, source.Database, new()));
                     Assert.ThrowsAny<IOException>(() => fixture.Images.OpenOriginal(image.Key, image.ResultSha256));
                     Assert.Equal(FileCleanupResult.Quarantined, fixture.Cleanup(page));
                     Assert.Equal(captured, File.ReadAllBytes(path));
                     Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
-                    using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Records);
+                    using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
                     using var command = DatabaseConnections.Command(connection, null,
-                        "SELECT family_digest FROM records.record_content_retirements WHERE operation_id=$0;", operation.ToString("D"));
+                        "SELECT family_digest FROM main.record_content_retirements WHERE operation_id=$0;", operation.ToString("D"));
                     Assert.Equal(invalidDigest, command.ExecuteScalar());
                 }
                 else
@@ -247,9 +247,9 @@ public sealed class ImageRetirementTests
     }
     private static string ReadMarker(PlanBuilderFixture source, Guid runId)
     {
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, domains: DatabaseDomain.Runtime | DatabaseDomain.Records);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT family_sha256 FROM records.execution_image_asset_catalog WHERE run_id=$run;";
+        command.CommandText = "SELECT family_sha256 FROM main.execution_image_asset_catalog WHERE run_id=$run;";
         command.Parameters.AddWithValue("$run", runId.ToString("D"));
         return Assert.IsType<string>(command.ExecuteScalar());
     }

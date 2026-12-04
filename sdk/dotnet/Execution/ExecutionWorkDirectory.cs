@@ -9,7 +9,7 @@ namespace NexusPipeline.Extensibility.Execution;
 public sealed class ExecutionWorkDirectory : IDisposable
 {
     private readonly List<SafeFileHandle> _held = [];
-    private readonly List<(SafeFileHandle Handle, FileTreePhysicalIdentity Identity)> _identities = [];
+    private readonly List<(SafeFileHandle Handle, ExecutionValuesPhysicalIdentity Identity)> _identities = [];
     private readonly CancellationToken _stopping;
     private bool _disposed;
     /// <summary>The Host-owned directory, held against replacement for this borrow.</summary>
@@ -58,7 +58,7 @@ public sealed class ExecutionWorkDirectory : IDisposable
     }
     private static string Native(string path) => path.StartsWith("\\\\", StringComparison.Ordinal) ?
         "\\\\?\\UNC\\" + path[2..] : "\\\\?\\" + path;
-    private static FileTreePhysicalIdentity Read(SafeFileHandle handle)
+    private static ExecutionValuesPhysicalIdentity Read(SafeFileHandle handle)
     {
         if (!ReadTag(handle, 9, out var tag, 8) || (tag.Attributes & 0x410) != 0x10 ||
             !ReadId(handle, 18, out var id, 24)) throw Invalid();

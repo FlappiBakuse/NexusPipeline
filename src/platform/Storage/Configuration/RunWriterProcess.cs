@@ -14,10 +14,10 @@ public sealed class RunWriterProcess : IDisposable
 {
     private readonly ConfigurationWriterProcess _writer;
     private readonly RunWriterScope _scope;
-    public RunWriterProcess(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease, Guid sessionId, string subject)
+    public RunWriterProcess(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease, Guid sessionId, string subject)
         : this(instance, database, contracts, lease, sessionId, subject, null) { }
 
-    internal RunWriterProcess(RuntimeInstance instance, StateDatabase database, ContractReader contracts, InstanceLease lease,
+    internal RunWriterProcess(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         Guid sessionId, string subject, IConfigurationWriterScope? parentScope, bool deferRegistration = false)
     {
         lease.VerifyHeld(instance);
@@ -58,7 +58,7 @@ public sealed class RunWriterProcess : IDisposable
 internal sealed class RunWriterScope : IConfigurationWriterScope
 {
     private readonly RuntimeInstance _instance;
-    private readonly StateDatabase _database;
+    private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly ConfigurationRunStore _runs;
     private readonly JobClosureStore _closures;
@@ -77,7 +77,7 @@ internal sealed class RunWriterScope : IConfigurationWriterScope
     public CommandLineSyntax CommandLineSyntax { get; }
     internal bool IsJobRegistered => _jobName is not null;
 
-    internal RunWriterScope(RuntimeInstance instance, StateDatabase database, ContractReader contracts, Guid sessionId, string subject,
+    internal RunWriterScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Guid sessionId, string subject,
         IConfigurationWriterScope? parentScope = null)
     {
         _instance = instance; _database = database; _contracts = contracts; _parentScope = parentScope;

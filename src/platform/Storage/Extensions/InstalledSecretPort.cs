@@ -31,4 +31,13 @@ internal sealed class InstalledSecretPort(InstalledExtensionConsumption consumpt
         try { use.RequireCurrent(); return value; }
         catch { value.Dispose(); throw; }
     }
+
+    public async ValueTask<(SecretDraft? Content, Guid? SecretId, long Revision)> ReadVersionedAsync(
+        Guid subjectId, string field, CancellationToken cancellationToken)
+    {
+        using var use = consumption.Begin();
+        var value = await inner.ReadVersionedAsync(subjectId, field, cancellationToken).ConfigureAwait(false);
+        try { use.RequireCurrent(); return value; }
+        catch { value.Content?.Dispose(); throw; }
+    }
 }

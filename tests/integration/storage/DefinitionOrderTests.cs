@@ -40,7 +40,7 @@ public sealed class DefinitionOrderTests
         var reorder = new AutomationChanges(catalog.Revision, [], [], [], [],
             catalog.Queues.Select(queue => queue with { Order = 1 - queue.Order }).ToImmutableArray(), [], []);
         fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", reorder), reorder, DateTimeOffset.UtcNow);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
         catalog = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(new[] { first.Id, second.Id }, catalog.Queues.Select(queue => queue.Id));
         var codec = new AutomationBundleCodec(new());
@@ -54,7 +54,7 @@ public sealed class DefinitionOrderTests
         var decoded = codec.Decode(bytes, roots, 0);
         var identity = AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture-import", decoded.Definitions);
         Assert.True(target.Store.Commit(identity, decoded.Definitions, DateTimeOffset.UtcNow).IsNew);
-        var durable = StateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"), new JournalStartupAdmission(target.Instance, new()));
+        var durable = NexusStateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"), new JournalStartupAdmission(target.Instance, new()));
         Assert.Equal(expected, new AutomationDefinitionStore(durable).Read().Queues.Select(queue => (queue.Id, queue.Order)));
         Assert.Throws<AutomationConflictException>(() => fixture.Store.Commit(
             AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", reorder), reorder, DateTimeOffset.UtcNow));
@@ -69,14 +69,14 @@ public sealed class DefinitionOrderTests
         var initial = AutomationDefinitionSeed.Create(fixture.Root);
         initial = initial with { Scripts = [initial.Scripts[0] with { UpdateConfigurationAtFinish = updateAtFinish }] };
         fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", initial), initial, DateTimeOffset.UtcNow);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Instance, new()));
         var current = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(updateAtFinish, Assert.Single(current.Scripts).UpdateConfigurationAtFinish);
         var codec = new AutomationBundleCodec(new());
         var bytes = codec.Encode(current, DateTimeOffset.UtcNow);
         var decoded = codec.Decode(bytes, current.Roots.ToDictionary(root => root.Id, root => root.Path), 0);
-        var other = StateDatabase.CreateFresh(new InstanceRoot(new()).OpenOrCreate(Path.Combine(fixture.Root, "other-runtime")));
+        var other = NexusStateDatabase.CreateFresh(new InstanceRoot(new()).OpenOrCreate(Path.Combine(fixture.Root, "other-runtime")));
         var otherStore = new AutomationDefinitionStore(other);
         otherStore.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", decoded.Definitions), decoded.Definitions, DateTimeOffset.UtcNow);
         Assert.Equal(updateAtFinish, Assert.Single(otherStore.Read().Scripts).UpdateConfigurationAtFinish);
@@ -93,7 +93,7 @@ public sealed class DefinitionOrderTests
             [before.Users[0] with { Order = 2 }, before.Users[1] with { Order = 0 }], [], [], [], []);
         var operation = AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", edits);
         fixture.Store.Commit(operation, edits, DateTimeOffset.UtcNow);
-        var reopened = StateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Instance, new()));
         var current = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(new[] { before.Users[1].Id, before.Users[0].Id }, current.Users.Select(user => user.Id));
@@ -103,7 +103,7 @@ public sealed class DefinitionOrderTests
         var codec = new AutomationBundleCodec(new());
         var bytes = codec.Encode(current, DateTimeOffset.UtcNow);
         var decoded = codec.Decode(bytes, current.Roots.ToDictionary(root => root.Id, root => root.Path), 0);
-        var other = StateDatabase.CreateFresh(new InstanceRoot(new()).OpenOrCreate(Path.Combine(fixture.Root, "other-runtime")));
+        var other = NexusStateDatabase.CreateFresh(new InstanceRoot(new()).OpenOrCreate(Path.Combine(fixture.Root, "other-runtime")));
         var otherStore = new AutomationDefinitionStore(other);
         otherStore.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", decoded.Definitions), decoded.Definitions, DateTimeOffset.UtcNow);
         Assert.Equal(current.Users.Select(user => (user.Id, user.Order)), otherStore.Read().Users.Select(user => (user.Id, user.Order)));
@@ -144,7 +144,7 @@ public sealed class DefinitionOrderTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "user-order-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = StateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance);
         return new(root, instance, new(database));
     }
 

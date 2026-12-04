@@ -13,7 +13,7 @@ internal sealed record FrozenCompilation(string RootIndex, ImmutableArray<Frozen
 {
     internal ImmutableArray<ProjectProtectedInput> ProtectedInputs { get; init; } = [];
     internal ImmutableArray<string> InitializationOccurrences { get; init; } = [];
-    internal ImmutableArray<(string Name, BlobReference Content)> Persist(ImmutableBlobStore blobs, CancellationToken cancellation)
+    internal ImmutableArray<(string Name, BlobReference Content)> Persist(RuntimePayloadStore blobs, CancellationToken cancellation)
     {
         var result = ImmutableArray.CreateBuilder<(string, BlobReference)>();
         foreach (var asset in Assets)
@@ -36,7 +36,11 @@ internal static class CompilationGraph
         if (resources.Length > 8 || resources.Any(item => !Name(item.Name) || item.Path is null || item.Path.Length == 0 && item.IncludedPaths is null) ||
             resources.Select(item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != resources.Length ||
             resources.Select(item => item.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != resources.Length) throw Invalid();
-        foreach (var resource in resources) ProjectSubsetPolicy.Require(resource.Path, resource.IncludedPaths);
+        foreach (var resource in resources)
+        {
+            if (resource.ReadOnlySource && resource.IncludedPaths is not null) throw Invalid();
+            ProjectSubsetPolicy.Require(resource.Path, resource.IncludedPaths);
+        }
         if (result.Assets is null || result.Assets.Count is < 1 or > 4112 || result.ExecutionView.ValueKind != JsonValueKind.Object) throw Invalid();
         var view = JsonSerializer.SerializeToUtf8Bytes(result.ExecutionView);
         if (view.Length > 262144) throw Invalid();

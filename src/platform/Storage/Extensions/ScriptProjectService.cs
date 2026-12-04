@@ -15,7 +15,7 @@ internal sealed record ScriptProjectContext(Guid ScriptId, long ScriptRevision, 
     string CompilerId, string ScriptName, long SelectionRevision, JsonElement? Selection);
 
 [SupportedOSPlatform("windows")]
-internal sealed class ScriptProjectService(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ResourceLeaseManager resources, ContractReader contracts, PayloadApplyRoots roots, ExtensionActivator activator)
 {
     internal ScriptProjectContext ReadContext(Guid scriptId, Action requireCaller, string? requiredProvider = null)
@@ -111,6 +111,6 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, StateDataba
 
     private ResourceOperationLease Hold(string extensionId) => resources.TryAcquire(Guid.NewGuid(),
         [new("extension:" + extensionId, ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference),
-            new("blobs:content", ResourceClaimMode.Reference)]).Lease ?? throw new IOException("project_compiler_resources_unavailable");
+            new("runtime:payloads", ResourceClaimMode.Reference)]).Lease ?? throw new IOException("project_compiler_resources_unavailable");
     private ProjectCompilerInstallation Installation(string extensionId) => new(instance, database, contracts, roots, activator, extensionId);
 }

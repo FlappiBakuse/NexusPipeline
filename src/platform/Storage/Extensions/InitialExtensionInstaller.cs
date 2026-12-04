@@ -14,20 +14,20 @@ using NexusPipeline.Platform.Storage.Sqlite;
 namespace NexusPipeline.Platform.Storage.Extensions;
 
 [SupportedOSPlatform("windows")]
-public sealed class InitialExtensionInstaller(RuntimeInstance instance, StateDatabase database, InstanceLease lease,
+public sealed class InitialExtensionInstaller(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
     ContractReader contracts, PayloadApplyRoots roots, ResourceLeaseManager resources, RecoveryIndex recovery,
     ExtensionRuntimeLifecycle runtime, IPayloadPersistenceObserver? observer = null)
 {
     private const string Subject = "host:initial-extensions";
-    private readonly InitialExtensionStateStore _state = new(instance, lease);
-    private readonly ImmutableBlobStore _blobs = new(instance, contracts);
+    private readonly InitialExtensionStateStore _state = new(instance, database, lease);
+    private readonly RuntimePayloadStore _blobs = new(instance, contracts);
 
     internal bool IsPending(string source) => _state.Read() is { } saved ? !saved.Complete : Directory.Exists(source);
 
     public async Task InitializeAsync(string source, CancellationToken cancellation)
     {
         lease.VerifyHeld(instance);
-        using var inputs = resources.TryAcquire(Guid.NewGuid(), [new("blobs:content", ResourceClaimMode.Reference)]).Lease
+        using var inputs = resources.TryAcquire(Guid.NewGuid(), [new("runtime:payloads", ResourceClaimMode.Reference)]).Lease
             ?? throw new IOException("initial_extensions_resources_unavailable");
         var state = _state.Read();
         if (state is null)
@@ -108,8 +108,8 @@ public sealed class InitialExtensionInstaller(RuntimeInstance instance, StateDat
             var file = files.Single(item => item.Name == name);
             if (file.Sha256 != entry.ArtifactSha256 || file.SizeBytes != entry.ArtifactBytes)
                 throw new IOException("initial_extensions_package_changed");
-            _ = _blobs.PersistContent(Path.Combine(source, name),
-                new(name, NexusPipeline.Core.Configuration.FileObjectKind.File, file.SizeBytes, file.Sha256), CancellationToken.None);
+            ExtensionReceiptFiles.SavePackage(instance, Path.Combine(source, name),
+                BlobReference.Content(file.Sha256, file.SizeBytes), CancellationToken.None);
         }
         return _state.Save(new("nexus.extensions.initialization", 1, instance.InstanceId, source, PhysicalObjectIdentity.Read(source),
             files, _blobs.PersistPlan(catalog.PointerBytes()), _blobs.PersistPlan(catalog.CatalogBytes()),
