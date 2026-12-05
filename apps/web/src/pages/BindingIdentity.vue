@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { t } from '../app/locale';
 import { scriptIcon } from '../control/script-icons';
 import type { AutomationBundle } from '../control/wire.generated';
 
-defineProps<{
+const props = defineProps<{
   binding: AutomationBundle['bindings'][number];
   script?: AutomationBundle['scripts'][number];
+  overrides?: AutomationBundle['users'][number]['bindingOverrides'];
 }>();
+const general = computed(() => props.overrides?.general.syncEnabled ? props.overrides.general : props.binding);
 </script>
 
 <template>
@@ -15,8 +18,8 @@ defineProps<{
     <span class="binding-label">
       <strong>{{ script?.name }}</strong>
       <span class="binding-badges">
-        <nexus-badge :tone="binding.enabled ? 'success' : 'neutral'" :label="t(binding.enabled ? '已启用' : '已停用')" />
-        <nexus-badge :label="binding.runDays === -1 ? t('永久运行') : t('运行天数') + ' ' + binding.runDays" />
+        <nexus-badge :tone="general.enabled ? 'success' : 'neutral'" :label="t(general.enabled ? '已启用' : '已停用')" />
+        <nexus-badge :label="general.runDays === -1 ? t('永久运行') : t('运行天数') + ' ' + general.runDays" />
       </span>
     </span>
   </span>

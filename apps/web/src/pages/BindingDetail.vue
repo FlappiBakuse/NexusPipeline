@@ -42,7 +42,7 @@ function discardConfiguration(): void {
 
 <template>
   <article v-show="active" :inert="!active" class="binding-detail" :data-draft-item="binding.id">
-    <header><BindingIdentity :binding="binding" :script="script" /></header>
+    <header><BindingIdentity :binding="binding" :script="script" :overrides="account.bindingOverrides" /></header>
     <button type="button" class="edit-configuration" :disabled="!store.can('configuration.edit')"
       @click="emit('configure', binding.id)">
       <strong>{{ t('编辑配置') }}</strong>

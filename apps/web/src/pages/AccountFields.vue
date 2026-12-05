@@ -109,7 +109,7 @@ function reorder(ids: string[]): void {
         <article v-for="binding in bindings" :key="binding.id" :data-item-id="binding.id" class="binding">
           <nexus-drag-handle :item-id="binding.id" :label="t('调整绑定顺序')" :disabled.prop="removing" />
           <template v-if="removing">
-            <BindingIdentity :binding="binding" :script="scripts.get(binding.scriptId)" />
+            <BindingIdentity :binding="binding" :script="scripts.get(binding.scriptId)" :overrides="modelValue.bindingOverrides" />
             <div class="entity-card-actions">
               <nexus-icon-button icon="trash" class="danger-action" :label="t('移除绑定')"
                 @click="emit('update:bindings', bindings.filter(item => item.id !== binding.id))" />
@@ -117,7 +117,7 @@ function reorder(ids: string[]): void {
           </template>
           <template v-else>
             <button type="button" class="binding-entry" @click="openBinding(binding.id)">
-              <BindingIdentity :binding="binding" :script="scripts.get(binding.scriptId)" />
+              <BindingIdentity :binding="binding" :script="scripts.get(binding.scriptId)" :overrides="modelValue.bindingOverrides" />
               <span class="entity-card-actions" aria-hidden="true">
                 <span class="entity-card-indicator"><nexus-icon name="chevronRight" /></span>
               </span>

@@ -141,8 +141,9 @@ function submitEditor(): void {
   if (accountScreen.value) {
     const invalidField = form.value?.querySelector(
       '.binding-detail nexus-number-input[aria-invalid="true"]:not([inert])');
-    const invalidId = invalidField?.closest<HTMLElement>('[data-draft-item]')?.dataset.draftItem ??
+    const invalidLimit = bindingOverrides.value.general.syncEnabled ? undefined :
       accountBindings.value.find(binding => binding.maximumSuccessfulRunsPerDay === 0)?.id;
+    const invalidId = invalidField?.closest<HTMLElement>('[data-draft-item]')?.dataset.draftItem ?? invalidLimit;
     if (invalidId) {
       if (validateForm(form.value)) openBinding(invalidId, true);
       return;

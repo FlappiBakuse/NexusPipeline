@@ -5,6 +5,7 @@ import { ControlClient } from '../../apps/web/src/control/client';
 import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
 import { AutomationEditor, automationSession } from '../../apps/web/src/pages/automation-editor';
 import AutomationEditorDialog from '../../apps/web/src/pages/AutomationEditorDialog.vue';
+import { validAccountLimits } from '../../apps/web/src/pages/account-draft';
 import { settle } from './configuration-draft-fixture';
 import uiTheme from '../../apps/web/src/ui/theme.css?inline';
 import workspace from '../../apps/web/src/styles/workspace.css?inline';
@@ -158,5 +159,33 @@ export async function bindingLayoutContract(fixture: HTMLElement, check: (value:
     check(bindingGrid().children.length === 1 && bindingGrid().firstElementChild === otherCard &&
       otherCard.offsetWidth === otherWidth && saves === 0,
       'the removal action changes only the selected binding in the draft');
+    toggleEditing.click(); await settle();
+    const overrides = {
+      general: { syncEnabled: false, enabled: false, runDays: -1, maximumSuccessfulRunsPerDay: 2 },
+      notification: { syncEnabled: false, notifyEnabled: false, notificationTaskIds: [] },
+      advanced: { syncEnabled: false, preOnceAfterSuccess: false, postFinalOnly: false }
+    };
+    model.accountBindings.value = [{ ...other, maximumSuccessfulRunsPerDay: 0 }];
+    model.draft.value = { ...user, bindingOverrides: overrides };
+    const badgeLabels = (element: Element | null | undefined) =>
+      [...(element?.querySelectorAll<UiElement<'nexus-badge'>>('nexus-badge') ?? [])].map(badge => badge.label).join('|');
+    await settle();
+    check(badgeLabels(entry('other')) === '已启用|运行天数 5' &&
+      !validAccountLimits(store, { ...user, bindingOverrides: overrides }),
+      'unsynchronized accounts show and validate the binding’s own settings');
+    const synced = { ...overrides, general: { ...overrides.general, syncEnabled: true } };
+    const syncedUser = { ...user, bindingOverrides: synced };
+    model.draft.value = syncedUser; await settle();
+    check(badgeLabels(entry('other')) === '已停用|永久运行' && validAccountLimits(store, syncedUser),
+      'synchronized accounts show global settings and accept a covered zero binding limit');
+    check(!validAccountLimits(store, { ...syncedUser,
+      bindingOverrides: { ...synced, general: { ...synced.general, maximumSuccessfulRunsPerDay: 0 } } }),
+      'synchronized accounts reject a zero global limit');
+    entry('other')!.click(); await settle();
+    check(badgeLabels(detail()?.querySelector(':scope > header')) === '已停用|永久运行',
+      'binding detail shows the same synchronized status as the account card');
+    await traverse(() => history.back());
+    mount.querySelector<HTMLButtonElement>('button[type=submit]')!.click(); await settle();
+    check(!title() && Number(saves) === 1, 'saving a synchronized account stays out of locked binding details');
   } finally { app.unmount(); mount.remove(); styles.remove(); store.dispose(); }
 }

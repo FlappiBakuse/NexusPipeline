@@ -126,12 +126,10 @@ export function validAccountLimits(
   form?: HTMLElement
 ): boolean {
   const state = store.drafts.get(accountKey(store, user.id)) as AccountDraft | undefined;
-  if (
-    user.bindingOverrides?.general.maximumSuccessfulRunsPerDay !== 0 &&
-    !state?.items.some((item) => item.maximumSuccessfulRunsPerDay === 0)
-  )
-    return true;
-  form?.querySelectorAll<HTMLElement>('nexus-number-input').forEach((element) => {
+  const general = user.bindingOverrides?.general;
+  if (general?.maximumSuccessfulRunsPerDay !== 0 &&
+    (general?.syncEnabled || !state?.items.some(item => item.maximumSuccessfulRunsPerDay === 0))) return true;
+  form?.querySelectorAll<HTMLElement>('nexus-number-input:not([inert])').forEach((element) => {
     const input = element as HTMLElement & { value: number; max: number };
     if (input.value === 0 && input.max === 9999) element.focus();
   });
