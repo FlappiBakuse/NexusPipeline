@@ -74,7 +74,7 @@ def create_host(args):
 def verify_original(args):
     root = Path(__file__).resolve().parent.parent
     output = external(args.output, [root])
-    api = GitHub()
+    api = GitHub(token=None)
     provenance = resolve_candidate(api.fetch, args.kind, args.run_id, args.writer_id, args.artifact_id)
     if args.publish:
         control = producer(args.kind)

@@ -51,7 +51,7 @@ def external_output(root, output):
     return target
 
 
-def source_files(root, *, contents=None):
+def source_files(root, *, contents):
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         check=True, capture_output=True,
@@ -87,10 +87,10 @@ def source_files(root, *, contents=None):
     return sorted(records, key=lambda record: record["path"].encode("utf-8"))
 
 
-def export_source(root, output, git_commit=None, *, captured=None):
+def export_source(root, output, git_commit, *, captured):
     root = Path(root).resolve(strict=True)
     output = external_output(root, output)
-    records, contents = captured if captured is not None else (source_files(root), None)
+    records, contents = captured if captured is not None else (source_files(root, contents=None), None)
     identity = git_identity(root, git_commit, records) if git_commit is not None else {
         "sourceMode": "local-uncommitted", "sourceCommit": None, "sourceTree": None}
     output.mkdir(parents=True, exist_ok=True)

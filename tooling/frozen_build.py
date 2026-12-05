@@ -8,7 +8,7 @@ from build_inputs import solution_inputs, web_inputs, project_inputs
 from sdk_locks import lock_arguments
 
 
-def compile_receipt(output, component, profile, *, project_components=None):
+def compile_receipt(output, component, profile, *, project_components):
     path = output / "build-receipt.json"
     if not path.is_file() or (component is not None and component.get("conservativeReasons")):
         return None
@@ -51,7 +51,7 @@ def capture_build(output):
     return records
 
 
-def reuse_build(root, output, group=None, projects=None, *, verified_source=None, runtime_identifier=None):
+def reuse_build(root, output, group, projects, *, verified_source, runtime_identifier):
     receipt_path = output / "build-receipt.json"
     if not receipt_path.exists():
         return False
@@ -81,15 +81,15 @@ def reuse_build(root, output, group=None, projects=None, *, verified_source=None
             return project_inputs(input_root, "test", env, selected,
                                   web_inputs(input_root, env, verified_files=verified_files)["sha256"],
                                   previous.get("webArtifacts"), current_records, verified_files=verified_files,
-                                  runtime_identifier=runtime_identifier)
+                                  runtime_identifier=runtime_identifier, sdk=None)
 
         reusable = compile_receipt(output, None, "test", project_components=selected_components)
     else:
         component = solution_inputs(input_root, "test", env, source_records=current_records,
-                                    verified_files=verified_files, runtime_identifier=runtime_identifier)
+                                    verified_files=verified_files, runtime_identifier=runtime_identifier, projects=None, sdk=None)
         component.update(webInputs=web_inputs(input_root, env, verified_files=verified_files)["sha256"],
                          webArtifacts=previous.get("webArtifacts"))
-        reusable = compile_receipt(output, component, "test")
+        reusable = compile_receipt(output, component, "test", project_components=None)
     if reusable is None:
         return False
     if verified_source is not None:

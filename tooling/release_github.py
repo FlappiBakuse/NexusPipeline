@@ -18,12 +18,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token=None):
+    def __init__(self, token):
         self.token = token if token is not None else os.environ.get("GH_TOKEN")
         self.publisher_token = os.environ.get("NEXUS_PUBLISHER_TOKEN")
         require(bool(self.token), "A scoped GitHub token is required")
 
-    def request(self, path, method="GET", data=None, accept="application/vnd.github+json", limit=8388608):
+    def request(self, path, method, data, accept, limit):
         require(type(path) is str and path.startswith("repos/") and ":" not in path and ".." not in path,
                 "Invalid GitHub API route")
         token = self.token if method == "GET" else self.publisher_token
@@ -40,7 +40,7 @@ class GitHub:
         return json.loads(content) if content else None
 
     def fetch(self, path):
-        return self.request(path)
+        return self.request(path, method='GET', data=None, accept='application/vnd.github+json', limit=8388608)
 
     def download(self, path, destination, size, digest):
         require(type(size) is int and 0 < size <= 2 * 1024 ** 3, "Invalid download size")

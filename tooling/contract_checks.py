@@ -54,7 +54,7 @@ def check_contracts(root):
         value = documents[identifier]
         for segment in fragment.strip("/").split("/") if fragment else []:
             value = value[segment.replace("~1", "/").replace("~0", "~")]
-    outputs = expected_outputs(root)
+    outputs = expected_outputs(root, shapes_only=False)
     for relative, expected in outputs.items():
         if (root / relative).read_bytes() != expected.encode("utf-8"):
             raise ValueError(f"Generated contract output differs: {relative}")

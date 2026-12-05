@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tooling"))
-from contract_codegen import ProtocolGenerator
+from contract_codegen import ProtocolGenerator, SDK_NAMESPACE
 from schema_exports import resolve, schema_closure, web_outputs
 
 
@@ -33,14 +33,14 @@ class WebSchemaTests(unittest.TestCase):
         self.directory.cleanup()
 
     def outputs(self):
-        return web_outputs(self.root, self.schemas, ProtocolGenerator)
+        return web_outputs(self.root, self.schemas, ProtocolGenerator, SDK_NAMESPACE)
 
     def test_keeps_closure(self):
         selected = schema_closure(self.schemas, ["screen.schema.json", "shared.schema.json#/$defs/choice"])
         self.assertEqual({"screen.schema.json", "shared.schema.json"}, set(selected))
         self.assertEqual({"item", "choice"}, set(selected["shared.schema.json"]["$defs"]))
         self.assertEqual(self.schemas["shared.schema.json"]["$defs"]["item"],
-                         resolve(selected, "shared.schema.json#/$defs/item")[2])
+                         resolve(selected, "shared.schema.json#/$defs/item", current=None)[2])
 
     def test_ignores_internal(self):
         before = self.outputs()

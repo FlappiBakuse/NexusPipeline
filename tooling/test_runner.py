@@ -43,7 +43,7 @@ def prepare_output(root, build_root, output):
             stream.write(expected)
 
 
-def run_tests(root, build_root, output, group, fixture_volume_root=None, method=None, desktop_bundle=None):
+def run_tests(root, build_root, output, group, fixture_volume_root, method, desktop_bundle):
     wall_started = time.monotonic()
     build_root = external_directory(root, build_root)
     output = external_directory(root, output)
@@ -145,7 +145,7 @@ def run_tests(root, build_root, output, group, fixture_volume_root=None, method=
     test_seconds = time.monotonic() - started
     cleanup_started = time.monotonic()
     verify_binary_inputs(build_root, binary_records, projects)
-    if source_files(root) != initial_source:
+    if source_files(root, contents=None) != initial_source:
         raise ValueError("Source changed during the native invocation")
     if desktop_input is not None:
         if read_desktop_bundle(source_root, desktop_bundle) != desktop_input:
@@ -258,7 +258,7 @@ def run_dotnet(source_root, build_root, run_root, group, fixture_volume_root, me
             "nativeReportSha256": digest(report.read_bytes())}
 
 
-def native_test_launcher(sdk, group, method=None):
+def native_test_launcher(sdk, group, method):
     methods = [method] if isinstance(method, str) else method or []
     if group != "windows" and not set(methods).intersection({
         "NexusPipeline.StorageTests.HostRestartTests.RestartsSavedPort",
@@ -289,7 +289,7 @@ class PythonResult(unittest.TextTestResult):
         self.identities.append(test.id())
 
 
-def run_python(source_root, build_root, run_root, group, method=None, *, live_root):
+def run_python(source_root, build_root, run_root, group, method, *, live_root):
     os.environ.pop("NEXUS_TEST_DESKTOP_BUNDLE", None)
     suite_directory = {"tooling": "tooling", "host-boundary": "integration"}[group]
     os.environ["NEXUS_TEST_ROOT"] = str(run_root / "runtime")

@@ -90,7 +90,7 @@ def run_check(root, kind, plan, partner, output):
                    "--output", output / "desktop")
         if scope["extensions"]:
             package_plugins(python, run, host, consumer, build, output, scope["extensions"], report,
-                            git_commit=plan["partner"]["commit"])
+                            git_commit=plan["partner"]["commit"], jobs=2, maa_archive=None, release=False)
         verify_plan(root, plan)
         if partner_before is not None and source_identity(partner, plan["partner"]["commit"]) != partner_before:
             raise ValueError("Partner source changed during its production check")
@@ -105,7 +105,7 @@ def run_check(root, kind, plan, partner, output):
 
 
 def package_plugins(python, run, host, consumer, build, output, selected, report, *,
-                    git_commit=None, jobs=2, maa_archive=None, release=False):
+                    git_commit, jobs, maa_archive, release):
     python("sdk-packages", host, "tooling/nexus.py", "sdk-packages", "--build-root", build,
            "--consumer-root", consumer / "tests/consumers", "--output", output / "sdk", "--cache", output / "cache", "--compile-only")
     sdk = Path(json.loads((output / "sdk/sdk-consumers-current.json").read_bytes())["receipt"])

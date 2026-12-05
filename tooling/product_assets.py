@@ -110,8 +110,8 @@ def application_manifest(directory, assembly, version):
     return manifest, manifest_bytes
 
 
-def transport(application, manifest, manifest_bytes, package_kind, bundled, initial=None):
-    recipe = update_recipe.create(manifest, manifest_bytes, package_kind, bundled_files=bundled)
+def transport(application, manifest, manifest_bytes, package_kind, bundled, initial):
+    recipe = update_recipe.create(manifest, manifest_bytes, package_kind, bundled_files=bundled, base=None, base_files=None)
     files = {item['path']: application / item['path'] for item in recipe['includedFiles'] + recipe['bundledFiles']}
     files.update(initial or {})
     files.update(update_recipe.guides(recipe))
@@ -205,7 +205,7 @@ def build_locked(args):
         manifest, manifest_bytes = application_manifest(application, assembly, version)
         initial = from_assembly(assembly)
         write_archive(run / (base + 'Portable.zip'), transport(application, manifest, manifest_bytes, 'portable', records(initial), initial))
-        write_archive(run / (base + 'Update.zip'), transport(application, manifest, manifest_bytes, 'update', []))
+        write_archive(run / (base + 'Update.zip'), transport(application, manifest, manifest_bytes, 'update', [], initial=None))
         report['updateManifestSha256'] = hash_file(application / MANIFEST)
         installer(root, application, assembly, version, run, args.compiler)
         if owned_inventory(application, assembly['files']) != assembly['files'] or hash_file(Path(identity['path'])) != identity['sha256']:

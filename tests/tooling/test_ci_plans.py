@@ -12,13 +12,13 @@ class CiPlanTests(GitFixture):
         with production_tools(HOST) as owner:
             real_git = owner.ci_plan.git
 
-            def fixed(repository, *arguments):
+            def fixed(repository, *arguments, data):
                 if arguments[0] == "ls-remote":
                     return (head + "\trefs/heads/next\n").encode()
-                return real_git(repository, *arguments)
+                return real_git(repository, *arguments, data=data)
 
             with patch.object(owner.ci_plan, "git", side_effect=fixed):
-                plan = owner.ci_plan.make_plan(self.repo, "host", self.base_commit, head, head)
+                plan = owner.ci_plan.make_plan(self.repo, "host", self.base_commit, head, head, local=False, partner_root=None)
                 owner.ci_plan.verify_plan(self.repo, plan)
             self.assertEqual(head, plan["partner"]["commit"])
             self.assertFalse(plan["publishable"])
@@ -39,7 +39,7 @@ class CiPlanTests(GitFixture):
                  "merge", "--no-ff", "--no-edit", "base-update")
         merged = self.git("rev-parse", "HEAD").decode().strip()
         with production_tools(HOST) as owner:
-            plan = owner.ci_plan.make_plan(self.repo, "host", base, head, merged)
+            plan = owner.ci_plan.make_plan(self.repo, "host", base, head, merged, local=False, partner_root=None)
             owner.ci_plan.verify_plan(self.repo, plan)
             self.assertEqual(["apps/web/a.ts"], plan["changedPaths"])
             self.assertEqual(merged, plan["source"]["sourceCommit"])
@@ -89,7 +89,7 @@ class CiPlanTests(GitFixture):
                 for path, projects, web, desktop, extensions in cases:
                     with self.subTest(repository=root.name, path=path):
                         self.assertEqual(dict(projects=projects, web=web, desktop=desktop, extensions=extensions),
-                                         owner.ci_plan.host_scope([path]))
+                                         owner.ci_plan.host_scope([path], root=None))
 
 
     def test_reads_difference(self):
@@ -113,7 +113,7 @@ class CiPlanTests(GitFixture):
         head = self.commit()
         for root in (HOST,):
             with self.subTest(repository=root.name), production_tools(root) as owner:
-                plan = owner.ci_plan.make_plan(self.repo, "host", self.base_commit, head, head)
+                plan = owner.ci_plan.make_plan(self.repo, "host", self.base_commit, head, head, local=False, partner_root=None)
                 owner.ci_plan.verify_plan(self.repo, plan)
                 changes = {"source": {}, "changedPaths": [], "checkout": self.base_commit,
                            "nodeRequired": True, "dotnetRequired": True, "partnerRequired": True,
@@ -133,7 +133,7 @@ class CiPlanTests(GitFixture):
         head = self.commit()
         for index, root in enumerate((HOST,)):
             with self.subTest(repository=root.name), production_tools(root) as owner:
-                plan = owner.ci_plan.make_plan(self.repo, "host", base, head, head)
+                plan = owner.ci_plan.make_plan(self.repo, "host", base, head, head, local=False, partner_root=None)
                 report = owner.ci_build.run_check(self.repo, "host", plan, None, self.scope / str(index))
                 self.assertEqual("PASS", report["status"])
                 self.assertEqual(["source-check"], [command["label"] for command in report["commands"]])

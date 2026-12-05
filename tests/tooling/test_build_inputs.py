@@ -33,6 +33,7 @@ class BuildInputTests(unittest.TestCase):
             'lib/Lib.cs': 'class Lib {}', 'shared/Shared.cs': 'class Shared {}', 'assets/input.json': '{}',
             'tooling/build_product.py': 'pass\n', 'tooling/web_build.py': 'pass\n',
             'tooling/frontend_syntax.mjs': 'export {};', 'tooling/frontend_boundaries.mjs': 'export {};',
+            'tooling/frontend_lint.mjs': 'export {};', 'tooling/code_lint.py': 'pass\n',
             'tooling/generated_sources.json': '{}', 'apps/web/package.json': '{}',
             'apps/web/package-lock.json': '{}', 'apps/web/src/main.ts': 'export {};',
             'apps/desktop/startup-content.css': 'html {}', 'apps/desktop/nexuspipeline.ico': 'icon fixture bytes',
@@ -53,7 +54,7 @@ class BuildInputTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
 
     def inputs(self):
-        return solution_inputs(self.root, 'test', self.environment)
+        return solution_inputs(self.root, 'test', self.environment, projects=None, source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
 
     def test_tracks_external_plugin_fixtures(self):
         self.write('NexusPipeline.slnx', '<Solution><Project Path="app/OwnedWriter.csproj" /></Solution>')
@@ -67,11 +68,11 @@ class BuildInputTests(unittest.TestCase):
         environment = build_environment(self.root.parent / 'slot')
         fixture_variable = 'NEXUSPLUGINFIXTURESROOT' if os.name == 'nt' else 'NexusPluginFixturesRoot'
         environment[fixture_variable] = str(fixtures.parent)
-        inputs = solution_inputs(self.root, 'test', environment, ['OwnedWriter'])
+        inputs = solution_inputs(self.root, 'test', environment, ['OwnedWriter'], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
         self.assertEqual([{'path': str(fixture), 'sizeBytes': fixture.stat().st_size,
                            'sha256': digest(fixture.read_bytes())}], inputs['pluginFixtureInputs'])
         fixture.write_bytes(b'class Fixture { int value; }')
-        changed = solution_inputs(self.root, 'test', environment, ['OwnedWriter'])
+        changed = solution_inputs(self.root, 'test', environment, ['OwnedWriter'], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
         self.assertNotEqual(inputs['sha256'], changed['sha256'])
 
     def test_scopes_projects(self):
@@ -81,12 +82,12 @@ class BuildInputTests(unittest.TestCase):
         output = self.root.parent / 'slot'
         selected = ['App']
         self.seed_build(output, selected)
-        self.assertTrue(reuse_build(self.root, output))
+        self.assertTrue(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
         self.write('other/Other.cs', 'class Other { int changed; }')
-        self.assertFalse(reuse_build(self.root, output))
-        self.assertTrue(reuse_build(self.root, output, projects=selected))
+        self.assertFalse(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
+        self.assertTrue(reuse_build(self.root, output, projects=selected, group=None, verified_source=None, runtime_identifier=None))
         with patch.object(os, 'environ', {**os.environ, 'MSBuildSDKsPath': 'changed-sdk-root'}):
-            self.assertFalse(reuse_build(self.root, output, projects=selected))
+            self.assertFalse(reuse_build(self.root, output, projects=selected, group=None, verified_source=None, runtime_identifier=None))
         changes = {
             'lib/Lib.cs': 'class Lib { int changed; }',
             'shared/New.cs': 'class New {}',
@@ -99,29 +100,29 @@ class BuildInputTests(unittest.TestCase):
             path = self.root / name
             before = path.read_bytes() if path.exists() else None
             self.write(name, content)
-            self.assertFalse(reuse_build(self.root, output, projects=selected), name)
+            self.assertFalse(reuse_build(self.root, output, projects=selected, group=None, verified_source=None, runtime_identifier=None), name)
             if before is None:
                 path.unlink()
             else:
                 path.write_bytes(before)
-        self.assertTrue(reuse_build(self.root, output, projects=selected))
+        self.assertTrue(reuse_build(self.root, output, projects=selected, group=None, verified_source=None, runtime_identifier=None))
 
     def test_refuses_unknown(self):
         self.write('app/App.csproj', '<Project><Import Project="unknown.props" /></Project>')
         output = self.root.parent / 'slot'
         exported, _, _ = self.seed_build(output)
-        self.assertFalse(reuse_build(self.root, output))
+        self.assertFalse(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
         value = self.inputs()
         frozen = Path(exported['exportRoot'])
         records = json.loads(Path(exported['sourceManifestPath']).read_bytes())['files']
-        actual = solution_inputs(frozen, 'test', self.environment, source_records=records)
+        actual = solution_inputs(frozen, 'test', self.environment, source_records=records, projects=None, sdk=None, verified_files=None, runtime_identifier=None)
         self.assertEqual(value['sha256'], actual['sha256'])
         (frozen / 'shared/Shared.cs').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'Frozen build source bytes changed'):
-            solution_inputs(frozen, 'test', self.environment, source_records=records)
+            solution_inputs(frozen, 'test', self.environment, source_records=records, projects=None, sdk=None, verified_files=None, runtime_identifier=None)
         (frozen / 'extra.cs').write_bytes(b'unowned')
         with self.assertRaisesRegex(ValueError, 'Frozen build source file set changed'):
-            solution_inputs(frozen, 'test', self.environment, source_records=records)
+            solution_inputs(frozen, 'test', self.environment, source_records=records, projects=None, sdk=None, verified_files=None, runtime_identifier=None)
 
     def test_tracks_maintenance_and_uninstaller_bindings(self):
         names = ('NexusPipeline.Maintenance', 'NexusPipeline.Uninstaller')
@@ -141,12 +142,12 @@ class BuildInputTests(unittest.TestCase):
                                           ('NexusInstallerSha256', '1' * 64, names[1]),
                                           ('NexusRequireAdministrator', 'true', names[0])):
             with self.subTest(property_name=property_name):
-                before = solution_inputs(self.root, 'test', self.environment, [name])
-                unrelated = solution_inputs(self.root, 'test', self.environment, ['App'])
+                before = solution_inputs(self.root, 'test', self.environment, [name], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
+                unrelated = solution_inputs(self.root, 'test', self.environment, ['App'], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
                 with patch.dict(self.environment, {property_name.upper(): value}):
-                    changed = solution_inputs(self.root, 'test', self.environment, [name])
+                    changed = solution_inputs(self.root, 'test', self.environment, [name], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
                     self.assertNotEqual(before['sha256'], changed['sha256'])
-                    self.assertEqual(unrelated, solution_inputs(self.root, 'test', self.environment, ['App']))
+                    self.assertEqual(unrelated, solution_inputs(self.root, 'test', self.environment, ['App'], source_records=None, sdk=None, verified_files=None, runtime_identifier=None))
 
         project = f'{names[0]}/{names[0]}.csproj'
         for item in ('<AssemblyMetadata Include="Nexus.HostSha256" Value="$(Unexpected)" />',
@@ -176,18 +177,18 @@ class BuildInputTests(unittest.TestCase):
             native.run.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0) \
                 if '--source-boundaries' in args[0] else subprocess.run(*args, **kwargs)
             native.Popen.side_effect = RuntimeError('native compilation required')
-            self.assertEqual(0, build_product(self.root, output, 'test', ['App']))
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None))
             check.assert_called_once()
             native.Popen.assert_not_called()
             result = json.loads((output / 'build-receipt.json').read_bytes())
             self.assertEqual(str(original), result['reusedCompilation']['path'])
             self.assertIsNone(result['command'])
             self.assertEqual(['App', 'Lib', boundaries], result['componentInputs']['projectNames'])
-            self.assertEqual(0, build_product(self.root, output, 'test', ['App']))
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None))
             native.Popen.assert_not_called()
             self.assertTrue(stale_binary.is_file())
             with self.assertRaisesRegex(RuntimeError, 'native compilation required'):
-                build_product(self.root, output, 'test', ['Other'])
+                build_product(self.root, output, 'test', ['Other'], source=None, runtime_identifier=None)
 
     def test_checks_browser(self):
         output = Path(self.scope.name) / 'web'
@@ -195,23 +196,25 @@ class BuildInputTests(unittest.TestCase):
         dist.mkdir(parents=True)
         (dist / 'main.js').write_bytes(b'browser-output')
         original = output / 'runs/original/compiled.json'
-        component = web_inputs(self.root, self.environment)
+        component = web_inputs(self.root, self.environment, verified_files=None)
         receipt = {'status': 'PASS', 'componentInputs': component, 'output': str(dist), 'artifacts': artifact_records(dist)}
         write_json(original, receipt)
         receipt.update(originalReceipt=str(original), originalReceiptSha256=digest(original.read_bytes()))
         write_json(output / 'web-receipt.json', receipt)
 
         def cached():
-            return reuse_web(output, web_inputs(self.root, self.environment))
+            return reuse_web(output, web_inputs(self.root, self.environment, verified_files=None))
 
         self.write('apps/web/README.md', 'No browser input')
         self.environment.update(DOTNET_CLI_HOME='other-home', MSBuildSDKsPath='other-sdk', NUGET_PACKAGES='other-cache')
         self.assertIsNotNone(cached())
         for name in ('apps/web/package-lock.json', 'apps/web/src/asset.svg', 'sdk/frontend/src/index.ts',
-                     'apps/desktop/startup-content.css', 'apps/desktop/nexuspipeline.ico'):
+                     'apps/desktop/startup-content.css', 'apps/desktop/nexuspipeline.ico',
+                     'tooling/code_lint.py', 'tooling/frontend_lint.mjs',
+                     'tooling/lint-baseline.json', 'tests/frontend/new.test.ts'):
             path = self.root / name
             before = path.read_bytes() if path.exists() else None
-            self.write(name, '// changed')
+            self.write(name, '# changed\n' if path.suffix == '.py' else '// changed')
             self.assertIsNone(cached(), name)
             if before is None:
                 path.unlink()
@@ -225,7 +228,7 @@ class BuildInputTests(unittest.TestCase):
             cached()
 
     def seed_build(self, output, projects=None, *, extra_outputs=()):
-        source = export_source(self.root, output)
+        source = export_source(self.root, output, git_commit=None, captured=None)
         binary = output / 'build/bin/App/release/App.dll'
         binary.parent.mkdir(parents=True)
         binary.write_bytes(b'compiled-output')
@@ -234,13 +237,13 @@ class BuildInputTests(unittest.TestCase):
             artifact.parent.mkdir(parents=True)
             artifact.write_bytes(b'compiled-output')
         env = build_environment(output)
-        component = solution_inputs(self.root, 'test', env)
-        component.update(webInputs=web_inputs(self.root, env)['sha256'], webArtifacts=[])
+        component = solution_inputs(self.root, 'test', env, projects=None, source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
+        component.update(webInputs=web_inputs(self.root, env, verified_files=None)['sha256'], webArtifacts=[])
         original = output / 'runs/original/build-receipt.json'
         receipt = {'status': 'PASS', 'profile': 'test', 'runId': 'original', 'source': source,
             'componentInputs': component, 'binaryManifest': save_build(output, original.parent)}
         if projects:
-            receipt['projectInputs'] = project_inputs(self.root, 'test', env, projects, component['webInputs'], [])
+            receipt['projectInputs'] = project_inputs(self.root, 'test', env, projects, component['webInputs'], [], source_records=None, sdk=None, verified_files=None, runtime_identifier=None)
         write_json(original, receipt)
         write_json(output / 'build-receipt.json', receipt)
         return source, original, binary
@@ -249,28 +252,28 @@ class BuildInputTests(unittest.TestCase):
         output = self.root.parent / 'slot'
         source, original, binary = self.seed_build(output)
         evidence = original.read_bytes()
-        self.assertTrue(reuse_build(self.root, output))
+        self.assertTrue(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
         self.write('README.md', 'Unrelated documentation update')
-        self.assertTrue(reuse_build(self.root, output))
-        current = update_export(self.root, output)
+        self.assertTrue(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
+        current = update_export(self.root, output, captured=None)
         self.assertNotEqual(source['sourceSnapshotHash'], current['sourceSnapshotHash'])
-        self.assertTrue(reuse_build(self.root, output))
+        self.assertTrue(reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None))
         binary_bytes = binary.read_bytes()
         binary.write_bytes(b'tampered-output')
         with self.assertRaisesRegex(ValueError, 'Frozen build artifacts changed'):
-            reuse_build(self.root, output)
+            reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None)
         binary.write_bytes(binary_bytes)
         (Path(current['exportRoot']) / 'app/App.cs').write_bytes(b'unowned-source-change')
         with self.assertRaisesRegex(ValueError, 'Frozen source export changed'):
-            reuse_build(self.root, output)
+            reuse_build(self.root, output, group=None, projects=None, verified_source=None, runtime_identifier=None)
         self.assertEqual(evidence, original.read_bytes())
 
     def test_tracks_dotnet_sdk(self):
         output = self.root.parent / 'slot'
         self.seed_build(output, ['App'])
-        self.assertTrue(reuse_build(self.root, output, projects=['App']))
+        self.assertTrue(reuse_build(self.root, output, projects=['App'], group=None, verified_source=None, runtime_identifier=None))
         self.sdk.return_value = {'path': 'dotnet', 'version': '10.0.300'}
-        self.assertFalse(reuse_build(self.root, output, projects=['App']))
+        self.assertFalse(reuse_build(self.root, output, projects=['App'], group=None, verified_source=None, runtime_identifier=None))
 
     def test_native_binary_manifest_is_rechecked_after_use(self):
         output = self.root.parent / 'slot'

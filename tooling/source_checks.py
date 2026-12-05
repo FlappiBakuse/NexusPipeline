@@ -3,6 +3,7 @@ from pathlib import Path
 import ast
 import json
 
+from code_lint import emit as emit_lint, scan as scan_lint
 from source_snapshot import source_files
 from contract_codegen import expected_outputs
 from version_guard import emit as emit_versions, inspect as inspect_versions
@@ -15,14 +16,14 @@ TEXT_SUFFIXES = {
 TEXT_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "LICENSE"}
 
 
-def check_source(root, records=None):
+def check_source(root, records, *, lint_details):
     frozen = None if records is None else [record["path"] for record in records]
     if emit_versions(inspect_versions(root, frozen=frozen)):
         return 1
-    records = source_files(root) if records is None else records
+    records = source_files(root, contents=None) if records is None else records
     errors = []
     registry = json.loads((root / "tooling/generated_sources.json").read_text(encoding="utf-8"))
-    generated = expected_outputs(root)
+    generated = expected_outputs(root, shapes_only=False)
     for entry in registry["files"]:
         if entry["path"] == "apps/desktop/browser-login-limits.generated.cjs" and \
                 entry["generator"] == "tooling/browser_login_contract.py" and \
@@ -62,4 +63,7 @@ def check_source(root, records=None):
     for error in errors:
         print(error, flush=True)
     print(f"source check: {len(records)} files, {len(errors)} errors", flush=True)
-    return 1 if errors else 0
+    baseline = root / "tooling/lint-baseline.json"
+    lint = scan_lint(root, "host", records=records, baseline=baseline if baseline.is_file() else None, strict=False, blob=None, update_baseline=None)
+    lint_code = emit_lint(lint, hard_only=not lint_details, as_json=False)
+    return 1 if errors or lint_code else 0

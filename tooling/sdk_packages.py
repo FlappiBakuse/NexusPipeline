@@ -29,7 +29,7 @@ def require_build(root, build):
     if digest(manifest.read_bytes()) != source["sourceSnapshotHash"]:
         raise ValueError("SDK producer source manifest changed")
     expected = json.loads(manifest.read_bytes())["files"]
-    if source_files(root) != expected:
+    if source_files(root, contents=None) != expected:
         raise ValueError("Current Host sources differ from the SDK producer build")
     frozen = Path(source["exportRoot"])
     for item in expected:
@@ -80,7 +80,7 @@ def reusable_sdk(output, signature):
     return original, saved
 
 
-def build_sdk(root, build, consumers, output, cache, compile_only=False):
+def build_sdk(root, build, consumers, output, cache, compile_only):
     root, build, consumers, output, cache = [ordinary_path(path).resolve() for path in (root, build, consumers, output, cache)]
     for target in (build, output, cache):
         if any(source == target or source in target.parents or target in source.parents for source in (root, consumers)):
@@ -106,7 +106,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
     validation_mode = "compile-only" if compile_only else "lifecycle"
     stage = None
 
-    def run(command, cwd, label, additions=None):
+    def run(command, cwd, label, additions):
         if command[0] == "npm":
             npm = shutil.which("npm")
             if not npm:
@@ -151,7 +151,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
              "--configuration", "Release", "--output", str(packages), f"-p:NexusArtifactsRoot={build / 'build'}",
              f'-p:NexusSdkKey={sdk_key(sdk)}', '-p:DeterministicTimestamp=2000-01-01T00:00:00Z',
              f"-p:NexusPublicContractsDir={stage_contracts}",
-             f"-p:NexusPackagesRoot={env['NUGET_PACKAGES']}"], frozen, "dotnet-pack")
+             f"-p:NexusPackagesRoot={env['NUGET_PACKAGES']}"], frozen, "dotnet-pack", additions=None)
         nupkg = packages / "NexusPipeline.Extensibility.0.1.0.nupkg"
         with zipfile.ZipFile(nupkg) as archive:
             assembly = archive.read("lib/net10.0/NexusPipeline.Extensibility.dll")
@@ -167,7 +167,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         run([sdk['path'], "build", str(dotnet / "ProtocolConsumer.csproj"), "-m:1", "--disable-build-servers",
              "-p:UseArtifactsOutput=true", f"-p:ArtifactsPath={output / 'dotnet/build'}",
              f"-p:BaseIntermediateOutputPath={output / 'dotnet/build/obj' / sdk_key(sdk)}/",
-             f"-p:RestorePackagesPath={output / 'dotnet/packages' / digest(nupkg.read_bytes())}", f"-p:RestoreSources={packages}"], frozen, "dotnet-consumer-build")
+             f"-p:RestorePackagesPath={output / 'dotnet/packages' / digest(nupkg.read_bytes())}", f"-p:RestoreSources={packages}"], frozen, "dotnet-consumer-build", additions=None)
         binary = output / "dotnet/build/bin/ProtocolConsumer/debug"
         if (binary / "NexusPipeline.Extensibility.dll").read_bytes() != assembly:
             raise ValueError("Independent consumer loaded a stale same-version SDK")
@@ -175,12 +175,12 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         stage = "build"
         synchronize(frozen / "sdk/frontend", frontend, output / "workspace-locks/sdk-frontend.json")
         if not (frontend / "node_modules/typescript/lib/typescript.js").is_file():
-            run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], frontend, "frontend-dependencies")
+            run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], frontend, "frontend-dependencies", additions=None)
         compiler = frontend / "node_modules/typescript/lib/typescript.js"
         if json.loads((frontend / "node_modules/typescript/package.json").read_bytes())["version"] != "5.9.3":
             raise ValueError("SDK TypeScript compiler differs from its explicit pin")
         run(["npm", "run", "build"], frontend, "frontend-build", {"NEXUS_SDK_SOURCE_ROOT": str(frozen)})
-        run(["npm", "pack", "--ignore-scripts", "--pack-destination", str(packages)], frontend, "frontend-pack")
+        run(["npm", "pack", "--ignore-scripts", "--pack-destination", str(packages)], frontend, "frontend-pack", additions=None)
         tar = packages / "nexuspipeline-extension-sdk-0.1.0.tgz"
         immutable = tar.with_name("nexuspipeline-extension-sdk-0.1.0-" + digest(tar.read_bytes()) + ".tgz")
         tar.rename(immutable)
@@ -188,9 +188,9 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         web = output / "frontend-consumer"
         stage = "typecheck"
         synchronize(consumers / "frontend", web, output / "workspace-locks/frontend-consumer.json")
-        run(["npm", "install", "--no-save", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund", str(immutable)], web, "frontend-consumer-package")
+        run(["npm", "install", "--no-save", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund", str(immutable)], web, "frontend-consumer-package", additions=None)
         run([node, str(frontend / "node_modules/typescript/bin/tsc"), "--strict", "--module", "NodeNext", "--moduleResolution", "NodeNext",
-             "--target", "ES2023", "--outDir", "dist", "consumer.ts"], web, "frontend-consumer-build")
+             "--target", "ES2023", "--outDir", "dist", "consumer.ts"], web, "frontend-consumer-build", additions=None)
         emitted = {path.relative_to(frontend / "dist").as_posix(): digest(path.read_bytes()) for path in (frontend / "dist").rglob("*") if path.is_file()}
         installed = web / "node_modules/@nexuspipeline/extension-sdk/dist"
         if emitted != {path.relative_to(installed).as_posix(): digest(path.read_bytes()) for path in installed.rglob("*") if path.is_file()}:
@@ -205,7 +205,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
                 raise ValueError("SDK lifecycle tests are missing, incomplete or failed")
             responsibilities["test"] = "PASS"
         stage = None
-        if source_files(root) != host_records or any(records(consumers / kind) != consumer_records[kind] for kind in consumer_records):
+        if source_files(root, contents=None) != host_records or any(records(consumers / kind) != consumer_records[kind] for kind in consumer_records):
             raise ValueError("SDK producer or consumer source inputs changed during packaging")
         result = {"status": "PASS", "scope": "Current packaged SDK and independent compiled consumers; no plugin business qualification",
                   "validationMode": validation_mode, "runtimeConsumers": "NOT_RUN",
@@ -219,7 +219,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
             artifacts = [binary / "ProtocolConsumer.dll", *sorted((web / "dist").rglob("*.js"))]
             result.update(compileInputs=signature, consumerArtifacts=[
                 dict(path=str(path), sizeBytes=path.stat().st_size, sha256=hash_file(path)) for path in artifacts])
-        return save_sdk(output, run_root, result)
+        return save_sdk(output, run_root, result, reused=False)
     except Exception as failure:
         if stage is not None:
             responsibilities[stage] = "FAIL"
@@ -229,7 +229,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
         raise
 
 
-def save_sdk(output, run_root, result, *, reused=False):
+def save_sdk(output, run_root, result, *, reused):
     original = run_root / "sdk-consumer-receipt.json"
     write_json(original, result)
     write_json(output / "sdk-consumers-current.json", {"receipt": str(original), **result})

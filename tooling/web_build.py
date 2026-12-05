@@ -12,7 +12,7 @@ import uuid
 
 from build_product import update_export, build_environment
 from source_snapshot import digest, write_json, external_directory
-from build_inputs import web_inputs
+from build_inputs import WEB_LINT_ROOTS, web_inputs
 from web_artifacts import artifact_records, reuse_web
 
 
@@ -27,15 +27,16 @@ def verify_lock(root):
             raise ValueError("Web dependency pins differ from their native lock")
 
 
-def build_web(root, output, update_lock=False, source=None, prepare_only=False):
+def build_web(root, output, update_lock, source, prepare_only):
     output = external_directory(root, output)
-    source = source or update_export(root, output)
+    source = source or update_export(root, output, captured=None)
     frozen = Path(source["exportRoot"])
+    baseline = frozen / "tooling/lint-baseline.json"
     work = output / "web-workspace"
     run = output / "web-runs" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
     run.mkdir(parents=True)
     env = build_environment(output)
-    component = web_inputs(frozen, env)
+    component = web_inputs(frozen, env, verified_files=None)
     reusable = None if update_lock or prepare_only else reuse_web(output, component)
     if reusable is not None:
         receipt = {**reusable, "source": source, "commands": [], "reused": True, "preparation": "NOT_RUN",
@@ -95,6 +96,11 @@ def build_web(root, output, update_lock=False, source=None, prepare_only=False):
                 ("lint", [node, str(frozen / "tooling/frontend_syntax.mjs"), "--root", str(frozen), "--modules", str(project / "node_modules")]),
                 ("lint", [node, str(frozen / "tooling/frontend_theme.mjs"), "--root", str(frozen)]),
                 ("lint", [node, str(frozen / "tooling/frontend_boundaries.mjs"), "--root", str(frozen), "--modules", str(project / "node_modules"), "--output", str(run / 'boundaries.json')]),
+                ("lint", [node, str(frozen / "tooling/frontend_lint.mjs"), "--root", str(frozen),
+                          "--modules", str(project / "node_modules"), "--repo", "host",
+                          "--output", str(run / "code-lint.json"),
+                          *(["--baseline", str(baseline)] if baseline.is_file() else []),
+                          *[value for folder in WEB_LINT_ROOTS for value in ("--include", folder)]]),
                 ("typecheck", [node, str(project / "node_modules/vue-tsc/bin/vue-tsc.js"), "--noEmit"]),
                 ("build", [node, str(project / "node_modules/vite/bin/vite.js"), "build"])])
     results = []
@@ -153,4 +159,4 @@ if __name__ == "__main__":
         parser.error("--output is required for Web builds")
     if args.prepare_only and args.update_lock:
         parser.error("--prepare-only cannot update the dependency lock")
-    raise SystemExit(build_web(Path(__file__).resolve().parent.parent, args.output, args.update_lock, prepare_only=args.prepare_only))
+    raise SystemExit(build_web(Path(__file__).resolve().parent.parent, args.output, args.update_lock, prepare_only=args.prepare_only, source=None))

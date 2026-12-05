@@ -58,7 +58,7 @@ def binary_paths(binary_root, projects):
                 yield path.relative_to(binary_root).as_posix(), path
 
 
-def capture_binary_inputs(build_root, run_root, group, projects=None, *, verified_records=None):
+def capture_binary_inputs(build_root, run_root, group, projects, *, verified_records):
     binary_root = build_root / "build/bin"
     selected = PROJECTS[group] if projects is None else projects
     files = dict(binary_paths(binary_root, selected))
@@ -79,7 +79,7 @@ def capture_binary_inputs(build_root, run_root, group, projects=None, *, verifie
     return {"path": str(manifest), "sha256": digest(manifest.read_bytes()), "fileCount": len(records)}, records
 
 
-def verify_binary_inputs(build_root, records, projects=None):
+def verify_binary_inputs(build_root, records, projects):
     selected = sorted({Path(record["path"]).parts[0] for record in records}) if projects is None else projects
     actual = dict(binary_paths(build_root / "build/bin", selected))
     if set(actual) != {record["path"] for record in records}:

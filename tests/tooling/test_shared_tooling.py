@@ -21,12 +21,12 @@ class SharedToolingTests(unittest.TestCase):
                 (owner / "tooling" / name).write_bytes(b"original\n")
             identity = dict(repository=producer.REPOSITORY, sourceMode="local-uncommitted", sourceCommit=None, referenceCommit=None)
             with patch.object(producer, "provenance", return_value=identity):
-                producer.sync(owner, consumer)
+                producer.sync(owner, consumer, check=False)
                 producer.sync(owner, consumer, check=True)
                 (owner / "tooling/git_source.py").write_bytes(b"changed owner\n")
                 with self.assertRaisesRegex(ValueError, "not synchronized"):
                     producer.sync(owner, consumer, check=True)
-                producer.sync(owner, consumer)
+                producer.sync(owner, consumer, check=False)
                 (consumer / "tooling/release_github.py").write_bytes(b"changed consumer\n")
                 with self.assertRaisesRegex(ValueError, "not synchronized"):
                     producer.sync(owner, consumer, check=True)

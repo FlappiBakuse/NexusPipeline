@@ -45,7 +45,7 @@ class RecipeTests(unittest.TestCase):
         bundled = [dict(path=bundle_name, sizeBytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())]
         for package_kind in ('portable', 'update'):
             selected = bundled if package_kind == 'portable' else []
-            files = transport(self.root, self.application, raw, package_kind, selected)
+            files = transport(self.root, self.application, raw, package_kind, selected, initial=None)
             archive_path = self.root / (package_kind + '.zip')
             write_archive(archive_path, files)
             with zipfile.ZipFile(archive_path) as archive:
@@ -60,14 +60,14 @@ class RecipeTests(unittest.TestCase):
 
     def test_pins_delta(self):
         raw = canonical(self.application)
-        previous = create(self.application, raw, 'update')['includedFiles']
+        previous = create(self.application, raw, 'update', base=None, base_files=None, bundled_files=None)['includedFiles']
         base = dict(releaseTag='v0.18.0', releaseId=123, assetId=456, assetSha256='c' * 64,
             payloadManifestSha256=hashlib.sha256(raw).hexdigest())
         self.write('README.md', b'updated guide')
         self.files.pop('resources/desktop/obsolete.bin')
         self.write('resources/desktop/new.bin', b'new resource')
         target = self.manifest('0.18.1')
-        recipe = create(target, canonical(target), 'update', base, previous)
+        recipe = create(target, canonical(target), 'update', base, previous, bundled_files=None)
         self.assertEqual(base, recipe['base'])
         self.assertEqual({'README.md', MANIFEST, 'resources/desktop/new.bin'}, {item['path'] for item in recipe['includedFiles']})
         self.assertEqual({'resources/desktop/obsolete.bin'}, {item['path'] for item in recipe['removedFiles']})
@@ -76,7 +76,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(recipe, parse(encode(recipe)))
 
     def test_rejects_unbound(self):
-        recipe = create(self.application, canonical(self.application), 'update')
+        recipe = create(self.application, canonical(self.application), 'update', base=None, base_files=None, bundled_files=None)
         faults = []
         changed = deepcopy(recipe); changed['manualCover']['allowed'] = True; faults.append(changed)
         changed = deepcopy(recipe); changed['reusedFiles'] = [deepcopy(changed['includedFiles'][0])]; faults.append(changed)
@@ -91,7 +91,7 @@ class RecipeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse(b'{"schemaVersion":1,"schemaVersion":1}')
         with self.assertRaises(ValueError):
-            create(self.application, canonical(self.application), 'update', dict(releaseTag='v0.17.3'), recipe['includedFiles'])
+            create(self.application, canonical(self.application), 'update', dict(releaseTag='v0.17.3'), recipe['includedFiles'], bundled_files=None)
 
     def test_requires_source(self):
         source_root = self.root / 'source'

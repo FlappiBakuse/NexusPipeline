@@ -76,7 +76,7 @@ def readback(api, repository, release_id, expected, record, output):
     return {"id": identity, "name": current["name"], "sizeBytes": current["size"], "sha256": expected["sha256"]}
 
 
-def publish_host(api, directory, verified, output, publish=False):
+def publish_host(api, directory, verified, output, publish):
     plan, files = host_plan(directory, verified)
     repository = verified["provenance"]["repository"]
     source = verified["source"]["sourceCommit"]
@@ -93,7 +93,7 @@ def publish_host(api, directory, verified, output, publish=False):
             raise
         release = api.request(prefix, "POST", {"tag_name": plan["tag"], "target_commitish": source,
             "name": "NexusPipeline " + plan["tag"], "draft": True, "prerelease": True,
-            "body": "NexusPipeline " + plan["tag"]})
+            "body": "NexusPipeline " + plan["tag"]}, accept='application/vnd.github+json', limit=8388608)
     release_id = positive(release.get("id"))
     require(release.get("tag_name") == plan["tag"] and release.get("prerelease") is True,
             "Release identity differs from the candidate")
@@ -113,7 +113,7 @@ def publish_host(api, directory, verified, output, publish=False):
         require(final[name].get("id") == original["id"], "Release asset identity changed after upload")
         readback(api, repository, release_id, files[name], final[name], output / "final")
     require(tag_source(api.fetch, repository, plan["tag"]) == source, "Release tag changed before publication")
-    api.request(prefix + "/" + str(release_id), "PATCH", {"draft": False, "prerelease": True})
+    api.request(prefix + "/" + str(release_id), "PATCH", {"draft": False, "prerelease": True}, accept='application/vnd.github+json', limit=8388608)
     published = api.fetch(prefix + "/" + str(release_id))
     require(published.get("id") == release_id and published.get("tag_name") == plan["tag"] and
             published.get("draft") is False and published.get("prerelease") is True,

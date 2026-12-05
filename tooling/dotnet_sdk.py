@@ -24,7 +24,7 @@ def sdk_output(host, argument, root, environment):
     return result.stdout.strip()
 
 
-def resolve_sdk(root, environment=None):
+def resolve_sdk(root, environment):
     environment = os.environ if environment is None else environment
     search = next((value for key, value in environment.items() if key.upper() == 'PATH'), '')
     executable = shutil.which('dotnet', path=search)

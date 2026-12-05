@@ -29,8 +29,10 @@ export async function runNodeContract({ root, modules, directory, suite, entry, 
       }
       if (event.type === 'test:pass' || event.type === 'test:fail') {
         const data = event.data;
-        cases.push({ suite, name: data.name, status: data.skip || data.todo ? 'SKIP' :
-          event.type === 'test:pass' ? 'PASS' : 'FAIL', elapsedMilliseconds: data.details?.duration_ms });
+        let status = 'FAIL';
+        if (data.skip || data.todo) status = 'SKIP';
+        else if (event.type === 'test:pass') status = 'PASS';
+        cases.push({ suite, name: data.name, status, elapsedMilliseconds: data.details?.duration_ms });
       }
     }
     if (!fileSummary?.success || !fileSummary.counts.tests || !summary?.success || !summary.counts.tests || summary.counts.failed || summary.counts.cancelled ||

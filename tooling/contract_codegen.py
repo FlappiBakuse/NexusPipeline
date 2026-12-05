@@ -18,7 +18,7 @@ def pascal(value):
 
 
 class ProtocolGenerator:
-    def __init__(self, schemas, root_documents=None):
+    def __init__(self, schemas, root_documents):
         self.schemas = schemas
         self.root_documents = frozenset(schemas if root_documents is None else root_documents)
         self.definitions = {}
@@ -92,7 +92,7 @@ class ProtocolGenerator:
         self.definitions[name] = (document, "\n".join(cs))
         self.typescript[name] = "\n".join(ts)
 
-    def generate(self, namespace=SDK_NAMESPACE, excluded=frozenset()):
+    def generate(self, namespace, excluded):
         for document, schema in sorted(self.schemas.items()):
             if document in self.root_documents and "properties" in schema:
                 self.define(pascal(document.removesuffix(".schema.json")), schema, document)
@@ -128,8 +128,8 @@ def load_schemas(root):
 
 def protocol_outputs(schemas, selected, plugin_roots):
     public = ProtocolGenerator(selected, plugin_roots)
-    outputs = public.generate()
-    internal = ProtocolGenerator(schemas)
+    outputs = public.generate(namespace=SDK_NAMESPACE, excluded=frozenset())
+    internal = ProtocolGenerator(schemas, root_documents=None)
     outputs.update(internal.generate(HOST_NAMESPACE, set(public.definitions)))
     return outputs
 
@@ -159,7 +159,7 @@ def public_contract_files(root):
     return files
 
 
-def expected_outputs(root, shapes_only=False):
+def expected_outputs(root, shapes_only):
     from schema_exports import load_exports, public_schemas, web_outputs
     from contract_identity import compatibility
     from ui_codegen import load_ui_abi, ui_outputs
@@ -167,7 +167,7 @@ def expected_outputs(root, shapes_only=False):
     exports = load_exports(root, schemas)
     selected = public_schemas(schemas, exports)
     outputs = protocol_outputs(schemas, selected, exports["pluginRoots"])
-    outputs.update(web_outputs(root, schemas, ProtocolGenerator))
+    outputs.update(web_outputs(root, schemas, ProtocolGenerator, SDK_NAMESPACE))
     outputs.update(ui_outputs(root))
     if shapes_only:
         return outputs

@@ -1,0 +1,929 @@
+{
+  "format": "nexus.lint-baseline",
+  "version": 1,
+  "engines": {
+    "python": [
+      {
+        "rule": "LLM_MAX_NESTING_DEPTH",
+        "path": "tooling/version_guard.py",
+        "symbol": "markers",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "GitView.__init__",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "GitView.git",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "approved",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "check_view",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "diagnostic",
+        "count": 5
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "emit",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "inspect",
+        "count": 7
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "json_at",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "literal_end",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_DEFAULT_PARAMETERS",
+        "path": "tooling/version_guard.py",
+        "symbol": "scan",
+        "count": 2
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/diagnostics.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/login-shell-preload.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/login-shell-renderer.js",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/login-shell.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/native-text.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/startup-preload.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/startup-theme.js",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/desktop/tray-reclaim.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/host/Control/Http/EmulatorControl.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/host/Control/Http/ProjectControl.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/app/desktop.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/assets.d.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/components.d.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/control/identity.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/pages/editor-path-picker.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/src/ui/control-styles.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "apps/web/vite.config.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "src/core/Operations/Operations.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "src/core/Records/RuntimeDiagnostics.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "src/core/Scheduling/StartupQueuePolicy.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/artifact_lock.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/artifact_paths.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/browser_dependencies.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/ci_assets.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/contract_identity.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/desktop_pack.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/frontend_theme.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/metadata_sign.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/source_evidence.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "LLM_NO_FRAGMENTED_FILE",
+        "path": "tooling/web_artifacts.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/CatalogShapeTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/ConfigurationDocumentFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/ImageEncodingTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/NetworkAddressTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/ReaderReuseTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/SecretStatusTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/TaskScriptFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/contracts/UpdateTrustPolicyTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ExtensionTestTrust.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/InstallerTestPaths.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/ControlledBrowserLogin.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/ControlledDataOperations.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/ControlledImages.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/ControlledInitializer.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/ControlledSecretDocs.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/ManagedExtension/RetryExtension.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/AccountTaskFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/AssetCrashFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/ConsoleStopFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/DeviceFrameFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/EmulatorCommandFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/ExecutionHookFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/ExtensionDigestFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/FixtureExtensions.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/HistoryDatasetHarness.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/HookInterpreterFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/InstallationPorts.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/InstallerShortcutFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/NativeEngineHarness.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/NativeUiHarness.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/PluginSliceHarness.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/PreviewCaptureGate.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/PreviewOwnerFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/RetryHookFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/SliceActivationContext.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/StartupChildFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/OwnedWriter/TaskRetryFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/RecordStoreFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/SerialNativeTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/StorageSeed/AutomationDefinitionSeed.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/StorageSeed/DatabaseFixtureConnection.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/StorageSeed/HistoryReadSeed.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/fixtures/TargetGame/Program.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/account-countdown.test.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/close-reason.test.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/disclosure-motion.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/history-link-contract.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/login-value-contract.test.cjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/modal-ownership-contract.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/plugin-tray-electron.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/scroll-area-contract.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/frontend/startup-appearance-contract.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/browser/host-control-fixture.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/browser/runtime-ready.mjs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage-data/RecordTimingTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/AccountBrowserTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ActivationReadyTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/AndroidFreshnessTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ArchiveCaptureTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/BaahRepairTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/CancellationReasonTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/CleanupBarrierTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/CommittedRecognitionTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/DataPackageTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/DatabaseObservation.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/DeclarationStorageTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/DesktopPresenceTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/EmulatorHostFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ExtensionSchemaTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/IdentityProofTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ImageFreshnessTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/MaaAgentSource.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/MaaAndroidSource.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/MaaRetryTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/MaintenanceContentTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/MuMuDiscoveryFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/NativeImportTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/OfflineRuleTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/OperationStateFixture.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/OwnedWorkerRoot.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/PreferenceViewTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ProjectPreviewBudget.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/RawOutputTestFile.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ReceiptProgressTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/RetirementRetryTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ScheduleCapacityHistory.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ScheduledReplayTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ScheduledResourceTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/ScheduledRevocationTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/SourceBrowserTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/StartupConnectionTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/storage/UnknownBrowserTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/test_control_adapters.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/integration/test_control_execution.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/tooling/test_desktop_branding.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/tooling/test_shared_tooling.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/unit/StartupQueueTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/unit/StepStopTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/unit/UpdateFeedTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/unit/WorkNextTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/web/account-summary.ts",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/windows/PowerBindingTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/windows/SecretTestRuntime.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_NO_MICRO_TEST_FILES",
+        "path": "tests/windows/SnapshotPrototypeTests.cs",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_build_inputs.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_build_orchestration.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_ci_plans.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_path_guards.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_release_publish.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_release_sources.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_release_transport.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      },
+      {
+        "rule": "TEST_REAL_DEPENDENCY_PREFERRED",
+        "path": "tests/tooling/test_shared_tooling.py",
+        "symbol": "\u003Cfile\u003E",
+        "count": 1
+      }
+    ],
+    "frontend": [],
+    "roslyn-syntax": [],
+    "roslyn-semantic": []
+  }
+}

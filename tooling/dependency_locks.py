@@ -12,9 +12,9 @@ from source_snapshot import ALGORITHM, digest, source_files, write_json, externa
 from dotnet_sdk import resolve_sdk, sdk_environment
 
 
-def update_locks(root, build_root, projects=None):
+def update_locks(root, build_root, projects):
     output = external_directory(root, build_root)
-    source = update_export(root, output)
+    source = update_export(root, output, captured=None)
     run = output / "dependency-runs" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
     locks = run / "locks"
     locks.mkdir(parents=True)
@@ -25,7 +25,7 @@ def update_locks(root, build_root, projects=None):
     solution = frozen / 'NexusPipeline.slnx'
     if projects:
         component = solution_inputs(frozen, 'test', env, projects,
-            json.loads(Path(source['sourceManifestPath']).read_bytes())['files'], sdk=sdk)
+            json.loads(Path(source['sourceManifestPath']).read_bytes())['files'], sdk=sdk, verified_files=None, runtime_identifier=None)
         selected = set(component['projectNames'])
         document = ET.parse(solution)
         for project in list(document.getroot()):
@@ -48,7 +48,7 @@ def update_locks(root, build_root, projects=None):
     write_json(run / "receipt.json", receipt)
     if process.returncode:
         return process.returncode
-    current = (json.dumps({"manifestAlgorithm": ALGORITHM, "files": source_files(root)}, ensure_ascii=False, indent=2) + "\n").encode()
+    current = (json.dumps({"manifestAlgorithm": ALGORITHM, "files": source_files(root, contents=None)}, ensure_ascii=False, indent=2) + "\n").encode()
     if digest(current) != source["sourceSnapshotHash"]:
         raise ValueError("Author source changed during dependency resolution")
     pending = []

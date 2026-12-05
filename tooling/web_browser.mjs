@@ -58,6 +58,18 @@ function checkedInput(record) {
   if (digest(record.path) !== record.sha256) throw new Error('Bound artifact changed');
   return JSON.parse(fs.readFileSync(record.path));
 }
+function verifyAssembly(candidate, receiptPath) {
+  const application = path.dirname(receiptPath);
+  if (!candidate.files?.length || !candidate.files.some(item => item.path === 'NexusPipeline.exe'))
+    throw new Error('Complete assembled Host required');
+  for (const item of candidate.files) {
+    const member = path.resolve(application, item.path);
+    if (!member.startsWith(application + path.sep)) throw new Error('Product member leaves application');
+    ordinaryPath(member);
+    if (fs.statSync(member).size !== item.sizeBytes || digest(member) !== item.sha256) throw new Error('Assembled product changed');
+  }
+}
+
 try {
   if (scenarios[scenario] === 'desktop') {
     const manifest = JSON.parse(fs.readFileSync(path.join(runtime, 'desktop-bundle.json')));
@@ -86,17 +98,7 @@ try {
         throw new Error('Host scenario files leave the explicit fixture root');
       const candidate = checkedInput(input.productReceipt);
       const assembled = candidate.status === 'PASS_APPLICATION_ASSEMBLED' && candidate.format === 'nexus.product.assembly' && candidate.version === 1;
-      if (assembled) {
-        const application = path.dirname(input.productReceipt.path);
-        if (!candidate.files?.length || !candidate.files.some(item => item.path === 'NexusPipeline.exe'))
-          throw new Error('Complete assembled Host required');
-        for (const item of candidate.files) {
-          const member = path.resolve(application, item.path);
-          if (!member.startsWith(application + path.sep)) throw new Error('Product member leaves application');
-          ordinaryPath(member);
-          if (fs.statSync(member).size !== item.sizeBytes || digest(member) !== item.sha256) throw new Error('Assembled product changed');
-        }
-      }
+      if (assembled) verifyAssembly(candidate, input.productReceipt.path);
       if ((!assembled && candidate.status !== 'PASS') || candidate.source?.sourceSnapshotHash !== source.sourceSnapshotHash || !Array.isArray(input.pluginReceipts))
         throw new Error('Host product and current source are not bound');
       const plugins = input.pluginReceipts.map(record => {

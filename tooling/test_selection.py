@@ -61,7 +61,7 @@ def assembly_for(identity):
     assembly = '.'.join(owner[:2])
     return DATA_ASSEMBLY if assembly == 'NexusPipeline.StorageTests' and owner[2] in DATA_CLASSES else assembly
 
-def select_tests(root, group, methods=None):
+def select_tests(root, group, methods):
     selected = list(methods or [])
     if group in PYTHON_GROUPS:
         if len(selected) > 1:

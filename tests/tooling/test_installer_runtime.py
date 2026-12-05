@@ -24,17 +24,17 @@ class RuntimeTests(unittest.TestCase):
         self.scope.cleanup()
 
     def test_binds_requirements(self):
-        required = required_frameworks(self.software)
+        required = required_frameworks(self.software, installer=None, uninstaller=None)
         dependencies = read_dependencies(self.root)
         self.assertEqual({name: '10.0.0' for name in FRAMEWORKS}, required)
-        rendered = render_runtime(self.root, self.software)
+        rendered = render_runtime(self.root, self.software, installer=None, uninstaller=None)
         self.assertNotIn('@@', rendered)
         for item in dependencies.values():
             self.assertIn(item['url'], rendered)
             self.assertIn(item['sha256'], rendered)
         worker = self.work / 'NexusPipeline.Installer.exe'
         worker.write_bytes(bundle('Installer', dict(framework=dict(name=FRAMEWORKS[0], version='10.0.0'))))
-        self.assertEqual(rendered, render_runtime(self.root, self.software, worker))
+        self.assertEqual(rendered, render_runtime(self.root, self.software, worker, uninstaller=None))
 
     def test_rejects_lock(self):
         original = json.loads((self.root / LOCK).read_bytes())
@@ -52,11 +52,11 @@ class RuntimeTests(unittest.TestCase):
             software = self.work / fault
             application(software, fault=fault)
             with self.subTest(fault=fault), self.assertRaises(ValueError):
-                required_frameworks(software)
+                required_frameworks(software, installer=None, uninstaller=None)
         changed = self.work / 'different-minimum'
         application(changed, version='10.0.13')
         with self.assertRaisesRegex(ValueError, 'actual program'):
-            render_runtime(self.root, changed)
+            render_runtime(self.root, changed, installer=None, uninstaller=None)
         for project, program in (('Installer', self.work / 'NexusPipeline.Installer.exe'),
                                  ('Launcher', self.software / 'resources/desktop/NexusPipeline.Launcher.exe')):
             for value in (dict(framework=dict(name=FRAMEWORKS[0], version='10.0.1')),
@@ -65,7 +65,7 @@ class RuntimeTests(unittest.TestCase):
                           dict(includedFrameworks=[dict(name=FRAMEWORKS[0], version='10.0.0')])):
                 program.write_bytes(bundle(project, value))
                 with self.subTest(project=project, frameworks=value), self.assertRaises(ValueError):
-                    render_runtime(self.root, self.software, program if project == 'Installer' else None)
+                    render_runtime(self.root, self.software, program if project == 'Installer' else None, uninstaller=None)
 
     def test_native_runtime(self):
         compiler = Path(self.fixture_inputs['compiler']['path'])

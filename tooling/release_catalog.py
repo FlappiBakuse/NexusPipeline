@@ -136,7 +136,7 @@ def assemble_catalog(args):
     if channel == 'develop' and (args.profile != 'test' or args.key_id != 'fixture-only'):
         raise ValueError('Local develop catalogs require the test fixture signing identity')
     root = Path(__file__).resolve().parent.parent
-    source = source_files(root)
+    source = source_files(root, contents=None)
     generation = str(uuid.UUID(args.generation))
     if generation != args.generation or uuid.UUID(generation).int == 0 or not 1 <= args.sequence <= 9007199254740990:
         raise ValueError('Invalid store generation or sequence')
@@ -187,7 +187,7 @@ def assemble_catalog(args):
     pointer = dict(format='nexus.store.pointer', version=1, generationId=generation, sequence=args.sequence, channel=channel,
         catalogUrl=prefix + 'catalog.json', catalogSha256=hash_file(catalog), signatureUrl=prefix + 'catalog.sig.json')
     write_json(bundle / 'index.json', pointer)
-    if source_files(root) != source:
+    if source_files(root, contents=None) != source:
         raise ValueError('Metadata producer source changed')
     files.extend(dict(path=path.name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
                  for path in (catalog, bundle / 'catalog.sig.json', bundle / 'index.json'))

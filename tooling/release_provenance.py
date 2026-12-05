@@ -61,7 +61,7 @@ def completed_job(jobs, name, run_id, commit):
     return started, finished
 
 
-def resolve_candidate(fetch, kind, run_id, writer_id, artifact_id=None):
+def resolve_candidate(fetch, kind, run_id, writer_id, artifact_id):
     require(kind in POLICIES, "Unknown release channel")
     positive(run_id)
     positive(writer_id)
@@ -118,7 +118,7 @@ def resolve_candidate(fetch, kind, run_id, writer_id, artifact_id=None):
                        "runId": writer_id, "runAttempt": positive(writer.get("run_attempt"))}}
 
 
-def verify_source(fetch, repository, identity, branch="main"):
+def verify_source(fetch, repository, identity, branch):
     require(repository in {policy["repository"] for policy in POLICIES.values()} and branch in ("main", "next"),
             "Source must use an official protected repository")
     require(identity.get("sourceMode") == "git-commit", "Local source cannot qualify for publication")

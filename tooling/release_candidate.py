@@ -97,6 +97,6 @@ def validate(directory, provenance, fetch):
     require(type(partner) is dict and set(partner) == {"repository", "identity"}, "Candidate partner is missing")
     opposite = "FlappiBakuse/NexusPipeline-Plugins" if provenance["kind"] == "host" else "FlappiBakuse/NexusPipeline"
     require(partner["repository"] == opposite, "Candidate partner is not the official counterpart")
-    verified_partner = verify_source(fetch, opposite, partner["identity"])
+    verified_partner = verify_source(fetch, opposite, partner["identity"], branch='main')
     require(type(candidate["release"]) is dict, "Candidate release plan is missing")
     return {"candidate": candidate, "source": source, "partner": verified_partner, "provenance": provenance}

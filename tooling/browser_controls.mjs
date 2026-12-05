@@ -57,7 +57,7 @@ export async function runControls({ root, modules, browser, runtime, output, chr
       addChecks('field-help', await checkFieldHelp(page, output));
     } else if (scenario === 'controls-painted') {
       const result = await page.evaluate(async () => {
-        const { registerElements } = await import('/apps/web/src/ui/register-elements.ts'); registerElements();
+        const { registerElements } = await import('/apps/web/src/ui/register-elements.ts'); registerElements(customElements);
         const { paintedControls } = await import('/tests/frontend/painted-controls-contract.ts');
         const checks = [], fixture = document.createElement('main'); document.body.append(fixture);
         paintedControls(fixture, (condition, name) => { if (!condition) throw new Error(name); checks.push(name); });

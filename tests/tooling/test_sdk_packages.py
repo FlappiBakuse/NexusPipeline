@@ -22,7 +22,7 @@ class SdkPackageTests(unittest.TestCase):
         for path in (self.source, self.frozen):
             (path / "sdk.cs").write_bytes(b"public sealed class Exported {}")
         self.manifest = self.scope / "source-manifest.json"
-        write_json(self.manifest, {"files": source_files(self.source)})
+        write_json(self.manifest, {"files": source_files(self.source, contents=None)})
         self.receipt = {"profile": "test", "exitCode": 0, "sdkApi": {"exitCode": 0},
             "componentInputs": {"projectNames": ["NexusPipeline.Extensibility", "NexusPipeline.Boundaries"]},
             "source": {"sourceManifestPath": str(self.manifest), "sourceSnapshotHash": digest(self.manifest.read_bytes()),
@@ -41,7 +41,7 @@ class SdkPackageTests(unittest.TestCase):
         receipt, frozen, files = self.read()
         self.assertEqual(self.receipt, receipt)
         self.assertEqual(self.frozen, frozen)
-        self.assertEqual(source_files(self.source), files)
+        self.assertEqual(source_files(self.source, contents=None), files)
 
     def test_api_verification(self):
         for value in ({}, {"exitCode": 1}):

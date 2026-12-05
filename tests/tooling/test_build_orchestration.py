@@ -37,18 +37,18 @@ class BuildOrchestrationTests(unittest.TestCase):
         def failure(log):
             raise ValueError("node failure")
 
-        first = BuildRun(self.slot, self.root / "reports", "dev", 2, {})
-        first.step("compile", {}, [], success)
-        first.step("package", {}, ["compile"], failure)
-        first.step("assemble", {}, ["package"], success)
+        first = BuildRun(self.slot, self.root / "reports", "dev", 2, {}, started=None)
+        first.step("compile", {}, [], success, cache=True)
+        first.step("package", {}, ["compile"], failure, cache=True)
+        first.step("assemble", {}, ["package"], success, cache=True)
         self.assertEqual(["BUILT", "FAILED", "BLOCKED"], [row["status"] for row in first.records.values()])
-        second = BuildRun(self.slot, self.root / "reports", "dev", 2, {})
-        second.step("compile", {}, [], failure)
-        second.step("package", {}, ["compile"], success)
+        second = BuildRun(self.slot, self.root / "reports", "dev", 2, {}, started=None)
+        second.step("compile", {}, [], failure, cache=True)
+        second.step("package", {}, ["compile"], success, cache=True)
         self.assertEqual(["REUSED", "BUILT"], [row["status"] for row in second.records.values()])
         (self.slot / "binary").write_bytes(b"corrupted")
-        third = BuildRun(self.slot, self.root / "reports", "dev", 2, {})
-        third.step("compile", {}, [], success)
+        third = BuildRun(self.slot, self.root / "reports", "dev", 2, {}, started=None)
+        third.step("compile", {}, [], success, cache=True)
         self.assertEqual("FAILED", third.records["compile"]["status"])
 
     def test_new_store_generation_preserves_monotonic_sequence(self):
@@ -58,7 +58,7 @@ class BuildOrchestrationTests(unittest.TestCase):
     def test_invocation_scrubs_signing_environment(self):
         with (patch.dict(os.environ, NEXUS_SIGNING_KEY="secret", NEXUS_SIGNING_PASSPHRASE="secret"),
               patch("orchestrate_build.subprocess.run") as command):
-            invoke(self.slot / "version.log", self.root, [sys.executable, "--version"])
+            invoke(self.slot / "version.log", self.root, [sys.executable, "--version"], signing_key=None)
         self.assertFalse(any(key.startswith("NEXUS_SIGNING_") for key in command.call_args.kwargs["env"]))
 
     def test_sdk_resolution_change_invalidates_outer_node_with_same_launcher(self):
@@ -71,8 +71,8 @@ class BuildOrchestrationTests(unittest.TestCase):
               patch("build_inputs.resolve_sdk", side_effect=[actual, dict(actual, version="10.0.200", directory="second")]),
               patch("orchestrate_build.subprocess.check_output", return_value="11.0.0")):
             for signature in (toolchain(self.root), toolchain(self.root)):
-                run = BuildRun(self.slot, self.root / "reports", "dev", 2, {})
-                run.step("host-compile", signature, [], lambda log: ({}, []))
+                run = BuildRun(self.slot, self.root / "reports", "dev", 2, {}, started=None)
+                run.step("host-compile", signature, [], lambda log: ({}, []), cache=True)
                 self.assertEqual("BUILT", run.records["host-compile"]["status"])
 
     def test_generated_sdk_contract_bytes_invalidate_compile_reuse(self):
@@ -142,7 +142,7 @@ class BuildOrchestrationTests(unittest.TestCase):
                 package_file = self.root / (revision + ".zip")
                 package_file.write_bytes(revision.encode())
                 build_packages.return_value = (dict(package, revision=revision), [package_file])
-                run = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {})
+                run = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {}, started=None)
                 if runs:
                     sdk.side_effect = None
                     sdk.return_value = (dict(receipt="sdk"), [])
@@ -233,7 +233,7 @@ class BuildOrchestrationTests(unittest.TestCase):
         source.mkdir()
         output = self.slot / "publication"
         with artifact_lock(output), self.assertRaisesRegex(ValueError, "Another producer"):
-            publish_product(source, self.slot / "host", output, self.root / "electron.zip", "test", acceptance=True)
+            publish_product(source, self.slot / "host", output, self.root / "electron.zip", "test", acceptance=True, build_receipt=None, jobs=2)
         self.assertFalse(output.exists())
 
     def test_restore_requires_exact_assets(self):

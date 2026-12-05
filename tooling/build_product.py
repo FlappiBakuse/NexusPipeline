@@ -18,11 +18,11 @@ from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
 from sdk_locks import prepare_locks, prepare_native_locks, lock_arguments
 
 
-def update_export(root, output, *, captured=None):
+def update_export(root, output, *, captured):
     output = external_directory(root, output)
     receipt_path = output / "source-receipt.json"
     if not receipt_path.exists():
-        return export_source(root, output, captured=captured)
+        return export_source(root, output, captured=captured, git_commit=None)
     import json
 
     previous = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -89,11 +89,11 @@ def build_environment(output):
     return env
 
 
-def build_product(root, output, profile, projects=None, *, source=None, runtime_identifier=None):
+def build_product(root, output, profile, projects, *, source, runtime_identifier):
     if runtime_identifier is not None and (runtime_identifier != "win-x64" or profile != "test" or projects is None):
         raise ValueError("Win-x64 outputs require selected native test projects")
     output = external_directory(root, output)
-    source = source if source is not None else update_export(root, output)
+    source = source if source is not None else update_export(root, output, captured=None)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     run_root = output / "runs" / run_id
     run_root.mkdir(parents=True)
@@ -117,7 +117,7 @@ def build_product(root, output, profile, projects=None, *, source=None, runtime_
         from web_build import build_web
         web_error = None
         try:
-            web_code = build_web(root, output, source=source)
+            web_code = build_web(root, output, source=source, update_lock=False, prepare_only=False)
             web_receipt = json.loads((output / "web-receipt.json").read_bytes())
         except (OSError, ValueError) as error:
             web_code, web_error = 1, str(error)
@@ -198,7 +198,7 @@ def build_product(root, output, profile, projects=None, *, source=None, runtime_
     source_check = None
     if code == 0:
         try:
-            code = check_source(source_root, source_records)
+            code = check_source(source_root, source_records, lint_details=False)
             source_check = {"exitCode": code}
         except (OSError, ValueError) as error:
             code = 1

@@ -10,7 +10,7 @@ from source_snapshot import write_json, external_directory, ordinary_path
 from initial_extensions import collect_initial
 
 
-def assemble_product(workspace, output, bundle_root=None, replace_application=False):
+def assemble_product(workspace, output, bundle_root, replace_application):
     workspace = ordinary_path(workspace).resolve()
     output = external_directory(Path(__file__).resolve().parent.parent, output)
     require_no_links(workspace)

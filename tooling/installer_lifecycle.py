@@ -126,7 +126,7 @@ def read_dependencies(root):
     return result
 
 
-def required_frameworks(application, installer=None, uninstaller=None):
+def required_frameworks(application, installer, uninstaller):
     result = {}
     programs = [(application / 'NexusPipeline.exe', 'Host'), (application / 'NexusPipeline.update.exe', 'Maintenance'),
                 (application / 'resources/desktop/NexusPipeline.Launcher.exe', 'Launcher')]
@@ -154,7 +154,7 @@ def required_frameworks(application, installer=None, uninstaller=None):
     return result
 
 
-def render_runtime(root, application, installer=None, uninstaller=None):
+def render_runtime(root, application, installer, uninstaller):
     dependencies = read_dependencies(root)
     required = required_frameworks(application, installer, uninstaller)
     for framework in FRAMEWORKS:

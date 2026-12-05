@@ -88,7 +88,7 @@ def application(path, version='10.0.0', fault=None):
 
 
 def native_probe(root, work, software, compiler, packages):
-    runtime = render_runtime(root, software)
+    runtime = render_runtime(root, software, installer=None, uninstaller=None)
     template = (root / 'tooling/installer.iss').read_text(encoding='utf-8')
     languages = template[template.index('[Languages]'):template.index('[Tasks]')].replace('@@CHINESE@@', str(root / 'tooling/ChineseSimplified.isl'))
     report = work / 'native-result.ini'

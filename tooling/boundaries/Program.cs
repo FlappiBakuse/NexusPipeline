@@ -2,6 +2,9 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
+if (args.FirstOrDefault() is "--lint-syntax" or "--lint-semantic")
+    return CodeLint.Run(args);
+
 if (args.Length == 2 && args[0] == "--source-boundaries")
     return SourceBoundaries.Verify(args[1]);
 

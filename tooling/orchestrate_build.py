@@ -54,7 +54,7 @@ def python(root, path, *arguments):
 
 
 class BuildRun:
-    def __init__(self, slot, output, mode, jobs, inputs, *, started=None):
+    def __init__(self, slot, output, mode, jobs, inputs, *, started):
         self.slot, self.output = slot, output
         self.run = output / "runs" / uuid4().hex[:12]
         self.run.mkdir(parents=True)
@@ -66,7 +66,7 @@ class BuildRun:
         self.info = dict(format="nexus.build.summary", version=1, mode=mode, jobs=jobs, inputs=inputs,
                          slot=str(slot), run=str(self.run))
 
-    def step(self, name, inputs, dependencies, action, *, cache=True):
+    def step(self, name, inputs, dependencies, action, *, cache):
         start = monotonic()
         sources = {key: self.records[key].get("outputIdentity") for key in dependencies}
         signature = identity(dict(inputs=inputs, dependencies=sources))
@@ -82,11 +82,7 @@ class BuildRun:
                 if cache and receipt.exists():
                     prior = document(receipt)
                     if prior["inputIdentity"] == signature:
-                        if (prior.get("version") != 1
-                                or prior["outputIdentity"] != identity([prior["result"], prior["files"]])):
-                            raise ValueError("Cached node evidence changed")
-                        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", [])) != prior["files"]:
-                            raise ValueError("Cached node evidence changed")
+                        self.verify_cached(prior)
                         record.update(prior, status="REUSED", log=str(log), queueSeconds=start - self.started)
                         log.write_text("Cached artifacts verified.\n", encoding="utf-8")
                 if "status" not in record:
@@ -105,10 +101,18 @@ class BuildRun:
         with self.summary_lock:
             self.records[name] = record
             print(f"{name:20} {record['status']:7} {record['seconds']:8.2f}s {log}", flush=True)
-            self.publish()
+            self.publish(final=False)
         return record.get("result")
 
-    def publish(self, *, final=False):
+    @staticmethod
+    def verify_cached(prior):
+        if (prior.get("version") != 1
+                or prior["outputIdentity"] != identity([prior["result"], prior["files"]])):
+            raise ValueError("Cached node evidence changed")
+        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", [])) != prior["files"]:
+            raise ValueError("Cached node evidence changed")
+
+    def publish(self, *, final):
         longest = {}
         for name, record in self.records.items():
             before, path = max((longest[key] for key in record["dependencies"]), default=(0, []))
@@ -131,7 +135,7 @@ def build_environment():
     return {key: value for key, value in os.environ.items() if not key.upper().startswith("NEXUS_SIGNING_")}
 
 
-def invoke(log, cwd, *commands, signing_key=None):
+def invoke(log, cwd, *commands, signing_key):
     environment = build_environment()
     if signing_key is not None:
         producer("host")
@@ -152,7 +156,7 @@ def toolchain(host):
     relevant = {key: value for key, value in environment.items()
                 if key.upper().startswith(("NPM_", "NODE_", "NEXUS_")) or
                 key.upper() in {"CI", "TEMP", "TMP", "PROCESSOR_ARCHITECTURE"}}
-    return dict(context=build_context(host, "test", environment), node=node,
+    return dict(context=build_context(host, "test", environment, sdk=None, msbuild_properties=()), node=node,
                 npm=dict(file=file_record(npm), version=npm_version), environmentHash=identity(relevant))
 
 
@@ -206,7 +210,7 @@ def static_commands(host, partner):
 
 
 def checks(log, cwd, commands):
-    invoke(log, cwd, *commands)
+    invoke(log, cwd, *commands, signing_key=None)
     return {"status": "PASS"}, []
 
 
@@ -236,7 +240,7 @@ def host_compile(log, host, build, projects, expected):
     arguments = []
     for project in projects:
         arguments.extend(("--project", project))
-    invoke(log, host, python(host, "tooling/nexus.py", "build", "--profile", "test", "--output", build, *arguments))
+    invoke(log, host, python(host, "tooling/nexus.py", "build", "--profile", "test", "--output", build, *arguments), signing_key=None)
     current = build / "build-receipt.json"
     value = document(current)
     original = build / "runs" / value["runId"] / "build-receipt.json"
@@ -261,7 +265,7 @@ def host_compile(log, host, build, projects, expected):
 
 def sdk_compile(log, host, partner, build, output, cache):
     invoke(log, host, python(host, "tooling/nexus.py", "sdk-packages", "--build-root", build,
-                            "--consumer-root", partner / "tests/consumers", "--output", output, "--cache", cache, "--compile-only"))
+                            "--consumer-root", partner / "tests/consumers", "--output", output, "--cache", cache, "--compile-only"), signing_key=None)
     current = output / "sdk-consumers-current.json"
     result = document(current)
     return dict(receipt=result["receipt"]), [current, Path(result["receipt"]),
@@ -273,7 +277,7 @@ def build_packages(log, partner, output, sdk, names, jobs, maa, expected):
     if maa is not None:
         arguments.extend(("--maa-archive", maa))
     invoke(log, partner, python(partner, "tooling/build_plugins_batch.py", "--sdk-receipt", sdk["receipt"],
-                               "--output", output, "--jobs", jobs, *arguments))
+                               "--output", output, "--jobs", jobs, *arguments), signing_key=None)
     batch = document(output / "batch-current.json")
     if batch.get("format") != "nexus.plugins.batch" or batch.get("version") != 1 or batch.get("status") != "PASS":
         raise ValueError("Plugin batch receipt did not qualify")
@@ -296,7 +300,7 @@ def build_packages(log, partner, output, sdk, names, jobs, maa, expected):
 def publish_host(log, host, build, compile_result, output, archive, jobs):
     invoke(log, host, python(host, "tooling/nexus.py", "product-publish", "--profile", "test", "--acceptance",
                             "--build-root", build, "--build-receipt", compile_result["receipt"],
-                            "--output", output, "--runtime-archive", archive, "--jobs", jobs))
+                            "--output", output, "--runtime-archive", archive, "--jobs", jobs), signing_key=None)
     current = output / "publish-current.json"
     receipt = Path(document(current)["receipt"])
     value = document(receipt)
@@ -353,7 +357,7 @@ def sign_store(log, host, root, package_set, channel, sequence):
 def assemble(log, host, candidate, publication, plugins_result, sdk, stable, develop):
     app = candidate / "release-payload"
     invoke(log, host, python(host, "tooling/nexus.py", "product-assemble", "--publication-root", publication,
-                            "--output", app, "--bundle-root", Path(stable["receipt"]).parent))
+                            "--output", app, "--bundle-root", Path(stable["receipt"]).parent), signing_key=None)
     receipt = app / "assembly.json"
     record = document(receipt)
     if record["status"] != "PASS_APPLICATION_ASSEMBLED" or not record["acceptance"]:
@@ -400,29 +404,29 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
     prerequisites = tuple(versions)
     if projects:
         compiled = run.step("host-compile", [inputs["host"], projects, inputs["toolchain"]], prerequisites,
-                            lambda log: host_compile(log, host, build, projects, inputs["host"]))
+                            lambda log: host_compile(log, host, build, projects, inputs["host"]), cache=True)
 
     def plugin_branch():
         sdk = run.step("sdk-compile-only", [inputs["plugins"], inputs["toolchain"]], ["host-compile"],
-                       lambda log: sdk_compile(log, host, partner, build, slot / "sdk", slot_root / "cache"))
+                       lambda log: sdk_compile(log, host, partner, build, slot / "sdk", slot_root / "cache"), cache=True)
         packaged = run.step("plugins-batch", [inputs["plugins"], inputs["maa"], names, inputs["toolchain"]], ["sdk-compile-only"],
                             lambda log: build_packages(log, partner, slot / "plugins", sdk, names, args.jobs,
-                                                       args.maa_archive, inputs["plugins"]))
+                                                       args.maa_archive, inputs["plugins"]), cache=True)
         if args.mode == "acceptance":
             for channel in ("develop", "stable"):
-                def sign(log, channel=channel):
+                def sign(log):
                     sequence = next_sequence(slot_root)
                     return sign_store(log, host, slot / "stores" / str(sequence), packaged["packageSet"], channel, sequence)
-                run.step("store-" + channel, inputs["host"], ["plugins-batch"], sign)
+                run.step("store-" + channel, inputs["host"], ["plugins-batch"], sign, cache=True)
         return sdk, packaged
     if scope["web"] and "NexusPipeline.Host" not in projects:
         def web(log):
             output = slot / "standalone-web"
-            invoke(log, host, python(host, "tooling/web_build.py", "--output", output))
+            invoke(log, host, python(host, "tooling/web_build.py", "--output", output), signing_key=None)
             path = output / "web-receipt.json"
             receipt = document(path)
             return dict(receipt=str(path)), [path, *[Path(receipt["output"]) / row["path"] for row in receipt["artifacts"]]]
-        run.step("host-web", [inputs["host"], inputs["toolchain"]], prerequisites, web)
+        run.step("host-web", [inputs["host"], inputs["toolchain"]], prerequisites, web, cache=True)
     if scope["desktop"]:
         def electron(log):
             path = args.electron_archive or desktop_archive(host, slot_root / "downloads")
@@ -432,7 +436,7 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
     if args.mode == "acceptance":
         def product_branch():
             run.step("product-publish", [inputs["host"], inputs["toolchain"]], ["host-compile", "electron-input"],
-                     lambda log: publish_host(log, host, build, compiled, publication, Path(archive["path"]), args.jobs))
+                     lambda log: publish_host(log, host, build, compiled, publication, Path(archive["path"]), args.jobs), cache=True)
 
         if args.jobs >= 2:
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -446,7 +450,7 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
         develop = run.records["store-develop"].get("result")
         candidate = slot / "candidates" / run.run.name
         result = run.step("application", inputs["host"], ["product-publish", "plugins-batch", "store-stable", "store-develop"],
-                          lambda log: assemble(log, host, candidate, publication, packaged, sdk, stable, develop))
+                          lambda log: assemble(log, host, candidate, publication, packaged, sdk, stable, develop), cache=True)
         if result:
             atomic_json(slot / "application-current.json", dict(candidateRoot=result["candidateRoot"],
                         outputIdentity=run.records["application"]["outputIdentity"]))
@@ -457,13 +461,13 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
         def desktop(log):
             output = slot / "desktop"
             invoke(log, host, python(host, "tooling/nexus.py", "desktop-bundle", "--output", output,
-                                    "--runtime-archive", archive["path"]))
+                                    "--runtime-archive", archive["path"]), signing_key=None)
             path = output / "desktop-bundle.json"
             return dict(receipt=str(path)), [path, *[output / row["path"] for row in document(path)["files"]]]
-        run.step("desktop", inputs["host"], ["electron-input"], desktop)
+        run.step("desktop", inputs["host"], ["electron-input"], desktop, cache=True)
 
 
-def run_build(args, *, signing_key=None):
+def run_build(args, *, signing_key):
     started = monotonic()
     if args.mode == "release":
         require_release_workflow()
@@ -481,7 +485,7 @@ def run_build(args, *, signing_key=None):
             slot = ordinary_path(document(active)["slot"]).resolve(strict=True)
             if slot.parent != slot_root / args.mode:
                 raise ValueError("Build slot is outside its mode workspace")
-        inputs = dict(host=source_identity(host), plugins=source_identity(partner),
+        inputs = dict(host=source_identity(host, commit=None), plugins=source_identity(partner, commit=None),
                       electron=file_record(args.electron_archive) if args.electron_archive else
                       file_record(host / "apps/desktop/runtime-lock.json"),
                       maa=file_record(args.maa_archive) if args.maa_archive else
@@ -518,7 +522,7 @@ def require_release_workflow():
         raise ValueError("Production candidates require the official workflow_dispatch on protected main") from error
 
 
-def parse(argv=None):
+def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-root", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--plugins-root", type=Path)
@@ -546,7 +550,7 @@ def parse(argv=None):
 def main():
     os.environ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false"
     try:
-        args = parse()
+        args = parse(argv=None)
         signing_key = os.environ.get("NEXUS_SIGNING_KEY") if args.mode == "release" else None
         for key in os.environ.keys() - build_environment().keys():
             del os.environ[key]

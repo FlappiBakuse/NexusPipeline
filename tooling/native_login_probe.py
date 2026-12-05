@@ -60,7 +60,7 @@ def main():
         require_no_links(value)
     run = args.output / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run.mkdir(parents=True)
-    files = source_files(root)
+    files = source_files(root, contents=None)
     write_json(run / "source-manifest.json", {"sourceMode": "local-uncommitted", "sourceCommit": None, "sourceTree": None, "files": files})
     executable, runtime = prepare_runtime(root, args.runtime_root, args.cache_root)
     command = [str(executable), str(root / "tests/fixtures/native-login.cjs"), "--nexus-test-root=" + str(run)]
@@ -82,7 +82,7 @@ def main():
             child.wait(timeout=10)
     receipt = run / "receipt.json"
     native = json.loads(receipt.read_bytes()) if receipt.exists() else None
-    unchanged = source_files(root) == files
+    unchanged = source_files(root, contents=None) == files
     no_canary = b"synthetic_fixture_login_token" not in (run / "native.log").read_bytes()
     passed = code == 0 and native is not None and native["status"] == "PASS" and bool(native["cases"]) and all(case["status"] == "PASS" for case in native["cases"]) and unchanged and no_canary
     result = {"status": "PASS" if passed else "FAIL", "command": command, "exitCode": code, "error": error,

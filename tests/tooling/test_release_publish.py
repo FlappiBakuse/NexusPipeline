@@ -36,7 +36,7 @@ class ReleaseService:
             return deepcopy(self.release)
         raise AssertionError(path)
 
-    def request(self, path, method, data):
+    def request(self, path, method, data, accept, limit):
         self.calls.append((method, path))
         if method == "POST":
             self.release = {"id": 21, **data}

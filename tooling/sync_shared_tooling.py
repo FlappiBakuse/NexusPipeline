@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 
 FILES = ("release_provenance.py", "release_github.py", "release_candidate.py", "git_source.py", "artifact_paths.mjs",
-         "version_guard.py", "artifact_lock.py")
+         "version_guard.py", "artifact_lock.py", "code_lint.py", "frontend_lint.mjs")
 REPOSITORY = "FlappiBakuse/NexusPipeline"
 
 
@@ -33,7 +33,7 @@ def provenance(owner, values):
                 sourceCommit=commit if clean else None, referenceCommit=commit or None)
 
 
-def sync(owner, consumer, check=False):
+def sync(owner, consumer, check):
     owner, consumer = owner.resolve(strict=True), consumer.resolve(strict=True)
     if owner == consumer or owner in consumer.parents or consumer in owner.parents:
         raise ValueError("Separate Host and Plugins source roots are required")

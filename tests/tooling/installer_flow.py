@@ -142,7 +142,7 @@ def case_calls():
 
 
 def native_flow(root, work, software, compiler):
-    runtime = render_runtime(root, software)
+    runtime = render_runtime(root, software, installer=None, uninstaller=None)
     begin = runtime.index('function InstallFramework(')
     end = runtime.index('function PrepareFrameworks(', begin)
     compare = runtime[runtime.index('function NewerVersion('):runtime.index('function VerifyMicrosoftSignature(')]

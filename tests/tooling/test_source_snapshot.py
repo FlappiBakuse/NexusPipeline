@@ -41,7 +41,7 @@ class SourceSnapshotTests(unittest.TestCase):
 
     def test_preserves_bytes(self):
         """export preserves source bytes and has no invented commit."""
-        receipt = export_source(self.repo, self.scope / "export")
+        receipt = export_source(self.repo, self.scope / "export", git_commit=None, captured=None)
         self.assertEqual(self.payload, (Path(receipt["exportRoot"]) / "source.txt").read_bytes())
         self.assertEqual(self.payload, (self.repo / "source.txt").read_bytes())
         self.assertIsNone(receipt["sourceCommit"])
@@ -50,8 +50,8 @@ class SourceSnapshotTests(unittest.TestCase):
 
     def test_matches_exports(self):
         """independent exports have the same byte manifest identity."""
-        first = export_source(self.repo, self.scope / "first")
-        second = export_source(self.repo, self.scope / "second")
+        first = export_source(self.repo, self.scope / "first", git_commit=None, captured=None)
+        second = export_source(self.repo, self.scope / "second", git_commit=None, captured=None)
         self.assertEqual(first["sourceSnapshotHash"], second["sourceSnapshotHash"])
         self.assertEqual(Path(first["sourceManifestPath"]).read_bytes(),
                          Path(second["sourceManifestPath"]).read_bytes())
@@ -63,36 +63,36 @@ class SourceSnapshotTests(unittest.TestCase):
         sentinel = output / "user-data.bin"
         sentinel.write_bytes(b"preserve")
         with self.assertRaises(ValueError):
-            export_source(self.repo, output)
+            export_source(self.repo, output, git_commit=None, captured=None)
         self.assertEqual(b"preserve", sentinel.read_bytes())
         for forbidden in (self.repo, self.repo / "nested", self.scope):
             with self.assertRaises(ValueError):
-                export_source(self.repo, forbidden)
+                export_source(self.repo, forbidden, git_commit=None, captured=None)
 
     def test_updates_identity(self):
         """changed bytes change the snapshot without touching git index."""
         index = self.repo / ".git/index"
         self.assertFalse(index.exists())
-        first = export_source(self.repo, self.scope / "first")
+        first = export_source(self.repo, self.scope / "first", git_commit=None, captured=None)
         (self.repo / "source.txt").write_bytes(b"edited\n")
-        second = export_source(self.repo, self.scope / "second")
+        second = export_source(self.repo, self.scope / "second", git_commit=None, captured=None)
         self.assertNotEqual(first["sourceSnapshotHash"], second["sourceSnapshotHash"])
         self.assertFalse(index.exists())
 
     def test_rejects_unowned(self):
         """incremental export refuses changed or unowned files."""
         output = self.scope / "export"
-        export_source(self.repo, output)
+        export_source(self.repo, output, git_commit=None, captured=None)
         source = output / "source/source.txt"
         source.write_bytes(b"unexplained")
         with self.assertRaises(ValueError):
-            update_export(self.repo, output)
+            update_export(self.repo, output, captured=None)
         self.assertEqual(b"unexplained", source.read_bytes())
         source.write_bytes(self.payload)
         unknown = output / "source/user.txt"
         unknown.write_bytes(b"user")
         with self.assertRaises(ValueError):
-            update_export(self.repo, output)
+            update_export(self.repo, output, captured=None)
         self.assertEqual(b"user", unknown.read_bytes())
 
     def test_updates_export(self):
@@ -100,14 +100,14 @@ class SourceSnapshotTests(unittest.TestCase):
         output = self.scope / "export"
         subprocess.run(["git", "-C", str(self.repo), "add", "source.txt"], check=True, capture_output=True)
         index = (self.repo / ".git/index").read_bytes()
-        before = export_source(self.repo, output)
+        before = export_source(self.repo, output, git_commit=None, captured=None)
         old_manifest = Path(before["sourceManifestPath"]).read_bytes()
         build = output / "build/keep.bin"
         build.parent.mkdir()
         build.write_bytes(b"compiled")
         (self.repo / "source.txt").unlink()
         (self.repo / "new.txt").write_bytes(b"new\n")
-        after = update_export(self.repo, output)
+        after = update_export(self.repo, output, captured=None)
         self.assertEqual(index, (self.repo / ".git/index").read_bytes())
         self.assertFalse((output / "source/source.txt").exists())
         self.assertEqual(b"new\n", (output / "source/new.txt").read_bytes())
@@ -123,19 +123,19 @@ class SourceSnapshotTests(unittest.TestCase):
     def test_rejects_corruption(self):
         """corrupted immutable source bytes cannot be overwritten or used to replace the export."""
         output = self.scope / "export"
-        original = export_source(self.repo, output)
+        original = export_source(self.repo, output, git_commit=None, captured=None)
         blob = output / "source-blobs" / hashlib.sha256(self.payload).hexdigest()
         blob.write_bytes(b"unexplained evidence")
         (self.repo / "source.txt").write_bytes(b"next revision\n")
         with self.assertRaises(ValueError):
-            update_export(self.repo, output)
+            update_export(self.repo, output, captured=None)
         self.assertEqual(b"unexplained evidence", blob.read_bytes())
         self.assertEqual(self.payload, (output / "source/source.txt").read_bytes())
         self.assertEqual(original["sourceSnapshotHash"], json.loads((output / "source-receipt.json").read_bytes())["sourceSnapshotHash"])
 
     def test_hashes_manifest(self):
         """manifest digest covers exact manifest bytes."""
-        receipt = export_source(self.repo, self.scope / "export")
+        receipt = export_source(self.repo, self.scope / "export", git_commit=None, captured=None)
         data = Path(receipt["sourceManifestPath"]).read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), receipt["sourceSnapshotHash"])
         manifest = json.loads(data)

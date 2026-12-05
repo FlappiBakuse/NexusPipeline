@@ -37,7 +37,7 @@ def version_key(value):
     return (*numbers, {'beta': 0, 'rc': 1, '': 2}[stage], int(number or 0))
 
 
-def file_map(items, bundled=False):
+def file_map(items, bundled):
     require(type(items) is list and len(items) <= 4096, 'file count')
     result, folded, total = {}, set(), 0
     for item in items:
@@ -65,7 +65,7 @@ def validate(recipe):
     require(all(digest(target[name]) for name in ('buildId', 'frontendHash', 'payloadManifestSha256')), 'target identity')
     fields(recipe['requirements'], ('readerProtocol', 'requiredCapabilities', 'routeId'))
     require(recipe['requirements'] == dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='no-store-change-v1'), 'reader requirements')
-    included, reused, removed = (file_map(recipe[name]) for name in ('includedFiles', 'reusedFiles', 'removedFiles'))
+    included, reused, removed = (file_map(recipe[name], bundled=False) for name in ('includedFiles', 'reusedFiles', 'removedFiles'))
     bundled = file_map(recipe['bundledFiles'], bundled=True)
     require(not bundled or recipe['packageKind'] == 'portable', 'bundled update files')
     names = [name.casefold() for name in (*included, *reused, *removed)]
@@ -97,12 +97,12 @@ def validate(recipe):
     return recipe
 
 
-def create(application, manifest_bytes, package_kind, base=None, base_files=None, bundled_files=None):
+def create(application, manifest_bytes, package_kind, base, base_files, bundled_files):
     require(application['schemaVersion'] == 1 and application['installationGeneration'] == 'v1' and
         json.loads(manifest_bytes) == application, 'application manifest')
     target_files = [{key: item[key] for key in ('path', 'sizeBytes', 'sha256')} for item in application['files']]
     target_files.append(dict(path=MANIFEST, sizeBytes=len(manifest_bytes), sha256=hashlib.sha256(manifest_bytes).hexdigest()))
-    target, previous = file_map(target_files), file_map(base_files or [])
+    target, previous = file_map(target_files, bundled=False), file_map(base_files or [], bundled=False)
     require((base is None) == (not previous), 'base inventory required')
     if base is not None:
         fields(base, ('releaseTag', 'releaseId', 'assetId', 'assetSha256', 'payloadManifestSha256'))

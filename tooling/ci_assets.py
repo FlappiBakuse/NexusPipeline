@@ -4,7 +4,7 @@ import json
 import urllib.request
 
 
-def download(url, target, digest, size=None):
+def download(url, target, digest, size):
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists():
         request = urllib.request.Request(url, headers={"User-Agent": "NexusPipeline-CI"})

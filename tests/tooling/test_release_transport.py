@@ -68,13 +68,13 @@ class ReleaseTransportTests(GitFixture):
         with patch("urllib.request.build_opener") as opener:
             opener.return_value.open.return_value = io.BytesIO(b'{"value":"too large"}')
             with self.assertRaises(ValueError):
-                self.api.request("repos/FlappiBakuse/NexusPipeline", limit=8)
+                self.api.request("repos/FlappiBakuse/NexusPipeline", limit=8, method='GET', data=None, accept='application/vnd.github+json')
 
     def test_requires_publisher(self):
         self.api.publisher_token = None
         with patch("urllib.request.build_opener") as opener:
             with self.assertRaisesRegex(ValueError, 'Publisher App'):
-                self.api.request('repos/FlappiBakuse/NexusPipeline/releases', 'POST', {})
+                self.api.request('repos/FlappiBakuse/NexusPipeline/releases', 'POST', {}, accept='application/vnd.github+json', limit=8388608)
             opener.assert_not_called()
         self.api.publisher_token = 'controlled-publisher-token'
         requests = []
@@ -84,6 +84,6 @@ class ReleaseTransportTests(GitFixture):
                 return io.BytesIO(b'{}')
             opener.return_value.open.side_effect = send
             self.api.fetch('repos/FlappiBakuse/NexusPipeline')
-            self.api.request('repos/FlappiBakuse/NexusPipeline/releases', 'POST', {})
+            self.api.request('repos/FlappiBakuse/NexusPipeline/releases', 'POST', {}, accept='application/vnd.github+json', limit=8388608)
         self.assertEqual('Bearer controlled-fixture-token', requests[0].get_header('Authorization'))
         self.assertEqual('Bearer controlled-publisher-token', requests[1].get_header('Authorization'))

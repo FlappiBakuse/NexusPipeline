@@ -29,7 +29,7 @@ class ReleaseProvenanceTests(unittest.TestCase):
         self.replies[self.jobs_path] = {"total_count": len(self.jobs), "jobs": self.jobs}
 
     def resolve(self):
-        return resolve_candidate(lambda path: self.replies[path], self.kind, 11, 12)
+        return resolve_candidate(lambda path: self.replies[path], self.kind, 11, 12, artifact_id=None)
 
     def test_accepts_candidate(self):
         result = self.resolve()
@@ -49,7 +49,7 @@ class ReleaseProvenanceTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.resolve()
         with self.assertRaises(ValueError):
-            resolve_candidate(lambda path: baseline[path], "host", 11, 11)
+            resolve_candidate(lambda path: baseline[path], "host", 11, 11, artifact_id=None)
 
     def test_rejects_artifacts(self):
         baseline = deepcopy(self.replies)
@@ -88,15 +88,15 @@ class ReleaseProvenanceTests(unittest.TestCase):
         def fetch(path):
             return replies[path]
 
-        result = verify_source(fetch, self.policy["repository"], identity)
+        result = verify_source(fetch, self.policy["repository"], identity, branch='main')
         self.assertEqual("d" * 40, result["protectedCommit"])
         for field in ("sourceMode", "sourceTree", "sourceSnapshotHash"):
             altered = {**identity, field: "invalid"}
             with self.subTest(field=field), self.assertRaises(ValueError):
-                verify_source(fetch, self.policy["repository"], altered)
+                verify_source(fetch, self.policy["repository"], altered, branch='main')
         replies[prefix + f"/compare/{self.commit}..." + "d" * 40]["status"] = "behind"
         with self.assertRaises(ValueError):
-            verify_source(fetch, self.policy["repository"], identity)
+            verify_source(fetch, self.policy["repository"], identity, branch='main')
 
     def test_binds_producer(self):
         provenance = self.resolve()

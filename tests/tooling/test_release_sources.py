@@ -7,7 +7,7 @@ class ReleaseSourceTests(GitFixture):
     def test_binds_clean(self):
         for index, root in enumerate((HOST,)):
             with self.subTest(repository=root.name), production_tools(root) as owner:
-                receipt = owner.source_snapshot.export_source(self.repo, self.scope / str(index), self.base_commit) \
+                receipt = owner.source_snapshot.export_source(self.repo, self.scope / str(index), self.base_commit, captured=None) \
                     if root == HOST else owner.source_snapshot.snapshot(self.repo, self.scope / str(index), self.base_commit)
                 self.assertEqual("git-commit", receipt["sourceMode"])
                 self.assertEqual(self.base_commit, receipt["sourceCommit"])
@@ -17,7 +17,7 @@ class ReleaseSourceTests(GitFixture):
         for root in (HOST,):
             with self.subTest(repository=root.name), production_tools(root) as owner:
                 with patch.dict("os.environ", {"GITHUB_ACTIONS": "true", "GITHUB_RUN_ID": "123", "GITHUB_SHA": self.base_commit}):
-                    identity = owner.ci_plan.source_identity(self.repo)
+                    identity = owner.ci_plan.source_identity(self.repo, commit=None)
                 self.assertEqual("local-uncommitted", identity["sourceMode"])
                 self.assertIsNone(identity["sourceCommit"])
                 self.assertIsNone(identity["sourceTree"])
@@ -40,7 +40,7 @@ class ReleaseSourceTests(GitFixture):
                 for commit in ("1" * 40, self.base_commit[:12], "G" * 40):
                     with self.assertRaises(ValueError):
                         owner.ci_plan.source_identity(self.repo, commit)
-                records = owner.source_snapshot.source_files(self.repo)
+                records = owner.source_snapshot.source_files(self.repo, contents=None)
                 records[0]["sha256"] = "0" * 64
                 with self.assertRaises(ValueError):
                     owner.git_source.git_identity(self.repo, self.base_commit, records)
@@ -67,7 +67,7 @@ class ReleaseSourceTests(GitFixture):
         for root in (HOST,):
             with self.subTest(repository=root.name), production_tools(root) as owner:
                 with self.assertRaises(ValueError):
-                    owner.git_source.git_identity(self.repo, commit, owner.source_snapshot.source_files(self.repo))
+                    owner.git_source.git_identity(self.repo, commit, owner.source_snapshot.source_files(self.repo, contents=None))
 
     def test_rejects_changed(self):
         with production_tools(HOST) as owner:
@@ -80,14 +80,14 @@ class ReleaseSourceTests(GitFixture):
 
             with patch.object(owner.source_snapshot, "preserve_source", side_effect=changed):
                 with self.assertRaises(ValueError):
-                    owner.source_snapshot.export_source(self.repo, self.scope / "export", self.base_commit)
+                    owner.source_snapshot.export_source(self.repo, self.scope / "export", self.base_commit, captured=None)
 
     def test_clears_identity(self):
         from build_product import update_export
         with production_tools(HOST) as owner:
             output = self.scope / "export"
-            owner.source_snapshot.export_source(self.repo, output, self.base_commit)
-            receipt = update_export(self.repo, output)
+            owner.source_snapshot.export_source(self.repo, output, self.base_commit, captured=None)
+            receipt = update_export(self.repo, output, captured=None)
             self.assertEqual("local-uncommitted", receipt["sourceMode"])
             self.assertIsNone(receipt["sourceCommit"])
             self.assertIsNone(receipt["sourceTree"])

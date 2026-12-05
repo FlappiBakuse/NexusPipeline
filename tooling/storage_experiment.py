@@ -58,14 +58,14 @@ def run_experiment(root, build_root, output):
     receipt = dict(status="FAIL", exitCode=1, preparation="FAIL", responsibilities=responsibilities)
     started = time.monotonic()
     try:
-        code = build_product(root, build_root, "test", projects)
+        code = build_product(root, build_root, "test", projects, source=None, runtime_identifier=None)
         if code:
             receipt.update(exitCode=code, reason="Storage experiment fixture build failed")
             return code
         build_receipt = json.loads((build_root / "build-receipt.json").read_bytes())
         receipt.update(source=build_receipt["source"],
                        buildReceipt=str(build_root / "runs" / build_receipt["runId"] / "build-receipt.json"))
-        binary_identity, binaries = capture_binary_inputs(build_root, run, "storage-experiment", projects)
+        binary_identity, binaries = capture_binary_inputs(build_root, run, "storage-experiment", projects, verified_records=None)
         runtime = run / "runtime"
         runtime.mkdir()
         fixture = build_root / "build/bin/OwnedWriter/release/OwnedWriter.exe"
@@ -88,7 +88,7 @@ def run_experiment(root, build_root, output):
             raise ValueError("Storage fixture did not complete all declared native stages")
         images = verify_images(dataset / "runtime", report)
         write_json(run / "image-byte-verification.json", {"status": "PASS", "decoder": "Independent Python PNG CRC/chunk/zlib verification", "images": images})
-        verify_binary_inputs(build_root, binaries)
+        verify_binary_inputs(build_root, binaries, projects=None)
         responsibilities["test"] = "PASS"
         receipt.update(status="PASS", exitCode=0, datasetReport=str(report_path), ownedProcessReceipt=str(process_receipt),
             applicationBinaryInputs={**binary_identity, "verifiedUnchangedAfterRun": True},

@@ -54,7 +54,7 @@ class ContractFingerprintTests(unittest.TestCase):
         (self.root / relative).write_text(json.dumps(value), encoding="utf-8")
 
     def fingerprint(self):
-        outputs = expected_outputs(self.root)
+        outputs = expected_outputs(self.root, shapes_only=False)
         return json.loads(outputs["contracts/fingerprint.json"])["contractFingerprint"]
 
     def test_invalidates_handshake(self):
@@ -75,7 +75,7 @@ class ContractFingerprintTests(unittest.TestCase):
         catalog["elements"]["nexus-button"]["events"]["contract-test"] = "string"
         self.write("contracts/ui-elements.json", catalog)
         self.assertNotEqual(frontend_changed, self.fingerprint())
-        outputs = expected_outputs(self.root)
+        outputs = expected_outputs(self.root, shapes_only=False)
         self.assertNotIn("sdk/dotnet/Protocol/Internal.g.cs", outputs)
         self.assertIn("sdk/dotnet/Protocol/SharedPublicPart.g.cs", outputs)
         self.assertFalse(any(key.startswith("contracts/sdk-public/") for key in outputs))
@@ -91,7 +91,7 @@ class ContractFingerprintTests(unittest.TestCase):
     def test_separates_identity(self):
         """generation is stable and internal or nonsemantic inputs do not change public compatibility."""
         before = self.fingerprint()
-        for relative, text in expected_outputs(self.root).items():
+        for relative, text in expected_outputs(self.root, shapes_only=False).items():
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")

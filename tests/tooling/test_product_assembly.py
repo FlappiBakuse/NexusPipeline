@@ -55,7 +55,7 @@ class ProductAssemblyTests(unittest.TestCase):
         self.assertEqual('requireAdministrator', desktop_execution_level('test', True))
         self.assertEqual('requireAdministrator', desktop_execution_level('production', False))
         with self.assertRaisesRegex(ValueError, 'Acceptance requires the test profile'):
-            publish_product(self.root, self.root/'build', self.output, self.root/'electron.zip', 'production', acceptance=True)
+            publish_product(self.root, self.root/'build', self.output, self.root/'electron.zip', 'production', acceptance=True, build_receipt=None, jobs=2)
         self.assertFalse(self.output.exists())
 
     def test_assembly_binds_elevation(self):
@@ -64,12 +64,12 @@ class ProductAssemblyTests(unittest.TestCase):
         write_json(self.receipt, receipt)
         write_json(self.workspace/'publish-current.json', dict(receipt=str(self.receipt), sha256=hash_file(self.receipt)))
         with self.assertRaisesRegex(ValueError, 'Publication execution level differs'):
-            assemble_product(self.workspace, self.output)
+            assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertFalse(self.output.exists())
         receipt['executionLevel'] = 'requireAdministrator'
         write_json(self.receipt, receipt)
         write_json(self.workspace/'publish-current.json', dict(receipt=str(self.receipt), sha256=hash_file(self.receipt)))
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         record = json.loads((self.output/'assembly.json').read_bytes())
         self.assertEqual(('test', True, 'requireAdministrator'),
                          (record['profile'], record['acceptance'], record['executionLevel']))
@@ -84,7 +84,7 @@ class ProductAssemblyTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_separates_initial_inputs(self):
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         initial = self.output / 'package-info/initial-extensions/selection.json'
         copy_initial(self.output, {'package-info/initial-extensions/selection.json': b'initial input'})
         self.assertTrue(initial.is_file())
@@ -92,7 +92,7 @@ class ProductAssemblyTests(unittest.TestCase):
         runtime = self.output / 'runtime'
         runtime.mkdir()
         (runtime / 'instance.json').write_bytes(b'owned runtime')
-        assemble_product(self.workspace, self.output, replace_application=True)
+        assemble_product(self.workspace, self.output, replace_application=True, bundle_root=None)
         self.assertFalse(initial.exists())
         self.assertFalse((self.output / 'plugins').exists())
         self.assertEqual(b'owned runtime', (runtime / 'instance.json').read_bytes())
@@ -123,29 +123,29 @@ class ProductAssemblyTests(unittest.TestCase):
         self.assertEqual(b'unknown', artifact.read_bytes())
 
     def test_requires_single(self):
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertEqual(b'Host', (self.output / 'NexusPipeline.exe').read_bytes())
         self.assertEqual(b'Maintenance', (self.output / 'NexusPipeline.update.exe').read_bytes())
         self.assertEqual(b'Launcher', (self.output / 'resources/desktop/NexusPipeline.Launcher.exe').read_bytes())
         runtime = self.output / 'runtime'
         runtime.mkdir()
         (runtime / 'user-data').write_bytes(b'preserve')
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertEqual(b'preserve', (runtime / 'user-data').read_bytes())
         host = self.workspace / 'publish/host'
         (host / 'shared.dll').write_bytes(b'unowned sidecar')
         self.refresh_host(host)
         with self.assertRaisesRegex(ValueError, 'single-file entry'):
-            assemble_product(self.workspace, self.output, replace_application=True)
+            assemble_product(self.workspace, self.output, replace_application=True, bundle_root=None)
         self.assertEqual(b'Host', (self.output / 'NexusPipeline.exe').read_bytes())
 
     def test_rejects_mutation(self):
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         changed = self.output / 'resources/desktop/NexusPipeline.Desktop.exe'
         changed.write_bytes(b'changed')
         for replace in (False, True):
             with self.assertRaisesRegex(ValueError, 'changed or unowned'):
-                assemble_product(self.workspace, self.output, replace_application=replace)
+                assemble_product(self.workspace, self.output, replace_application=replace, bundle_root=None)
         self.assertEqual(b'changed', changed.read_bytes())
 
     def test_requires_launcher(self):
@@ -154,7 +154,7 @@ class ProductAssemblyTests(unittest.TestCase):
         write_json(self.receipt, receipt)
         write_json(self.workspace / 'publish-current.json', dict(receipt=str(self.receipt), sha256=hash_file(self.receipt)))
         with self.assertRaisesRegex(ValueError, 'Product entry is missing'):
-            assemble_product(self.workspace, self.output)
+            assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertFalse(self.output.exists())
 
     def test_rejects_shadowing(self):
@@ -162,7 +162,7 @@ class ProductAssemblyTests(unittest.TestCase):
         (desktop / 'NexusPipeline.Launcher.exe').write_bytes(b'foreign launcher')
         self.refresh_desktop(desktop)
         with self.assertRaisesRegex(ValueError, 'conflicts with a published product entry'):
-            assemble_product(self.workspace, self.output)
+            assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertFalse(self.output.exists())
 
     def test_replaces_payload(self):
@@ -171,7 +171,7 @@ class ProductAssemblyTests(unittest.TestCase):
         old.parent.mkdir()
         old.write_bytes(b'old runtime resource')
         self.refresh_desktop(desktop)
-        assemble_product(self.workspace, self.output)
+        assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         runtime = self.output / 'runtime'
         runtime.mkdir()
         (runtime / 'user-data').write_bytes(b'preserve')
@@ -182,7 +182,7 @@ class ProductAssemblyTests(unittest.TestCase):
         self.refresh_desktop(desktop)
         unowned = self.output / 'notes.txt'
         unowned.write_bytes(b'Preserve external material')
-        assemble_product(self.workspace, self.output, replace_application=True)
+        assemble_product(self.workspace, self.output, replace_application=True, bundle_root=None)
         self.assertEqual(b'new host', (self.output / 'NexusPipeline.exe').read_bytes())
         self.assertEqual(b'preserve', (runtime / 'user-data').read_bytes())
         self.assertEqual(b'Preserve external material', unowned.read_bytes())
@@ -208,5 +208,5 @@ class ProductAssemblyTests(unittest.TestCase):
         write_json(desktop / 'desktop-bundle.json', dict(status='PASS', files=[item for item in inventory(desktop)
             if item['path'] != 'desktop-bundle.json']))
         with self.assertRaisesRegex(ValueError, 'ownership receipt changed'):
-            assemble_product(self.workspace, self.output)
+            assemble_product(self.workspace, self.output, bundle_root=None, replace_application=False)
         self.assertFalse(self.output.exists())

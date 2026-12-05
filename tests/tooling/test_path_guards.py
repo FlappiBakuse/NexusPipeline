@@ -25,7 +25,7 @@ class PathGuardTests(GitFixture):
         link, target = self.linked_output()
         try:
             with self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
-                export_source(self.repo, link / "export")
+                export_source(self.repo, link / "export", git_commit=None, captured=None)
             self.assertEqual(["preserve.txt"], [path.name for path in target.iterdir()])
             self.assertEqual(b"original bytes", (target / "preserve.txt").read_bytes())
         finally:
@@ -36,7 +36,7 @@ class PathGuardTests(GitFixture):
         try:
             with patch("build_product.update_export", side_effect=AssertionError("Output guard must precede source export")):
                 with self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
-                    build_product(self.repo, link / "build", "test")
+                    build_product(self.repo, link / "build", "test", projects=None, source=None, runtime_identifier=None)
             self.assertEqual(["preserve.txt"], [path.name for path in target.iterdir()])
         finally:
             link.rmdir() if os.name == "nt" else link.unlink()
@@ -47,7 +47,7 @@ class PathGuardTests(GitFixture):
             with patch("test_runner.source_files", side_effect=AssertionError("Output guard must precede source reads")):
                 for build, output in ((link / "build", self.scope / "results"), (self.scope / "build", link / "results")):
                     with self.subTest(build=str(build), output=str(output)), self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
-                        run_tests(self.repo, build, output, "tooling")
+                        run_tests(self.repo, build, output, "tooling", fixture_volume_root=None, method=None, desktop_bundle=None)
             self.assertEqual(["preserve.txt"], [path.name for path in target.iterdir()])
         finally:
             link.rmdir() if os.name == "nt" else link.unlink()
@@ -76,7 +76,7 @@ class PathGuardTests(GitFixture):
             with patch("sdk_packages.require_build", side_effect=AssertionError("Path guard must precede SDK evidence reads")):
                 for name in ("build", "consumers", "output", "cache"):
                     with self.subTest(name=name), self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
-                        build_sdk(**{**arguments, name: link / name})
+                        build_sdk(**{**arguments, name: link / name, "compile_only": False})
             self.assertEqual(["preserve.txt"], [path.name for path in target.iterdir()])
         finally:
             link.rmdir() if os.name == "nt" else link.unlink()

@@ -74,7 +74,7 @@ def verify_compilation(root, build_root, path, profile, env):
     if digest(data) != source['sourceSnapshotHash']:
         raise ValueError('Compiled source manifest changed')
     records = json.loads(data)['files']
-    if source_files(root) != records or source['fileCount'] != len(records):
+    if source_files(root, contents=None) != records or source['fileCount'] != len(records):
         raise ValueError('Product source changed after compilation')
     commit = source['sourceCommit']
     if profile == 'production' and commit is None:
@@ -86,7 +86,7 @@ def verify_compilation(root, build_root, path, profile, env):
     context = build['componentInputs']
     selected = build['requestedProjects']
     selected = sorted(set(selected) | {'NexusPipeline.Boundaries'}) if selected is not None else None
-    actual = solution_inputs(frozen, profile, env, selected, records, sdk=sdk, verified_files=verified)
+    actual = solution_inputs(frozen, profile, env, selected, records, sdk=sdk, verified_files=verified, runtime_identifier=None)
     web = build['web']
     work = build_root / 'web-workspace/apps/web/dist'
     web_keys = ('componentInputs', 'artifacts', 'output', 'originalReceiptSha256')
@@ -99,7 +99,7 @@ def verify_compilation(root, build_root, path, profile, env):
     if context != actual or not set(names).issubset(actual['projectNames']):
         raise ValueError('Compilation does not cover the product project closure')
     current = project_inputs(frozen, profile, env, names, actual['webInputs'], actual['webArtifacts'],
-                             records, sdk=sdk, verified_files=verified)
+                             records, sdk=sdk, verified_files=verified, runtime_identifier=None)
     if any(build['projectInputs'].get(name) != component for name, component in current.items()):
         raise ValueError('Product project input closure changed after compilation')
     lock_arguments(build['restoreLocks'])
@@ -146,7 +146,7 @@ def publish_components(root, build_root, output, profile, build, source, frozen,
     return {project: published[project] for project in PROJECTS}
 
 
-def publish_product(root, build_root, output, runtime_archive, profile, *, acceptance=False, build_receipt=None, jobs=2):
+def publish_product(root, build_root, output, runtime_archive, profile, *, acceptance, build_receipt, jobs):
     if jobs < 1:
         raise ValueError('Publish jobs must be positive')
     execution_level = desktop_execution_level(profile, acceptance)
@@ -175,7 +175,7 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
     if build_receipt is None:
         if profile == 'production':
             raise ValueError('Production publication requires --build-receipt')
-        result = build_product(root, build_root, profile, ['NexusPipeline.' + name for name in PROJECTS])
+        result = build_product(root, build_root, profile, ['NexusPipeline.' + name for name in PROJECTS], source=None, runtime_identifier=None)
         if result:
             raise ValueError('Product compile failed; original build reports retained')
         current = json.loads((build_root / 'build-receipt.json').read_bytes())
@@ -216,7 +216,7 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
             json.loads((desktop / 'desktop-bundle.json').read_bytes()), frontend['sha256'])
         write_json(run / 'payload-manifest.json', manifest)
         report['applicationManifest'] = dict(path=str(run / 'payload-manifest.json'), sha256=hash_file(run / 'payload-manifest.json'))
-        if source_files(root) != source_manifest or (source['sourceCommit'] and
+        if source_files(root, contents=None) != source_manifest or (source['sourceCommit'] and
                 clean_commit(root, source['sourceCommit']) != source['sourceTree']):
             raise ValueError('Product source changed during publishing')
         report['status'] = 'PASS_PUBLISHED_NOT_ASSEMBLED'
