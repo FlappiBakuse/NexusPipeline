@@ -25,7 +25,7 @@ class SourceSnapshotTests(unittest.TestCase):
         self.scope = Path(tempfile.mkdtemp(prefix="source-snapshot-", dir=self.base)).resolve()
         self.repo = self.scope / "repository"
         self.repo.mkdir()
-        subprocess.run(["git", "init", "--initial-branch=develop", str(self.repo)],
+        subprocess.run(["git", "init", "--initial-branch=next", str(self.repo)],
                        check=True, capture_output=True)
         self.payload = b"UTF-8 original bytes: \xe4\xb8\xad\xe6\x96\x87\r\n"
         (self.repo / "source.txt").write_bytes(self.payload)

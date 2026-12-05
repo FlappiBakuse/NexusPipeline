@@ -33,8 +33,8 @@ def run_check(root, kind, plan, partner, output):
     environment = os.environ.copy()
     temporary = output / "cache/tmp"
     temporary.mkdir(parents=True)
-    environment.update(TEMP=str(temporary), TMP=str(temporary), PYTHONDONTWRITEBYTECODE="1",
-                       npm_config_cache=str(output / "cache/npm"))
+    environment.update(TEMP=str(temporary), TMP=str(temporary), PYTHONDONTWRITEBYTECODE="1")
+    environment.setdefault("npm_config_cache", str(output / "cache/npm"))
     report = {"status": "IN_PROGRESS", "qualification": "pull-request-check-only", "publishable": False,
               "plan": plan, "commands": [], "startedAt": datetime.now(timezone.utc).isoformat()}
 
@@ -56,12 +56,6 @@ def run_check(root, kind, plan, partner, output):
     def python(label, repository, script, *arguments):
         return run(label, [sys.executable, "-B", str(repository / script), *map(str, arguments)], repository)
 
-    def clone(repository, commit, destination):
-        run("consumer-clone", ["git", "clone", "--no-hardlinks", "--no-checkout", "--depth=1", "--no-tags",
-                               repository.as_uri(), str(destination)], output)
-        run("consumer-checkout", ["git", "-c", "core.autocrlf=false", "checkout", "--detach", commit], destination)
-        return destination
-
     save()
     try:
         scope = plan["scope"]
@@ -76,19 +70,15 @@ def run_check(root, kind, plan, partner, output):
         if plan["partnerRequired"]:
             other = "plugins"
             expected = plan["partner"]
-            if partner is None or expected["repository"] != REPOSITORIES[other] or expected["ref"] != "refs/heads/develop":
+            if partner is None or expected["repository"] != REPOSITORIES[other] or expected["ref"] != "refs/heads/next":
                 raise ValueError("Fixed partner checkout is required")
             partner_before = source_identity(partner, full_sha(expected["commit"]))
             report["partnerSource"] = partner_before
-            plugin_root = partner
-            plugin_commit = expected["commit"]
-            consumer = clone(plugin_root, plugin_commit, output / "plugin-consumer")
-            if source_identity(consumer, plugin_commit) != partner_before:
-                raise ValueError("Isolated consumer differs from its fixed source")
+            consumer = partner
         build = output / "host-build"
         projects = scope["projects"]
         if projects:
-            arguments = ["build", "--profile", "production", "--output", build]
+            arguments = ["build", "--profile", "production", "--output", build, "--git-commit", plan["checkout"]]
             for project in projects:
                 arguments.extend(["--project", project])
             python("host-production", host, "tooling/nexus.py", *arguments)
@@ -99,7 +89,8 @@ def run_check(root, kind, plan, partner, output):
             python("desktop-production", host, "tooling/nexus.py", "desktop-bundle", "--runtime-archive", archive,
                    "--output", output / "desktop")
         if scope["extensions"]:
-            package_plugins(python, run, host, consumer, build, output, scope["extensions"], report)
+            package_plugins(python, run, host, consumer, build, output, scope["extensions"], report,
+                            git_commit=plan["partner"]["commit"])
         verify_plan(root, plan)
         if partner_before is not None and source_identity(partner, plan["partner"]["commit"]) != partner_before:
             raise ValueError("Partner source changed during its production check")
@@ -113,39 +104,24 @@ def run_check(root, kind, plan, partner, output):
         save()
 
 
-def package_plugins(python, run, host, consumer, build, output, selected, report):
-    declarations = json.loads(python("plugin-build-declarations", consumer, "tooling/build_inputs.py"))
-    if selected == ["@bundled"]:
-        selected = sorted(name for name, value in declarations.items() if value["bundled"])
-    if any(name not in declarations for name in selected):
-        raise ValueError("Selected plugin is absent from the fixed source")
+def package_plugins(python, run, host, consumer, build, output, selected, report, *,
+                    git_commit=None, jobs=2, maa_archive=None, release=False):
     python("sdk-packages", host, "tooling/nexus.py", "sdk-packages", "--build-root", build,
            "--consumer-root", consumer / "tests/consumers", "--output", output / "sdk", "--cache", output / "cache", "--compile-only")
     sdk = Path(json.loads((output / "sdk/sdk-consumers-current.json").read_bytes())["receipt"])
-    python("sdk-contract-projection", consumer, "tooling/import_sdk.py", "--receipt", sdk)
-    frontend_names = [name for name in selected if declarations[name]["frontend"]]
-    if frontend_names:
-        command = ["node", str(consumer / "tooling/build_frontend.mjs"), "--sdk-root", str(host),
-                   "--work-root", str(output / "frontend-work"), "--output", str(output / "frontend")]
-        for name in frontend_names:
-            command.extend(["--extension", name])
-        run("plugin-frontend", command, consumer)
-    packages = []
+    arguments = ["--sdk-receipt", sdk, "--output", output / "plugin-batch", "--jobs", jobs]
+    for option, value in (("--git-commit", git_commit), ("--maa-archive", maa_archive)):
+        if value is not None:
+            arguments.extend([option, value])
+    if release:
+        arguments.append("--release")
     for name in selected:
-        kind = declarations[name]["kind"]
-        text = python(name + "-compile", consumer, "tooling/build_" + kind + "_slice.py", "--extension", name,
-                      "--sdk-receipt", sdk, "--output", output / "plugin-build")
-        results = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-        result = next(value for value in reversed(results) if "receipt" in value)
-        arguments = ["--build-receipt", result["receipt"], "--sdk-receipt", sdk, "--output", output / "packages"]
-        if name in frontend_names:
-            arguments.extend(["--frontend-receipt", output / "frontend/build-receipt.json"])
-        if declarations[name]["native"]:
-            native = json.loads(python(name + "-native", consumer, "tooling/build_inputs.py", "--extension", name,
-                "--output", output / "binary-inputs" / name))
-            arguments.extend(["--runtime-receipt", native["receipt"]])
-        text = python(name + "-package", consumer, "tooling/package_extension.py", *arguments)
-        result = json.loads(text.splitlines()[-1])
-        packages.append({"extensionId": name, **result})
-    report["packages"] = packages
-    report["sdkReceipt"] = str(sdk)
+        arguments.extend(["--extension", name])
+    if not selected:
+        report.update(packages=[], sdkReceipt=str(sdk))
+        return
+    python("plugin-batch", consumer, "tooling/build_plugins_batch.py", *arguments)
+    batch = json.loads((output / "plugin-batch/batch-current.json").read_bytes())
+    if batch.get("format") != "nexus.plugins.batch" or batch.get("version") != 1 or batch.get("status") != "PASS":
+        raise ValueError("Plugin batch receipt did not qualify")
+    report.update(packages=batch["packages"], sdkReceipt=str(sdk), pluginBatch=batch["receipt"])

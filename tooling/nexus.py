@@ -32,6 +32,7 @@ def main():
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--project", action="append", help="Compile only explicitly selected project closures")
     test = commands.add_parser("test", help="Run implemented real suites with verified native reports")
+    build.add_argument("--git-commit", help="Compile the exact clean Git commit")
     test.add_argument("--group", choices=["contracts", "core", "windows", "windows-secrets", "storage", "storage-checkin", "storage-wal", "storage-startup", "storage-automation", "storage-execution", "storage-android", "storage-provider", "storage-judgement", "storage-file-logs", "storage-settings", "storage-secrets", "storage-config-revisions", "storage-config-output", "storage-config-controller", "storage-config-cross-volume", "tooling", "host-boundary"], required=True)
     test.add_argument("--build-root", type=Path, required=True)
     test.add_argument("--output", type=Path, required=True)
@@ -61,6 +62,8 @@ def main():
     product.add_argument("--profile", choices=["production", "test"], required=True)
     product.add_argument("--acceptance", action="store_true", help="Require administrator privileges in a complete local test publication")
     assembly = commands.add_parser("product-assemble", help="Assemble verified publications into the normal application layout")
+    product.add_argument("--build-receipt", type=Path, help="Consume a verified original compile receipt")
+    product.add_argument("--jobs", type=int, default=2)
     assembly.add_argument("--publication-root", type=Path, required=True)
     assembly.add_argument("--output", type=Path, required=True)
     assembly.add_argument("--bundle-root", type=Path)
@@ -73,7 +76,7 @@ def main():
             return 0
         if args.command == "product-publish":
             result = publish_product(root, args.build_root, args.output, args.runtime_archive, args.profile,
-                                     acceptance=args.acceptance)
+                                     acceptance=args.acceptance, build_receipt=args.build_receipt, jobs=args.jobs)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.command == "sdk-packages":
@@ -93,7 +96,8 @@ def main():
             return update_locks(root, args.build_root, args.project)
         if args.command == "storage-experiment":
             return run_experiment(root, args.build_root.resolve(), args.output)
-        return build_product(root, args.output, args.profile, args.project)
+        source = export_source(root, args.output, args.git_commit) if args.git_commit else None
+        return build_product(root, args.output, args.profile, args.project, source=source)
     except (OSError, ValueError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1

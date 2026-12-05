@@ -23,7 +23,7 @@ class BuildInputTests(unittest.TestCase):
         self.scope = tempfile.TemporaryDirectory(prefix='build-inputs-', dir=os.environ['NEXUS_TEST_ROOT'])
         self.root = Path(self.scope.name) / 'repository'
         self.root.mkdir()
-        subprocess.run(['git', 'init', '--initial-branch=develop', str(self.root)], check=True, capture_output=True)
+        subprocess.run(['git', 'init', '--initial-branch=next', str(self.root)], check=True, capture_output=True)
         values = {'NexusPipeline.slnx': '<Solution><Project Path="app/App.csproj" /></Solution>',
             'Directory.Build.props': '<Project />', 'Directory.Build.targets': '<Project />',
             'NuGet.Config': '<configuration />', 'global.json': '{}',

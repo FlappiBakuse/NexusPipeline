@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 
@@ -13,6 +14,7 @@ from contract_codegen import public_contract_files
 from sdk_workspace import records, synchronize
 from source_snapshot import digest, source_files, write_json, ordinary_path
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
+from binary_inputs import hash_file, read_build_binaries
 
 
 def require_build(root, build):
@@ -37,6 +39,47 @@ def require_build(root, build):
     return receipt, frozen, expected
 
 
+def compile_inputs(build, producer, host_records, consumer_records, sdk, node, contracts):
+    names = {"Directory.Build.props", "Directory.Build.targets", "global.json", "NuGet.Config",
+             "tooling/sdk_packages.py", "tooling/sdk_workspace.py", "tooling/contract_codegen.py"}
+    files = [row for row in host_records if row["path"] in names or row["path"].startswith(("sdk/", "contracts/"))]
+    binary = build / "build/bin/NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll"
+    assembly = next(row for row in read_build_binaries(producer) if row["path"] ==
+                    "NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll")
+    if binary.stat().st_size != assembly["sizeBytes"] or hash_file(binary) != assembly["sha256"]:
+        raise ValueError("SDK compile binary changed")
+    npm = Path(node).parent / "node_modules/npm/bin/npm-cli.js"
+    if not npm.is_file():
+        npm = Path(shutil.which("npm") or "").resolve(strict=True)
+    value = dict(files=files, contracts={name: digest(data) for name, data in contracts.items()},
+                 consumers=consumer_records, profile=producer["profile"], dotnet=sdk,
+                 assembly=assembly, node=hash_file(Path(node)), npm=hash_file(npm),
+                 python=hash_file(Path(sys.executable)), context=producer["componentInputs"]["context"])
+    return digest(json.dumps(value, sort_keys=True).encode())
+
+
+def reusable_sdk(output, signature):
+    current = output / "sdk-consumers-current.json"
+    if not current.is_file():
+        return None
+    pointer = json.loads(current.read_bytes())
+    if pointer.get("compileInputs") != signature or pointer.get("validationMode") != "compile-only":
+        return None
+    original = ordinary_path(pointer["receipt"]).resolve(strict=True)
+    if original.parent.parent.parent != output or original.name != "sdk-consumer-receipt.json":
+        raise ValueError("SDK proof leaves its package slot")
+    saved = json.loads(original.read_bytes())
+    if pointer != {"receipt": str(original), **saved} or saved["status"] != "PASS":
+        raise ValueError("Original SDK compile-only evidence changed")
+    for item in saved["packages"] + saved["consumerArtifacts"] + [
+            dict(path=entry["nativeLog"], sha256=entry["nativeLogSha256"]) for entry in saved["commands"]]:
+        path = ordinary_path(item["path"]).resolve(strict=True)
+        if output not in path.parents or hash_file(path) != item["sha256"] or (
+                "sizeBytes" in item and path.stat().st_size != item["sizeBytes"]):
+            raise ValueError("Cached SDK package or independent consumer evidence changed")
+    return original, saved
+
+
 def build_sdk(root, build, consumers, output, cache, compile_only=False):
     root, build, consumers, output, cache = [ordinary_path(path).resolve() for path in (root, build, consumers, output, cache)]
     for target in (build, output, cache):
@@ -47,10 +90,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
     receipt, frozen, host_records = require_build(root, build)
     fingerprint = json.loads((frozen / "contracts/fingerprint.json").read_bytes())["contractFingerprint"]
     run_root = output / "runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    packages = run_root / "packages"
-    packages.mkdir(parents=True)
-    temporary = cache / "sdk-tmp"
-    temporary.mkdir(parents=True, exist_ok=True)
+    temporary = run_root / "tmp"
     environment = build_environment(build)
     sdk = resolve_sdk(frozen, environment)
     if sdk != receipt['componentInputs']['context']['dotnet']:
@@ -59,7 +99,8 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
     node = shutil.which('node')
     if not node or not shutil.which('git'):
         raise ValueError("SDK packaging requires node, dotnet and git")
-    env.update(TEMP=str(temporary), TMP=str(temporary), npm_config_cache=str(cache / "npm"))
+    env.update(TEMP=str(temporary), TMP=str(temporary))
+    env.setdefault("npm_config_cache", str(cache / "npm"))
     commands = []
     responsibilities = dict(lint="NOT_RUN", typecheck="NOT_RUN", test="NOT_RUN", build="NOT_RUN")
     validation_mode = "compile-only" if compile_only else "lifecycle"
@@ -85,8 +126,22 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
 
     try:
         consumer_records = {kind: records(consumers / kind) for kind in ("dotnet", "frontend")}
-        stage = "build"
         staged_contracts = public_contract_files(frozen)
+        signature = compile_inputs(build, receipt, host_records, consumer_records, sdk, node,
+                                   staged_contracts) if compile_only else None
+        reused = reusable_sdk(output, signature) if compile_only else None
+        if reused:
+            original, saved = reused
+            build_sha256 = hash_file(build / "build-receipt.json")
+            if saved["hostSource"] == receipt["source"] and saved["hostBuildReceiptSha256"] == build_sha256:
+                return dict(status="PASS", contractFingerprint=fingerprint, receipt=str(original), reused=True)
+            result = dict(saved, hostSource=receipt["source"], hostBuildReceiptSha256=build_sha256,
+                          reusedCompilation=dict(path=str(original), sha256=hash_file(original)))
+            return save_sdk(output, run_root, result, reused=True)
+        packages = run_root / "packages"
+        packages.mkdir(parents=True)
+        temporary.mkdir()
+        stage = "build"
         stage_contracts = run_root / "sdk-public-contracts"
         for relative, data in staged_contracts.items():
             target = stage_contracts / relative
@@ -96,7 +151,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
              "--configuration", "Release", "--output", str(packages), f"-p:NexusArtifactsRoot={build / 'build'}",
              f'-p:NexusSdkKey={sdk_key(sdk)}', '-p:DeterministicTimestamp=2000-01-01T00:00:00Z',
              f"-p:NexusPublicContractsDir={stage_contracts}",
-             f"-p:NexusPackagesRoot={build.parent / 'cache/nuget'}"], frozen, "dotnet-pack")
+             f"-p:NexusPackagesRoot={env['NUGET_PACKAGES']}"], frozen, "dotnet-pack")
         nupkg = packages / "NexusPipeline.Extensibility.0.1.0.nupkg"
         with zipfile.ZipFile(nupkg) as archive:
             assembly = archive.read("lib/net10.0/NexusPipeline.Extensibility.dll")
@@ -160,9 +215,11 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
                   "commands": commands, "consumerInputs": consumer_records, "consumerRoot": str(consumers), "frontendSourceRoot": str(frozen),
                   "frontendApiDescriptorSha256": digest((frozen / "contracts/sdk-frontend-api.json").read_bytes()), "frontendCompilerSha256": digest(compiler.read_bytes()),
                   "packages": [{"path": str(path), "sha256": digest(path.read_bytes()), "sizeBytes": path.stat().st_size} for path in (nupkg, immutable)]}
-        write_json(run_root / "sdk-consumer-receipt.json", result)
-        write_json(output / "sdk-consumers-current.json", {"receipt": str(run_root / "sdk-consumer-receipt.json"), **result})
-        return {"status": "PASS", "contractFingerprint": fingerprint, "receipt": str(run_root / "sdk-consumer-receipt.json")}
+        if compile_only:
+            artifacts = [binary / "ProtocolConsumer.dll", *sorted((web / "dist").rglob("*.js"))]
+            result.update(compileInputs=signature, consumerArtifacts=[
+                dict(path=str(path), sizeBytes=path.stat().st_size, sha256=hash_file(path)) for path in artifacts])
+        return save_sdk(output, run_root, result)
     except Exception as failure:
         if stage is not None:
             responsibilities[stage] = "FAIL"
@@ -170,3 +227,10 @@ def build_sdk(root, build, consumers, output, cache, compile_only=False):
             "commands": commands, "validationMode": validation_mode, "runtimeConsumers": "NOT_RUN",
             "lifecycle": responsibilities["test"], "responsibilities": responsibilities})
         raise
+
+
+def save_sdk(output, run_root, result, *, reused=False):
+    original = run_root / "sdk-consumer-receipt.json"
+    write_json(original, result)
+    write_json(output / "sdk-consumers-current.json", {"receipt": str(original), **result})
+    return dict(status="PASS", contractFingerprint=result["contractFingerprint"], receipt=str(original), reused=reused)

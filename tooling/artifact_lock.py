@@ -2,14 +2,13 @@
 from contextlib import contextmanager
 import os
 
-from desktop_bundle import require_no_links
+from source_snapshot import ordinary_path
 
 
 @contextmanager
 def artifact_lock(output):
-    require_no_links(output)
-    path = output.parent / (output.name + '.producer.lock')
-    require_no_links(path)
+    output = ordinary_path(output)
+    path = ordinary_path(output.parent / (output.name + '.producer.lock'))
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+b') as stream:
         if stream.tell() == 0:

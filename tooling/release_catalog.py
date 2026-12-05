@@ -2,10 +2,10 @@
 import argparse
 from copy import deepcopy
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 from urllib.parse import urlsplit
 import uuid
@@ -61,11 +61,15 @@ def package_inputs(path):
                 safe_name(member.filename)
                 item = expected[member.filename]
                 with payload.open(member) as stream:
-                    import hashlib
-                    actual_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    if member.filename == 'manifest.json':
+                        manifest_bytes = stream.read(262145)
+                        actual_hash = digest(manifest_bytes)
+                        if len(manifest_bytes) != member.file_size:
+                            raise ValueError('Package manifest exceeds its byte bound')
+                    else:
+                        actual_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
                 if member.file_size != item['sizeBytes'] or actual_hash != item['sha256']:
                     raise ValueError('Package member changed')
-            manifest_bytes = payload.read('manifest.json')
         manifest = json.loads(manifest_bytes)
         if (digest(manifest_bytes) != package['manifestSha256'] or manifest['extensionId'] != package['extensionId'] or
                 manifest['contractFingerprint'] != package['contractFingerprint'] or manifest['sdkVersion'] != '0.1.0'):
@@ -151,19 +155,25 @@ def assemble_catalog(args):
         raise ValueError('Use a store workspace outside the source tree')
     directory, previous = prepare_generation(output, generation, args.sequence)
     bundle = directory / 'bundle'
-    entries = []
+    entries, files = [], []
     for package, manifest, archive in inputs:
         name = safe_name(manifest['artifactName'] + '-' + manifest['packageVersion'] + '.zip')
         if '/' in name:
             raise ValueError('Invalid artifact basename')
         target = bundle / name
+        checksum = hashlib.sha256()
+        size = 0
         with target.open('xb') as destination, archive.open('rb') as original:
-            shutil.copyfileobj(original, destination)
-        if hash_file(target) != package['artifact']['sha256']:
+            while block := original.read(1024 * 1024):
+                checksum.update(block)
+                size += destination.write(block)
+        archive_hash = checksum.hexdigest()
+        if archive_hash != package['artifact']['sha256'] or size != package['artifact']['sizeBytes']:
             raise ValueError('Package changed during store assembly')
+        files.append(dict(path=name, sizeBytes=size, sha256=archive_hash))
         entry = {key: manifest[key] for key in ('extensionId', 'artifactName', 'packageVersion', 'kind', 'minHostVersion', 'sdkVersion')}
         entry.update(artifact=dict(url=artifacts + manifest['artifactName'] + '/' + name,
-            sizeBytes=target.stat().st_size, sha256=hash_file(target)), manifestSha256=package['manifestSha256'])
+            sizeBytes=size, sha256=archive_hash), manifestSha256=package['manifestSha256'])
         if manifest.get('metadata') is not None:
             entry['metadata'] = released.get(manifest['extensionId'], manifest['metadata'])
         entries.append(entry)
@@ -179,7 +189,9 @@ def assemble_catalog(args):
     write_json(bundle / 'index.json', pointer)
     if source_files(root) != source:
         raise ValueError('Metadata producer source changed')
-    files = [dict(path=path.name, sizeBytes=path.stat().st_size, sha256=hash_file(path)) for path in sorted(bundle.iterdir())]
+    files.extend(dict(path=path.name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
+                 for path in (catalog, bundle / 'catalog.sig.json', bundle / 'index.json'))
+    files.sort(key=lambda row: row["path"])
     publish_generation(output, directory, dict(status='PASS_LOCAL_SIGNED_STORE', profile=args.profile, keyId=args.key_id,
         bundledExtensions=[manifest['extensionId'] for package, manifest, _ in inputs if package['bundledByDefault']],
         publicKey=signed['publicKey'], packageSet=str(args.package_set), packageSetSha256=hash_file(args.package_set),
@@ -190,10 +202,12 @@ def assemble_catalog(args):
 
 def sign_metadata(root, args, catalog):
     result = subprocess.run([str(args.node), str(root / 'tooling/metadata_sign.mjs'), str(args.key), str(catalog)],
-        check=True, capture_output=True, encoding='utf-8', timeout=30)
+        capture_output=True, encoding='utf-8', timeout=30)
+    if result.returncode:
+        raise ValueError('Store metadata signing failed: ' + result.stderr.strip())
     signed = json.loads(result.stdout)
-    if args.channel == 'develop' and signed['publicKey'] != FIXTURE_PUBLIC:
-        raise ValueError('Local develop catalog public key differs from the test Host trust')
+    if args.profile == 'test' and args.key_id == 'fixture-only' and signed['publicKey'] != FIXTURE_PUBLIC:
+        raise ValueError('Local fixture catalog public key differs from the test Host trust')
     if args.profile == 'production' and (signed['publicKey'] == FIXTURE_PUBLIC or
             any(word in args.key_id.lower() for word in ('test', 'fixture'))):
         raise ValueError('Fixture signing keys cannot produce production metadata')

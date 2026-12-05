@@ -42,7 +42,7 @@ class ReleaseProvenanceTests(unittest.TestCase):
 
     def test_rejects_attempts(self):
         baseline = deepcopy(self.replies)
-        for field, value in (("head_branch", "develop"), ("event", "push"), ("workflow_id", 99),
+        for field, value in (("head_branch", "next"), ("event", "push"), ("workflow_id", 99),
                              ("path", ".github/workflows/untrusted.yml"), ("run_attempt", 3)):
             self.replies = deepcopy(baseline)
             self.replies[self.prefix + "/runs/11"][field] = value

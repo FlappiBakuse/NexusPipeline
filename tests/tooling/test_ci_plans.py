@@ -14,7 +14,7 @@ class CiPlanTests(GitFixture):
 
             def fixed(repository, *arguments):
                 if arguments[0] == "ls-remote":
-                    return (head + "\trefs/heads/develop\n").encode()
+                    return (head + "\trefs/heads/next\n").encode()
                 return real_git(repository, *arguments)
 
             with patch.object(owner.ci_plan, "git", side_effect=fixed):
@@ -34,7 +34,7 @@ class CiPlanTests(GitFixture):
         self.git("checkout", "-b", "base-update", self.base_commit)
         self.write("docs/base.md", b"base-only\n")
         base = self.commit()
-        self.git("checkout", "develop")
+        self.git("checkout", "next")
         self.git("-c", "user.name=Release Fixture", "-c", "user.email=fixture@example.invalid",
                  "merge", "--no-ff", "--no-edit", "base-update")
         merged = self.git("rev-parse", "HEAD").decode().strip()

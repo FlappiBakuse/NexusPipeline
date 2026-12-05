@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from source_snapshot import ALGORITHM, digest, export_source, source_files, write_json, external_directory
 from source_evidence import preserve_source
 from frozen_build import save_build, compile_receipt
-from build_inputs import solution_inputs, project_inputs
+from build_inputs import solution_inputs, project_inputs, verified_source_files
 from source_checks import check_source
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
 from sdk_locks import prepare_locks, prepare_native_locks, lock_arguments
@@ -78,15 +78,14 @@ def build_environment(output):
     temporary.mkdir(parents=True, exist_ok=True)
     env.update({
         "TEMP": str(temporary), "TMP": str(temporary),
-        "DOTNET_CLI_HOME": str(cache / "dotnet-home"),
         "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "false",
         "DOTNET_NOLOGO": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
         "DOTNET_CLI_UI_LANGUAGE": "en-US",
-        "NUGET_PACKAGES": str(cache / "nuget"),
-        "NUGET_HTTP_CACHE_PATH": str(cache / "nuget-http"),
-        "NUGET_PLUGINS_CACHE_PATH": str(cache / "nuget-plugins"),
         "MSBUILDDISABLENODEREUSE": "1",
     })
+    for variable, folder in (("DOTNET_CLI_HOME", "dotnet-home"), ("NUGET_PACKAGES", "nuget"),
+                             ("NUGET_HTTP_CACHE_PATH", "nuget-http"), ("NUGET_PLUGINS_CACHE_PATH", "nuget-plugins")):
+        env.setdefault(variable, str(cache / folder))
     return env
 
 
@@ -107,11 +106,12 @@ def build_product(root, output, profile, projects=None, *, source=None, runtime_
     env = build_environment(output)
     sdk = resolve_sdk(source_root, env)
     msbuild_env = sdk_environment(env, sdk)
-    cache = output.parent / "cache"
+    packages = Path(env["NUGET_PACKAGES"])
     selected = sorted(set(projects) | {"NexusPipeline.Boundaries"}) if projects is not None else None
     source_records = json.loads(archived_manifest.read_bytes())["files"]
+    verified_files = verified_source_files(source_root, source_records)
     component = solution_inputs(source_root, profile, env, selected, source_records, sdk=sdk,
-                                runtime_identifier=runtime_identifier)
+                                verified_files=verified_files, runtime_identifier=runtime_identifier)
     web_receipt = None
     if "NexusPipeline.Host" in component["projectNames"]:
         from web_build import build_web
@@ -149,14 +149,14 @@ def build_product(root, output, profile, projects=None, *, source=None, runtime_
     def inputs_for(project_names):
         return project_inputs(source_root, profile, env, project_names, component.get("webInputs"),
                               component.get("webArtifacts"), source_records, sdk=sdk,
-                              runtime_identifier=runtime_identifier)
+                              verified_files=verified_files, runtime_identifier=runtime_identifier)
 
     reusable = compile_receipt(output, component, profile,
                                project_components=(lambda: inputs_for(selected)) if selected is not None else None)
     properties = [
         f"-p:NexusArtifactsRoot={output / 'build'}",
         f"-p:NexusSdkKey={sdk_key(sdk)}",
-        f"-p:NexusPackagesRoot={cache / 'nuget'}",
+        f"-p:NexusPackagesRoot={packages}",
         f"-p:NexusTestHost={'true' if profile == 'test' else 'false'}",
     ]
     if web_receipt is not None:
@@ -169,7 +169,7 @@ def build_product(root, output, profile, projects=None, *, source=None, runtime_
         properties.extend((f"-p:CustomBeforeMicrosoftCommonProps={runtime_props}",
                            "-p:SelfContained=false", "-p:ArtifactsPivots=release"))
     if reusable is None:
-        locks = prepare_locks(source_root, component['projectNames'], run_root, cache / 'nuget', sdk, msbuild_env)
+        locks = prepare_locks(source_root, component['projectNames'], run_root, packages, sdk, msbuild_env)
         if runtime_identifier is not None:
             locks = prepare_native_locks(source_root, solution, component['projectNames'], run_root, sdk, msbuild_env,
                                          properties, runtime_identifier, locks)

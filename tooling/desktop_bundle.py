@@ -1,6 +1,7 @@
 """Assemble the selected, pinned Electron runtime and this source's desktop shell."""
 import hashlib
 import json
+import os
 from pathlib import PurePosixPath
 import re
 import stat
@@ -61,6 +62,11 @@ def runtime_identity(root, lock, records):
                 runtimeInventorySha256=hashlib.sha256(encoded).hexdigest())
 
 
+def source_executable_hash(archive):
+    with zipfile.ZipFile(archive) as package, package.open('electron.exe') as executable:
+        return hashlib.file_digest(executable, 'sha256').hexdigest()
+
+
 def bundle_desktop(root, archive, output):
     output = output.absolute()
     archive = archive.absolute()
@@ -77,6 +83,56 @@ def bundle_desktop(root, archive, output):
     profile = read_profile(root)
     if archive.stat().st_size != lock['sizeBytes'] or sha(archive) != lock['sha256']:
         raise ValueError('Electron archive does not match its pinned runtime')
+    outer_inputs = {name: sha(root / name) for name in ('apps/desktop/runtime-lock.json',
+        'apps/desktop/runtime-profile.json', 'apps/desktop/nexuspipeline.ico', 'tooling/desktop_branding.py',
+        'tooling/desktop_bundle.py')}
+    receipt_path = output / 'desktop-bundle.json'
+    saved, previous = existing_bundle(output, receipt_path)
+    app, application = pack_application(root, output.parent / 'desktop-work',
+                                         os.environ.get('npm_config_cache', output.parent / 'cache/npm'))
+    data = app.read_bytes()
+    asar = dict(path='resources/app.asar', sizeBytes=len(data), sha256=hashlib.sha256(data).hexdigest(), owner='desktop-source')
+    executable = previous.get('NexusPipeline.Desktop.exe', {})
+    branding = saved.get('branding', {})
+    if (saved.get('outerInputs') == outer_inputs and saved.get('status') == 'PASS' and
+            saved.get('runtime') == lock and
+            branding.get('iconSha256') == outer_inputs['apps/desktop/nexuspipeline.ico'] and
+            branding.get('producerSha256') == outer_inputs['tooling/desktop_branding.py'] and
+            branding.get('executableSha256') == executable.get('sha256') and
+            saved.get('runtimeIdentity') == runtime_identity(root, lock, previous.values()) and
+            branding.get('sourceExecutableSha256') == source_executable_hash(archive)):
+        expected = {**previous, asar['path']: asar}
+        if previous.get(asar['path']) != asar:
+            (output / asar['path']).write_bytes(data)
+        write_json(receipt_path, {**saved, 'application': application, 'files': [expected[name] for name in sorted(expected)]})
+        return dict(status='PASS', output=str(output), files=len(expected), runtimeVersion=lock['version'], reusedRuntime=True)
+    files = runtime_files(archive, profile)
+    if any(name == 'resources/app.asar' or name.startswith(('resources/app/', 'resources/app.asar.unpacked/')) for name in files):
+        raise ValueError('Runtime archive contains product app files')
+    files[asar['path']] = (data, 'desktop-source')
+    if 'NexusPipeline.Desktop.exe' not in files:
+        raise ValueError('Desktop entry is missing')
+    branded, branding = brand_executable(files['NexusPipeline.Desktop.exe'][0], (source / 'nexuspipeline.ico').read_bytes(), output.parent / 'desktop-branding')
+    files['NexusPipeline.Desktop.exe'] = (branded, 'electron-runtime')
+    expected = {name: {'path': name, 'sha256': hashlib.sha256(data).hexdigest(), 'sizeBytes': len(data), 'owner': owner}
+                for name, (data, owner) in files.items()}
+    runtime = runtime_identity(root, lock, expected.values())
+    output.mkdir(parents=True, exist_ok=True)
+    for name in previous.keys() - expected.keys():
+        (output / name).unlink()
+    for name, (data, _owner) in files.items():
+        path = output / name
+        require_no_links(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if previous.get(name) != expected[name]:
+            path.write_bytes(data)
+    write_json(receipt_path, {'format': 'nexus.desktop.bundle', 'version': 1, 'status': 'PASS', 'outerInputs': outer_inputs,
+        'runtime': lock, 'runtimeIdentity': runtime, 'branding': branding, 'application': application, 'files': [expected[name] for name in sorted(expected)],
+        'scope': 'Pinned Electron shell loading the same embedded Host Web assets as browser mode'})
+    return {'status': 'PASS', 'output': str(output), 'files': len(files), 'runtimeVersion': lock['version'], 'reusedRuntime': False}
+
+
+def runtime_files(archive, profile):
     files = {}
     with zipfile.ZipFile(archive) as package:
         entries = [entry for entry in package.infolist() if not entry.is_dir()]
@@ -93,19 +149,11 @@ def bundle_desktop(root, archive, output):
                 continue
             target = 'NexusPipeline.Desktop.exe' if name == 'electron.exe' else name
             files[target] = (package.read(entry), 'electron-runtime')
-    app, application = pack_application(root, output.parent / 'desktop-work', output.parent / 'cache/npm')
-    if any(name == 'resources/app.asar' or name.startswith(('resources/app/', 'resources/app.asar.unpacked/')) for name in files):
-        raise ValueError('Runtime archive contains product app files')
-    files['resources/app.asar'] = (app.read_bytes(), 'desktop-source')
-    if 'NexusPipeline.Desktop.exe' not in files:
-        raise ValueError('Desktop entry is missing')
-    branded, branding = brand_executable(files['NexusPipeline.Desktop.exe'][0], (source / 'nexuspipeline.ico').read_bytes(), output.parent / 'desktop-branding')
-    files['NexusPipeline.Desktop.exe'] = (branded, 'electron-runtime')
-    expected = {name: {'path': name, 'sha256': hashlib.sha256(data).hexdigest(), 'sizeBytes': len(data), 'owner': owner}
-                for name, (data, owner) in files.items()}
-    runtime = runtime_identity(root, lock, expected.values())
-    receipt_path = output / 'desktop-bundle.json'
-    previous = {}
+    return files
+
+
+def existing_bundle(output, receipt_path):
+    saved, previous = {}, {}
     if output.exists() and any(output.iterdir()):
         if not receipt_path.is_file():
             raise ValueError('Existing output has no bundle ownership receipt')
@@ -113,7 +161,11 @@ def bundle_desktop(root, archive, output):
         if saved.get('format') != 'nexus.desktop.bundle' or saved.get('version') != 1:
             raise ValueError('Unknown desktop output format')
         previous = {safe_name(item['path']): item for item in saved['files']}
-        actual = {path.relative_to(output).as_posix() for path in output.rglob('*') if path.is_file()}
+        actual = set()
+        for path in output.rglob('*'):
+            require_no_links(path)
+            if path.is_file():
+                actual.add(path.relative_to(output).as_posix())
         if actual != set(previous) | {'desktop-bundle.json'}:
             raise ValueError('Unknown files in desktop output')
         for name, record in previous.items():
@@ -121,19 +173,7 @@ def bundle_desktop(root, archive, output):
             require_no_links(path)
             if path.stat().st_size != record['sizeBytes'] or sha(path) != record['sha256']:
                 raise ValueError('Changed bytes in desktop output')
-    output.mkdir(parents=True, exist_ok=True)
-    for name in previous.keys() - expected.keys():
-        (output / name).unlink()
-    for name, (data, _owner) in files.items():
-        path = output / name
-        require_no_links(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists() or sha(path) != expected[name]['sha256']:
-            path.write_bytes(data)
-    write_json(receipt_path, {'format': 'nexus.desktop.bundle', 'version': 1, 'status': 'PASS',
-        'runtime': lock, 'runtimeIdentity': runtime, 'branding': branding, 'application': application, 'files': [expected[name] for name in sorted(expected)],
-        'scope': 'Pinned Electron shell loading the same embedded Host Web assets as browser mode'})
-    return {'status': 'PASS', 'output': str(output), 'files': len(files), 'runtimeVersion': lock['version']}
+    return saved, previous
 
 
 def read_desktop_bundle(root, directory):

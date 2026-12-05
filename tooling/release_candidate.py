@@ -91,7 +91,7 @@ def validate(directory, provenance, fetch):
     actual.pop("candidate.json")
     require(type(candidate["files"]) is list and candidate["files"] == [actual[name] for name in sorted(actual)],
             "Candidate file inventory differs from its manifest")
-    branch = "develop" if candidate["kind"] == "preview" else "main"
+    branch = "next" if candidate["kind"] == "preview" else "main"
     source = verify_source(fetch, provenance["repository"], candidate["source"], branch)
     partner = candidate["partner"]
     require(type(partner) is dict and set(partner) == {"repository", "identity"}, "Candidate partner is missing")

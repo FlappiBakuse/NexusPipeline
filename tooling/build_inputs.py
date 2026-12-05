@@ -76,9 +76,11 @@ def build_context(root, profile, environment=None, sdk=None, *, msbuild_properti
             "environmentHash": digest(json.dumps(relevant, sort_keys=True).encode())}
 
 
-def conservative_records(root, expected):
+def conservative_records(root, expected, verified_files=None):
     if expected is None:
         return [{key: value for key, value in record.items() if key != "mode"} for record in source_files(root)]
+    if verified_files is not None:
+        return [{key: value for key, value in record.items() if key != "mode"} for record in expected]
     paths = {root / item['path'] for item in expected}
     actual = {path for path in root.rglob('*') if path.is_file()}
     if actual != paths:
@@ -195,7 +197,7 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
                     "Using", "AssemblyMetadata", "PublishReadyToRunExclude", "FilesToBundle", "RelativePath"} for node in tree.iter()):
                 unknown.append("Unresolved shared build evaluation: " + path.relative_to(root).as_posix())
     if unknown:
-        records = conservative_records(root, source_records)
+        records = conservative_records(root, source_records, verified_files)
     else:
         records = file_records(root, paths, verified_files)
     fixture_records = []
@@ -230,6 +232,8 @@ def solution_inputs(root, profile, environment=None, projects=None, source_recor
 def project_inputs(root, profile, environment, projects, web_component, artifacts, source_records=None, *, sdk=None,
                    verified_files=None, runtime_identifier=None):
     sdk = resolve_sdk(root, environment) if sdk is None else sdk
+    if source_records is not None and verified_files is None:
+        verified_files = verified_source_files(root, source_records)
     result = {}
     for project in projects:
         component = solution_inputs(root, profile, environment, [project], source_records, sdk=sdk,
@@ -238,6 +242,11 @@ def project_inputs(root, profile, environment, projects, web_component, artifact
             component.update(webInputs=web_component, webArtifacts=artifacts)
         result[project] = component
     return result
+
+
+def verified_source_files(root, source_records):
+    return {row["path"]: (row["sizeBytes"], row["sha256"])
+            for row in conservative_records(root, source_records)}
 
 
 def web_inputs(root, environment=None, *, verified_files=None):

@@ -119,7 +119,7 @@ def resolve_candidate(fetch, kind, run_id, writer_id, artifact_id=None):
 
 
 def verify_source(fetch, repository, identity, branch="main"):
-    require(repository in {policy["repository"] for policy in POLICIES.values()} and branch in ("main", "develop"),
+    require(repository in {policy["repository"] for policy in POLICIES.values()} and branch in ("main", "next"),
             "Source must use an official protected repository")
     require(identity.get("sourceMode") == "git-commit", "Local source cannot qualify for publication")
     commit, tree = sha(identity.get("sourceCommit")), sha(identity.get("sourceTree"))

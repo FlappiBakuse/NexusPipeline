@@ -38,7 +38,7 @@ class GitFixture(unittest.TestCase):
         self.scope = Path(tempfile.mkdtemp(prefix="ci-", dir=self.base))
         self.repo = self.scope / "repository"
         self.repo.mkdir()
-        self.git("init", "--initial-branch=develop")
+        self.git("init", "--initial-branch=next")
         self.git("config", "core.autocrlf", "false")
         self.git("config", "core.symlinks", "false")
         self.write("source.txt", b"original\n")
