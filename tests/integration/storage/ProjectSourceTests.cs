@@ -414,6 +414,11 @@ internal sealed class ProjectSourceFixture : IDisposable
     internal ProjectSourceFixture(bool configuration = false, bool file = false, bool enabled = false, bool taskProjection = false, bool taskRetry = false,
         ExtensionCatalogFixture? catalog = null, string configurationName = "local.json", string extensionId = "maas",
         bool importConfiguration = false)
+        : this(configuration, file, enabled, taskProjection, taskRetry, catalog, configurationName, extensionId, importConfiguration, null) { }
+
+    internal ProjectSourceFixture(bool configuration, bool file, bool enabled, bool taskProjection, bool taskRetry,
+        ExtensionCatalogFixture? catalog, string configurationName, string extensionId, bool importConfiguration,
+        ImmutableArray<ConfigurationAccessGrant>? writeAccess)
     {
         _extensionId = extensionId;
         Catalog = catalog ?? new(); _ownsCatalog = catalog is null;
@@ -429,7 +434,7 @@ internal sealed class ProjectSourceFixture : IDisposable
             var script = changes.Scripts[0]; var alias = file ? configurationName : "config";
             changes = changes with { Scripts = [script with { ConfigurationPaths = [new(script.RootId, alias)], AdapterResources =
                 [new("account", 0, file ? "" : configurationName, 1, ConfigurationSyntax.Json,
-                    new(taskProjection ? [new(new([]), true)] : [], [new(new([]), true)], []))] }] };
+                    new(taskProjection ? [new(new([]), true)] : [], writeAccess ?? [new(new([]), true)], []))] }] };
         }
         var store = new AutomationDefinitionStore(Catalog.Database);
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);

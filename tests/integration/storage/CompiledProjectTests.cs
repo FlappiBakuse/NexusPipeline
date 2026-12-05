@@ -6,6 +6,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
@@ -28,6 +29,12 @@ public sealed class CompiledProjectTests
 
     [Fact(DisplayName = "Installed Adapter Projection Creates Actual Frozen Configuration Candidates Without Reading Live Bytes")]
     public Task ProjectsInstalledTasks() => FreezesInstalledProject("projection");
+
+    [Fact]
+    public Task BlocksReadOnlyTaskProjection() => FreezesInstalledProject("projection-read-only");
+
+    [Fact]
+    public Task BlocksPartiallyWritableTaskProjection() => FreezesInstalledProject("projection-partial-write");
 
     [Fact(DisplayName = "Owned Configuration Binding Reuses Its Frozen Adapter Definitions While Cold And Released Reads Recheck Bytes")]
     public Task ReusesOwnedConfigurationDefinitions() => FreezesInstalledProject("owned-configuration");
@@ -63,9 +70,18 @@ public sealed class CompiledProjectTests
         var protectedWorker = mode.StartsWith("worker-secret", StringComparison.Ordinal);
         var workerMode = mode is "worker" or "worker-owned-history" ? "project-read" : mode.Replace("worker-", "project-", StringComparison.Ordinal);
         var retainedProfile = mode == "retained-profile";
-        using var project = new ProjectSourceFixture(configuration: true, enabled: mode is "accepted" or "projection" or "owned-configuration" || worker || retainedProfile,
-            taskProjection: protectedWorker || mode is "projection" or "owned-configuration" or "worker-task-retry" or "worker-owned-history",
-            taskRetry: mode == "worker-task-retry", importConfiguration: retainedProfile);
+        var projection = mode.StartsWith("projection", StringComparison.Ordinal);
+        ImmutableArray<ConfigurationAccessGrant>? writeAccess = mode switch
+        {
+            "projection-read-only" => [],
+            "projection-partial-write" => [new(new([new ConfigurationProperty("taskA")]), false)],
+            _ => null
+        };
+        using var project = new ProjectSourceFixture(configuration: true, file: false,
+            enabled: mode is "accepted" or "owned-configuration" || projection || worker || retainedProfile,
+            taskProjection: projection || protectedWorker || mode is "owned-configuration" or "worker-task-retry" or "worker-owned-history",
+            taskRetry: mode == "worker-task-retry", catalog: null, configurationName: "local.json", extensionId: "maas",
+            importConfiguration: retainedProfile, writeAccess: writeAccess);
         project.Write("interface.json", "{\"task\":[]}"u8.ToArray());
         var assets = Path.Combine(project.Path, "assets"); Directory.CreateDirectory(assets);
         File.WriteAllText(Path.Combine(assets, "pipeline.json"), "{\"entry\":{\"action\":\"DoNothing\"}}");
@@ -134,6 +150,8 @@ public sealed class CompiledProjectTests
             {
                 Assert.Equal(64, (await running).Length); await AssertSavedChoice(service, project);
                 var adapters = await AssertAdapterService(provider, project);
+                if (projection) AssertProjectionReadiness(project, adapters, writeAccess.HasValue);
+                if (writeAccess.HasValue) return;
                 if (mode is "accepted" or "projection" or "owned-configuration" || worker)
                     await AssertAcceptedPlan(service, adapters, provider, project, worker ? providers : null, workerMode, mode == "owned-configuration", mode == "worker-owned-history");
                 else
@@ -284,6 +302,20 @@ public sealed class CompiledProjectTests
         Assert.NotEqual(first, revised);
         await Assert.ThrowsAsync<IOException>(() => service.UseSavedAsync(project.Binding, 2, "maas", () => { },
             (_, _, _) => ValueTask.FromResult(true), default, null).AsTask());
+    }
+
+    private static void AssertProjectionReadiness(ProjectSourceFixture project, TaskAdapterService adapters, bool blocked)
+    {
+        var catalog = project.Catalog;
+        var definitions = new AutomationDefinitionStore(catalog.Database).Read();
+        var settings = new HostSettingsStore(catalog.Database).Read();
+        var builder = new ExecutionPlanBuilder(catalog.Instance, catalog.Database, catalog.Contracts, catalog.Lease, new(5, 6, 7), null);
+        builder.ConfigureTaskAdapters(adapters);
+        using var draft = builder.Prepare(new(new BindingTarget(project.Binding), definitions.Revision, settings.Revision), DateTimeOffset.UtcNow);
+        var item = Assert.Single(draft.Explanation.Items);
+        Assert.Equal(blocked ? ExecutionExplanationDisposition.Blocked : ExecutionExplanationDisposition.Runnable, item.Disposition);
+        Assert.Equal(blocked ? "configuration_access_denied" : ExecutionSelectionPolicy.InputsVerified, item.ReasonCode);
+        Assert.Equal(blocked, draft.PlanDigest is null);
     }
 
     private static async Task<TaskAdapterService> AssertAdapterService(InstallRuntimeFixture provider, ProjectSourceFixture project)

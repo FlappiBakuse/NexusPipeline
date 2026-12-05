@@ -10,6 +10,17 @@ namespace NexusPipeline.Platform.Configuration;
 public sealed class ConfigurationTaskTransformation(RuntimePayloadStore blobs)
 {
     internal Action? DocumentRead { get; init; }
+    internal void RequireWriteAccess(ConfigurationRevision source, string relativePath, ConfigurationSyntax syntax,
+        ConfigurationDocumentAccess access, IEnumerable<ConfigurationSelector> selectors)
+    {
+        if (access.Write.IsEmpty) throw new ConfigurationException("configuration_access_denied");
+        _ = Read(Guid.NewGuid(), source, RequireFile(source.Tree, relativePath), syntax, access, document =>
+        {
+            foreach (var selector in selectors) document.RequireWriteAccess(selector);
+            return true;
+        });
+    }
+
     public ImmutableArray<ConfigurationCapturedTasks> Capture(Guid configurationOperationId, ConfigurationRevision source,
         ImmutableArray<RunTaskRule> rules, CancellationToken cancellationToken)
     {
@@ -124,7 +135,10 @@ public sealed class ConfigurationTaskTransformation(RuntimePayloadStore blobs)
     }
 
     private T Read<T>(Guid operationId, ConfigurationRevision source, FileTreeEntry entry, RunTaskRule rule,
-        Func<ConfigurationDocument, T> action)
+        Func<ConfigurationDocument, T> action) => Read(operationId, source, entry, rule.Syntax, rule.Access, action);
+
+    private T Read<T>(Guid operationId, ConfigurationRevision source, FileTreeEntry entry, ConfigurationSyntax syntax,
+        ConfigurationDocumentAccess access, Func<ConfigurationDocument, T> action)
     {
         if (entry.SizeBytes > StrictJson.MaximumBytes) throw new ConfigurationException("configuration_document_limit");
         using var input = blobs.OpenVerified(new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!));
@@ -134,7 +148,7 @@ public sealed class ConfigurationTaskTransformation(RuntimePayloadStore blobs)
         {
             input.ReadExactly(bytes);
             var binding = new ConfigurationPatchBinding(operationId, source.Address.ResourceId, source.Revision, entry.Sha256!);
-            using var document = new ConfigurationDocument(binding, rule.Syntax, rule.Access, bytes);
+            using var document = new ConfigurationDocument(binding, syntax, access, bytes);
             return action(document);
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }

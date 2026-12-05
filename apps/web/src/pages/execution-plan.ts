@@ -32,6 +32,7 @@ const reasons: Record<string, string> = {
   execution_queue_missing: '调度队列不存在',
   execution_no_runnable_targets: '此计划没有可执行的任务。',
   configuration_required: '此脚本实例尚未保存配置。',
+  configuration_access_denied: '此脚本实例的配置资源缺少写入权限，无法应用任务选择。',
   execution_queue_empty: '此计划没有可执行的任务。'
 };
 
@@ -41,6 +42,7 @@ const nextSteps: Record<string, string> = {
   execution_binding_disabled: '在账号与配置中核对该脚本实例的绑定状态。',
   configuration_original_lost: '在账号与配置中重新编辑或导入该绑定的配置。',
   configuration_required: '在账号与配置中完成该绑定的配置。',
+  configuration_access_denied: '检查脚本的配置资源写入声明，或重新绑定可写的配置来源。',
   configuration_recovery_pending: '在系统诊断中查看配置恢复状态，恢复后重新检查。'
 };
 
@@ -179,6 +181,8 @@ registerMessages({
   脚本实例不存在: 'The script instance is unavailable',
   调度队列不存在: 'The dispatch queue is unavailable',
   '此脚本实例尚未保存配置。': 'This script instance has no saved configuration.',
+  '此脚本实例的配置资源缺少写入权限，无法应用任务选择。':
+    'Task selection requires write access to this script instance’s configuration resource.',
   '此计划没有可执行的任务。': 'This plan has no executable tasks.',
   '在计划与队列中加入脚本实例，再重新检查。': 'Add a script instance in Plans and Queues, then check again.',
   可正常运行: 'Ready',
@@ -203,6 +207,8 @@ registerMessages({
   '在账号与配置中核对该脚本实例的绑定状态。': 'Check the script’s binding in Accounts and Configuration.',
   '在账号与配置中重新编辑或导入该绑定的配置。': 'Edit or import the binding’s configuration in Accounts and Configuration.',
   '在账号与配置中完成该绑定的配置。': 'Finish the binding’s configuration in Accounts and Configuration.',
+  '检查脚本的配置资源写入声明，或重新绑定可写的配置来源。':
+    'Check the script’s configuration write permissions or bind a writable configuration source.',
   '在系统诊断中查看配置恢复状态，恢复后重新检查。': 'Check recovery in System Diagnostics, then check the plan again.',
   原因: 'Reason',
   运行计划检查: 'Run plan check',

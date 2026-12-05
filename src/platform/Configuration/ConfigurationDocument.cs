@@ -60,6 +60,15 @@ public sealed class ConfigurationDocument : IDisposable, IConfigurationValueRead
         }
     }
 
+    internal void RequireWriteAccess(ConfigurationSelector selector)
+    {
+        lock (_gate)
+        {
+            var root = Root();
+            ConfigurationSpanAccess.Require(root, selector, root.Resolve(selector), _access.Write, _access.Protected);
+        }
+    }
+
     public byte[] Apply(ConfigurationPatchRequest request)
     {
         lock (_gate)

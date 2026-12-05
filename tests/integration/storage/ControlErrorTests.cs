@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NexusPipeline.Core.Operations;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Host.Control.Http;
 using Xunit;
 
@@ -63,6 +64,22 @@ public sealed class ControlErrorTests
         context = new DefaultHttpContext { RequestServices = services, RequestAborted = caller.Token };
         await ControlExceptionBoundary.InvokeAsync(context, _ => Task.FromCanceled(caller.Token));
         Assert.Empty(logs.Messages);
+    }
+
+    [Theory]
+    [InlineData("configuration_access_denied", "configuration_access_denied")]
+    [InlineData("configuration_selector_not_found", "configuration_invalid")]
+    public async Task ReportsConfigurationError(string error, string expected)
+    {
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Response.Body = body;
+        await ControlExceptionBoundary.InvokeAsync(context, _ => throw new ConfigurationException(error));
+        Assert.Equal(400, context.Response.StatusCode);
+        body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(body);
+        Assert.Equal(expected, response.RootElement.GetProperty("code").GetString());
     }
 
     private sealed class CaptureLogger : ILoggerFactory, ILogger

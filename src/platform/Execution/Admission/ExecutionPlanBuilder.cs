@@ -138,6 +138,7 @@ public sealed class ExecutionPlanBuilder
                     adapter = _adapters!.CaptureForPlan(item, initialize: initialize, actualRoot: null); adapted.Add(item.Ordinal, adapter);
                     if (adapter.Discovery.Diagnostics.Any(diagnostic => diagnostic.Severity == NexusPipeline.Core.Extensions.AdapterDiagnosticSeverity.Blocking))
                         throw new IOException("execution_adapter_configuration_blocked");
+                    ExecutionTaskProjection.RequireWriteAccess(item.Script, adapter, new(_instance, _contracts));
                 }
                 var configurations = adapter?.Configurations ?? (item.Script.Kind == AutomationKind.Generic ? item.Script.ConfigurationPaths.Select(path =>
                     GenericConfigurationPolicy.RequireSaved(item.Binding, item.Script, path, revisions)).ToArray() :

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Extensibility.Protocol;
@@ -13,6 +14,22 @@ namespace NexusPipeline.Platform.Execution;
 
 internal static class ExecutionTaskProjection
 {
+    internal static void RequireWriteAccess(AutomationScript script, AdapterPlanSource adapter, RuntimePayloadStore blobs)
+    {
+        var projections = adapter.Discovery.Tasks.Select(task => task.Projection).OfType<AdapterTaskProjection>()
+            .GroupBy(projection => (projection.ResourceId, projection.RelativePath));
+        var transformation = new ConfigurationTaskTransformation(blobs);
+        foreach (var group in projections)
+        {
+            var declaration = script.AdapterResources.SingleOrDefault(resource =>
+                resource.ResourceId == group.Key.ResourceId && resource.RelativePath == group.Key.RelativePath) ?? throw Invalid();
+            var source = adapter.Configurations.SingleOrDefault(value => value.Address.ResourceId == declaration.ResourceId) ?? throw Invalid();
+            var selectors = group.SelectMany(projection => projection.RepetitionSelector is { } repetition
+                ? new[] { projection.Selector, repetition } : [projection.Selector]);
+            transformation.RequireWriteAccess(source, declaration.RelativePath, declaration.Syntax, declaration.Access, selectors);
+        }
+    }
+
     internal static ImmutableArray<RunTaskRule> Rules(ExecutionPlan total, ExecutionPlanStep step,
         ConfigurationRevision source, RuntimePayloadStore blobs, ContractReader contracts)
     {
