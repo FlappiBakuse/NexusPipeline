@@ -5,7 +5,9 @@
 ## 开工与边界
 
 - 开工前先核对当前分支、HEAD、工作树、暂存区与远端状态。保护已有改动；遇到来源不明的改动时，只暂停依赖它的操作。
-- 本机开发遵守适用的 Workspace 规则，并在本地 `next` 分支工作。提交、推送、PR、tag、合并与发布均须以当前对话授权为准。
+- 本机开发遵守适用的 Workspace 规则。
+- `next` 是长期开发分支，`main` 是受保护的正式发布分支。日常开发、提交与推送一律面向 `next`。提交、推送、PR、tag、合并与发布按当前对话授权执行。
+- **禁止合并大提交。** 严禁将独立功能、重构、治理或构建提速任务合为一次提交。每次提交前先按功能边界列清单拆批，每批同时包含自洽的源码、测试与文档。逐批执行 `git add`，用 `git diff --cached --stat` 核对范围，用 `python -B tooling/version_guard.py --mode staged` 验证，然后单独 `git commit`。全部批次用 `git log` 核对后再统一 `git push`。
 - 严禁执行 `reset`、`clean`、自动 `stash`、`force push`，也不得覆盖来源不明的用户内容。涉及真实账号发送、游戏或脚本执行、生产数据变更的操作，均须获得对应授权。
 - 仅在模块确有独立规则时才新增子目录 `AGENTS.md`。Codex 会沿工作路径合并指令，同目录优先加载 `AGENTS.override.md`，更深层规则会在其适用范围内覆盖冲突项；详见[官方说明](https://learn.chatgpt.com/docs/agent-configuration/agents-md)。
 
@@ -33,6 +35,8 @@
 - **删除前核对**：删除代码前必须核对符号引用、全部编译上下文及[加载入口](docs/architecture/overview.md#从运行入口定位)；公开 SDK、序列化类型、原生 ABI 与动态注册入口须有独立的保留或删除依据。
 
 ## 实现与验证
+
+- 未发布迭代原地维护当前实现和测试，禁止递增内部版本或保留旧格式兼容与 fallback。运行版本守卫 `python -B tooling/nexus.py check --scope versions`。守卫报错须暂停版本变更，向用户说明位点、理由和影响，取得明确授权后再决定后续操作。
 
 - 按 [CONTRIBUTING](CONTRIBUTING.md) 集中完成选定代码、必要断言与文档修改，再合并执行去重的定向验证；遇到失败时只补修并复验受影响项。
 - 文本与源码规则检查：`python -B tooling/nexus.py check --scope source`；涉及契约改动时追加 `check --scope contracts`。
