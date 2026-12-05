@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 import subprocess
 
-FILES = ("release_provenance.py", "release_github.py", "release_candidate.py", "git_source.py", "artifact_paths.mjs")
+FILES = ("release_provenance.py", "release_github.py", "release_candidate.py", "git_source.py", "artifact_paths.mjs",
+         "version_guard.py", "artifact_lock.py")
 REPOSITORY = "FlappiBakuse/NexusPipeline"
 
 
 def header(name):
+    if name == "version_guard.py":
+        return b""
     prefix = "//" if name.endswith(".mjs") else "#"
     return (prefix + " Generated from NexusPipeline/tooling/" + name + "; edit the Host owner.\n").encode()
 

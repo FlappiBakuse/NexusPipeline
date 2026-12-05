@@ -1,15 +1,79 @@
 name: Host 持续集成
 on:
   pull_request:
-    branches: [main]
+    branches: [main, next]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  pull_request_target:
+    branches: [main, next]
     types: [opened, synchronize, reopened, ready_for_review, edited]
 permissions:
   contents: read
 concurrency:
-  group: Host-ci-${{ github.event.pull_request.number }}
+  group: Host-ci-${{ github.event.pull_request.number }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
+  version-guard:
+    name: Host / 版本守卫
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: 核对受控版本与 PR 合并树
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVAL_RECORD: ${{ vars.VERSION_GUARD_APPROVAL }}
+        run: |
+          set -euo pipefail
+          export VERSION_GUARD_TARGET="$(git rev-parse HEAD)"
+          guard="$RUNNER_TEMP/version_guard.py"
+          if ! git show "$PR_BASE_SHA:tooling/version_guard.py" > "$guard"; then
+            python -I - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          base, head, target = (os.environ[key] for key in ("PR_BASE_SHA", "PR_HEAD_SHA", "VERSION_GUARD_TARGET"))
+          try:
+              record = json.loads(os.environ["APPROVAL_RECORD"])
+              if (record["bootstrap"] is True and record["repository"] == os.environ["GITHUB_REPOSITORY"]
+                      and (record["base"], record["head"], record["target"]) == (base, head, target)
+                      and all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head, target))
+                      and type(record["paths"]) is list
+                      and {"tooling/version_guard.py"} <= set(record["paths"])
+                      <= {"tooling/version_guard.py", "tooling/version-policy.json", ".github/workflows/ci.yml"}
+                      and record["approver"].strip() and record["reason"].strip()):
+                  sys.exit(0)
+          except (ValueError, KeyError, TypeError, AttributeError):
+              pass
+          path = "tooling/version_guard.py"
+          code = "VERSION_BASE_UNAVAILABLE"
+          instruction = "目标分支缺少可信版本守卫。请由维护者建立基线或提供绑定本次 PR 的首次纳管批准。"
+          print(f"::error file={path},line=1::{code} {instruction}", file=sys.stderr)
+          print(json.dumps([dict(code=code, repository=os.environ["GITHUB_REPOSITORY"], cycle="0.18.0-unreleased",
+              id="version-base-unavailable", path=path, line=1, old=base, new=None,
+              affected=[path], requiredAction="STOP_AND_ASK_USER", instruction=instruction)], ensure_ascii=False))
+          sys.exit(1)
+          PY
+            git show "$PR_HEAD_SHA:tooling/version_guard.py" > "$guard"
+          fi
+          args=(--root "$GITHUB_WORKSPACE" --mode ci --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" --target "$VERSION_GUARD_TARGET" --json)
+          if [[ -n "$APPROVAL_RECORD" ]]; then
+            approval="$RUNNER_TEMP/version-guard-approval.json"
+            printf '%s\n' "$APPROVAL_RECORD" > "$approval"
+            args+=(--approval "$approval")
+          fi
+          python -I -B "$guard" "${args[@]}"
   production-check:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     name: Host / 构建检查
     runs-on: windows-2025
     timeout-minutes: 10

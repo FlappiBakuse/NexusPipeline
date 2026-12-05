@@ -9,6 +9,7 @@ sys.dont_write_bytecode = True
 from build_product import build_product
 from desktop_bundle import bundle_desktop
 from source_checks import check_source
+from version_guard import emit as emit_versions, inspect as inspect_versions
 from source_snapshot import export_source
 from contract_checks import check_contracts
 from test_runner import run_tests
@@ -26,13 +27,13 @@ def main():
     snapshot.add_argument("--output", type=Path, required=True)
     snapshot.add_argument("--git-commit", help="Export only the exact clean commit; this grants no publication qualification")
     check = commands.add_parser("check", help="Check implemented static constraints")
-    check.add_argument("--scope", choices=["source", "contracts"], required=True)
+    check.add_argument("--scope", choices=["source", "contracts", "versions"], required=True)
     build = commands.add_parser("build", help="Compile a frozen export with external outputs")
     build.add_argument("--profile", choices=["production", "test"], required=True)
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--project", action="append", help="Compile only explicitly selected project closures")
-    test = commands.add_parser("test", help="Run implemented real suites with verified native reports")
     build.add_argument("--git-commit", help="Compile the exact clean Git commit")
+    test = commands.add_parser("test", help="Run implemented real suites with verified native reports")
     test.add_argument("--group", choices=["contracts", "core", "windows", "windows-secrets", "storage", "storage-checkin", "storage-wal", "storage-startup", "storage-automation", "storage-execution", "storage-android", "storage-provider", "storage-judgement", "storage-file-logs", "storage-settings", "storage-secrets", "storage-config-revisions", "storage-config-output", "storage-config-controller", "storage-config-cross-volume", "tooling", "host-boundary"], required=True)
     test.add_argument("--build-root", type=Path, required=True)
     test.add_argument("--output", type=Path, required=True)
@@ -61,9 +62,9 @@ def main():
     product.add_argument("--runtime-archive", type=Path, required=True)
     product.add_argument("--profile", choices=["production", "test"], required=True)
     product.add_argument("--acceptance", action="store_true", help="Require administrator privileges in a complete local test publication")
-    assembly = commands.add_parser("product-assemble", help="Assemble verified publications into the normal application layout")
     product.add_argument("--build-receipt", type=Path, help="Consume a verified original compile receipt")
     product.add_argument("--jobs", type=int, default=2)
+    assembly = commands.add_parser("product-assemble", help="Assemble verified publications into the normal application layout")
     assembly.add_argument("--publication-root", type=Path, required=True)
     assembly.add_argument("--output", type=Path, required=True)
     assembly.add_argument("--bundle-root", type=Path)
@@ -89,6 +90,8 @@ def main():
             print(json.dumps(export_source(root, args.output, args.git_commit), ensure_ascii=False, indent=2))
             return 0
         if args.command == "check":
+            if args.scope == "versions":
+                return emit_versions(inspect_versions(root))
             return check_source(root) if args.scope == "source" else check_contracts(root)
         if args.command == "test":
             return run_tests(root, args.build_root, args.output, args.group, args.fixture_volume_root, args.method, args.desktop_bundle)

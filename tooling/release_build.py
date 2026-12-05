@@ -16,11 +16,13 @@ from ci_plan import plugins, source_identity
 from release_check import create_host, producer
 from release_github import GitHub
 from release_provenance import require, sha, verify_source
+from version_guard import emit as emit_versions, inspect as inspect_versions
 
 
 def build(args):
     host = args.source_root.resolve(strict=True)
     partner = args.partner_root.resolve(strict=True)
+    require(not emit_versions(inspect_versions(host, full=True)), 'Host version guard failed')
     control = producer('host')
     source = source_identity(host, sha(args.source_commit))
     plugin_source = source_identity(partner, sha(args.partner_commit))
@@ -109,13 +111,13 @@ def build(args):
         save()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
 def release_arguments(parser):
     for name in ('source-commit', 'partner-commit', 'key-id', 'metadata-root', 'artifact-root', 'generation', 'sequence', 'published-at'):
         parser.add_argument('--' + name, required=True)
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
     for name in ('source-root', 'partner-root', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
     release_arguments(parser)

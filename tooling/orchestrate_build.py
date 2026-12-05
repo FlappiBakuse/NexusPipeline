@@ -194,6 +194,11 @@ def evidence(paths, trees):
     return [records[path] for path in sorted(records)]
 
 
+def version_commands(host, partner):
+    return [python(host, "tooling/nexus.py", "check", "--scope", "versions"),
+            python(partner, "tooling/version_guard.py")]
+
+
 def static_commands(host, partner):
     return [python(host, "tooling/nexus.py", "check", "--scope", scope) for scope in ("source", "contracts")] + [
         python(partner, "tooling/source_checks.py"), python(partner, "tooling/check_shared_tooling.py"),
@@ -483,9 +488,11 @@ def run_build(args, *, signing_key=None):
                       file_record(partner / "plugins/managed/maa-framework/runtime.release.json"),
                       toolchain=toolchain(host))
         run = BuildRun(slot, output, args.mode, args.jobs, inputs, started=started)
-        versions = []
+        versions = ["versions"]
+        run.step("versions", [inputs["host"], inputs["plugins"]], [],
+                 lambda log: checks(log, host, version_commands(host, partner)), cache=False)
         if args.check:
-            run.step("static-checks", [inputs["host"], inputs["plugins"]], [],
+            run.step("static-checks", [inputs["host"], inputs["plugins"]], ["versions"],
                      lambda log: checks(log, host, static_commands(host, partner)), cache=False)
             versions.append("static-checks")
         if args.mode == "release":

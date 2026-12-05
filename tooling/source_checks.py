@@ -5,6 +5,7 @@ import json
 
 from source_snapshot import source_files
 from contract_codegen import expected_outputs
+from version_guard import emit as emit_versions, inspect as inspect_versions
 TEXT_SUFFIXES = {
     ".cs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
     ".vue", ".css", ".scss", ".py", ".json", ".jsonc", ".yaml", ".yml", ".md",
@@ -15,6 +16,9 @@ TEXT_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "LICENSE"}
 
 
 def check_source(root, records=None):
+    frozen = None if records is None else [record["path"] for record in records]
+    if emit_versions(inspect_versions(root, frozen=frozen)):
+        return 1
     records = source_files(root) if records is None else records
     errors = []
     registry = json.loads((root / "tooling/generated_sources.json").read_text(encoding="utf-8"))
