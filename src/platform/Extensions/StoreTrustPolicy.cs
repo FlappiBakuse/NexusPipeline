@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Net;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Core.Maintenance;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -11,16 +12,16 @@ internal sealed class StoreTrustPolicy
     private readonly ImmutableArray<Uri> _artifactRoots;
     private readonly Uri _metadataRoot;
     private readonly long _stableFloor, _developFloor;
-    internal Version HostVersion { get; }
+    internal string HostVersion { get; }
     internal string SdkVersion { get; }
 
     internal StoreTrustPolicy(IReadOnlyDictionary<string, byte[]> publicKeys, Uri metadataRoot,
-        IReadOnlyList<Uri> artifactRoots, long stableFloor, long developFloor, Version hostVersion, string sdkVersion)
+        IReadOnlyList<Uri> artifactRoots, long stableFloor, long developFloor, string hostVersion, string sdkVersion)
     {
         if (publicKeys.Count is < 1 or > 8 || artifactRoots.Count is < 1 or > 8 ||
             stableFloor is < 1 or > CatalogSequencePolicy.MaximumSequence ||
             developFloor is < 1 or > CatalogSequencePolicy.MaximumSequence ||
-            sdkVersion != "0.1.0" || hostVersion.Major < 0) throw Invalid();
+            sdkVersion != "0.1.0" || !AutomaticUpdatePolicy.IsValidVersion(hostVersion)) throw Invalid();
         _metadataRoot = RequireRoot(metadataRoot);
         _artifactRoots = artifactRoots.Select(RequireRoot).ToImmutableArray();
         _keys = new(publicKeys, Invalid); _stableFloor = stableFloor; _developFloor = developFloor;

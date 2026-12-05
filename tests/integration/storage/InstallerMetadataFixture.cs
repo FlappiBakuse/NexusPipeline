@@ -13,7 +13,7 @@ internal sealed class InstallerMetadataFixture : IDisposable
     internal string Application { get; }
     internal InstallerPaths Paths { get; }
     internal string Engine => Path.Combine(Application, "uninstall", "unins000.exe");
-    internal string Shortcut => Path.Combine(Paths.DesktopRoot, "NexusPipeline v0.18.0.lnk");
+    internal string Shortcut => Path.Combine(Paths.DesktopRoot, "NexusPipeline.lnk");
 
     internal OriginalMetadata[] ReadOriginalMetadata(bool includeShortcut = false)
     {

@@ -21,7 +21,7 @@ internal static class PreparedPayloadFixture
         var key = input.GetProperty("publicKey").GetBytesFromBase64();
         var verifier = new ExtensionCatalogVerifier(contracts, new StoreTrustPolicy(
             new Dictionary<string, byte[]> { ["fixture-only"] = key }, new("https://store.example.test/metadata/store/1/"),
-            [new Uri("https://assets.example.test/releases/download/")], 1, 1, new(0, 18, 0), "0.1.0"));
+            [new Uri("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", "0.1.0"));
         var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var activator = new ExtensionActivator(contracts, lease, resources);

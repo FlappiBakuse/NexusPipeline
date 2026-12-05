@@ -6,7 +6,7 @@
 
 双击 `NexusPipeline.update.exe` 可检查、下载、取消或应用更新；更新只替换应用文件，会保留现有运行数据与已安装插件。使用 Setup 安装的版本可通过开始菜单或 `NexusPipeline.uninstall.exe` 卸载，卸载默认保留运行数据。移动、备份或维护安装目录前，请先正常退出当前实例的宿主、桌面窗口、托盘以及所有任务进程。
 
-从 0.17 升级到 0.18 时，请安装到新的空目录中。两代版本使用独立实例，请勿直接复制或原位覆盖旧数据。
+如果更新程序提供中间版本，请先应用该版本并重启，再检查下一次更新。
 
 软件默认附带「模拟器支持」与「实时截图」两个插件，首次初始化安装完成后会自动清理随包材料；此后所有已安装插件统一存放在 `runtime/extensions` 目录中，其他插件可在「插件中心」按需安装。卸载或重装插件不会删除账号与配置，如需清理数据请在操作时显式选择。
 
@@ -16,6 +16,6 @@ Launch NexusPipeline from the installed shortcut or by double-clicking `NexusPip
 
 Double-click `NexusPipeline.update.exe` to check for, download, cancel, or apply updates. Updates replace application files while preserving runtime data and installed plugins. For Setup installations, open Uninstall from the Start menu or run `NexusPipeline.uninstall.exe`; runtime data is kept by default. Before moving, backing up, or maintaining the installation directory, exit the instance's Host, desktop, tray, and task processes.
 
-When upgrading from 0.17 to 0.18, install into a new empty directory and keep the two generations in separate instances rather than copying or overwriting old data in place.
+If the updater offers an intermediate release, apply it and restart before checking again.
 
 Emulator Support and Live Screenshot are installed automatically during first-time initialization, and the one-time package inputs are removed once initialization succeeds. All installed plugins are managed under `runtime/extensions`, and additional plugins can be installed from the Plugin Center.

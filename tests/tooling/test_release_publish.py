@@ -1,20 +1,17 @@
-import base64
 from copy import deepcopy
 import hashlib
 import urllib.error
 from unittest.mock import patch
 import zipfile
 
-from ci_fixture import GitFixture, HOST
-from legacy_updates import CANONICAL, PROJECTION
+from ci_fixture import GitFixture
 from release_candidate import extract, inventory, member_path, parse
 from release_publish import publish_host
 
 
 class ReleaseService:
-    def __init__(self, source, policy):
+    def __init__(self, source):
         self.source = source
-        self.policy = policy
         self.repository = "FlappiBakuse/NexusPipeline"
         self.prefix = "repos/" + self.repository
         self.release = None
@@ -27,12 +24,6 @@ class ReleaseService:
         self.calls.append(("GET", path))
         if path == self.prefix + "/git/ref/tags/v0.18.0":
             return {"object": {"type": "commit", "sha": self.source}}
-        if path == self.prefix + "/commits/main":
-            return {"sha": self.source}
-        for name in (CANONICAL, PROJECTION):
-            if path == self.prefix + "/contents/" + name + "?ref=" + self.source:
-                return {"type": "file", "path": name, "encoding": "base64",
-                        "content": base64.b64encode(self.policy).decode()}
         if path.startswith(self.prefix + "/releases/tags/"):
             if self.release is None:
                 raise urllib.error.HTTPError("https://api.github.com/", 404, "Not found", {}, None)
@@ -91,7 +82,7 @@ class ReleasePublishTests(GitFixture):
         self.verified = {"candidate": {"kind": "host", "files": list(files.values()),
             "release": {"tag": "v0.18.0", "assets": sorted(files)}},
             "provenance": {"repository": "FlappiBakuse/NexusPipeline"}, "source": {"sourceCommit": "a" * 40}}
-        self.api = ReleaseService("a" * 40, (HOST / CANONICAL).read_bytes())
+        self.api = ReleaseService("a" * 40)
         self.output = self.scope / "readback"
 
     def publish(self, write=True):
@@ -107,6 +98,7 @@ class ReleasePublishTests(GitFixture):
     def test_reads_assets(self):
         result = self.publish()
         self.assertEqual("PUBLISHED", result["status"])
+        self.assertEqual("NexusPipeline v0.18.0", self.api.release["body"])
         self.assertEqual(3, len(result["assets"]))
         methods = [method for method, _ in self.api.calls]
         self.assertEqual(3, methods.count("UPLOAD"))
@@ -118,7 +110,7 @@ class ReleasePublishTests(GitFixture):
 
     def test_rejects_server(self):
         for field, value in (("state", "new"), ("size", 0), ("digest", "sha256:" + "0" * 64), ("name", "other.exe")):
-            self.api = ReleaseService("a" * 40, (HOST / CANONICAL).read_bytes())
+            self.api = ReleaseService("a" * 40)
             self.api.fault = (field, value)
             self.output = self.scope / field
             with self.subTest(field=field), self.assertRaises(ValueError):

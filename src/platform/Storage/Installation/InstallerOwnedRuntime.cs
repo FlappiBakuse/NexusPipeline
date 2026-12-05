@@ -17,7 +17,7 @@ internal sealed class InstallerOwnedRuntime(InstallerPaths paths, string profile
     {
         InstallerCheckpointStore.RequireCaller(setup);
         InstallerRuntimeGate.RequireHeld(root);
-        var destination = InstallationDestination.Inspect(root, paths, InstallerPaths.ProtectedRoots());
+        var destination = InstallationDestination.Inspect(root, paths);
         if (destination is not { Kind: InstallationDestinationKind.Owned, Identity: { State: "active" } identity })
             throw new IOException("installer_active_installation_required");
         RequireExternalRoot(destination.Root, workRoot);

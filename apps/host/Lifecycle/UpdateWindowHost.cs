@@ -11,7 +11,6 @@ using NexusPipeline.Platform.Storage.Secrets;
 using NexusPipeline.Platform.Storage.Settings;
 using System.ComponentModel;
 using System.IO.Pipes;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -37,7 +36,7 @@ internal sealed class UpdateWindowSession : IAsyncDisposable
         HostUpdateChannel channel, UpdateWindowIntent window)
     {
         _updates = updates; _maintenance = maintenance; _channel = channel; _window = window;
-        _status = new(Assembly.GetExecutingAssembly().GetName().Version!.ToString(3), null, UpdateWindowPhase.Idle);
+        _status = new(UpdateReleaseTrust.CurrentVersion, null, UpdateWindowPhase.Idle);
         if (!updates.HasReleaseTrust)
         {
             _status = _status with { Phase = UpdateWindowPhase.Blocked, Reason = "maintenance_release_trust_unavailable" };
@@ -142,11 +141,7 @@ internal sealed class UpdateWindowSession : IAsyncDisposable
 
     private void AcceptFeed(HostUpdateFeed feed)
     {
-        var current = Status.Current;
-        var latest = feed.Releases.Where(release => AutomaticUpdatePolicy.CompareVersions(release.HostVersion, current) > 0 &&
-                AutomaticUpdatePolicy.CompareVersions(release.MinReaderVersion, current) <= 0)
-            .OrderByDescending(release => release.HostVersion, Comparer<string>.Create(AutomaticUpdatePolicy.CompareVersions))
-            .FirstOrDefault();
+        var latest = AutomaticUpdatePolicy.LatestReachableRelease(feed, Status.Current);
         _feed = feed.Identity;
         SetStatus(status => status with { Available = latest?.HostVersion,
             Phase = latest is null ? UpdateWindowPhase.Current : UpdateWindowPhase.Available, Reason = null });

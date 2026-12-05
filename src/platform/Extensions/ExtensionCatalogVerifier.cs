@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 
@@ -67,7 +68,8 @@ internal sealed class ExtensionCatalogVerifier(ContractReader contracts, StoreTr
         foreach (var item in saved.Entries)
         {
             if (!ids.Add(item.ExtensionId) || !artifacts.Add(item.ArtifactName) || item.SdkVersion != trust.SdkVersion ||
-                !Version.TryParse(item.MinHostVersion.Split('-')[0], out var minimum) || minimum > trust.HostVersion ||
+                !AutomaticUpdatePolicy.IsValidVersion(item.MinHostVersion) ||
+                AutomaticUpdatePolicy.CompareVersions(item.MinHostVersion, trust.HostVersion) > 0 ||
                 item.Artifact.SizeBytes > 268435456) throw Invalid();
             trust.RequireArtifactUrl(item.Artifact.Url);
             entries.Add(new(item.ExtensionId, item.ArtifactName, item.PackageVersion, item.Kind, item.MinHostVersion,

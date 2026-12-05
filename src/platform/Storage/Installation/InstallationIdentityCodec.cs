@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
 
@@ -19,7 +20,7 @@ internal sealed record InstallationIdentity(string Format, int Version, string G
 [SupportedOSPlatform("windows")]
 internal static class InstallationIdentityCodec
 {
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installation/g0180/1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installation/v1/1");
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false,
@@ -63,13 +64,12 @@ internal static class InstallationIdentityCodec
 
     internal static void Validate(InstallationIdentity identity)
     {
-        if (identity.Format != "nexus.installation" || identity.Version != 1 || identity.Generation != "g0180" ||
+        if (identity.Format != "nexus.installation" || identity.Version != 1 || identity.Generation != "v1" ||
             identity.InstallationId == Guid.Empty || identity.RuntimeId == Guid.Empty || identity.UserSid != UserSid ||
             identity.State is not ("active" or "retained-data") || identity.CreatedAt == default || identity.CreatedAt.Offset != TimeSpan.Zero ||
             identity.ApplicationRoot is null || identity.ApplicationRoot != PhysicalPathPolicy.NormalizeWithoutLinks(identity.ApplicationRoot) ||
             identity.ApplicationRoot.StartsWith("\\\\", StringComparison.Ordinal) || Path.GetDirectoryName(identity.ApplicationRoot) is null ||
-            !System.Version.TryParse(identity.ProductVersion, out var product) || product.Major != 0 || product.Minor != 18 ||
-            product.Build < 0 || product.Revision != -1 || product.ToString(3) != identity.ProductVersion ||
+            !AutomaticUpdatePolicy.IsValidVersion(identity.ProductVersion) ||
             !Digest(identity.ManifestSha256) || !Physical(identity.RootIdentity) || !Physical(identity.RuntimeIdentity) ||
             identity.Worker is null || identity.Worker.SizeBytes is < 1 or > 268435456 ||
             !Digest(identity.Worker.Sha256) || !Physical(identity.Worker.Identity) || identity.NativeEngine is null ||

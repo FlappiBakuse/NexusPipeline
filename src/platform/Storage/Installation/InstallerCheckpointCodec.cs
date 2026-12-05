@@ -25,7 +25,7 @@ internal static class InstallerCheckpointCodec
 {
     internal const int MaximumProtectedBytes = 5 * 1024 * 1024;
     private const int MaximumPlainBytes = 4 * 1024 * 1024;
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installer.checkpoint/g0180/1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installer.checkpoint/v1/1");
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false, NumberHandling = JsonNumberHandling.Strict,

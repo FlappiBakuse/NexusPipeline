@@ -10,12 +10,12 @@ LIFECYCLE_SCRIPT = 'tooling/installer-lifecycle.iss'
 CONTEXT = r'''
 function InstallerAppId(Param: String): String;
 begin
-  Result := 'NexusPipeline.PerUser.0.18';
+  Result := 'NexusPipeline.PerUser';
 end;
 
 function InstallerManager: String;
 begin
-  Result := ExpandConstant('{localappdata}\NexusPipeline.Generations\g0180\installer');
+  Result := ExpandConstant('{localappdata}\NexusPipeline\installer');
 end;
 
 function InstallerDesktop(Param: String): String;
@@ -95,7 +95,7 @@ def render_lifecycle(root, application, assembly):
         code = code.replace('@@' + key + '@@', value)
     if '@@' in code:
         raise ValueError('Unbound installer lifecycle input')
-    return dict(APP_ID='{code:InstallerAppId}' if assembly['profile'] == 'test' else 'NexusPipeline.PerUser.0.18',
+    return dict(APP_ID='{code:InstallerAppId}' if assembly['profile'] == 'test' else 'NexusPipeline.PerUser',
         PREVIOUS_LANGUAGE='no' if assembly['profile'] == 'test' else 'yes', LIFECYCLE_CODE=code)
 
 

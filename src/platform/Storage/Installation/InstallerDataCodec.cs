@@ -20,7 +20,7 @@ internal sealed record InstallerDataActor(string Format, int Version, Guid Trans
 internal static class InstallerDataCodec
 {
     internal const int MaximumBytes = 33_554_432;
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installer.data-removal/g0180/1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("nexus.installer.data-removal/v1/1");
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = false, NumberHandling = JsonNumberHandling.Strict,

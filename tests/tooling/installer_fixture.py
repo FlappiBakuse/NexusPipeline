@@ -109,7 +109,7 @@ begin
   Restart := False;
   Error := PrepareFrameworks(Restart);
   if (Error <> '') or Restart then RaiseException('installed_runtime_not_reused');
-  Error := InstallFramework('Microsoft.NETCore.App', '10.1.0', 'controlled missing runtime', 'unused', 'unused.exe', 'unused', Restart);
+  Error := InstallFramework('Microsoft.NETCore.App', '10.1.0', '10.1.0', 'controlled missing runtime', 'unused', 'unused.exe', 'unused', Restart);
   if (Error = '') or Restart then RaiseException('silent_missing_not_rejected');
 @@SIGNATURES@@
   if VerifyMicrosoftSignature(ExpandConstant('{srcexe}')) then RaiseException('unsigned_package_accepted');

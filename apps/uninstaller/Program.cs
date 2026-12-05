@@ -53,7 +53,7 @@ internal static class Program
         var manager = Path.Combine(fixture, "installer-manager");
 #else
         var manager = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NexusPipeline.Generations", "g0180", "installer");
+            "NexusPipeline", "installer");
 #endif
         for (var path = new DirectoryInfo(manager); path is not null; path = path.Parent)
             if ((path.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("installer_worker_unverified");

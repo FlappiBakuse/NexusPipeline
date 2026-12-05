@@ -84,7 +84,7 @@ internal sealed class UpdateFeedStore
             var current = ReadCached(expected.Channel) ?? throw Invalid();
             if (current.Feed.Identity != expected) throw Invalid();
             var release = current.Feed.Releases.SingleOrDefault(item => item.HostVersion == hostVersion) ?? throw Invalid();
-            if (!Version.TryParse(release.MinReaderVersion.Split('-')[0], out var minimum) || minimum > _verifier.ReaderVersion) throw Invalid();
+            if (!_verifier.CanRead(release)) throw Invalid();
             using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
             var saved = UpdateFeedRows.ReadHead(connection, transaction, expected.Channel) ?? throw Invalid();

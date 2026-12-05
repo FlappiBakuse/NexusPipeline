@@ -32,7 +32,7 @@ class RecipeTests(unittest.TestCase):
         self.files[name] = dict(path=name, sizeBytes=len(content), sha256=hashlib.sha256(content).hexdigest(), kind=kind(name))
 
     def manifest(self, version):
-        return dict(schemaVersion=1, installationGeneration='g0180', productVersion=version,
+        return dict(schemaVersion=1, installationGeneration='v1', productVersion=version,
             buildId='a' * 64, frontendHash='b' * 64, files=sorted(self.files.values(), key=lambda item:item['path']))
 
     def test_writes_complete(self):
@@ -101,9 +101,12 @@ class RecipeTests(unittest.TestCase):
         lock = source_root / 'tooling/desktop-tools/package-lock.json'
         lock.parent.mkdir()
         lock.write_bytes(b'{}')
+        properties = source_root / 'Directory.Build.props'
+        properties.write_bytes(b'<Project><PropertyGroup><Version>0.19.0</Version></PropertyGroup></Project>')
         source_manifest = source_root / 'manifest.json'
-        source_manifest.write_bytes(canonical(dict(files=[dict(path='tooling/application-readme.md',
-            sizeBytes=readme.stat().st_size, sha256=hashlib.sha256(readme.read_bytes()).hexdigest())])))
+        source_manifest.write_bytes(canonical(dict(files=[
+            dict(path=file.relative_to(source_root).as_posix(), sizeBytes=file.stat().st_size,
+                 sha256=hashlib.sha256(file.read_bytes()).hexdigest()) for file in (properties, readme)])))
         source = dict(sourceCommit=None, sourceTree=None, sourceMode='local-uncommitted', sourceManifestPath=str(source_manifest),
             sourceSnapshotHash=hashlib.sha256(source_manifest.read_bytes()).hexdigest())
         published = {project: [dict(path='NexusPipeline.' + project + '.exe', sizeBytes=1, sha256=letter * 64)]
@@ -113,6 +116,7 @@ class RecipeTests(unittest.TestCase):
         desktop = dict(files=desktop_files, runtime=dict(version='44.9.0', sha256='d' * 64),
             runtimeIdentity=dict(runtimeProfileId='win-x64-en-zh-v1', runtimeProfileSha256='e' * 64, runtimeInventorySha256='f' * 64))
         value = create_manifest(source_root, source, 'test', published, desktop, 'a' * 64)
+        self.assertEqual('0.19.0', value['productVersion'])
         self.assertIsNone(value['sourceSha']); self.assertIsNone(value['sourceTreeSha'])
         self.assertEqual('desktop-runtime', next(item['kind'] for item in value['files']
             if item['path'] == 'resources/desktop/NexusPipeline.Launcher.exe'))

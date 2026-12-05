@@ -27,7 +27,7 @@
       "$ref": "common.schema.json#/$defs/releaseVersion"
     },
     "installationGeneration": {
-      "const": "g0180"
+      "const": "v1"
     },
     "rid": {
       "const": "win-x64"

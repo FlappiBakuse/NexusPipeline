@@ -160,7 +160,7 @@ public sealed class InstallerRecoveryTests
         Path.Combine(metadata.Paths.ManagerRoot, "nexus-installer-worker.exe"),
         Path.ChangeExtension(metadata.Engine, "msg"), metadata.Shortcut,
         Path.Combine(metadata.Application, "NexusPipeline.uninstall.exe"),
-        Path.Combine(metadata.Paths.GroupRoot, "NexusPipeline v0.18.0.lnk"),
+        Path.Combine(metadata.Paths.GroupRoot, "NexusPipeline.lnk"),
         Path.Combine(metadata.Paths.GroupRoot, "NexusPipeline Uninstall.lnk")
     ];
 

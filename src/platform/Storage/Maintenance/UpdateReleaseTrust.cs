@@ -1,7 +1,13 @@
+using System.Reflection;
+
 namespace NexusPipeline.Platform.Storage.Maintenance;
 
 public sealed class UpdateReleaseTrust
 {
+    internal static string CurrentVersion { get; } =
+        typeof(UpdateReleaseTrust).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
+            .InformationalVersion.Split('+')[0];
+
     internal UpdateTrustPolicy Policy { get; }
 
     public UpdateReleaseTrust(IReadOnlyDictionary<string, byte[]> publicKeys, Uri feedRoot, Uri storeRoot,
@@ -11,7 +17,7 @@ public sealed class UpdateReleaseTrust
     internal UpdateReleaseTrust(IReadOnlyDictionary<string, byte[]> publicKeys, Uri feedRoot, Uri storeRoot,
         IReadOnlyList<Uri> artifactRoots, long stableFloor, long prereleaseFloor, string payloadProfile)
     {
-        Policy = new(publicKeys, feedRoot, storeRoot, artifactRoots, stableFloor, prereleaseFloor, new(0, 18, 0), payloadProfile);
+        Policy = new(publicKeys, feedRoot, storeRoot, artifactRoots, stableFloor, prereleaseFloor, CurrentVersion, payloadProfile);
     }
 
     internal static UpdateReleaseTrust? Configured()

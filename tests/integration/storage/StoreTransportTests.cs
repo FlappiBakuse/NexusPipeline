@@ -135,7 +135,7 @@ public sealed class StoreTransportTests
         var redirectUri = new Uri(ExtensionCatalogFixture.Artifacts, "next.zip").AbsoluteUri;
         using var transport = new StoreHttpTransport(fixture.Catalog.Contracts, new StoreTrustPolicy(
             new Dictionary<string, byte[]> { ["fixture-only"] = fixture.Catalog.Signer.ExportSubjectPublicKeyInfo() },
-            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, new(0, 18, 0), "0.1.0"), () =>
+            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0"), () =>
         {
             var captured = Volatile.Read(ref epoch);
             var clientId = Interlocked.Increment(ref nextClient);
@@ -174,7 +174,7 @@ public sealed class StoreTransportTests
     private static StoreHttpTransport Transport(BoundPackageFixture fixture, HttpMessageHandler handler) =>
         new(fixture.Catalog.Contracts, new StoreTrustPolicy(
             new Dictionary<string, byte[]> { ["fixture-only"] = fixture.Catalog.Signer.ExportSubjectPublicKeyInfo() },
-            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, new(0, 18, 0), "0.1.0"),
+            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0"),
             () => new HttpClient(handler, disposeHandler: false));
 
     private static string PointerUri => new Uri(ExtensionCatalogFixture.MetadataRoot, "stable/index.json").AbsoluteUri;

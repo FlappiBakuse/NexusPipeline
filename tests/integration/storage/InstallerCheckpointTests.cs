@@ -135,7 +135,7 @@ public sealed class InstallerCheckpointTests
             if (fault == "numeric-string") value["version"] = "1";
             if (fault == "extra") value["foreign"] = true;
             File.WriteAllBytes(path, WindowsDataProtection.Transform(JsonSerializer.SerializeToUtf8Bytes(value),
-                Encoding.UTF8.GetBytes("nexus.installer.checkpoint/g0180/1"), protect: true));
+                Encoding.UTF8.GetBytes("nexus.installer.checkpoint/v1/1"), protect: true));
         }
         if (fault == "ciphertext") File.WriteAllBytes(path, [1, 2, 3]);
         if (fault == "member") File.WriteAllText(Path.Combine(directory, "foreign.txt"), "Retained foreign bytes");

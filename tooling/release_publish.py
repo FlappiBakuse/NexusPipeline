@@ -5,7 +5,6 @@ import urllib.error
 import urllib.parse
 import zipfile
 
-from legacy_updates import published_policy
 from release_provenance import positive, require
 
 
@@ -82,8 +81,7 @@ def publish_host(api, directory, verified, output, publish=False):
     repository = verified["provenance"]["repository"]
     source = verified["source"]["sourceCommit"]
     require(tag_source(api.fetch, repository, plan["tag"]) == source, "Existing release tag differs from candidate source")
-    barrier = published_policy(api.fetch)
-    result = {"status": "VERIFIED_NOT_PUBLISHED", "remoteWritten": False, "barrier": barrier,
+    result = {"status": "VERIFIED_NOT_PUBLISHED", "remoteWritten": False,
               "sourceCommit": source, "tag": plan["tag"]}
     if not publish:
         return result
@@ -95,7 +93,7 @@ def publish_host(api, directory, verified, output, publish=False):
             raise
         release = api.request(prefix, "POST", {"tag_name": plan["tag"], "target_commitish": source,
             "name": "NexusPipeline " + plan["tag"], "draft": True, "prerelease": True,
-            "body": "Install 0.18 in a new directory. See docs/users/install-018.md."})
+            "body": "NexusPipeline " + plan["tag"]})
     release_id = positive(release.get("id"))
     require(release.get("tag_name") == plan["tag"] and release.get("prerelease") is True,
             "Release identity differs from the candidate")
@@ -115,7 +113,6 @@ def publish_host(api, directory, verified, output, publish=False):
         require(final[name].get("id") == original["id"], "Release asset identity changed after upload")
         readback(api, repository, release_id, files[name], final[name], output / "final")
     require(tag_source(api.fetch, repository, plan["tag"]) == source, "Release tag changed before publication")
-    published_policy(api.fetch)
     api.request(prefix + "/" + str(release_id), "PATCH", {"draft": False, "prerelease": True})
     published = api.fetch(prefix + "/" + str(release_id))
     require(published.get("id") == release_id and published.get("tag_name") == plan["tag"] and

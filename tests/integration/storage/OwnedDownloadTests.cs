@@ -131,7 +131,7 @@ public sealed class OwnedDownloadTests
         _ = new InstalledPortFactory(instance, database, lease, resources, activator, contracts, index, new(null, null, null, null, null, null));
         using var handler = new ExtensionWorkflowFixture.TransferHandler(File.ReadAllBytes(fixture.Archive), false);
         using var transport = new StoreHttpTransport(contracts, new(new Dictionary<string, byte[]> { ["fixture-only"] = fixture.Catalog.Signer.ExportSubjectPublicKeyInfo() },
-            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, new(0, 18, 0), "0.1.0"), () => new HttpClient(handler, false));
+            ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0"), () => new HttpClient(handler, false));
         var saved = catalog.ReadCached(ExtensionStoreChannel.Stable)!;
         var request = new ExtensionApplyRequest(PayloadAction.Install, "fixture-plugin", 0, new HostSettingsStore(database).Read().Revision,
             saved.Identity, saved.Entries.Single());

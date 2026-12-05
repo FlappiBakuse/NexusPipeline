@@ -120,13 +120,10 @@ internal sealed class StartupProgress : IDisposable
     {
         Console.Error.WriteLine(JsonSerializer.Serialize(new { kind = "host.startup.failed", reason, errorCode }));
         if (!Environment.UserInteractive) return;
-        var detail = reason == "legacy_database_layout_requires_new_instance"
-            ? "检测到早期开发构建的单文件数据库。请在新的空目录安装，原实例的数据已保留。\n" +
-                "Single-file database from a development build detected. Install in a new empty directory. The original instance data is preserved.\n"
-            : reason == "database_set_incomplete"
-                ? "业务数据库组缺少文件。请保留当前目录，恢复完整备份后再启动。\n" +
-                    "Business database files are missing. Preserve this directory and restore a complete backup before starting.\n"
-                : "";
+        var detail = reason == "database_set_incomplete"
+            ? "业务数据库组缺少文件。请保留当前目录，恢复完整备份后再启动。\n" +
+                "Business database files are missing. Preserve this directory and restore a complete backup before starting.\n"
+            : "";
         MessageBoxW(IntPtr.Zero, $"NexusPipeline 启动失败 / Startup failed\n{detail}{reason}\n0x{errorCode:X8}\n{runtimeRoot}", "NexusPipeline", 0x10);
     }
 

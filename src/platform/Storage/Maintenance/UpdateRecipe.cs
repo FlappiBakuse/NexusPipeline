@@ -92,7 +92,6 @@ internal sealed record UpdateRecipe(UpdateRecipeBase? Base, ImmutableArray<Updat
         if (Base.ReleaseTag != "v" + original.HostVersion || Base.ManifestSha256 != actual.Sha256 ||
             Base.ManifestSha256 != release.PayloadManifestSha256 || Base.AssetSha256 != release.Artifact.Sha256 ||
             Base.ReleaseId != release.ReleaseId || Base.AssetId != release.AssetId ||
-            AutomaticUpdatePolicy.CompareVersions(original.HostVersion, "0.18.0") < 0 ||
             AutomaticUpdatePolicy.CompareVersions(manifest.HostVersion, original.HostVersion) <= 0) throw Invalid();
         var previous = original.Files.Select(file => new UpdateRecipeFile(file.RelativePath, file.SizeBytes, file.Sha256))
             .Append(new(ApplicationTree.ManifestPath, actual.SizeBytes, actual.Sha256)).ToDictionary(file => file.RelativePath, StringComparer.Ordinal);

@@ -91,7 +91,7 @@ def release_metadata(path, packages, profile):
         return {}
     require_no_links(path)
     document = json.loads(path.read_bytes())
-    if document.get('schemaVersion') != 2 or document.get('repository') != 'FlappiBakuse/NexusPipeline-Plugins':
+    if type(document.get('schemaVersion')) is not int or document['schemaVersion'] != 1 or document.get('repository') != 'FlappiBakuse/NexusPipeline-Plugins':
         raise ValueError('Distribution catalog owner differs')
     if document.get('channel', 'stable') != 'stable':
         raise ValueError('Stable signing cannot consume preview metadata')

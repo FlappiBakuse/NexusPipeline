@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 
 
 HOST = 'NexusPipeline.exe'
@@ -15,6 +16,18 @@ MANIFEST = 'resources/payload-manifest.json'
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('utf-8')
+
+
+def product_version(root, source_rows):
+    name = 'Directory.Build.props'
+    original = next(item for item in source_rows if item['path'] == name)
+    data = (root / name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != original['sha256']:
+        raise ValueError('Published version source changed')
+    version = ET.fromstring(data).findtext('./PropertyGroup/Version')
+    if not version:
+        raise ValueError('Published version source is missing its Version')
+    return version
 
 
 def kind(name):
@@ -41,6 +54,7 @@ def create_manifest(root, source, profile, published, desktop, frontend):
     if hashlib.sha256(raw).hexdigest() != source['sourceSnapshotHash']:
         raise ValueError('Application source manifest changed')
     source_rows = json.loads(raw)['files']
+    version = product_version(root, source_rows)
     readme = next(item for item in source_rows if item['path'] == 'tooling/application-readme.md')
     if hashlib.sha256(source_file.read_bytes()).hexdigest() != readme['sha256']:
         raise ValueError('Application README changed from the frozen source')
@@ -81,7 +95,7 @@ def create_manifest(root, source, profile, published, desktop, frontend):
         packageLockSha256=hashlib.sha256((root / 'tooling/desktop-tools/package-lock.json').read_bytes()).hexdigest(),
         bootstrapProtocolVersion=1, **runtime)
     inputs = dict(sourceSnapshotHash=source['sourceSnapshotHash'], sourceSha=commit, sourceTreeSha=tree,
-        hostVersion='0.18.0', sdkVersion='0.1.0', profile=profile, frontendHash=frontend, desktop=desktop_identity, files=rows)
-    return dict(schemaVersion=1, product='NexusPipeline', productVersion='0.18.0', installationGeneration='g0180', rid='win-x64',
+        hostVersion=version, sdkVersion='0.1.0', profile=profile, frontendHash=frontend, desktop=desktop_identity, files=rows)
+    return dict(schemaVersion=1, product='NexusPipeline', productVersion=version, installationGeneration='v1', rid='win-x64',
         sourceSha=commit, sourceTreeSha=tree, buildId=hashlib.sha256(canonical(inputs)).hexdigest(), frontendHash=frontend,
         desktop=desktop_identity, files=rows)

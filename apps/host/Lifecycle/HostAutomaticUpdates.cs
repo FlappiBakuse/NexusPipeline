@@ -157,9 +157,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
         {
             var channel = settings.Effective.Updates.Channel == UpdateChannel.Stable ? HostUpdateChannel.Stable : HostUpdateChannel.Prerelease;
             var feed = await _updates.RefreshAsync(Subject, channel, cancellation);
-            var release = feed.Releases.Where(item => AutomaticUpdatePolicy.CompareVersions(item.HostVersion, "0.18.0") > 0 &&
-                AutomaticUpdatePolicy.CompareVersions(item.MinReaderVersion, "0.18.0") <= 0)
-                .OrderByDescending(item => item.HostVersion, Comparer<string>.Create(AutomaticUpdatePolicy.CompareVersions)).FirstOrDefault();
+            var release = AutomaticUpdatePolicy.LatestReachableRelease(feed, UpdateReleaseTrust.CurrentVersion);
             Volatile.Write(ref _status, new(DateTimeOffset.UtcNow, release?.HostVersion, null));
             if (release is not null && _settings.Read().Saved.Revision == settings.Saved.Revision &&
                 _settings.Read().Effective.Updates is { CheckEnabled: true, AutoApplyEnabled: true })
@@ -190,7 +188,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
             { original = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, state.ExtensionId) ?? throw new IOException("automatic_extension_missing"); transaction.Commit(); }
             var candidate = catalog.Entries.SingleOrDefault(item => item.ExtensionId == state.ExtensionId);
             if (candidate is null || !_packages.IsAutomaticUpgrade(channel, candidate, original.Revision) ||
-                AutomaticUpdatePolicy.CompareVersions(candidate.MinHostVersion, "0.18.0") > 0) continue;
+                AutomaticUpdatePolicy.CompareVersions(candidate.MinHostVersion, UpdateReleaseTrust.CurrentVersion) > 0) continue;
             var current = _settings.Read();
             if (current.Saved.Revision != settings.Saved.Revision || !current.Effective.Updates.PluginAutoUpdateEnabled ||
                 current.Effective.Updates.PluginSource != settings.Effective.Updates.PluginSource) return;

@@ -73,8 +73,8 @@ internal static class InstallerMetadataInventory
         AddIfPresent("entry", Path.Combine(root, InstallationAnchor.PublicUninstaller));
         foreach (var (role, shortcut) in new[]
         {
-            ("desktop", Path.Combine(paths.DesktopRoot, "NexusPipeline v0.18.0.lnk")),
-            ("group", Path.Combine(paths.GroupRoot, "NexusPipeline v0.18.0.lnk")),
+            ("desktop", Path.Combine(paths.DesktopRoot, "NexusPipeline.lnk")),
+            ("group", Path.Combine(paths.GroupRoot, "NexusPipeline.lnk")),
             ("group", Path.Combine(paths.GroupRoot, InstallationAnchor.UninstallShortcut))
         })
         {
@@ -153,8 +153,8 @@ internal static class InstallerMetadataInventory
     {
         "uninstall" => name is "unins000.exe" or "unins000.dat" or "unins000.msg",
         "manager" => name is InstallationAnchor.IdentityFile or InstallationAnchor.WorkerFile,
-        "desktop" => name == "NexusPipeline v0.18.0.lnk",
-        "group" => name is "NexusPipeline v0.18.0.lnk" or InstallationAnchor.UninstallShortcut,
+        "desktop" => name == "NexusPipeline.lnk",
+        "group" => name is "NexusPipeline.lnk" or InstallationAnchor.UninstallShortcut,
         "entry" => name == InstallationAnchor.PublicUninstaller,
         _ => false
     };

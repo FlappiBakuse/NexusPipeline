@@ -16,7 +16,7 @@ internal sealed class UpdateFeedFixture : IDisposable
 
     internal UpdateFeedVerifier Verifier(byte[]? publicKey = null, long floor = 1) => new(Contracts,
         new UpdateTrustPolicy(new Dictionary<string, byte[]> { ["fixture-only"] = publicKey ?? Signer.ExportSubjectPublicKeyInfo() },
-            FeedRoot, StoreRoot, [Artifacts], floor, floor, new(0, 18, 0)));
+            FeedRoot, StoreRoot, [Artifacts], floor, floor, "0.18.0"));
 
     internal JsonObject Document(long sequence = 1, string channel = "stable", string version = "0.18.0")
     {

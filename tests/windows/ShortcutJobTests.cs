@@ -21,7 +21,7 @@ public sealed class ShortcutJobTests
         var scope = Guid.NewGuid().ToString("N");
         var paths = new InstallerPaths(Path.Combine(root, "installer-manager"), @"Software\NexusPipeline\Tests\Installer\" + scope);
         Directory.CreateDirectory(paths.GroupRoot);
-        var path = Path.Combine(paths.GroupRoot, "NexusPipeline v0.18.0.lnk");
+        var path = Path.Combine(paths.GroupRoot, "NexusPipeline.lnk");
         object? shell = null; object? shortcut = null;
         try
         {

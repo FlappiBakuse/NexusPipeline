@@ -8,7 +8,7 @@ namespace NexusPipeline.Platform.Storage.Installation;
 [SupportedOSPlatform("windows")]
 internal sealed class InstallationAnchor
 {
-    internal const string RegistryPath = @"Software\NexusPipeline.Generations\g0180\Installer";
+    internal const string RegistryPath = @"Software\NexusPipeline\Installer";
     internal const string IdentityFile = "identity.protected";
     internal const string WorkerFile = "nexus-installer-worker.exe";
     internal const string EngineEntry = "uninstall/unins000.exe";

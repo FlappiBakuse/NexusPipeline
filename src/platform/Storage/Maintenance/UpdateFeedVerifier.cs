@@ -38,7 +38,8 @@ internal sealed class UpdateFeedVerifier(ContractReader contracts, UpdateTrustPo
     }
 
     internal long Floor(HostUpdateChannel channel) => trust.Floor(channel);
-    internal Version ReaderVersion => trust.ReaderVersion;
+    internal bool CanRead(HostUpdateRelease release) =>
+        AutomaticUpdatePolicy.CompareVersions(release.MinReaderVersion, trust.ReaderVersion) <= 0;
     internal string PayloadProfile => trust.PayloadProfile;
     private static byte[] Own(ReadOnlyMemory<byte> input)
     {

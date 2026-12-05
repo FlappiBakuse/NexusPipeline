@@ -12,15 +12,15 @@ internal sealed class UpdateTrustPolicy
     private readonly Uri _feedRoot, _storeRoot;
     private readonly ImmutableArray<Uri> _artifactRoots;
     private readonly long _stableFloor, _prereleaseFloor;
-    internal Version ReaderVersion { get; }
+    internal string ReaderVersion { get; }
     internal string PayloadProfile { get; }
 
     internal UpdateTrustPolicy(IReadOnlyDictionary<string, byte[]> publicKeys, Uri feedRoot, Uri storeRoot,
-        IReadOnlyList<Uri> artifactRoots, long stableFloor, long prereleaseFloor, Version readerVersion, string payloadProfile = "production")
+        IReadOnlyList<Uri> artifactRoots, long stableFloor, long prereleaseFloor, string readerVersion, string payloadProfile = "production")
     {
         if (artifactRoots.Count is < 1 or > 8 || stableFloor is < 1 or > UpdateFeedPolicy.MaximumSequence ||
-            prereleaseFloor is < 1 or > UpdateFeedPolicy.MaximumSequence || readerVersion.Major < 0 ||
-            payloadProfile is not ("production" or "test")) throw Invalid();
+            prereleaseFloor is < 1 or > UpdateFeedPolicy.MaximumSequence ||
+            payloadProfile is not ("production" or "test") || !AutomaticUpdatePolicy.IsValidVersion(readerVersion)) throw Invalid();
         _keys = new(publicKeys, Invalid); _feedRoot = Root(feedRoot); _storeRoot = Root(storeRoot);
         _artifactRoots = artifactRoots.Select(Root).ToImmutableArray();
         _stableFloor = stableFloor; _prereleaseFloor = prereleaseFloor; ReaderVersion = readerVersion;

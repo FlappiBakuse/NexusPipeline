@@ -86,7 +86,7 @@ internal static class UpdateSourceSeed
         using var signer = ECDsa.Create(); signer.ImportPkcs8PrivateKey(Convert.FromBase64String(FixtureKey), out _);
         return new(contracts, new(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
             new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
-            [new("https://assets.example.test/releases/download/")], 1, 1, new(0, 18, 0), profile));
+            [new("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", profile));
     }
     internal static byte[] TestSigningKey() => Convert.FromBase64String(FixtureKey);
     private static string Digest(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));

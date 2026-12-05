@@ -55,7 +55,7 @@
 
 现有架构决策均保留可核对的背景记录：[Electron 选型](decisions/desktop-shell.md)、[资产准备](decisions/asset-preparation.md)、[秘密准备](decisions/secret-preparation.md)、[留存续办](decisions/retention-resume.md)。文档内容范围见[文档决策](decisions/documentation.md)，当前版本摘要见 [0.18.0](releases/0.18.0.md)。
 
-此外，`docs/users` 保留旧安装链接导航（更新屏障仍引用该路径）；`tooling/application-readme.md` 为成品随包说明，`apps/desktop/README.md` 为桌面模块入口，`metadata/README.md` 说明旧客户端发现协议，各自服务独立的消费场景。
+此外，`tooling/application-readme.md` 为成品随包说明，`apps/desktop/README.md` 为桌面模块入口。更新发现见[发布与成品](operations/release.md#更新发现)。
 
 ## 维护规则
 

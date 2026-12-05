@@ -17,7 +17,7 @@ public sealed class InstallerDestinationTests
         Directory.CreateDirectory(root);
         if (existing) Directory.CreateDirectory(application);
         var identity = Directory.Exists(application) ? PhysicalObjectIdentity.Read(application) : null;
-        var result = InstallationDestination.Inspect(application, Paths(root), []);
+        var result = InstallationDestination.Inspect(application, Paths(root));
         Assert.Equal(InstallationDestinationKind.New, result.Kind); Assert.Null(result.Identity);
         Assert.Equal(existing, Directory.Exists(application));
         if (existing) Assert.Equal(identity, PhysicalObjectIdentity.Read(application));
@@ -34,28 +34,26 @@ public sealed class InstallerDestinationTests
         if (!file) Directory.CreateDirectory(application);
         File.WriteAllText(marker, "Untouched user bytes");
         var identity = PhysicalObjectIdentity.Read(marker);
-        Assert.Throws<IOException>(() => InstallationDestination.Inspect(application, Paths(root), []));
+        Assert.Throws<IOException>(() => InstallationDestination.Inspect(application, Paths(root)));
         Assert.Equal("Untouched user bytes", File.ReadAllText(marker));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(marker));
         Assert.False(Directory.Exists(Path.Combine(root, "manager")));
     }
 
-    [Theory(DisplayName = "Current Installation Cannot Overlap Old Generation Roots Or Its External Metadata Manager")]
+    [Theory(DisplayName = "Installation Cannot Overlap Its External Metadata Manager")]
     [InlineData("equal")]
     [InlineData("inside")]
     [InlineData("parent")]
-    [InlineData("manager")]
-    public void ProtectsGenerationRoots(string relation)
+    public void ProtectsManagerRoot(string relation)
     {
         var root = NewRoot(); Directory.CreateDirectory(root);
-        var reserved = Path.Combine(root, "protected"); Directory.CreateDirectory(reserved);
+        var paths = Paths(root); Directory.CreateDirectory(paths.ManagerRoot);
         var target = relation switch
         {
-            "inside" => Path.Combine(reserved, "new"), "parent" => root,
-            "manager" => Path.Combine(root, "manager", "new"), _ => reserved
+            "inside" => Path.Combine(paths.ManagerRoot, "new"), "parent" => root, _ => paths.ManagerRoot
         };
-        Assert.Throws<IOException>(() => InstallationDestination.Inspect(target, Paths(root), [reserved]));
-        Assert.Empty(Directory.EnumerateFileSystemEntries(reserved));
+        Assert.Throws<IOException>(() => InstallationDestination.Inspect(target, paths));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(paths.ManagerRoot));
     }
 
     [Theory(DisplayName = "Owned And Retained Current Directories Keep Their Sealed Instance And Require Their Respective Installation Route")]
@@ -66,7 +64,7 @@ public sealed class InstallerDestinationTests
         using var fixture = new InstallerIdentityFixture();
         var identity = fixture.Identity with { State = retained ? "retained-data" : "active" };
         fixture.Save(InstallationIdentityCodec.Seal(identity));
-        var result = InstallationDestination.Inspect(fixture.Application, new(fixture.Manager, fixture.RegistryPath), []);
+        var result = InstallationDestination.Inspect(fixture.Application, new(fixture.Manager, fixture.RegistryPath));
         Assert.Equal(retained ? InstallationDestinationKind.Retained : InstallationDestinationKind.Owned, result.Kind);
         Assert.Equal(identity, result.Identity);
     }
@@ -78,7 +76,7 @@ public sealed class InstallerDestinationTests
         fixture.Save(InstallationIdentityCodec.Seal(fixture.Identity with { State = "retained-data" }));
         var path = Path.Combine(fixture.Application, ApplicationTree.HostEntry);
         File.WriteAllText(path, "Unknown replacement");
-        Assert.Throws<IOException>(() => InstallationDestination.Inspect(fixture.Application, new(fixture.Manager, fixture.RegistryPath), []));
+        Assert.Throws<IOException>(() => InstallationDestination.Inspect(fixture.Application, new(fixture.Manager, fixture.RegistryPath)));
         Assert.Equal("Unknown replacement", File.ReadAllText(path));
     }
 

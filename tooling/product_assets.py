@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
-import xml.etree.ElementTree as ET
 import zipfile
 import uuid
 
@@ -12,7 +11,7 @@ from binary_inputs import hash_file
 from artifact_lock import artifact_lock
 from build_inputs import python_inputs
 from desktop_bundle import require_no_links
-from application_manifest import MANIFEST, kind
+from application_manifest import MANIFEST, kind, product_version
 from product_assembly import owned_inventory
 from initial_extensions import from_assembly, records
 from source_snapshot import write_json
@@ -33,13 +32,8 @@ def read_assembly(directory):
         raise ValueError('Application assembly is incomplete or changed')
     source = assembly['source']
     manifest = json.loads(Path(source['sourceManifestPath']).read_bytes())
-    original = next(item for item in manifest['files'] if item['path'] == 'Directory.Build.props')
-    properties = Path(source['exportRoot']) / 'Directory.Build.props'
-    if hash_file(properties) != original['sha256']:
-        raise ValueError('Published version source changed')
-    version = ET.fromstring(properties.read_bytes()).findtext('.//Version')
-    if version != '0.18.0':
-        raise ValueError('This product generation requires Host 0.18.0')
+    version = product_version(Path(source['exportRoot']), manifest['files'])
+    update_recipe.version_key(version)
     return assembly, version, dict(path=str(receipt), sha256=hash_file(receipt))
 
 
@@ -110,7 +104,7 @@ def application_manifest(directory, assembly, version):
     manifest = json.loads(manifest_bytes)
     expected = [dict(**item, kind=kind(item['path'])) for item in assembly['files']
                 if item['path'] != MANIFEST]
-    if (manifest['schemaVersion'] != 1 or manifest['installationGeneration'] != 'g0180' or
+    if (manifest['schemaVersion'] != 1 or manifest['installationGeneration'] != 'v1' or
             manifest['productVersion'] != version or manifest['files'] != expected):
         raise ValueError('Public manifest differs from the assembled application')
     return manifest, manifest_bytes

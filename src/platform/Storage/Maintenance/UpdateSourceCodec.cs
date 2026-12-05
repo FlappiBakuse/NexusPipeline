@@ -117,7 +117,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         var verified = verifier.Verify(Read(source.Feed.Feed), Read(source.Feed.Signature), source.Feed.Identity.Channel);
         if (verified.Feed.Identity != source.Feed.Identity || verified.KeyId != source.Feed.KeyId ||
             verified.Feed.Releases.SingleOrDefault(item => item.HostVersion == source.HostVersion) != release ||
-            !Version.TryParse(release.MinReaderVersion.Split('-')[0], out var minimum) || minimum > verifier.ReaderVersion) throw Invalid();
+            !verifier.CanRead(release)) throw Invalid();
         RequireCurrentHead(source, database, head);
         return head;
     }

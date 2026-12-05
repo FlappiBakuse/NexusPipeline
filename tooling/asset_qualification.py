@@ -139,9 +139,9 @@ def reinstall_setup(command, target, manager, records, preserved, owned, output,
         runtimePhysicalObjectsPreserved=len(before['objects']), host=host, uninstall=removed)
 
 
-def qualify_setup(setup, output, records, environment, results, profile):
+def qualify_setup(setup, output, records, environment, results, profile, version):
     import winreg
-    key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NexusPipeline.PerUser.0.18_is1'
+    key = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\NexusPipeline.PerUser_is1'
     if profile == 'test':
         fixture = output / 'installer-context'
         fixture.mkdir()
@@ -171,12 +171,12 @@ def qualify_setup(setup, output, records, environment, results, profile):
     results['setupInstall'] = installed
     if installed['exitCode'] or owned_inventory(target, records) != records:
         raise ValueError('Setup installation differs from the assembly')
-    manager = fixture / 'installer-manager' if profile == 'test' else Path(os.environ['LOCALAPPDATA']) / 'NexusPipeline.Generations/g0180/installer'
+    manager = fixture / 'installer-manager' if profile == 'test' else Path(os.environ['LOCALAPPDATA']) / 'NexusPipeline/installer'
     inspect = execute([str(manager / 'nexus-installer-worker.exe'), 'installer-state', 'inspect', '--root', str(target)],
         output, 'setup-ownership', environment)
     results['setupOwnership'] = inspect
     owned = json.loads((output / 'setup-ownership.stdout.log').read_bytes())
-    if inspect['exitCode'] or owned['kind'] != 'owned' or owned['productVersion'] != '0.18.0':
+    if inspect['exitCode'] or owned['kind'] != 'owned' or owned['productVersion'] != version:
         raise ValueError('Actual Setup did not register its installation ownership')
     results['installedOwnership'] = owned
     results['setupHost'] = probe(target, target / 'runtime', output, 'setup', environment)
@@ -236,7 +236,8 @@ def run(args):
         extract(paths['Portable.zip'], portable, assembly['files'], records(from_assembly(assembly)))
         report['results']['missingRuntime'] = reject_missing_runtime(portable, output, environment)
         report['results']['portableHost'] = probe(portable, portable / 'runtime', output, 'portable', environment)
-        qualify_setup(paths['Setup.exe'], output, assembly['files'], environment, report['results'], assembly['profile'])
+        version = json.loads((portable / update_recipe.MANIFEST).read_bytes())['productVersion']
+        qualify_setup(paths['Setup.exe'], output, assembly['files'], environment, report['results'], assembly['profile'], version)
         report['status'] = 'PASS_SETUP_PORTABLE_RUNTIME'
         report['scope'] = 'Original assets, exact single-file payload, missing-runtime rejection, HTTP startup with installed .NET 10, default plugins, nonempty target rejection, actual Setup registration, retained-data reinstall with preserved runtime bytes and physical objects, original installation/runtime identity and actual native uninstall preserving exact runtime data. Desktop, data deletion and active current-generation transition qualification are separate.'
     except Exception as error:

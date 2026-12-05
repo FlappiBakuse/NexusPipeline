@@ -19,7 +19,7 @@ class StoreMetadataTests(unittest.TestCase):
                           sizeBytes=20, manifestSha256='b' * 64, metadata=deepcopy(self.metadata))
 
     def read(self):
-        self.path.write_text(json.dumps(dict(schemaVersion=2, repository='FlappiBakuse/NexusPipeline-Plugins',
+        self.path.write_text(json.dumps(dict(schemaVersion=1, repository='FlappiBakuse/NexusPipeline-Plugins',
                                             plugins=[self.entry])), encoding='utf-8')
         return release_metadata(self.path, [(self.package, self.manifest, None)], 'production')
 

@@ -39,7 +39,7 @@ internal static class WorkCrashFixture
         var activator = new ExtensionActivator(contracts, lease, resources);
         var verifier = new ExtensionCatalogVerifier(contracts, new StoreTrustPolicy(
             new Dictionary<string, byte[]> { ["fixture-only"] = input.PublicKey }, new("https://store.example.test/metadata/store/1/"),
-            [new Uri("https://assets.example.test/releases/download/")], 1, 1, new(0, 18, 0), "0.1.0"));
+            [new Uri("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", "0.1.0"));
         var catalog = new ExtensionCatalogStore(instance, database, lease, resources, contracts, verifier);
         if (adopted)
         {

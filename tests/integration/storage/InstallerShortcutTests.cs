@@ -53,7 +53,7 @@ public sealed class InstallerShortcutTests
         File.WriteAllBytes(target, "Controlled frozen shortcut target"u8.ToArray());
         var paths = new InstallerPaths(Path.Combine(root, "installer-manager"), @"Software\NexusPipeline\Tests\Installer\" + scope);
         Directory.CreateDirectory(paths.GroupRoot);
-        var path = Path.Combine(paths.GroupRoot, "NexusPipeline v0.18.0.lnk");
+        var path = Path.Combine(paths.GroupRoot, "NexusPipeline.lnk");
         Create(path, target, "");
         var expected = InstallerMetadataInventory.Capture(application, paths);
         if (mode == "arguments") Create(path, target, "--unexpected");

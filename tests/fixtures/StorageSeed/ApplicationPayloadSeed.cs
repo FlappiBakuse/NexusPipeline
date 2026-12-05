@@ -49,7 +49,7 @@ internal static class ApplicationPayloadSeed
         };
         var bytes = Canonical(new
         {
-            schemaVersion = 1, product = "NexusPipeline", productVersion = version, installationGeneration = "g0180", rid = "win-x64",
+            schemaVersion = 1, product = "NexusPipeline", productVersion = version, installationGeneration = "v1", rid = "win-x64",
             sourceSha = new string('c', 40), sourceTreeSha = new string('d', 40), buildId = new string('e', 64), frontendHash = new string('f', 64),
             desktop = new { entryPoint = ApplicationTree.DesktopEntry, appArchive = ApplicationTree.DesktopArchive,
                 runtime.electronVersion, runtime.electronArchiveSha256, packageLockSha256 = new string('a', 64), bootstrapProtocolVersion = 1,
@@ -68,11 +68,11 @@ internal static class ApplicationPayloadSeed
         included.Add(new { path = ApplicationTree.ManifestPath, sizeBytes = (long)manifest.Length, sha256 = Digest(manifest) });
         return Canonical(new
         {
-            schemaVersion = 1, packageKind = "update", product = "NexusPipeline", rid = "win-x64", installationGeneration = "g0180",
+            schemaVersion = 1, packageKind = "update", product = "NexusPipeline", rid = "win-x64", installationGeneration = "v1",
             target = new { version = root.GetProperty("productVersion").GetString(), buildId = root.GetProperty("buildId").GetString(),
                 frontendHash = root.GetProperty("frontendHash").GetString(), payloadManifestSha256 = Digest(manifest) }, @base = (object?)null,
             requirements = new { readerProtocol = 1, requiredCapabilities = new[] {
-                "payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1" }, routeId = "g0180-no-store-change-v1" },
+                "payload-manifest-v1", "single-delta-v1", "transaction-recovery-v1" }, routeId = "no-store-change-v1" },
             includedFiles = included.OrderBy(file => file.path, StringComparer.Ordinal), reusedFiles = Array.Empty<object>(),
             removedFiles = Array.Empty<object>(), bundledFiles = Array.Empty<object>(),
             manualCover = new { allowed = false, minimumSourceVersion = "0.18.0", exactBaseRequired = false,

@@ -56,9 +56,9 @@ internal sealed class ExtensionCatalogFixture : IDisposable
         Store = NewStore(Verifier);
     }
 
-    internal ExtensionCatalogVerifier NewVerifier(byte[] publicKey, long stableFloor = 1, long developFloor = 1) =>
+    internal ExtensionCatalogVerifier NewVerifier(byte[] publicKey, long stableFloor = 1, long developFloor = 1, string hostVersion = "0.18.0") =>
         new(Contracts, new StoreTrustPolicy(new Dictionary<string, byte[]> { ["fixture-only"] = publicKey },
-            MetadataRoot, [Artifacts], stableFloor, developFloor, new(0, 18, 0), "0.1.0"));
+            MetadataRoot, [Artifacts], stableFloor, developFloor, hostVersion, "0.1.0"));
 
     internal ExtensionCatalogStore NewStore(ExtensionCatalogVerifier verifier) => new(Instance, Database, Lease, Resources, Contracts, verifier);
     internal VerifiedExtensionCatalog Verify(SignedCatalogBytes bytes, ExtensionStoreChannel channel = ExtensionStoreChannel.Stable) =>

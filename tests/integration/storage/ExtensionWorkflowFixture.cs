@@ -38,7 +38,7 @@ internal sealed class ExtensionWorkflowFixture : IAsyncDisposable
         Handler = new(bytes, blockTransfer);
         var trust = new StoreTrustPolicy(new Dictionary<string, byte[]>
             { ["fixture-only"] = owner.Signer.ExportSubjectPublicKeyInfo() }, ExtensionCatalogFixture.MetadataRoot,
-            [ExtensionCatalogFixture.Artifacts], 1, 1, new(0, 18, 0), "0.1.0");
+            [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0");
         Transport = new(owner.Contracts, trust, () => new HttpClient(Handler, disposeHandler: false));
         Workflow = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources,
             owner.Index, owner.Store, Activator, Transport);

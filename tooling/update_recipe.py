@@ -58,13 +58,13 @@ def file_map(items, bundled=False):
 def validate(recipe):
     fields(recipe, FIELDS)
     require(type(recipe['schemaVersion']) is int and recipe['schemaVersion'] == 1 and recipe['packageKind'] in ('portable', 'update') and
-        recipe['product'] == 'NexusPipeline' and recipe['rid'] == 'win-x64' and recipe['installationGeneration'] == 'g0180', 'identity')
+        recipe['product'] == 'NexusPipeline' and recipe['rid'] == 'win-x64' and recipe['installationGeneration'] == 'v1', 'identity')
     target = recipe['target']
     fields(target, ('version', 'buildId', 'frontendHash', 'payloadManifestSha256'))
-    require(version_key(target['version']) >= version_key('0.18.0') and
-        all(digest(target[name]) for name in ('buildId', 'frontendHash', 'payloadManifestSha256')), 'target identity')
+    target_version = version_key(target['version'])
+    require(all(digest(target[name]) for name in ('buildId', 'frontendHash', 'payloadManifestSha256')), 'target identity')
     fields(recipe['requirements'], ('readerProtocol', 'requiredCapabilities', 'routeId'))
-    require(recipe['requirements'] == dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'), 'reader requirements')
+    require(recipe['requirements'] == dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='no-store-change-v1'), 'reader requirements')
     included, reused, removed = (file_map(recipe[name]) for name in ('includedFiles', 'reusedFiles', 'removedFiles'))
     bundled = file_map(recipe['bundledFiles'], bundled=True)
     require(not bundled or recipe['packageKind'] == 'portable', 'bundled update files')
@@ -81,7 +81,7 @@ def validate(recipe):
     if base is not None:
         fields(base, ('releaseTag', 'releaseId', 'assetId', 'assetSha256', 'payloadManifestSha256'))
         require(type(base['releaseTag']) is str and base['releaseTag'].startswith('v') and
-            version_key('0.18.0') <= version_key(base['releaseTag'][1:]) < version_key(target['version']) and
+            version_key(base['releaseTag'][1:]) < target_version and
             all(type(base[name]) is int and 1 <= base[name] <= 9007199254740991 for name in ('releaseId', 'assetId')) and
             all(digest(base[name]) for name in ('assetSha256', 'payloadManifestSha256')), 'exact base identity')
     require(not (reused or removed) or base is not None, 'missing exact base')
@@ -89,14 +89,16 @@ def validate(recipe):
     manual = recipe['manualCover']
     fields(manual, ('allowed', 'minimumSourceVersion', 'exactBaseRequired', 'requiresPostStartReconciliation', 'reason'))
     require(all(type(manual[name]) is bool for name in ('allowed', 'exactBaseRequired', 'requiresPostStartReconciliation')) and
-        manual['minimumSourceVersion'] == '0.18.0' and type(manual['reason']) is str and 0 < len(manual['reason']) <= 256, 'manual cover')
+        version_key(manual['minimumSourceVersion']) <= target_version and
+        type(manual['reason']) is str and 0 < len(manual['reason']) <= 256, 'manual cover')
     require(not manual['allowed'] or recipe['packageKind'] == 'update' and base is not None and not removed and
+        manual['minimumSourceVersion'] == base['releaseTag'][1:] and
         manual['exactBaseRequired'] and manual['requiresPostStartReconciliation'], 'unsafe manual cover')
     return recipe
 
 
 def create(application, manifest_bytes, package_kind, base=None, base_files=None, bundled_files=None):
-    require(application['schemaVersion'] == 1 and application['installationGeneration'] == 'g0180' and
+    require(application['schemaVersion'] == 1 and application['installationGeneration'] == 'v1' and
         json.loads(manifest_bytes) == application, 'application manifest')
     target_files = [{key: item[key] for key in ('path', 'sizeBytes', 'sha256')} for item in application['files']]
     target_files.append(dict(path=MANIFEST, sizeBytes=len(manifest_bytes), sha256=hashlib.sha256(manifest_bytes).hexdigest()))
@@ -109,13 +111,14 @@ def create(application, manifest_bytes, package_kind, base=None, base_files=None
     included = [item for item in target.values() if item not in reused]
     removed = [item for name, item in previous.items() if name not in target]
     manual = package_kind == 'update' and base is not None and not removed and HELPER in previous
-    return validate(dict(schemaVersion=1, packageKind=package_kind, product='NexusPipeline', rid='win-x64', installationGeneration='g0180',
+    return validate(dict(schemaVersion=1, packageKind=package_kind, product='NexusPipeline', rid='win-x64', installationGeneration='v1',
         target=dict(version=application['productVersion'], buildId=application['buildId'], frontendHash=application['frontendHash'],
             payloadManifestSha256=target[MANIFEST]['sha256']), base=base,
-        requirements=dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='g0180-no-store-change-v1'),
+        requirements=dict(readerProtocol=1, requiredCapabilities=CAPABILITIES, routeId='no-store-change-v1'),
         includedFiles=sorted(included, key=lambda item:item['path']), reusedFiles=sorted(reused, key=lambda item:item['path']),
         removedFiles=sorted(removed, key=lambda item:item['path']), bundledFiles=sorted(bundled_files or [], key=lambda item:item['path']),
-        manualCover=dict(allowed=manual, minimumSourceVersion='0.18.0', exactBaseRequired=base is not None,
+        manualCover=dict(allowed=manual, minimumSourceVersion=base['releaseTag'][1:] if base else application['productVersion'],
+            exactBaseRequired=base is not None,
             requiresPostStartReconciliation=True, reason='exact-base-online-reconciliation' if manual else 'use-setup-or-new-portable-directory')))
 
 
@@ -137,10 +140,10 @@ def parse(raw):
 def guides(recipe):
     validate(recipe)
     target, base = recipe['target'], recipe['base']
-    identity = (f"Target / 目标: {target['version']}\nBuild: {target['buildId']}\nPlatform / 平台: win-x64 / g0180\n"
+    identity = (f"Target / 目标: {target['version']}\nBuild: {target['buildId']}\nPlatform / 平台: win-x64 / v1\n"
         f"Exact baseline / 精确基线: {base['releaseTag'] + ' / ' + base['payloadManifestSha256'] if base else 'none / 无'}\n")
-    chinese = 'Setup 用于安装或维护安装版；Portable 用于新的空目录。Update 交由宿主执行，包内说明和配方不覆盖应用文件。\n0.17 与 0.18 使用独立新目录，不复制旧数据。更新、移动或备份前退出本实例的宿主、桌面、托盘与任务进程，保留 runtime 和已有插件。\n'
-    english = 'Use Setup for installation or installed-instance maintenance and Portable for a new empty directory. Let the Host apply Update; package metadata does not own application files.\nKeep 0.17 and 0.18 in separate directories. Exit the instance Host, desktop, tray and task processes before updating, moving or backing up; preserve runtime and existing plugins.\n'
+    chinese = 'Setup 用于安装或维护安装版；Portable 用于新的空目录。Update 交由宿主执行，包内说明和配方不覆盖应用文件。\n更新、移动或备份前退出本实例的宿主、桌面、托盘与任务进程，保留 runtime 和已有插件。\n'
+    english = 'Use Setup for installation or installed-instance maintenance and Portable for a new empty directory. Let the Host apply Update; package metadata does not own application files.\nExit the instance Host, desktop, tray and task processes before updating, moving or backing up; preserve runtime and existing plugins.\n'
     if recipe['manualCover']['allowed']:
         chinese += '仅上列精确基线允许手动覆盖。先在实例外保留完整备份，仅复制下列包含文件，保留复用文件；不要复制 package-info 或改动用户数据。重启后需在线确权或同版本 Setup 完成安装归属校验；失败时退出已核验进程并恢复匹配的应用与状态，保留未知进程和 journal。\n'
         english += 'Manual copying requires the exact baseline above. Keep a complete external backup, copy only included application files and preserve reused files; do not copy package-info or change user data. After restart, online ownership reconciliation or same-version Setup is required. On failure, exit verified instance processes and restore matching application and state; preserve unknown processes and journals.\n'

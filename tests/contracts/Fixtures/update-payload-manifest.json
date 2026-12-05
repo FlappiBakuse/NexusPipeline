@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "product": "NexusPipeline",
   "productVersion": "0.18.0",
-  "installationGeneration": "g0180",
+  "installationGeneration": "v1",
   "rid": "win-x64",
   "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "sourceTreeSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

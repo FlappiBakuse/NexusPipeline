@@ -35,7 +35,7 @@ internal sealed class InstallerIdentityFixture : IDisposable
         File.WriteAllBytes(WorkerPath, "Controlled identity worker bytes"u8.ToArray());
         Directory.CreateDirectory(Path.GetDirectoryName(EnginePath)!);
         File.WriteAllBytes(EnginePath, "Controlled native engine bytes"u8.ToArray());
-        Identity = new("nexus.installation", 1, "g0180", Guid.NewGuid(), InstallationIdentityCodec.UserSid,
+        Identity = new("nexus.installation", 1, "v1", Guid.NewGuid(), InstallationIdentityCodec.UserSid,
             Application, PhysicalObjectIdentity.Read(Application), runtime.InstanceId, PhysicalObjectIdentity.Read(runtime.RuntimeRoot),
             new('c', 64), "0.18.0", "active", DateTimeOffset.UtcNow, FileProof(WorkerPath), FileProof(EnginePath));
         Anchor = new(Manager, RegistryPath);
@@ -59,18 +59,18 @@ internal sealed class InstallerIdentityFixture : IDisposable
         {
             case "format": value["format"] = "other.installation"; break;
             case "version": value["version"] = 2; break;
-            case "generation": value["generation"] = "g0176"; break;
+            case "generation": value["generation"] = "unknown"; break;
             case "user": value["userSid"] = "S-1-5-18"; break;
             case "extra": value["foreign"] = true; break;
             case "missing": value.Remove("runtimeId"); break;
             case "state": value["state"] = "pending-legacy"; break;
-            case "product": value["productVersion"] = "0.17.6"; break;
+            case "product": value["productVersion"] = "0.19.0-alpha.1"; break;
             case "native": value["nativeEngine"]!["sha256"] = "unverified"; break;
             case "numeric-string": value["version"] = "1"; break;
             default: throw new ArgumentException(fault);
         }
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
-        return WindowsDataProtection.Transform(bytes, Encoding.UTF8.GetBytes("nexus.installation/g0180/1"), protect: true);
+        return WindowsDataProtection.Transform(bytes, Encoding.UTF8.GetBytes("nexus.installation/v1/1"), protect: true);
     }
 
     internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

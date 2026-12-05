@@ -64,11 +64,6 @@ def run_check(root, kind, plan, partner, output):
 
     save()
     try:
-        if any(path == "update-policy.json" or path.startswith("metadata/updates/")
-               for path in plan["changedPaths"]):
-            from legacy_updates import check
-            report["discovery"] = check(root, plan["base"])
-            save()
         scope = plan["scope"]
         if not (scope["projects"] or scope["extensions"]):
             python("source-check", root, "tooling/nexus.py", "check", "--scope", "source")

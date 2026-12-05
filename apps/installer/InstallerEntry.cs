@@ -168,7 +168,7 @@ internal static class InstallerEntry
     private static int Inspect(string action, string root)
     {
         var paths = InstallerPaths.Current();
-        var destination = InstallationDestination.Inspect(root, paths, InstallerPaths.ProtectedRoots());
+        var destination = InstallationDestination.Inspect(root, paths);
         var metadata = InstallerMetadataInventory.Capture(destination.Root, paths);
         if (destination.Kind == InstallationDestinationKind.New && metadata.Uninstall.Exists)
             throw new IOException("installer_unanchored_native_registration");

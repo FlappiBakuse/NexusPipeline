@@ -1,3 +1,5 @@
+using NexusPipeline.Platform.Storage.Maintenance;
+
 namespace NexusPipeline.Platform.Extensions;
 
 public sealed class ExtensionReleaseTrust
@@ -16,6 +18,6 @@ public sealed class ExtensionReleaseTrust
     public ExtensionReleaseTrust(IReadOnlyDictionary<string, byte[]> publicKeys, Uri metadataRoot,
         IReadOnlyList<Uri> artifactRoots, long stableFloor, long developFloor)
     {
-        Policy = new(publicKeys, metadataRoot, artifactRoots, stableFloor, developFloor, new(0, 18, 0), "0.1.0");
+        Policy = new(publicKeys, metadataRoot, artifactRoots, stableFloor, developFloor, UpdateReleaseTrust.CurrentVersion, "0.1.0");
     }
 }

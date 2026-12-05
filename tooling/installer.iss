@@ -4,7 +4,7 @@ AppName=NexusPipeline
 AppVersion=@@VERSION@@
 AppVerName=NexusPipeline v@@VERSION@@
 AppPublisher=FlappiBakuse
-DefaultDirName={localappdata}\NexusPipeline-0.18
+DefaultDirName={localappdata}\Programs\NexusPipeline
 DefaultGroupName=NexusPipeline
 UninstallDisplayIcon={app}\NexusPipeline.exe
 UninstallFilesDir={app}\uninstall
@@ -88,9 +88,9 @@ Name: desktopicon; Description: "{cm:DesktopIcon}"; Flags: unchecked
 @@FILES@@
 
 [Icons]
-Name: "{code:InstallerGroup}\NexusPipeline v@@VERSION@@"; Filename: "{app}\NexusPipeline.exe"; Check: NewInstallation
+Name: "{code:InstallerGroup}\NexusPipeline"; Filename: "{app}\NexusPipeline.exe"; Check: NewInstallation
 Name: "{code:InstallerGroup}\NexusPipeline Uninstall"; Filename: "{app}\NexusPipeline.uninstall.exe"; Check: NewInstallation
-Name: "{code:InstallerDesktop}\NexusPipeline v@@VERSION@@"; Filename: "{app}\NexusPipeline.exe"; Tasks: desktopicon; Check: NewInstallation
+Name: "{code:InstallerDesktop}\NexusPipeline"; Filename: "{app}\NexusPipeline.exe"; Tasks: desktopicon; Check: NewInstallation
 
 [Run]
 Filename: "{app}\NexusPipeline.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent unchecked

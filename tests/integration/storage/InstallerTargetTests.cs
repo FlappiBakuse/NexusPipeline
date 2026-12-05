@@ -47,7 +47,7 @@ public sealed class InstallerTargetTests
         {
             var json = JsonNode.Parse(bytes)!.AsObject();
             if (fault == "extra") json["unknown"] = true;
-            if (fault == "generation") json["installationGeneration"] = "g0176";
+            if (fault == "generation") json["installationGeneration"] = "unknown";
             if (fault == "path") json["files"]![0]!["path"] = "../outside.exe";
             if (fault == "production") { json["sourceSha"] = null; json["sourceTreeSha"] = null; }
             bytes = Encoding.UTF8.GetBytes(json.ToJsonString());

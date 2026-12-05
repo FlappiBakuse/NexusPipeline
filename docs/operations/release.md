@@ -7,7 +7,7 @@
 - 纯文档或纯本机测试改动会直接通过检查，空生产闭包不启动编译器。
 - 未知共享输入会扩大到 Host、Maintenance、Web、桌面模块及两个默认插件；SDK 或契约改动会覆盖真实预装消费方。
 - Host 编译隐含当前 Web 产物；桌面应用由锁定的官方 `@electron/asar` 打包器与原生 npm 锁生成 `resources/app.asar`，不用语法检查替代真实生产装配。装配器、桌面维护测试与原生浏览器 runner 共用有界归档校验，核对全部成员、SHA-256 完整性与当前源码；构建依赖与原始生产记录保留在显式仓外工作区。
-- 需要预装插件时，先一次解析官方 Plugins `develop` 的完整 SHA，后续全程消费该固定 checkout。SDK 基于本次 Host 源码通过 `sdk-packages --compile-only` 构建（独立消费者只编译不跑测试，回执中 `runtimeConsumers` 与 `lifecycle` 标 `NOT_RUN`；默认 SDK 入口才追加前端生命周期行为测试）。插件在仓外隔离 checkout 导入该 SDK，再调用现役前后端构建与打包脚本，两个原始 checkout 始终保持干净。
+- 需要预装插件时，先一次解析官方 Plugins `next` 的完整 SHA，后续全程消费该固定 checkout。SDK 基于本次 Host 源码通过 `sdk-packages --compile-only` 构建（独立消费者只编译不跑测试，回执中 `runtimeConsumers` 与 `lifecycle` 标 `NOT_RUN`；默认 SDK 入口才追加前端生命周期行为测试）。插件在仓外隔离 checkout 导入该 SDK，再调用现役前后端构建与打包脚本，两个原始 checkout 始终保持干净。
 - PR 构建产物与生产编译不具备正式候选或发布资格。插件 PR 另行保护 `canonical catalog`、根投影、发行 state 与 `packages`，两仓入口都会重算完整差异并拒绝手工修改生成物。
 
 工作流命令：
@@ -47,13 +47,13 @@ Git 导出仅证明源码固定；正式发布 writer 还必须向 GitHub 服务
 
 - **创建纯数据候选**：`tooling/release_check.py host-candidate` 基于生产 assets receipt 核对装配源码摘要及两仓干净 Git 原字节来源，输出 `CANDIDATE_CREATED_NOT_QUALIFIED`（环境变量中的 run ID 不授予发布资格）。参数包括 `--source-root`、`--source-commit`、`--partner-root`、`--partner-commit`、`--assets-receipt` 及新建仓外 `--output`。
 - **服务端只读核验**：`tooling/release_check.py publish-only --kind host --run-id <原run> --writer-id <当前run> --artifact-id <原artifact> --output <新仓外目录>` 默认仅做校验：向 GitHub 查询官方工作流、原 attempt 的成功 job、artifact 归属/时间/摘要以及两仓 commit/tree 与受保护分支可达性，下载原 artifact 后核对完整清单。同一次 run 不能同时充当原候选与 writer，Test 或本地来源直接拒绝。
-- **显式发布（`--publish`）**：额外要求当前 writer 的服务端身份与 `main` 控制 checkout 原字节一致；Host tag 须已指向候选源码，且 0.18 更新屏障须先从官方 `main` 固定 SHA 回读。同 tag 下同名异字节、重名、多余或缺失资产一律拒绝；每个资产均核对服务端 ID、`uploaded`、长度与摘要并下载回读，整组复核无误后才公开 Release。writer 全程不调用编译器或打包器。
+- **显式发布（`--publish`）**：额外要求当前 writer 的服务端身份与 `main` 控制 checkout 原字节一致，Host tag 须已指向候选源码。同 tag 下同名异字节、重名、多余或缺失资产一律拒绝；每个资产均核对服务端 ID、`uploaded`、长度与摘要并下载回读，整组复核无误后才公开 Release。writer 全程不调用编译器或打包器。
 
 生产信任尚未配置时状态保持 `PENDING`。完整资产验收要求见[发布验收](#发布验收)。提交、推送、PR、tag、`workflow_dispatch` 与正式发布均须分别获得维护者授权。
 
-## 旧客户端发现
+## 更新发现
 
-`metadata/updates/legacy-policy.json` 是历史更新屏障的权威文件，仓库根目录的 `update-policy.json` 为其逐字节投影。`tooling/legacy_updates.py check --base origin/main` 负责校验历史前缀、旧发现 JSON、`metadata/updates/v1/channels.json` 中的 0.18 发现目标、0.18 屏障与新安装说明，相关改动会自动纳入 Host PR 检查。正式发布前还须核对官方合入、固定地址回读及真实 0.17.6 客户端行为。0.17 升级至 0.18 须使用独立目录与实例，保留旧版本及数据；详见[安装与启动](../user/install.md)。
+Host 通过签名 Update Feed 发现更新。Feed 可同时包含多个升级阶段，客户端按各条目的最低读取版本选择当前可直达的最高版本。准备下载时重新核对目标条目的读取门槛。
 
 ## 插件目录元数据
 
@@ -71,7 +71,7 @@ Git 导出仅证明源码固定；正式发布 writer 还必须向 GitHub 服务
 
 装配根目录直接包含 `NexusPipeline.exe`、`NexusPipeline.update.exe`、`README.md`、`resources/desktop` 与 `resources/payload-manifest.json`（内部程序集身份仍为 Host 与 Maintenance）。默认插件作为一次性初始化输入单独登记在装配回执的 `initialExtensions` 中，不计入应用文件清单：Portable 将签名目录、选择清单与两个默认插件包放入 `package-info/initial-extensions`，Setup 则将其封装在安装器内部并于安装时释放到临时区；初始化成功后自动清理，更新包不携带这些材料。运行期唯一插件加载目录为 `runtime/extensions`。无参数启动默认使用装配根下的 `runtime`；本机装配回执与用户数据留在本机，不打入公开 ZIP。
 
-- **公开清单与桌面归档**：公开清单采用 `schemaVersion=1`、`installationGeneration=g0180`，条目记录 `path`、`sizeBytes`、`sha256` 与 `kind`。桌面清单绑定 ASAR、包锁与官方 Electron 归档，运行时裁剪保留 `en-US` 与 `zh-CN` 两个 locale 并校验全部选中文件摘要。桌面 ASAR 独占工作槽按锁文件、平台、Node/npm 身份与安装树内容复用依赖；桌面源码或打包器变化时重新打包，消费前逐字节核对 ASAR 成员。生产源码记录真实 Git commit/tree；本地未提交 Test 清单保留 `null`，生产入口直接拒绝此类身份。SDK、`profile` 与 `storeBinding` 均取自受信准备上下文并核对程序托管身份。
+- **公开清单与桌面归档**：公开清单采用 `schemaVersion=1`、`installationGeneration=v1`，条目记录 `path`、`sizeBytes`、`sha256` 与 `kind`。桌面清单绑定 ASAR、包锁与官方 Electron 归档，运行时裁剪保留 `en-US` 与 `zh-CN` 两个 locale 并校验全部选中文件摘要。桌面 ASAR 独占工作槽按锁文件、平台、Node/npm 身份与安装树内容复用依赖；桌面源码或打包器变化时重新打包，消费前逐字节核对 ASAR 成员。生产源码记录真实 Git commit/tree；本地未提交 Test 清单保留 `null`，生产入口直接拒绝此类身份。SDK、`profile` 与 `storeBinding` 均取自受信准备上下文并核对程序托管身份。
 - **更新配方**：Portable 与 Update 包均携带 `package-info/recipe.json` 及中英文说明。配方 `schemaVersion=1` 要求包含、复用、删除三类文件集合互斥且精确覆盖目标清单，元数据不落入应用文件树。首个 0.18 发行使用完整包；后续同代增量更新绑定原 manifest、官方 release/asset ID 与包摘要，复用文件取自已校验的原应用，遇到缺失、替换、未知文件或基线不符即拒绝。
 
 ## Setup 打包

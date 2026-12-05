@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Extensibility;
 using NexusPipeline.Platform.Extensions;
 using Windows.Security.Cryptography;
 using Windows.Security.Cryptography.Core;
@@ -22,6 +23,43 @@ public sealed class CatalogTrustTests
         var verifier = new ExtensionCatalogVerifier(fixture.Contracts, ExtensionReleaseTrust.Configured()!.Policy);
         var catalog = verifier.Verify(bytes.Pointer, bytes.Catalog, bytes.Signature, ExtensionStoreChannel.Stable);
         Assert.Equal("fixture-only", catalog.KeyId);
+    }
+
+    [Theory]
+    [InlineData("0.19.0", "0.19.0", true)]
+    [InlineData("0.19.0", "0.20.0", false)]
+    [InlineData("0.19.0-rc.1", "0.19.0-beta.2", true)]
+    [InlineData("0.19.0-rc.1", "0.19.0-rc.1", true)]
+    [InlineData("0.19.0-rc.1", "0.19.0", false)]
+    public void AppliesSameHostVersionToCatalogAndManifest(string hostVersion, string minimum, bool allowed)
+    {
+        using var fixture = new ExtensionCatalogFixture();
+        var verifier = fixture.NewVerifier(fixture.Signer.ExportSubjectPublicKeyInfo(), hostVersion: hostVersion);
+        var signed = fixture.Signed(edit: document => document["entries"]![0]!["minHostVersion"] = minimum);
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = "nexus.extension.manifest", version = 1, extensionId = "fixture-plugin",
+            artifactName = "FixturePlugin", displayName = "Fixture plugin", packageVersion = "0.5.0",
+            kind = "managed-code", minHostVersion = minimum, sdkVersion = SdkIdentity.Version,
+            contractFingerprint = SdkIdentity.ContractFingerprint, capabilities = Array.Empty<string>(),
+            permissions = new { }, managed = new { entryAssembly = "Fixture.dll", entryType = "Fixture.Extension" }
+        });
+        var admission = new ExtensionManifestAdmission(fixture.Contracts, hostVersion);
+        VerifiedExtensionCatalog Refresh() => verifier.Verify(signed.Pointer, signed.Catalog, signed.Signature, ExtensionStoreChannel.Stable);
+
+        if (allowed)
+        {
+            var catalog = Refresh();
+            fixture.NewStore(verifier).Accept(Guid.NewGuid(), "fixture", catalog);
+            Assert.Equal(minimum, Assert.Single(catalog.Entries).MinHostVersion);
+            Assert.Equal(minimum, admission.ReadCurrent(manifest, "fixture-plugin").MinHostVersion);
+        }
+        else
+        {
+            Assert.Equal("extension_catalog_signature_invalid", Assert.Throws<IOException>(() => Refresh()).Message);
+            Assert.Equal("extension_host_version_unsupported",
+                Assert.Throws<JsonException>(() => admission.ReadCurrent(manifest, "fixture-plugin")).Message);
+        }
     }
 
     [Fact(DisplayName = "Catalog Trust Requires A Complete P256 SubjectPublicKeyInfo")]

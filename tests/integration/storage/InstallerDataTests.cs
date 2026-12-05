@@ -149,7 +149,7 @@ public sealed class InstallerDataTests
         else if (fault == "namespace") File.WriteAllText(Path.Combine(store.DirectoryPath, "foreign.txt"), "Unknown retained bytes");
         else
         {
-            var entropy = Encoding.UTF8.GetBytes("nexus.installer.data-removal/g0180/1");
+            var entropy = Encoding.UTF8.GetBytes("nexus.installer.data-removal/v1/1");
             var plain = WindowsDataProtection.Transform(File.ReadAllBytes(path), entropy, protect: false);
             var document = JsonNode.Parse(plain)!;
             if (fault == "format") document["format"] = "other.data-removal";

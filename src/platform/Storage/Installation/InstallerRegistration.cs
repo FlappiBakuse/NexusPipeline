@@ -109,7 +109,7 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
             if (original.Ownership.Exists)
             {
                 var retained = new InstallerRetainedRuntime(paths);
-                retained.RequireDestination(InstallationDestination.Inspect(root, paths, InstallerPaths.ProtectedRoots()), checkpoint: true);
+                retained.RequireDestination(InstallationDestination.Inspect(root, paths), checkpoint: true);
                 retained.Admit(retained.Read(pending), setup, workRoot);
             }
             else if (original.Uninstall.Exists || original.Files.Length != 0) throw InstallationIdentityCodec.Invalid();
@@ -118,7 +118,7 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
             if (!InstallerMetadataInventory.Equal(expected, _store.Capture(root))) throw InstallationIdentityCodec.Invalid();
             return;
         }
-        var destination = InstallationDestination.Inspect(root, paths, InstallerPaths.ProtectedRoots());
+        var destination = InstallationDestination.Inspect(root, paths);
         if (destination.Kind == InstallationDestinationKind.Owned || transactionId == Guid.Empty ||
             !InstallationIdentityCodec.Digest(manifestSha256)) throw InstallationIdentityCodec.Invalid();
         var metadata = InstallerMetadataInventory.Capture(destination.Root, paths);
@@ -242,7 +242,7 @@ internal sealed class InstallerRegistration(InstallerPaths paths, string profile
         { source.CopyTo(output); output.Flush(flushToDisk: true); }
         var worker = InstallerMetadataInventory.CaptureFile("manager", pendingPath);
         var engine = metadata.Files.Single(file => file.Role == "uninstall" && file.Name == "unins000.exe");
-        var identity = new InstallationIdentity("nexus.installation", 1, "g0180", original?.InstallationId ?? frame.TransactionId, InstallationIdentityCodec.UserSid,
+        var identity = new InstallationIdentity("nexus.installation", 1, "v1", original?.InstallationId ?? frame.TransactionId, InstallationIdentityCodec.UserSid,
             frame.Root, payload.RootIdentity, runtime.InstanceId, PhysicalObjectIdentity.Read(runtimeRoot), payload.ManifestSha256,
             payload.Manifest.HostVersion, "active", original?.CreatedAt ?? DateTimeOffset.UtcNow, Proof(worker), Proof(engine));
         var files = metadata.Files.Where(file => file.Role != "manager" || file.Name != InstallationAnchor.WorkerFile)

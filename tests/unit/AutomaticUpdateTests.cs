@@ -1,4 +1,5 @@
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Core.Extensions;
 using Xunit;
 
 namespace NexusPipeline.CoreTests;
@@ -24,6 +25,21 @@ public sealed class AutomaticUpdateTests
     [InlineData("0.18.0", "0.18.0", 0)]
     public void UsesReleaseOrder(string candidate, string installed, int expected)
         => Assert.Equal(expected, Math.Sign(AutomaticUpdatePolicy.CompareVersions(candidate, installed)));
+
+    [Fact(DisplayName = "Automatic And Window Selection Advance Through The Highest Reachable Release")]
+    public void SelectsSteppingStone()
+    {
+        var artifact = new HostUpdateArtifact("https://example.test/Update.zip", 1, new('a', 64));
+        var store = new UpdateStoreBinding(ExtensionStoreChannel.Stable, Guid.NewGuid(), 1,
+            "https://example.test/catalog.json", new('b', 64), "https://example.test/catalog.sig.json");
+        var next = new HostUpdateRelease("0.19.0", "0.18.0", artifact, new('c', 64), DateTimeOffset.UnixEpoch, store, 1, 2);
+        var later = next with { HostVersion = "0.20.0", MinReaderVersion = "0.19.0" };
+        var patch = next with { HostVersion = "0.18.1" };
+        var feed = new HostUpdateFeed(new(HostUpdateChannel.Stable, 1, new('d', 64)), [later, next, patch]);
+        Assert.Equal(next, AutomaticUpdatePolicy.LatestReachableRelease(feed, "0.18.0"));
+        Assert.Equal(later, AutomaticUpdatePolicy.LatestReachableRelease(feed, "0.19.0"));
+        Assert.Null(AutomaticUpdatePolicy.LatestReachableRelease(feed, "0.20.0"));
+    }
 
     [Fact(DisplayName = "Next Startup Cannot Apply In The Current Session And Manual Now Is Never Implicitly Started")]
     public void DefersStartupUpdates()
