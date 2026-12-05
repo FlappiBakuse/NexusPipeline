@@ -21,32 +21,32 @@
 | 主题 | 主要维护位置 | 代码或机器权威 |
 |---|---|---|
 | 系统分层与模块边界 | [架构](architecture/overview.md) | `apps/host/Composition`、`src/core`、`src/platform` |
-| 用例与跨域调用归属 | [Storage owner](architecture/storage-owners.md) | `apps/host/Control`、`src/platform/Storage` |
-| 配置来源、活动进度与同步 | [配置生命周期](architecture/configuration.md) | `src/core/Configuration`、`Storage/Configuration` |
-| 普通重试与冷恢复 | [状态与重试](architecture/state-and-retry.md) | `src/core/Execution`、`Storage/Execution` |
+| 用例与跨域调用归属 | [Storage owner](architecture/storage-owners.md) | `apps/host/Control`、`src/platform` |
+| 配置来源、活动进度与同步 | [配置生命周期](architecture/configuration.md) | `src/core/Configuration`、`src/platform/Configuration` |
+| 普通重试与冷恢复 | [状态与重试](architecture/state-and-retry.md) | `src/core/Execution`、`src/platform/Execution` |
 | 启动流程与历史按需加载 | [启动](architecture/startup.md) | `apps/host/Composition`、`Storage/Sqlite` |
 | GUI、托盘与启动反馈 | [桌面启动](architecture/desktop-startup.md) | `apps/host/Desktop`、`apps/desktop` |
 | 进程归属与观察 | [进程归属](architecture/process-ownership.md) | `src/platform/Processes` |
 | 页面与公共组件边界 | [前端架构](architecture/frontend.md) | `apps/web/src` |
-| 自动化定义、排序与交换 | [自动化](reference/automation.md) | `src/core/Automation`、`Storage/Automation` |
+| 自动化定义、排序与交换 | [自动化](reference/automation.md) | `src/core/Automation`、`src/platform/Automation` |
 | WAL 状态库、透明文件、事务、备份与回收 | [存储](reference/storage.md) | `Storage/Sqlite`、`RuntimeLayout` |
 | 活动恢复额度的检索入口 | [恢复容量](reference/recovery-capacity.md) | 额度与冻结规则由[存储准入](reference/storage.md#启动与恢复准入)维护 |
-| 快照、CAS、补丁与原生编辑 | [配置存储](reference/configuration-storage.md) | `Storage/Configuration` |
-| 执行计划、日志与截图 | [执行](reference/execution.md) | `Storage/Execution` |
-| worker、项目输入与目标控制 | [执行 provider](reference/execution-providers.md) | `Storage/Extensions`、`sdk/dotnet` |
-| 调度、通知与完成动作 | [调度](reference/scheduling.md) | `Storage/Scheduling`、`Storage/Notifications` |
-| 插件信任、安装与生命周期 | [扩展](reference/extensions.md) | `src/core/Extensions`、`Storage/Extensions` |
+| 快照、CAS、补丁与原生编辑 | [配置存储](reference/configuration-storage.md) | `src/platform/Configuration` |
+| 执行计划、日志与截图 | [执行](reference/execution.md) | `src/platform/Execution` |
+| worker、项目输入与目标控制 | [执行 provider](reference/execution-providers.md) | `src/platform/Extensions`、`sdk/dotnet` |
+| 调度、通知与完成动作 | [调度](reference/scheduling.md) | `src/platform/Scheduling`、`src/platform/Notifications` |
+| 插件信任、安装与生命周期 | [扩展](reference/extensions.md) | `src/core/Extensions`、`src/platform/Extensions` |
 | 插件前端与数据端口 | [扩展前端](reference/extension-frontend.md) | SDK 与 Host frontend bridge |
 | UI 属性、事件与 slot | [前端 ABI](reference/frontend-abi.md) | [ui-elements](../contracts/ui-elements.json) 及其生成物 |
 | 草稿、历史窗口与媒体释放 | [Web 状态](reference/frontend-state.md) | `apps/web/src/app`、`control`、`pages` |
 | 原生会话、签名与退出 | [桌面授权](reference/desktop-authorization.md) | `apps/host/Control/Http/DesktopControl.cs`、`apps/desktop` |
-| 设置、即时保存与系统效果 | [设置](reference/settings.md) | `src/core/Settings`、`Storage/Settings` |
-| 秘密持久化与撤销 | [秘密](reference/secrets.md) | `Storage/Secrets` |
+| 设置、即时保存与系统效果 | [设置](reference/settings.md) | `src/core/Settings`、`src/platform/Settings` |
+| 秘密持久化与撤销 | [秘密](reference/secrets.md) | `src/platform/Security` |
 | HTTP、CLI、MCP 访问边界 | [控制面](reference/control-http.md)、[CLI 菜单](reference/cli-menu.md) | `apps/host/Control`、`contracts/schemas/control-*.schema.json` |
 | schema 与公开协议 | [契约](reference/contracts.md)、[SDK](reference/sdk.md) | `contracts/schemas`、`contracts/sdk-exports.json`、`sdk` |
-| 项目编译与公开预览 | [项目编译](reference/compilation.md) | `Storage/Extensions`、`sdk` |
+| 项目编译与公开预览 | [项目编译](reference/compilation.md) | `src/platform/Extensions`、`sdk` |
 | 判定脚本与系统探测 | [判定](reference/judgement.md) | `src/platform/Execution/Judgement` |
-| Android 模拟器目标 | [模拟器目标](reference/emulator-targets.md) | `Storage/Emulation`；厂商规则归 Plugins |
+| Android 模拟器目标 | [模拟器目标](reference/emulator-targets.md) | `src/platform/Emulation`；厂商规则归 Plugins |
 | 工具参数与依赖锁 | [命令参考](reference/commands.md) | `tooling`、`global.json`、原生锁 |
 | 命名与文件组织 | [开发规范](development/naming.md) | 功能内聚、阅读成本、语法与契约门禁 |
 | 性能优先与校验边界 | [编码规范](development/coding-standards.md) | 外部边界一次校验、六条底线与过度防御禁令 |

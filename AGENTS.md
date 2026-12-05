@@ -16,7 +16,8 @@
 | 模块 | 代码路径 | 首读文档 |
 |---|---|---|
 | 领域规则与 ports | `src/core` | [架构](docs/architecture/overview.md) |
-| SQL、文件、恢复与副作用 | `src/platform/Storage` | [用例归属](docs/architecture/storage-owners.md)、[存储](docs/reference/storage.md) |
+| 共享 SQLite、文件与恢复内核 | `src/platform/Storage/{Sqlite,Files,Recovery}` | [用例归属](docs/architecture/storage-owners.md)、[存储](docs/reference/storage.md) |
+| 领域编排、持久化与副作用 | `src/platform/<Domain>` | [用例归属](docs/architecture/storage-owners.md) |
 | 组合根、HTTP、CLI、MCP | `apps/host` | [控制面](docs/reference/control-http.md) |
 | Web / Electron | `apps/web`、`apps/desktop` | [前端](docs/architecture/frontend.md)、[桌面启动](docs/architecture/desktop-startup.md) |
 | 安装、更新与卸载 | `apps/installer`、`apps/maintenance`、`apps/uninstaller` | [维护生命周期](docs/operations/installation.md) |
@@ -30,7 +31,7 @@
 - **恢复与副作用安全**：执行恢复或配置还原前，必须先核验旧 writer 已完整停止，并核对资源与实例身份；面对未知的外部副作用只能只读核对，禁止自动重放。
 - **身份与来源隔离**：普通重试、冷恢复后继与原操作查询各自保持独立身份；配置来源、调用输入、活动输出与长期发布分开管理。
 - **秘密边界**：秘密仅能经专用能力与内存保护区处理，不得写入普通 DTO、普通草稿、浏览器存储、日志或回执。`keep`、`set`、`clear` 必须通过明确意图表达。
-- **文本与代码组织**：手写文本统一使用 UTF-8 编码与 LF 换行。按功能、资源生命周期和契约组织文件，使用能清晰表达职责的命名。文件超过 800 个物理行或函数超过 100 行时，应审查其职责划分与导航成本；详见[命名与文件组织](docs/development/naming.md)。
+- **文本与代码组织**：手写文本统一使用 UTF-8 编码与 LF 换行。按功能、资源生命周期和契约组织文件，使用能清晰表达职责的命名。单个生产源码文件最多 800 个物理行，控制流最多嵌套 4 层（线性 `else if` 链计 1 层）。优先保留高内聚，减少不足 40 个有效行且无独立边界的文件。仅在函数超过 200 行，或超过 100 行且嵌套超过 4 层时审查拆分；详见[命名与文件组织](docs/development/naming.md)。
 - **生成物与路径隔离**：所有生成文件统一通过权威生成器更新，禁止手填指纹、SDK 身份或 PASS。依赖、构建、测试实例和报告均写入显式仓外根目录；本机临时材料放入 Temp。
 - **删除前核对**：删除代码前必须核对符号引用、全部编译上下文及[加载入口](docs/architecture/overview.md#从运行入口定位)；公开 SDK、序列化类型、原生 ABI 与动态注册入口须有独立的保留或删除依据。
 
@@ -39,7 +40,7 @@
 - 未发布迭代原地维护当前实现和测试，禁止递增内部版本或保留旧格式兼容与 fallback。运行版本守卫 `python -B tooling/nexus.py check --scope versions`。守卫报错须暂停版本变更，向用户说明位点、理由和影响，取得明确授权后再决定后续操作。
 
 - 按 [CONTRIBUTING](CONTRIBUTING.md) 集中完成选定代码、必要断言与文档修改，再合并执行去重的定向验证；遇到失败时只补修并复验受影响项。
-- 文本与源码规则检查：`python -B tooling/nexus.py check --scope source`；涉及契约改动时追加 `check --scope contracts`。
+- 文本与源码规则检查：`python -B tooling/nexus.py check --scope source`。统一 Lint 入口为 `python -B tooling/nexus.py check --scope lint`；涉及契约改动时追加 `check --scope contracts`。
 - C# 定向编译示例：`python -B tooling/nexus.py build --profile test --project NexusPipeline.Core --output <仓外构建槽>`。
 - 产品假设验证按[验证规范](docs/development/validation.md)选择当前有效的 group/method；Web 验证参数见[前端验证](docs/development/frontend-testing.md)。文档修改须检查链接与路径，并运行 `git diff --check`。
 - `PASS`、`FAIL`、`NOT_RUN`、`BLOCKED` 须按实际执行范围如实记录。未提交输入记为 `local-uncommitted`，commit/tree 填 `null`；原有产物保留其冻结身份。

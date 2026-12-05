@@ -1,6 +1,6 @@
 # Storage 用例归属
 
-`src/platform/Storage` 同时承载领域编排流程与底层持久化实现，不能单凭目录名将其理解为纯数据库访问层。总体分工为：Host Control 用例处理传输协议、当前权限与入口参数，下表各流程 owner 编排业务步骤，Core 维护纯领域规则；SQL、物理文件、恢复记录与外部副作用均由各自明确的 owner 管理。
+各领域的编排与持久化 owner 位于 `src/platform/<Domain>`。Host Control 处理传输协议、当前权限与入口参数，Core 维护纯领域规则。共享 SQLite、文件和恢复基础设施位于 [Storage](../../src/platform/Storage)。Roslyn 源码守卫 `STORAGE_NO_UPWARD_DEPENDENCY` 阻止该目录引用上层业务命名空间。
 
 | 控制面用例入口 | 流程 owner | Core 纯规则 | SQL 与文件介质 | 恢复与副作用边界 |
 |---|---|---|---|---|
@@ -21,6 +21,8 @@
 ## 共享基础设施与主调用链
 
 `RuntimePayloadReclamation` 在独占启动恢复窗口内遍历业务表引用和冻结载荷的引用闭包，回收零引用行。业务 owner 各自持有并发布其计划与证据，回收在业务生产者开始前结束。
+
+Platform 组合入口注册运行库和实例租约钩子。新库在建库事务内初始化设置和凭据身份。写事务经配置快照、运行配置与秘密绑定的同步回调提交 SQLite，随后发布扩展资产和变更信号。提交失败时，配置快照和扩展资产按原顺序清理。维护域的启动编排构造各域的恢复 handler，由通用恢复协调器执行。
 
 `NexusStateDatabase` 单写门、`InstanceLease`、`ResourceLeaseManager` 与 `RecoveryIndex` 提供全局并发与安全基础设施，但不充当第二套业务状态权威。普通启动由 `StateDatabase.OpenCurrent` 与 `StartupJournalRecovery` 负责身份、格式与当前恢复候选核验；显式完整诊断则经 `JournalStartupAdmission` 在单次核验作用域内复用同一只读 `NexusStateDatabase` 检查全部历史库存与停止证明（当前 schema 为唯一准入，旧版或未知原字节只读拒绝）。各 journal 类型的 typed owner 各自维护计划与物理证据，未知副作用一律不自动重放。
 

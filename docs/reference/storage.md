@@ -2,6 +2,10 @@
 
 `runtime/instance.json` 记录实例 ID 和 `dataFormatVersion`，`instance.lock` 独占同一实例。用户文件位于 `runtime/data`，包括 `config`、`judgements`、`profiles`、`logs/host`、`logs/runs`、`screenshots`、`plugins`、`attachments` 与 `backups`。`runtime/secrets` 保管 DPAPI 密文，`extensions` 保存插件载荷及可独立核验的安装回执，`temp` 保存下载、文件交换和工作副本。
 
+## 源码位置
+
+共享存储内核包含 [SQLite](../../src/platform/Storage/Sqlite)、[文件与归档](../../src/platform/Storage/Files)和[恢复](../../src/platform/Storage/Recovery)。配置事务位于 [Configuration](../../src/platform/Configuration)，各用例的持久化职责见[用例归属](../architecture/storage-owners.md)。
+
 ## JSON 配置
 
 `data/config` 包含 `settings.json`、`interface.json`、`notifications.json`、`roots.json`、`accounts.json`、`scripts.json`、`bindings.json`、`queues.json` 和 `schedules.json`。文件采用缩进的 UTF-8 JSON 和 LF 换行。单文件写入先同步同目录的暂存文件，再原子重命名。跨文件更新先写完全部暂存文件，再发布 `.commit-pending.json` 并逐一重命名，完成后记录目录修订并移除提交标记。重启按标记和已发布的文件内容继续，随后验证引用关系。

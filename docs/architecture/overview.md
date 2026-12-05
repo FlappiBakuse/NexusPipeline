@@ -44,15 +44,15 @@ flowchart LR
 
 | 业务事实 | 归属领域 | 主要实现位置 |
 |---|---|---|
-| 脚本、账号、绑定与队列定义 | Automation | `src/core/Automation`、`Storage/Automation` |
-| 运行受理、调用额度、预算与结果 | Execution | `src/core/Execution`、`Storage/Execution` |
-| 已保存配置修订、调用输入与外部原现场 | Configuration | `src/core/Configuration`、`Storage/Configuration` |
-| 日程 occurrence、分钟水位与等待状态 | Scheduling | `Storage/Scheduling` |
-| 历史记录、日志与截图投影 | Records | `Storage/Records` |
-| 插件安装、激活与 scope | Extensions | `Storage/Extensions`、`src/platform/Extensions` |
-| 秘密、通知、设置与维护事务 | 对应领域 | `Storage/Secrets`、`Notifications`、`Settings`、`Maintenance` |
+| 脚本、账号、绑定与队列定义 | Automation | `src/core/Automation`、`src/platform/Automation` |
+| 运行受理、调用额度、预算与结果 | Execution | `src/core/Execution`、`src/platform/Execution` |
+| 已保存配置修订、调用输入与外部原现场 | Configuration | `src/core/Configuration`、`src/platform/Configuration` |
+| 日程 occurrence、分钟水位与等待状态 | Scheduling | `src/platform/Scheduling` |
+| 历史记录、日志与截图投影 | Records | `src/platform/Records` |
+| 插件安装、激活与 scope | Extensions | `src/platform/Extensions` |
+| 秘密、通知、设置与维护事务 | 对应领域 | `src/platform/Security`、`src/platform/Notifications`、`src/platform/Settings`、`src/platform/Maintenance` |
 
-上表中的 `Storage/` 均位于 `src/platform/Storage`。更细粒度的调用边界见[Storage 用例归属](storage-owners.md)。派生缓存与索引仅用于加速读取，业务权威始终归属原领域 owner。
+共享存储内核位于 [Storage](../../src/platform/Storage)，包含 SQLite、文件与恢复基础设施。更细粒度的调用边界见[Storage 用例归属](storage-owners.md)。派生缓存与索引仅用于加速读取，业务权威始终归属原领域 owner。
 
 ## 核心业务主线
 

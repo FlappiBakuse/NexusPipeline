@@ -21,7 +21,7 @@
 
 用户主动触发「读取现有配置」走独立导入用例：仅更新明确绑定的账号快照，不启动脚本，也不写入上游原文件；遇到未知路径、缺失文件或空内容时直接拒绝，不会生成默认空快照。专项脚本的来源识别与前置检查由各自专项声明约束。
 
-相关代码：[ExecutionAdmissionPort.cs](../../src/platform/Storage/Execution/ExecutionAdmissionPort.cs)、[InitialConfigurationSnapshots.cs](../../src/platform/Storage/Configuration/InitialConfigurationSnapshots.cs)、[ConfigurationImportService.cs](../../src/platform/Storage/Configuration/ConfigurationImportService.cs)。
+相关代码：[ExecutionAdmissionPort.cs](../../src/platform/Execution/Admission/ExecutionAdmissionPort.cs)、[InitialConfigurationSnapshots.cs](../../src/platform/Configuration/InitialConfigurationSnapshots.cs)、[ConfigurationImportService.cs](../../src/platform/Configuration/ConfigurationImportService.cs)。
 
 ## 普通重试接续
 
@@ -29,7 +29,7 @@
 
 即便关闭了长期保存开关，活动输出在同一次运行的普通重试中仍会正常接续；运行最终是否推进账号长期修订仍遵循既有同步策略。跨 run、独立队列项以及冷恢复后继则各自走独立准入。
 
-相关代码：[ConfigurationRunPreparation.cs](../../src/platform/Storage/Configuration/ConfigurationRunPreparation.cs)；重试身份与分类规则见[状态、普通重试与冷恢复](state-and-retry.md)。
+相关代码：[ConfigurationRunPreparation.cs](../../src/platform/Configuration/ConfigurationRunPreparation.cs)；重试身份与分类规则见[状态、普通重试与冷恢复](state-and-retry.md)。
 
 ## 自动同步
 
@@ -50,7 +50,7 @@
 
 专项首次选择配置时通过已安装 adapter 解析候选，在同一配置批次内原子提交初始快照与绑定来源；`$script-source` 记录不可覆盖的绑定来源，供原生编辑、来源发现与任务计划共用。所有写入继续通过原 `operationId` 支持结果查询与幂等重放。
 
-相关代码：[TaskAdapterService.cs](../../src/platform/Storage/Extensions/TaskAdapterService.cs)；补丁格式权威：[config-patch.schema.json](../../contracts/schemas/config-patch.schema.json)。
+相关代码：[TaskAdapterService.cs](../../src/platform/Extensions/Adapters/TaskAdapterService.cs)；补丁格式权威：[config-patch.schema.json](../../contracts/schemas/config-patch.schema.json)。
 
 ## 验证要点
 

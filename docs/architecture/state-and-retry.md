@@ -25,7 +25,7 @@
 
 “无标记退出”分支仅适用于具备完整停止、收集与配置还原证据的普通进程执行。禁止仅凭 `Business == Unverified` 扩大重试范围，也禁止为让测试通过而伪造业务成功或失败标记。结果分类、原始证据与重试资格必须分别表达，并在真实消费链中贯通。
 
-代码依据：[StepEvidenceFactory.cs](../../src/platform/Storage/Execution/StepEvidenceFactory.cs)、[RetryDecision.cs](../../src/core/Execution/RetryDecision.cs)。
+代码依据：[StepEvidenceFactory.cs](../../src/platform/Execution/Runtime/StepEvidenceFactory.cs)、[RetryDecision.cs](../../src/core/Execution/RetryDecision.cs)。
 
 ## 普通重试的执行顺序
 
