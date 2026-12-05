@@ -20,7 +20,7 @@ export async function formReviewContract(): Promise<string[]> {
     return await new Promise<Response>(resolve => pending.push({ path: body.rootPath, resolve, signal: init?.signal ?? undefined }));
   }));
   store.state.capabilities = { instanceId: 'root-fixture', hostVersion: '0.18.0', capabilities: ['automation.read'] };
-  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script')) as AutomationBundle['scripts'][number]);
+  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as AutomationBundle['scripts'][number]);
   script.value.id = crypto.randomUUID(); script.value.kind = 'generic';
   const paths = scriptPaths(store, script.value);
   paths.root = ''; paths.executable = ''; paths.arguments = ''; paths.configuration = ''; paths.logs = '';

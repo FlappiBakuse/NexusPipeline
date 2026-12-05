@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
 import { computed, onBeforeUnmount, reactive, ref, toRefs, watch } from 'vue';
 import { draftPresentation, draftDirective as vDraft } from '../app/draft-presentation';
@@ -8,7 +8,7 @@ import { NotificationCredentials, NotificationCommands, type NotificationSession
 import { observationLabel, usePendingObservation } from './pending-observation';
 import { validateForm } from '../components/form-validation';
 import { t } from '../app/locale';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 import './notification-messages';
 import {
   newNotification,

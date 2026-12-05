@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -87,9 +87,9 @@ internal sealed class LocalTokenControl(ControlAuthentication authority, Control
             using var body = await SecretRequestBody.ReadAsync(context, 0);
             return Results.Json(new { operationId = operation, cancelled = tokens.Cancel(operation) });
         }
-        catch (UnauthorizedAccessException) { return ControlErrors.Result(403, "access_denied"); }
-        catch (SecretBodyException error) { return ControlErrors.Result(error.Status, "control_token_body_invalid"); }
-        catch (ArgumentException) { return ControlErrors.Result(400, "request_identity_invalid"); }
+        catch (UnauthorizedAccessException) { return ControlErrors.Result(403, "access_denied", default); }
+        catch (SecretBodyException error) { return ControlErrors.Result(error.Status, "control_token_body_invalid", default); }
+        catch (ArgumentException) { return ControlErrors.Result(400, "request_identity_invalid", default); }
     }
 
     private static string Header(HttpRequest request, string name) =>

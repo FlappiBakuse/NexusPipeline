@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
 import { t } from '../app/locale';
-import type { ConfigurationStore } from '../app/store-ports';
+import type { ConfigurationStore } from '../app/store';
 import FormSelect from '../components/FormSelect';
 import { ControlFailure, objectValue } from '../control/client';
 import { automationOutcomeUnknown } from '../control/automation';
@@ -9,7 +9,7 @@ import type { ExtensionDetails } from '../control/extensions';
 import { createIdentity } from '../control/identity';
 import AdapterDiagnostics from './AdapterDiagnostics.vue';
 import { adapterCommand, adapterResult, adapterSelection, type AdapterResult, type AdapterSource } from './adapter-contracts';
-import { configurationDrafts } from './configuration-drafts';
+import { configurationDrafts } from '../app/editor-drafts';
 import { observationLabel, usePendingObservation } from './pending-observation';
 import './configuration-messages';
 

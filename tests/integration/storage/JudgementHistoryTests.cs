@@ -6,8 +6,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -25,7 +25,7 @@ public sealed class JudgementHistoryTests
         await using (var step = new JudgementOwnedStep(fixture, http.Observe))
         {
             step.Prepare(); step.Start();
-            Assert.Equal(37, await step.Writer!.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(37, await step.Writer!.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
             await step.Collect(); await step.Complete();
         }
         var source = fixture.Source;
@@ -71,7 +71,7 @@ public sealed class JudgementHistoryTests
         Assert.All(state.Jobs, job =>
         {
             var closure = new JobClosureStore(source.Instance, source.Database, new())
-                .ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId);
+                .ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId, null);
             Assert.NotNull(closure);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         });

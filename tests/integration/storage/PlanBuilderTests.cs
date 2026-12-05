@@ -3,7 +3,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 
@@ -211,12 +211,12 @@ public sealed class PlanBuilderTests
         if (change is "delete" or "replace")
         {
             var before = fixture.Snapshot();
-            Assert.IsAssignableFrom<IOException>(Record.Exception(() => fixture.Builder.Freeze(draft)));
+            Assert.IsAssignableFrom<IOException>(Record.Exception(() => fixture.Builder.Freeze(draft, null)));
             AssertUnchanged(fixture, before);
         }
         else
         {
-            using var prepared = fixture.Builder.Freeze(draft);
+            using var prepared = fixture.Builder.Freeze(draft, null);
             Assert.Equal(original.Steps[0].ExecutablePath, prepared.Plan.ReadWire().Steps[0].ExecutablePath);
         }
     }
@@ -258,7 +258,7 @@ public sealed class PlanBuilderTests
         {
             using var other = new PlanBuilderFixture();
             Assert.Equal("runtime_exclusive_lease_required", Assert.Throws<IOException>(() =>
-                new ExecutionPlanBuilder(fixture.Instance, fixture.Database, new(), other.Lease, new(5, 6, 7))).Message);
+                new ExecutionPlanBuilder(fixture.Instance, fixture.Database, new(), other.Lease, new(5, 6, 7), null)).Message);
         }
         else
         {

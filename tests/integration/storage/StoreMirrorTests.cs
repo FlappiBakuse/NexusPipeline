@@ -5,9 +5,7 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -80,7 +78,7 @@ public sealed class StoreMirrorTests
             }
             await Task.Delay(25, deadline.Token);
         }
-        var bound = new ExtensionPayloadBinding(owner.Instance, owner.Database, owner.Contracts, roots).Read(journal);
+        var bound = new ExtensionPayloadBinding(owner.Instance, owner.Database, owner.Contracts, roots).Read(journal, null);
         Assert.Equal(JournalPhase.Committed, bound.Registered.Phase); Assert.NotNull(bound.Commit);
     }
 }

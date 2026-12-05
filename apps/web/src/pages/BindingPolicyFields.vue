@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed, ref } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
 import { desktop } from '../app/desktop';
 import { usePathPicker } from './editor-path-picker';
-import { useEditorNotifications } from './editor-notification-choices';
+import { useEditorNotifications } from './notification-types';
 import { hookPaths } from './hook-paths';
 import { t } from '../app/locale';
 

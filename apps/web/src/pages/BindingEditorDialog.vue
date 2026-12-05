@@ -4,9 +4,9 @@ import { arrayValue, booleanValue, ControlFailure, enumValue, integerValue, obje
 import { automationOutcomeUnknown } from '../control/automation';
 import { observationLabel, usePendingObservation } from './pending-observation';
 import { createIdentity } from '../control/identity';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { registerMessages, t } from '../app/locale';
-import { configurationDrafts } from './configuration-drafts';
+import { configurationDrafts } from '../app/editor-drafts';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 
 registerMessages({

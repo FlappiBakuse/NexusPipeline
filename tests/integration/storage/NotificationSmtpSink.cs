@@ -48,7 +48,7 @@ internal sealed class NotificationSmtpSink : IAsyncDisposable
                 path = script, sha256 = Convert.ToHexStringLower(SHA256.HashData(_scriptFile))
             }));
             _ = _job.Start(python, ["-B", script, _root], _root, Guid.NewGuid(), Guid.NewGuid(), identity =>
-                File.WriteAllBytes(Path.Combine(_root, "owner.json"), JsonSerializer.SerializeToUtf8Bytes(identity)));
+                File.WriteAllBytes(Path.Combine(_root, "owner.json"), JsonSerializer.SerializeToUtf8Bytes(identity)), null);
             var ready = OwnedCrashProcess.ReadReportAsync(Path.Combine(_root, "ready.json")).GetAwaiter().GetResult();
             if (ready.GetProperty("status").GetString() != "ready") throw new IOException("smtp_fixture_start_failed");
             Port = ready.GetProperty("port").GetInt32();

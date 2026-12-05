@@ -5,10 +5,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
@@ -29,7 +29,7 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
     {
         var secretPolicy = new SecretAccessPolicy(Source.Instance, Source.Database, Source.Lease, Execution.Resources);
         Installation = new(managedPayloadEdit: Inputs.Populate, catalog: Execution.CreateCatalog(),
-            portDependencies: new(null, null, secretPolicy, null, null, null),
+            portDependencies: new(null, null, secretPolicy, null, null, null, null, null, null, null),
             originalManifest: Inputs.Manifest, originalManifestBytes: Inputs.ManifestBytes,
             payloadRoots: new(AppContext.BaseDirectory, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         Adapters = new(Source.Instance, Source.Database, Source.Lease, Execution.Resources, new(),
@@ -67,9 +67,9 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
         new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(
             ConfigurationRevisionStore.Identity(Guid.NewGuid(), Subject, saved), saved, DateTimeOffset.UtcNow);
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index,
-            Execution.Inbox, new(15, 15, 15), payloadRoots: Installation.Roots);
+            Execution.Inbox, new(15, 15, 15), payloadRoots: Installation.Roots, observer: null, judgementRuntime: null, providers: null);
         Service.ConfigureTaskAdapters(Adapters);
-        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index, Execution.Inbox);
+        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index, Execution.Inbox, null, null, null);
         Consumer.ConfigureTaskAdapters(Adapters);
     }
 
@@ -84,7 +84,7 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
         var binding = Source.Definitions.Read().Bindings.Single(item => item.Id == Source.OtherBinding);
         var installed = new ExtensionInstalledEvidence(Source.Instance, Source.Database, new(), Installation.Roots).ReadCurrent("bettergi")!;
         return new(Guid.NewGuid(), binding.Id, binding.Revision, "bettergi", installed.Metadata.Revision,
-            [new("one-dragon", new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Read(Address)!.Revision, "")]);
+            [new("one-dragon", new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Read(Address)!.Revision, "")], default);
     }
 
     internal AttemptAcceptanceResult Start(Guid operation) => Service.Start(operation, Subject,

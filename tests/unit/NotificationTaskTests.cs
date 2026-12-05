@@ -89,11 +89,11 @@ public sealed class NotificationTaskTests
         var removed = NotificationTaskPolicy.Remove(catalog, catalog.Revision, task.Id, task.Revision);
         Assert.Equal(selection.TaskIds.ToArray(), NotificationTaskPolicy.ValidateSelection(removed, selection, selection).TaskIds.ToArray());
         Assert.Equal("notification_target_not_found", Assert.Throws<NotificationTaskException>(() =>
-            NotificationTaskPolicy.ValidateSelection(removed, selection)).Message);
+            NotificationTaskPolicy.ValidateSelection(removed, selection, null)).Message);
         Assert.Throws<NotificationTaskException>(() => NotificationTaskPolicy.ValidateSelection(removed,
             new([task.Id, Guid.NewGuid()]), selection));
         Assert.Empty(NotificationTaskPolicy.ValidateSelection(removed, new([]), selection).TaskIds);
-        Assert.Throws<NotificationTaskException>(() => NotificationTaskPolicy.ValidateSelection(catalog, new([task.Id, task.Id])));
+        Assert.Throws<NotificationTaskException>(() => NotificationTaskPolicy.ValidateSelection(catalog, new([task.Id, task.Id]), null));
     }
 
     [Theory(DisplayName = "Invalid Notification Timeouts And Smtp Ports Never Become Saved Definitions")]

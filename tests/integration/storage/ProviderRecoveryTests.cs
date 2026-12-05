@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -29,7 +30,7 @@ public sealed class ProviderRecoveryTests
         for (var repetition = 0; repetition < 2; repetition++)
         {
             var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-                Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new())));
+                Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", error.Message);
             var state = AttemptWriterState.Read(instance, fixture.Source.Database, new(), fixture.Parent);
             Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(original.Journal), JsonSerializer.SerializeToElement(state.Journal)));
@@ -50,9 +51,9 @@ public sealed class ProviderRecoveryTests
         var marker = File.ReadAllBytes(fixture.Fixture.Marker);
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();

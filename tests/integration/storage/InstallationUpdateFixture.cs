@@ -2,9 +2,9 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -26,14 +26,14 @@ internal sealed class InstallationUpdateFixture : IDisposable
     internal InstallationUpdateFixture()
     {
         Product.Begin(); Product.InstallPayload();
-        Original = Product.Owner.Register(Product.Application, Product.Transaction);
+        Original = Product.Owner.Register(Product.Application, Product.Transaction, null);
         _previousRoot = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT");
         Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", Product.Root);
         Instance = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
         using var lease = InstanceLease.Acquire(Instance, new());
-        Database = NexusStateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance, null);
         _ = new StartupJournalRecovery(Instance, new(), Database,
-            new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var blobs = new RuntimePayloadStore(Instance, new());
         var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var before = archive.CaptureApplication(Product.Application, default);
@@ -44,7 +44,7 @@ internal sealed class InstallationUpdateFixture : IDisposable
             PayloadAction.Upgrade, null, Product.Application, PhysicalObjectIdentity.Read(Product.Root), before,
             archive.CaptureApplication(candidate, default), ["maintenance:host-payload"]);
         Plan = UpdateSourceSeed.Bind(Instance, Database, plan, candidate, executableTestPayload: true, hostVersion: "0.18.1");
-        Source = new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!);
+        Source = new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!, null);
         Installation = new InstallationUpdateBinding(Instance, new()).Read(Source.Installation!, Plan.TargetPath, Plan.Before, "test");
         var current = ProcessIdentityReader.Read(Environment.ProcessId);
         Host = current with { ImagePath = Path.Combine(Plan.TargetPath, ApplicationTree.HostEntry),

@@ -40,7 +40,7 @@ public sealed class StateDatabaseTests
         Assert.Equal(1, settings.Synchronous);
         Assert.Equal(Path.Combine(instance.RuntimeRoot, "state", "nexus.db"), database.DatabasePath);
         Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "domain-state")));
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var files = connection.CreateCommand())
         {
             files.CommandText = "PRAGMA user_version;";
@@ -54,7 +54,7 @@ public sealed class StateDatabaseTests
         Assert.Equal(1, settings.ForeignKeys);
         Assert.False(string.IsNullOrWhiteSpace(settings.NativeVersion));
         var before = Fingerprints(Path.GetDirectoryName(database.DatabasePath)!);
-        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance));
+        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance, null));
         Assert.Equal(before, Fingerprints(Path.GetDirectoryName(database.DatabasePath)!));
     }
 
@@ -173,8 +173,8 @@ public sealed class StateDatabaseTests
         if (fault == "unknown") File.WriteAllText(Path.Combine(root, "legacy.json"), "preserve these bytes");
         if (fault == "old-format") File.WriteAllText(Path.Combine(root, "instance.json"), "{\"format\":\"nexus.instance\",\"version\":17}");
         var before = Fingerprints(root);
-        if (fault == "old-format") Assert.Throws<JsonException>(() => NexusStateDatabase.CreateFresh(runtime));
-        else Assert.ThrowsAny<IOException>(() => NexusStateDatabase.CreateFresh(runtime));
+        if (fault == "old-format") Assert.Throws<JsonException>(() => NexusStateDatabase.CreateFresh(runtime, null));
+        else Assert.ThrowsAny<IOException>(() => NexusStateDatabase.CreateFresh(runtime, null));
         Assert.False(Directory.Exists(Path.Combine(root, "state")));
         Assert.Equal(before, Fingerprints(root));
     }
@@ -200,7 +200,7 @@ public sealed class StateDatabaseTests
             File.WriteAllText(Path.Combine(root, "user-data.txt"), "preserve user data");
         }
         var before = Fingerprints(instance.RuntimeRoot);
-        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance));
+        Assert.Throws<IOException>(() => NexusStateDatabase.CreateFresh(instance, null));
         Assert.Equal(before, Fingerprints(instance.RuntimeRoot));
     }
 
@@ -209,7 +209,7 @@ public sealed class StateDatabaseTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        return (root, instance, NexusStateDatabase.CreateFresh(instance));
+        return (root, instance, NexusStateDatabase.CreateFresh(instance, null));
     }
 
     private static string[] Fingerprints(string directory) => Directory.GetFiles(directory)

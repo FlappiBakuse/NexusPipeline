@@ -4,9 +4,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -27,7 +28,7 @@ public sealed class ScheduledContextTests
         var evidence = new PausedEvidence(new SnapshotCompletionEvidence(source.Instance, source.Database, new(), fixture.Installed.Roots),
             () => { entered.SetResult(); release.Task.WaitAsync(timeout.Token).GetAwaiter().GetResult(); });
         var verification = Task.Run(() => source.Lease.PublishExecution(() =>
-            new RecoveryCoordinator(new OperationRecoveryStore(source.Database), evidence, index).VerifyAndPublish()));
+            new RecoveryCoordinator(new OperationRecoveryStore(source.Database), evidence, index, null).VerifyAndPublish()));
         try
         {
             await entered.Task.WaitAsync(timeout.Token);
@@ -57,7 +58,7 @@ public sealed class ScheduledContextTests
         await using var fixture = new ScheduledContextFixture();
         await fixture.Start();
         if (disable) fixture.Disable();
-        using var drain = fixture.Base.Lifecycle.BeginCompletionDrain(Guid.NewGuid());
+        using var drain = fixture.Base.Lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false);
         Assert.NotNull(drain);
         Assert.Equal(HostLifecyclePhase.Draining, fixture.Base.Lifecycle.Phase);
         using (var denied = fixture.Base.Resources.TryAcquire(Guid.NewGuid(),

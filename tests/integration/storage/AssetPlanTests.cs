@@ -4,7 +4,7 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -121,7 +121,7 @@ public sealed class AssetPlanTests
             "asset-size" => plan with { Assets = [plan.Assets[0] with { Content = plan.Assets[0].Content with { SizeBytes = 2 } }] },
             _ => plan with { Assets = [plan.Assets[0] with { AssetId = Guid.NewGuid().ToString("D") }] }
         };
-        var malformed = fixture.Blobs.PersistPlan(BoundedJson.Serialize(plan));
+        var malformed = fixture.Blobs.PersistPlan(BoundedJson.Serialize(plan, null));
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         Assert.Throws<IOException>(() => fixture.Codec.Read(malformed));
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -147,7 +147,7 @@ public sealed class AssetPlanTests
         var unknownInput = fixture.Blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(input));
         var wire = prepared.Plan.ReadWire();
         wire = wire with { Input = new() { RelativePath = unknownInput.RelativePath, Sha256 = unknownInput.Sha256, SizeBytes = unknownInput.SizeBytes } };
-        var unknownPlan = fixture.Blobs.PersistPlan(BoundedJson.Serialize(wire));
+        var unknownPlan = fixture.Blobs.PersistPlan(BoundedJson.Serialize(wire, null));
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         Assert.Throws<JsonException>(() => fixture.Codec.Read(unknownPlan));
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -157,13 +157,13 @@ public sealed class AssetPlanTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "asset-preparation-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var definitions = AutomationEdits.Apply(AutomationCatalog.Empty, AutomationDefinitionSeed.Create(root));
         var asset = Path.Combine(root, "source.asset");
         File.WriteAllBytes(asset, [5, 7, 11]);
         var declared = new AutomationImportAttachment(Guid.NewGuid(), "attachments/data.bin", 3,
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(asset))));
-        var input = new AutomationBundleCodec(new()).Encode(definitions, DateTimeOffset.UtcNow, selectedAttachments: [declared]);
+        var input = new AutomationBundleCodec(new()).Encode(definitions, DateTimeOffset.UtcNow, selectedAttachments: [declared], templateScriptId: default);
         var selected = definitions.Roots.ToDictionary(value => value.Id, value => value.Path);
         var preview = new AutomationImportPreviewer(instance, new(), database).Preview(Guid.NewGuid(), input, selected, 0);
         var blobs = new RuntimePayloadStore(instance, new());

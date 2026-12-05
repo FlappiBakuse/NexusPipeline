@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Scheduling;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -71,7 +71,7 @@ public sealed class WorkDocumentCodecTests(ITestOutputHelper output)
         var instance = fixture.Source.Instance;
         var codec = new ScheduledProviderCodec(instance, new());
         var manual = new ManualWorkCodec(instance, new());
-        var plans = new ScheduledWorkPlans(1, [new(Guid.NewGuid(), 1, true, "UTC", [1, 2], 600, 60, [])]);
+        var plans = new ScheduledWorkPlans(1, [new(Guid.NewGuid(), 1, true, "UTC", [1, 2], 600, 60, [], default)]);
         var reference = codec.Persist(plans);
         var begin = new ManualWorkBegin("nexus.manual.work-begin", 1, reference, DateTimeOffset.UtcNow, 7);
         Assert.Equal(begin, manual.ReadDocument<ManualWorkBegin>(manual.Persist(begin)));
@@ -111,7 +111,7 @@ public sealed class WorkDocumentCodecTests(ITestOutputHelper output)
         try
         {
             Console.SetError(capture);
-            using var profile = StartupProfile.Begin("work-plan-encoding-test");
+            using var profile = StartupProfile.Begin("work-plan-encoding-test", null);
             action();
         }
         finally { Console.SetError(previous); }

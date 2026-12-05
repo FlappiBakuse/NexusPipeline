@@ -15,7 +15,7 @@ function base64(value, maximum) {
   return bytes;
 }
 function verifiedPayload(text, trustedKey) {
-  const envelope = strictJson(text);
+  const envelope = strictJson(text, {});
   if (!exactFields(envelope, ['format', 'version', 'algorithm', 'payloadBase64', 'signatureBase64']) ||
       envelope.format !== 'nexus.desktop.proof' || envelope.version !== 1 || envelope.algorithm !== 'ES256')
     throw new Error('desktop_proof_format');
@@ -26,7 +26,7 @@ function verifiedPayload(text, trustedKey) {
   if (!key.export({format: 'der', type: 'spki'}).equals(publicKey) || signature.length !== 64 ||
       key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1' ||
       !crypto.verify('sha256', payload, { key, dsaEncoding: 'ieee-p1363' }, signature)) throw new Error('desktop_proof_invalid');
-  return strictJson(decoder.decode(payload));
+  return strictJson(decoder.decode(payload), {});
 }
 function readProof(text, trustedKey, expectedFormat) {
   const value = verifiedPayload(text, trustedKey);
@@ -41,7 +41,7 @@ function readProof(text, trustedKey, expectedFormat) {
     throw new Error('desktop_reply_invalid');
   return value;
 }
-async function responseText(response, allowConflict = false) {
+async function responseText(response, allowConflict) {
   if (!response.ok && !(allowConflict && response.status === 409)) { await response.body?.cancel(); throw new Error('desktop_response_unconfirmed'); }
   const chunks = [];
   let length = 0;
@@ -99,7 +99,7 @@ function readSession(text, trustedKey, expectedInstance, challenge) {
   if (value.instanceId !== expectedInstance || value.correlationId !== challenge) throw new Error('desktop_host_instance_or_challenge_mismatch');
   return value;
 }
-function readClosePermit(text, trustedKey, request, now = Date.now()) {
+function readClosePermit(text, trustedKey, request, now) {
   const value = verifiedPayload(text, trustedKey);
   const names = ['format', 'version', 'instanceId', 'clientId', 'sessionId', 'correlationId', 'type', 'isApproved', 'permitId', 'expiresAt'];
   if (!exactFields(value, names) || value.format !== 'nexus.desktop.channel' || value.version !== 1 ||

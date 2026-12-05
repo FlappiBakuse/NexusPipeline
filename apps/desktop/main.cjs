@@ -51,7 +51,7 @@ process.on('uncaughtException', error => { recordFailure('desktop-main', 'uncaug
 
 const argument = process.argv.find(value => value.startsWith('--nexus-bootstrap='));
 if (!argument || argument.length > 8192) throw new Error('desktop_bootstrap_required');
-const config = strictJson(Buffer.from(argument.slice('--nexus-bootstrap='.length), 'base64').toString('utf8'));
+const config = strictJson(Buffer.from(argument.slice('--nexus-bootstrap='.length), 'base64').toString('utf8'), {});
 const fields = ['startupPipe', 'nonce', 'locale', 'theme', 'instanceId', 'verificationKey', 'profilePath', 'visible', 'route', 'minimizeToTray', 'mode'];
 if (Object.keys(config).length !== fields.length || fields.some(name => !Object.hasOwn(config, name)) ||
     !path.isAbsolute(config.profilePath) || typeof config.visible !== 'boolean' || typeof config.minimizeToTray !== 'boolean' ||
@@ -84,7 +84,7 @@ app.whenReady().then(async () => {
     if (!stillHidden()) return true;
     if (starting || !bridge) return false;
     return await bridge.reclaim(stillHidden, () => windows.release());
-  });
+  }, setTimeout, clearTimeout);
   function hideWindow(target) {
     if (!target.isVisible() && !target.isMinimized()) return;
     target.hide();

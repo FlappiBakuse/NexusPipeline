@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class ControllerCrashFixture
@@ -23,12 +24,12 @@ internal static class ControllerCrashFixture
             foreach (var target in request.Targets) OwnedFixtureEvidence.RequirePath(target.TargetPath);
             var id = input.GetProperty("sessionId").GetGuid(); var completion = input.GetProperty("completionId").GetGuid();
             var instance = new InstanceRoot(new()).OpenExisting(runtime); using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "controller-diagnostics"), new JournalStartupAdmission(instance, new()));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "controller-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+                new(Path.GetDirectoryName(inputPath)!, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
             using var controller = new ConfigurationEditController(instance, database, new(), lease, resources, index,
-                new Observer(input.GetProperty("point").GetString()!, editorReport, report));
+                new Observer(input.GetProperty("point").GetString()!, editorReport, report), null);
             await controller.BeginAsync(id, "fixture", request, DateTimeOffset.UtcNow);
             WaitEditor(editorReport);
             if (input.GetProperty("save").GetBoolean()) await controller.SaveAsync(completion, "fixture", id, 2, DateTimeOffset.UtcNow);

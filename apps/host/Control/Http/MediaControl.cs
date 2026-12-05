@@ -15,7 +15,7 @@ internal sealed class MediaControl(ControlAuthentication authority, MediaUseCase
         app.MapPost("/control/v1/media/previews", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.MediaGrant); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-media-grant.schema.json");
             var root = body.Root;
             return Results.Json(await media.OpenAsync(request, ControlRequestBody.Uuid(root.GetProperty("runId")),

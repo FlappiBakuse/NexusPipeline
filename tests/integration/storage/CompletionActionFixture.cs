@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Windows;
 using Xunit;
 
@@ -45,7 +45,7 @@ internal sealed class CompletionActionFixture : IAsyncDisposable
             Completion = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Lifecycle, Base.Resources, Base.Index,
                 finality, Approval, Exit, Power, Clock);
             Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox,
-                terminalObserver: observeCompletion ? Completion : null);
+                terminalObserver: observeCompletion ? Completion : null, liveMedia: null, configurationFactory: null);
             Accepted = Base.Service.Start(Guid.NewGuid(), "completion-fixture", Source.Request(new QueueTarget(Source.QueueId)), DateTimeOffset.UtcNow);
         }
         catch { _source.Dispose(); throw; }
@@ -60,7 +60,7 @@ internal sealed class CompletionActionFixture : IAsyncDisposable
     internal async Task<AttemptReceipt> RunToReceipt()
     {
         _ = Completion.RunAsync();
-        var receipt = await Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(60)) ?? throw new InvalidOperationException("completion_fixture_receipt_missing");
+        var receipt = await Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(60)) ?? throw new InvalidOperationException("completion_fixture_receipt_missing");
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(OriginalConfiguration, File.ReadAllBytes(Source.Configuration));

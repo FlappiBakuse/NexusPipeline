@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

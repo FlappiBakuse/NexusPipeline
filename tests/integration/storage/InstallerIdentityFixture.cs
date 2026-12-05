@@ -7,7 +7,7 @@ using Microsoft.Win32;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.StorageTests;
 
@@ -70,7 +70,7 @@ internal sealed class InstallerIdentityFixture : IDisposable
             default: throw new ArgumentException(fault);
         }
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
-        return WindowsDataProtection.Transform(bytes, Encoding.UTF8.GetBytes("nexus.installation/v1/1"), protect: true);
+        return WindowsDataProtection.Transform(bytes, Encoding.UTF8.GetBytes("nexus.installation/v1/1"), protect: true, maximumOutputBytes: 1048576);
     }
 
     internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

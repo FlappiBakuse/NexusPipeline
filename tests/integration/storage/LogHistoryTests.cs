@@ -5,8 +5,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -70,7 +70,7 @@ public sealed class LogHistoryTests
         foreach (var job in state.Jobs)
         {
             var closure = Assert.IsType<FrozenJobClosure>(store.ReadForExecutionEvidence(fixture.Binding.ParentJournalId,
-                job.WriterId, job.JobName, job.SessionId));
+                job.WriterId, job.JobName, job.SessionId, null));
             Assert.True(closure.WasExecuted);
             Assert.Contains(Assert.IsType<ProcessIdentity>(closure.Root), closure.Family);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));

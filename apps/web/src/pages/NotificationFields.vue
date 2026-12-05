@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import type {
   ControlNotificationCommandInput,
   ControlNotificationCommandConfiguration

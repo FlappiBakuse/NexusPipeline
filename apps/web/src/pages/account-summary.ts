@@ -1,7 +1,6 @@
 import { onBeforeUnmount, reactive, watch } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
-import { accountSummaries, type AccountSummary } from '../control/account-summary';
-import { accountCountdown } from './account-countdown';
+import type { AutomationStore } from '../app/store';
+import { accountSummaries, type AccountSummary } from '../control/automation';
 
 export function useAccountSummaries(store: AutomationStore, visible: () => boolean) {
   const state = reactive({ items: new Map<string, AccountSummary>(), now: Date.now(), error: '', busy: false });
@@ -25,7 +24,7 @@ export function useAccountSummaries(store: AutomationStore, visible: () => boole
       state.items = new Map(response.items.map(item => [item.userId, item])); state.error = '';
       const identities = new Set(response.items.map(identity));
       for (const value of expired) if (!identities.has(value)) expired.delete(value);
-      countdown.update();
+      countdown.update(true);
     } catch (error) {
       if (!operation.signal.aborted) state.error = error instanceof Error ? error.message : '账号摘要读取失败。';
     } finally {
@@ -60,4 +59,22 @@ export function useAccountSummaries(store: AutomationStore, visible: () => boole
   document.addEventListener('visibilitychange', update);
   onBeforeUnmount(() => { document.removeEventListener('visibilitychange', update); stop(); });
   return state;
+}
+
+export function accountCountdown<T>(visible: () => boolean, tick: (refreshDue: boolean) => number | undefined,
+  schedule: (callback: () => void, delay: number) => T, unschedule: (timer: T) => void) {
+  let timer: { id: T } | undefined;
+  function stop() {
+    if (timer) unschedule(timer.id);
+    timer = undefined;
+  }
+  function update(refreshDue: boolean) {
+    stop();
+    if (!visible()) return;
+    const delay = tick(refreshDue);
+    if (delay === undefined) return;
+    const entry = { id: schedule(() => { if (timer === entry) update(true); }, delay) };
+    timer = entry;
+  }
+  return { update, stop };
 }

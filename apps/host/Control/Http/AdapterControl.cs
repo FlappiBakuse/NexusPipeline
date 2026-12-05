@@ -4,8 +4,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -20,8 +20,8 @@ internal sealed class AdapterControl(ControlAuthentication authority, AdapterUse
                 throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, action is "previewRepair" or "applyRepair" ?
                 ControlCapability.ConfigurationRepair : ControlCapability.ConfigurationRead);
-            new ControlQueryValues(context.Request.Query).Validate();
-            using var body = await ControlRequestBody.ReadAsync(context);
+            new ControlQueryValues(context.Request.Query).Validate(256);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-adapter-command.schema.json");
             if (body.Root.GetProperty("action").GetString() != action)
                 throw new ControlRequestException(400, "adapter_action_mismatch");
@@ -36,7 +36,7 @@ internal sealed class AdapterControl(ControlAuthentication authority, AdapterUse
         app.MapPost("/control/v1/adapters/discover-draft", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ConfigurationRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
             var root = body.Root;
             ControlRequestBody.RequireMembers(root, "operationId", "bindingId", "candidateId", "userId", "scriptId", "scriptRevision");

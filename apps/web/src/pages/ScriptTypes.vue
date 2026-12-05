@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { extensionIcon as scriptIcon, prepareExtensionIcons } from '../control/extension-icons';
 import { computed, onBeforeUnmount, watch, ref } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { extensionList, type ExtensionState } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
 import { t, locale, registerMessages } from '../app/locale';

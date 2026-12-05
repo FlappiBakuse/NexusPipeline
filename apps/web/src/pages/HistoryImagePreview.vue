@@ -44,7 +44,7 @@ function clamp(): void {
   const y = Math.max(0, (fitted.value.height * zoom.value - size.value.height) / 2);
   pan.value = { x: Math.max(-x, Math.min(x, pan.value.x)), y: Math.max(-y, Math.min(y, pan.value.y)) };
 }
-function changeZoom(value: number, point = { x: 0, y: 0 }): void {
+function changeZoom(value: number, point: { x: number; y: number; }): void {
   const next = Math.max(0.5, Math.min(2, value));
   const ratio = next / zoom.value;
   pan.value = { x: point.x - (point.x - pan.value.x) * ratio, y: point.y - (point.y - pan.value.y) * ratio };
@@ -72,7 +72,7 @@ function pointerMove(event: PointerEvent): void {
   if (other) {
     const before = Math.hypot(prior.x - other.x, prior.y - other.y);
     if (before > 0)
-      changeZoom((zoom.value * Math.hypot(event.clientX - other.x, event.clientY - other.y)) / before);
+      changeZoom((zoom.value * Math.hypot(event.clientX - other.x, event.clientY - other.y)) / before, { x: 0, y: 0 });
   } else {
     pan.value = { x: pan.value.x + event.clientX - prior.x, y: pan.value.y + event.clientY - prior.y };
     clamp();
@@ -123,7 +123,7 @@ onBeforeUnmount(() => {
     <div class="mask"></div>
     <div class="panel">
       <div class="history-image-tools">
-        <button :aria-label="t('缩小')" :disabled="zoom <= 0.5" @click="changeZoom(zoom - 0.1)">−</button>
+        <button :aria-label="t('缩小')" :disabled="zoom <= 0.5" @click="changeZoom(zoom - 0.1, { x: 0, y: 0 })">−</button>
         <button
           class="image-zoom-reset"
           :aria-label="t('重置缩放')"
@@ -134,7 +134,7 @@ onBeforeUnmount(() => {
         >
           {{ Math.round(zoom * 100) }}%
         </button>
-        <button :aria-label="t('放大')" :disabled="zoom >= 2" @click="changeZoom(zoom + 0.1)">+</button>
+        <button :aria-label="t('放大')" :disabled="zoom >= 2" @click="changeZoom(zoom + 0.1, { x: 0, y: 0 })">+</button>
       </div>
       <button class="close history-image-close" :aria-label="t('关闭')">
         <svg viewBox="0 0 24 24" aria-hidden="true">

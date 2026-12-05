@@ -16,7 +16,7 @@ public sealed class WorkPlanningTests
         var source = new PlansSource();
         using var registration = registry.Register(activation, "daily", source);
         var entry = Assert.Single(registry.PublishedPlanningEntries());
-        var observed = await entry.ReadPlansAsync();
+        var observed = await entry.ReadPlansAsync(default);
         Assert.Equal(1, observed.Plans.Revision); Assert.Equal(source.TaskId, Assert.Single(observed.Plans.Tasks).TaskId);
         var due = Assert.Single(ScheduleMinutePolicy.ProviderOccurrences(Guid.NewGuid(), observed, Now));
         Assert.Equal(source.TaskId, due.Invocation.SubjectId); Assert.Equal(source.TaskId, due.Task.TaskId);
@@ -34,12 +34,12 @@ public sealed class WorkPlanningTests
         var original = new PlansSource();
         var registered = registry.Register(activation, "daily", original);
         var entry = Assert.Single(registry.PublishedPlanningEntries());
-        var observed = await entry.ReadPlansAsync();
+        var observed = await entry.ReadPlansAsync(default);
         var invocation = Assert.Single(ScheduleMinutePolicy.ProviderOccurrences(Guid.NewGuid(), observed, Now)).Invocation;
         registered.Dispose();
         var replacement = new PlansSource();
         using var current = registry.Register(activation, "daily", replacement);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await entry.DispatchAsync(invocation));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await entry.DispatchAsync(invocation, default));
         Assert.Equal(0, original.Executions); Assert.Equal(0, replacement.Executions);
     }
 
@@ -55,7 +55,7 @@ public sealed class WorkPlanningTests
         internal Guid TaskId { get; } = Guid.NewGuid();
         internal int Executions;
         internal ScheduledWorkPlans Plans => new(1, [new(TaskId, 1, true, "UTC", [(int)Now.DayOfWeek],
-            12 * 60, 120, ImmutableArray<Guid>.Empty)]);
+            12 * 60, 120, ImmutableArray<Guid>.Empty, default)]);
         public ValueTask<ScheduledWorkPlans> ReadPlansAsync(CancellationToken cancellation)
         { cancellation.ThrowIfCancellationRequested(); return ValueTask.FromResult(Plans); }
         public ValueTask<ScheduledBusinessResult> ExecutePlannedAsync(PlannedScheduledInvocation invocation, CancellationToken cancellation) =>

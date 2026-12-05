@@ -6,6 +6,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -44,15 +45,16 @@ public sealed class TaskAdapterExecutor
     internal (byte[] Manifest, byte[] Script) ReadInputs() => (_manifestBytes.ToArray(), _scriptBytes.ToArray());
 
     internal ScriptSource DiscoverSource(Guid operationId, string extensionId, Func<string, string> list, Func<string, string> read,
-        CancellationToken cancellation, bool edit = false)
+        CancellationToken cancellation, bool edit)
     {
-        var identity = new TaskMessageIdentity(extensionId, operationId, "discover", null, null);
+        var identity = new TaskMessageIdentity(extensionId, operationId, "discover", null, null, null);
         AssertActive(identity, cancellation);
         if (!_canDiscoverSource) throw new UnauthorizedAccessException("script_source_discovery_not_declared");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _scope.Cancellation);
         var request = new ScriptSource { Format = "nexus.script.source", Version = 1, Direction = "request",
             OperationId = operationId.ToString("D"), ExtensionId = extensionId, Purpose = edit ? "edit" : null };
         var bytes = _script.Discover(JsonSerializer.SerializeToUtf8Bytes(request), linked.Token, list, read);
+        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate source-discovery output returned by the external adapter.
         var response = _reader.Read<ScriptSource>(bytes, "script-source.schema.json");
         AssertActive(identity, cancellation);
         if (response.Direction != "response" || response.OperationId != request.OperationId ||
@@ -62,10 +64,10 @@ public sealed class TaskAdapterExecutor
     }
 
     public TaskAdapter Execute(ReadOnlyMemory<byte> requestBytes, TaskMessageIdentity expected, CancellationToken cancellationToken)
-        => Execute(requestBytes, expected, cancellationToken, null);
+        => Execute(requestBytes, expected, cancellationToken, null, null);
 
     internal TaskAdapter Execute(ReadOnlyMemory<byte> requestBytes, TaskMessageIdentity expected, CancellationToken cancellationToken,
-        ICompiledTaskInput? compiled, Func<string, string>? readSource = null)
+        ICompiledTaskInput? compiled, Func<string, string>? readSource)
     {
         AssertActive(expected, cancellationToken);
         var frozenBytes = requestBytes.ToArray();
@@ -76,6 +78,7 @@ public sealed class TaskAdapterExecutor
         if (request.Compiled is { } supplied)
         {
             if (compiled is null || supplied.Fingerprint != compiled.Fingerprint || supplied.CanExecute != compiled.CanExecute ||
+                // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare the supplied task view with the independently compiled view.
                 !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(supplied.View), compiled.View))
                 throw new UnauthorizedAccessException("task_compilation_unbound");
             compiled.RequireCurrent();
@@ -167,6 +170,7 @@ public sealed class TaskAdapterExecutor
         {
             var intent = intents.SingleOrDefault(item => item.ResourceId == patch.ResourceId);
             if (intent is null || patch.Edits.Any(edit => !intent.Edits.Any(allowed =>
+                // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Match the requested selector and values to a separately authorized patch edit.
                 JsonElement.DeepEquals(JsonSerializer.SerializeToElement(allowed.Selector), JsonSerializer.SerializeToElement(edit.Selector)) &&
                 (allowed.ExpectedExists ?? true) == (edit.ExpectedExists ?? true) &&
                 JsonElement.DeepEquals(allowed.Expected, edit.Expected) && JsonElement.DeepEquals(allowed.Value, edit.Value))))
@@ -187,5 +191,71 @@ public sealed class TaskAdapterExecutor
                 operation != Guid.Parse(request.OperationId))
                 throw new JsonException("task_adapter_patch_not_bound_to_resource");
         }
+    }
+}
+
+internal static class AdapterSourceInputs
+{
+    internal static bool Allows(AdapterSourcePolicy? policy, string path)
+    {
+        PhysicalPathPolicy.ValidateRelativePath(path);
+        return policy is not null && (path.EndsWith(".json", StringComparison.Ordinal) || path.EndsWith(".jsonc", StringComparison.Ordinal)) &&
+            (policy.Entries.Contains(path, StringComparer.Ordinal) ||
+             policy.Directories.Any(directory => path.StartsWith(directory + "/", StringComparison.Ordinal)));
+    }
+
+    internal static string Read(RuntimePayloadStore blobs, IReadOnlyList<Serialization.Protocol.ExecutionAdapterSourceFile>? files,
+        string relative, Func<string, bool> allows)
+    {
+        if (!allows(relative)) throw new UnauthorizedAccessException("adapter_source_outside_declaration");
+        var file = (files ?? []).SingleOrDefault(file => file.RelativePath == relative);
+        if (file is null) return "null";
+        var reference = file.Content;
+        using var input = blobs.OpenVerified(new(reference.RelativePath, reference.SizeBytes, reference.Sha256));
+        var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
+        return Serialization.StrictJson.ReadSource(bytes);
+    }
+}
+
+internal interface ICompiledTaskInput
+{
+    string Fingerprint { get; }
+    bool CanExecute { get; }
+    JsonElement View { get; }
+    void RequireCurrent();
+    string Read(string asset, string pointer);
+}
+
+public sealed record TaskMessageIdentity(string ExtensionId, Guid OperationId, string Phase, Guid? RunId, Guid? AttemptId,
+    string? PlanDigest);
+
+public sealed class TaskMessageReader(ContractReader reader)
+{
+    public TaskAdapter ReadResponse(ReadOnlyMemory<byte> bytes, TaskMessageIdentity expected)
+        => ReadBound(bytes, expected, "response");
+
+    public TaskAdapter ReadRequest(ReadOnlyMemory<byte> bytes, TaskMessageIdentity expected)
+        => ReadBound(bytes, expected, "request");
+
+    private TaskAdapter ReadBound(ReadOnlyMemory<byte> bytes, TaskMessageIdentity expected, string direction)
+    {
+        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate adapter protocol messages before checking their execution binding.
+        var message = reader.Read<TaskAdapter>(bytes, "task-adapter.schema.json");
+        if (message.Direction != direction || message.ExtensionId != expected.ExtensionId || message.Phase != expected.Phase ||
+            !Matches(message.OperationId, expected.OperationId) || !Matches(message.RunId, expected.RunId) ||
+            !Matches(message.AttemptId, expected.AttemptId) || (expected.PlanDigest is not null && message.PlanDigest != expected.PlanDigest))
+            throw new JsonException("task_message_identity_mismatch");
+        if (message.ConfigurationIntents is not null && (direction != "request" || message.Phase != "configuration") ||
+            (message.LogEvents is not null || message.LogComplete is not null || message.UpstreamProcessId is not null) &&
+                (direction != "request" || message.Phase != "observe") ||
+            message.ObservationCheckpoint is not null && message.Phase != "observe" ||
+            message.LogEvents is not null && message.LogLines is not null)
+            throw new JsonException("task_message_payload_phase_invalid");
+        return message;
+    }
+
+    private static bool Matches(string? actual, Guid? expected)
+    {
+        return expected is null ? actual is null : Guid.TryParse(actual, out var value) && value == expected;
     }
 }

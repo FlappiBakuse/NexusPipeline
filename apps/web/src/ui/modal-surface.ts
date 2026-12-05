@@ -100,7 +100,7 @@ export class ModalSurface {
 
   show(open: boolean): void {
     if (!open) {
-      this.close();
+      this.close(false);
       return;
     }
     this.generation++;
@@ -113,7 +113,7 @@ export class ModalSurface {
     this.publishLayer(true);
   }
 
-  close(immediate = false): void {
+  close(immediate: boolean): void {
     if (!this.dialog.open) return;
     if (immediate) {
       this.generation++;

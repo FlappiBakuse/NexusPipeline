@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -18,7 +18,7 @@ internal sealed record OwnedWorkerRoot(int ProcessId, DateTime CreatedAtUtc)
 
     internal ProcessIdentity RequireStopped(JobClosureStore store, Guid journalId, StepWriterState job)
     {
-        var closure = store.ReadForExecutionEvidence(journalId, job.WriterId, job.JobName, job.SessionId);
+        var closure = store.ReadForExecutionEvidence(journalId, job.WriterId, job.JobName, job.SessionId, null);
         Assert.NotNull(closure);
         Assert.True(closure.WasExecuted);
         var root = Assert.IsType<ProcessIdentity>(closure.Root);

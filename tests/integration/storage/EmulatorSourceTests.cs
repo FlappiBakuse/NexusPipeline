@@ -11,8 +11,8 @@ using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Emulation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Emulation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -119,7 +119,7 @@ public sealed class EmulatorSourceTests
             File.Copy(Path.Combine(Path.GetDirectoryName(tool)!, relative), destination);
         }
         await using var inventory = EmulatorInventoryScope.Prepare(owner.Instance, owner.Lease, owner.Resources, [legacy, unstamped, current],
-            () => { }, TimeSpan.FromSeconds(30));
+            () => { }, TimeSpan.FromSeconds(30), null, null);
         var layout = new EmulatorLayout("LdPlayer", "Controlled LDPlayer", [], [toolName], [], [], [], []);
         var captured = Assert.Single(await inventory.DiscoverAsync(layout, default));
         Assert.Equal(current, captured.RootPath);
@@ -131,7 +131,7 @@ public sealed class EmulatorSourceTests
         using var owner = new ExtensionCatalogFixture();
         var blobs = new RuntimePayloadStore(owner.Instance, new());
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
-        var tool = ExecutionHookImages.Capture(executable, runtime: false);
+        var tool = ExecutionHookImages.Capture(executable, runtime: false, inputs: null);
         var directory = Path.GetDirectoryName(executable)!;
         var physical = PhysicalObjectIdentity.Read(directory);
         var identity = new ExecutionValuesPhysicalIdentity { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId };
@@ -210,7 +210,7 @@ public sealed class EmulatorSourceTests
         File.WriteAllBytes(config, JsonSerializer.SerializeToUtf8Bytes(new { mode }));
         var authorized = true;
         await using var inventory = EmulatorInventoryScope.Prepare(owner.Instance, owner.Lease, owner.Resources, [directory],
-            () => { if (!authorized) throw new UnauthorizedAccessException("fixture_emulator_revoked"); }, TimeSpan.FromSeconds(mode == "timeout" ? 2 : 30));
+            () => { if (!authorized) throw new UnauthorizedAccessException("fixture_emulator_revoked"); }, TimeSpan.FromSeconds(mode == "timeout" ? 2 : 30), null, null);
         var layout = new EmulatorLayout("arbitrary-engine", "Controlled fixture", [], [Path.GetFileName(worker)],
             [Path.GetFileName(worker)], [Path.GetFileName(config)], [], []) { EnumerationArguments = ["list2"] };
         var found = Assert.Single(await inventory.DiscoverAsync(layout, default));

@@ -1,7 +1,16 @@
-import { ControlClient, ControlFailure, objectValue, arrayValue, stringValue, integerValue,
-  readTransport, closeResponseReader } from './client';
-import { transientReadFailure } from './read-retry';
+import {
+  ControlClient,
+  ControlFailure,
+  objectValue,
+  arrayValue,
+  stringValue,
+  integerValue,
+  readTransport,
+  closeResponseReader,
+  transientReadFailure
+} from './client';
 import { LiveLogTail } from './live-log-tail';
+
 export interface LogIdentity {
   runId: string;
   attemptId: string;
@@ -183,27 +192,7 @@ export class LiveLogs {
             throw new Error('log_identity_invalid');
           const data = objectValue(event.data);
           if (event.kind === 'resync') throw new LogResume(stringValue(data.reasonCode));
-          if (!started && event.kind === 'tail') {
-            let value: LogWindow = { text: '', sequence: 0, omitted: data.prefixOmitted === true, connected: true };
-            for (const item of arrayValue(data.frames, objectValue))
-              value = this.append(value, item, logDecoder, tail);
-            const complete = data.isComplete === true;
-            if (complete) tail.append(logDecoder.decode());
-            owner.value = { ...value, text: tail.text, omitted: value.omitted || tail.omitted,
-              sequence: integerValue(data.lastSequence), connected: !complete };
-            if (complete) {
-              owner.completed = true;
-              this.publish(owner);
-              return;
-            }
-            started = true;
-          } else if (started && event.kind === 'frame') {
-            const sequence = integerValue(data.sequence);
-            if (data.gapBefore === true && sequence > owner.value.sequence) throw new LogResume('log_gap');
-            if (sequence !== owner.value.sequence + 1) throw new Error('log_gap');
-            owner.value = this.append(owner.value, data, logDecoder, tail);
-            owner.resyncs = 0;
-          } else throw new Error('log_event_invalid');
+          if (acceptEvent.call(this, event.kind, data)) return;
           this.publish(owner);
         }
         if (pending.length > 1024 * 1024) throw new Error('log_frame_limit');
@@ -212,6 +201,38 @@ export class LiveLogs {
       failure = error;
       throw error;
     } finally { await closeResponseReader(reader, failure, signal); }
+
+    function acceptEvent(this: LiveLogs, kind: unknown, data: ReturnType<typeof objectValue>): boolean {
+      if (!started && kind === 'tail') return acceptTail.call(this, data);
+      if (!started || kind !== 'frame') throw new Error('log_event_invalid');
+      acceptFrame.call(this, data);
+      return false;
+    }
+
+    function acceptTail(this: LiveLogs, data: ReturnType<typeof objectValue>): boolean {
+      let value: LogWindow = { text: '', sequence: 0, omitted: data.prefixOmitted === true, connected: true };
+      for (const item of arrayValue(data.frames, objectValue))
+        value = this.append(value, item, logDecoder, tail);
+      const complete = data.isComplete === true;
+      if (complete) tail.append(logDecoder.decode());
+      owner.value = { ...value, text: tail.text, omitted: value.omitted || tail.omitted,
+        sequence: integerValue(data.lastSequence), connected: !complete };
+      if (complete) {
+        owner.completed = true;
+        this.publish(owner);
+        return true;
+      }
+      started = true;
+      return false;
+    }
+
+    function acceptFrame(this: LiveLogs, data: ReturnType<typeof objectValue>): void {
+      const sequence = integerValue(data.sequence);
+      if (data.gapBefore === true && sequence > owner.value.sequence) throw new LogResume('log_gap');
+      if (sequence !== owner.value.sequence + 1) throw new Error('log_gap');
+      owner.value = this.append(owner.value, data, logDecoder, tail);
+      owner.resyncs = 0;
+    }
   }
   private hasWaiting(): boolean {
     for (const owner of this.owners.values())
@@ -243,7 +264,7 @@ export class LiveLogs {
       value = this.append(value, { ...slice, sequence: index + 1 }, decoder, tail);
     const complete = description.isComplete === true;
     const remaining = complete ? decoder.decode() : '';
-    if (remaining) value = this.appendText(value, tail, remaining);
+    if (remaining) value = this.appendText(value, tail, remaining, undefined);
     owner.value = value;
     this.publish(owner);
     return complete;
@@ -260,7 +281,9 @@ export class LiveLogs {
     const bytes = Uint8Array.from(atob(encoded), (letter) => letter.charCodeAt(0));
     return this.appendText(previous, tail, decoder.decode(bytes, { stream: true }), sequence);
   }
-  private appendText(previous: LogWindow, tail: LiveLogTail, chunk: string, sequence = previous.sequence): LogWindow {
+  private appendText(previous: LogWindow, tail: LiveLogTail, chunk: string, sequence: number | undefined): LogWindow {
+    if (sequence === undefined) sequence = previous.sequence;
+
     tail.append(chunk);
     return { ...previous, text: tail.text, sequence, omitted: previous.omitted || tail.omitted };
   }

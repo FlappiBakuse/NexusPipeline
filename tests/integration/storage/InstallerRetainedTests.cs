@@ -20,13 +20,14 @@ using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Installation;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -64,8 +65,8 @@ public sealed class InstallerRetainedTests
             { AdapterResources = [new("account", 0, "", 1, ConfigurationSyntax.Json, new([], [], []))] };
             var changes = new AutomationChanges(0, [root], [script], [user], [new(bindingId, 0, user.Id, scriptId, true, 0)], [], [], []);
             new AutomationDefinitionStore(database).Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
-            var service = new ConfigurationImportService(runtime, database, catalog.Contracts, lease, catalog.Resources);
-            _ = service.Import("fixture", new(Guid.NewGuid(), bindingId, 1, 1, [new("account", 0)]), DateTimeOffset.UtcNow);
+            var service = new ConfigurationImportService(runtime, database, catalog.Contracts, lease, catalog.Resources, null, null);
+            _ = service.Import("fixture", new(Guid.NewGuid(), bindingId, 1, 1, [new("account", 0)]), DateTimeOffset.UtcNow, default, false, null, null);
         }
         Assert.True(File.Exists(payload));
         File.WriteAllText(upstream, "{\"currentUpstream\":true}");
@@ -77,7 +78,7 @@ public sealed class InstallerRetainedTests
         }
         fixture.Begin();
         product.InstallPayload();
-        Assert.Equal(runtime.InstanceId, product.Owner.Register(product.Application, fixture.Transaction).RuntimeId);
+        Assert.Equal(runtime.InstanceId, product.Owner.Register(product.Application, fixture.Transaction, null).RuntimeId);
 
         using var reopened = InstanceLease.AcquireInstaller(runtime, new(), InstallerRetainedFixture.Parent());
         var state = RuntimeStorage.Initialize(runtime, reopened);
@@ -113,7 +114,7 @@ public sealed class InstallerRetainedTests
             var web = WebApplication.CreateSlimBuilder();
             web.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
             await using var app = web.Build();
-            var authority = new ControlAuthentication(runtime.InstanceId, false, null, settings.Read, null!, TimeProvider.System);
+            var authority = new ControlAuthentication(runtime.InstanceId, false, null, settings.Read, null!, TimeProvider.System, null);
             app.Use(ControlExceptionBoundary.InvokeAsync);
             app.Use(authority.InvokeAsync);
             new AdapterControl(authority, new AdapterUseCases(adapters), owner.Contracts).Map(app);
@@ -135,7 +136,7 @@ public sealed class InstallerRetainedTests
                 Assert.False(File.Exists(payload));
             }
             var definitions = new AutomationDefinitionStore(state).Read();
-            var builder = new ExecutionPlanBuilder(runtime, state, owner.Contracts, reopened, new(5, 6, 7));
+            var builder = new ExecutionPlanBuilder(runtime, state, owner.Contracts, reopened, new(5, 6, 7), null);
             builder.ConfigureTaskAdapters(adapters);
             using var plan = builder.Prepare(new(new BindingTarget(bindingId), definitions.Revision, settings.Read().Revision), DateTimeOffset.UtcNow);
             Assert.NotNull(plan.PlanDigest);
@@ -169,14 +170,14 @@ public sealed class InstallerRetainedTests
         using (var lease = InstanceLease.AcquireInstaller(fixture.Runtime, new(), InstallerRetainedFixture.Parent()))
         {
             var state = RuntimeStorage.Initialize(fixture.Runtime, lease);
-            _ = await new SecretFieldStore(fixture.Runtime, state).ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, value, default);
+            _ = await new SecretFieldStore(fixture.Runtime, state, null).ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, value, default);
             userFiles = Files(layout.Data);
             InstallerRuntimeRemoval.RemoveVolatile(fixture.Runtime, lease, fixture.Identity);
             InstallerRuntimeRemoval.RemoveRetainedState(fixture.Runtime, lease, fixture.Identity);
         }
         Assert.False(Directory.Exists(layout.State));
         fixture.Begin(); fixture.Begin(); product.InstallPayload();
-        var installed = product.Owner.Register(product.Application, fixture.Transaction);
+        var installed = product.Owner.Register(product.Application, fixture.Transaction, null);
         Assert.Equal(fixture.Identity.InstallationId, installed.InstallationId);
         Assert.Equal(fixture.Identity.CreatedAt, installed.CreatedAt);
         Assert.Equal(fixture.Identity.RuntimeId, installed.RuntimeId);
@@ -191,10 +192,10 @@ public sealed class InstallerRetainedTests
             var database = RuntimeStorage.Initialize(opened, lease);
             Assert.Equal("database_missing", database.Recovery.Reason);
             Assert.True(database.Recovery.RequiresConfirmation);
-            using var secret = await new SecretFieldStore(opened, database).ReadAsync(key, default);
+            using var secret = await new SecretFieldStore(opened, database, null).ReadAsync(key, default);
             secret.Use(chars => Assert.True(chars.SequenceEqual("synthetic password")));
         }
-        Assert.Equal(installed, product.Owner.Register(product.Application, fixture.Transaction));
+        Assert.Equal(installed, product.Owner.Register(product.Application, fixture.Transaction, null));
         Assert.False(Directory.Exists(product.Checkpoint));
         Assert.Equal(installed, new InstallationAnchor(product.Paths.ManagerRoot, product.Paths.RegistryKey).Read(product.Application));
     }
@@ -204,11 +205,11 @@ public sealed class InstallerRetainedTests
     {
         using var fixture = new InstallerRetainedFixture();
         var product = fixture.Product;
-        var before = InstallerMetadataInventory.Capture(product.Application, product.Paths);
+        var before = InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation");
         var runtime = Files(fixture.Runtime.RuntimeRoot);
         using var guard = InstallerRuntimeGate.Acquire(product.Application);
         fixture.Begin(); product.Owner.CancelPrepared(product.Application, fixture.Transaction);
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(product.Application, product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation")));
         Assert.Equal(runtime, Files(fixture.Runtime.RuntimeRoot));
         Assert.Equal(fixture.Identity, new InstallationAnchor(product.Paths.ManagerRoot, product.Paths.RegistryKey).Read(product.Application));
         Assert.False(Directory.Exists(product.Checkpoint));
@@ -269,7 +270,7 @@ public sealed class InstallerRetainedTests
         var runtime = Files(fixture.Runtime.RuntimeRoot);
         using var guard = InstallerRuntimeGate.Acquire(product.Application);
         fixture.Begin(); product.InstallPayload(); product.Owner.PrepareRegistration(product.Application, fixture.Transaction);
-        var store = new InstallerCheckpointStore(product.Paths, "test");
+        var store = new InstallerCheckpointStore(product.Paths, "test", "installation");
         var frame = store.Read(product.Application, fixture.Transaction);
         var backup = new InstallerMetadataBackup(product.Paths, store);
         var before = InstallerSnapshotCodec.Decode(frame.Before, product.Application);
@@ -281,7 +282,7 @@ public sealed class InstallerRetainedTests
             var target = InstallerSnapshotCodec.Decode(frame.After!, product.Application);
             InstallerRegistryEffects.Restore(product.Paths.RegistryKey, target.Ownership, before.Ownership);
         }
-        var installed = product.Owner.Register(product.Application, fixture.Transaction);
+        var installed = product.Owner.Register(product.Application, fixture.Transaction, null);
         Assert.Equal(fixture.Identity.InstallationId, installed.InstallationId);
         Assert.Equal(fixture.Identity.RuntimeId, installed.RuntimeId);
         Assert.Equal(runtime, Files(fixture.Runtime.RuntimeRoot));
@@ -314,7 +315,7 @@ public sealed class InstallerRetainedTests
         var identity = File.ReadAllBytes(Path.Combine(product.Paths.ManagerRoot, InstallationAnchor.IdentityFile));
         var files = RuntimeFingerprint.CaptureFileEvidence(instanceFile, pending);
         var ownership = JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(product.Paths.RegistryKey));
-        var error = Record.Exception(() => product.Owner.Register(product.Application, fixture.Transaction));
+        var error = Record.Exception(() => product.Owner.Register(product.Application, fixture.Transaction, null));
         Assert.True(error is IOException or JsonException);
         Assert.Equal(marker, File.ReadAllBytes(fixture.Marker));
         Assert.Equal(identity, File.ReadAllBytes(Path.Combine(product.Paths.ManagerRoot, InstallationAnchor.IdentityFile)));
@@ -350,7 +351,7 @@ public sealed class InstallerRetainedTests
     public async Task CancelsThroughEntry()
     {
         using var fixture = new InstallerRetainedFixture(); var product = fixture.Product;
-        var before = InstallerMetadataInventory.Capture(product.Application, product.Paths);
+        var before = InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation");
         var runtime = Files(fixture.Runtime.RuntimeRoot);
         using var guard = InstallerRuntimeGate.Acquire(product.Application);
         Assert.Equal(0, (await product.Execute("installer-state", "begin", "--root", product.Application,
@@ -358,7 +359,7 @@ public sealed class InstallerRetainedTests
             "--work-root", fixture.WorkRoot)).ExitCode);
         Assert.Equal(0, (await product.Execute("installer-state", "cancel-prepared", "--root", product.Application,
             "--transaction", fixture.Transaction.ToString("D"))).ExitCode);
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(product.Application, product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation")));
         Assert.Equal(runtime, Files(fixture.Runtime.RuntimeRoot));
         Assert.False(Directory.Exists(product.Checkpoint));
     }

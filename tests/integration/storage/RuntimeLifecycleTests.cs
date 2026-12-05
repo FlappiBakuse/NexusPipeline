@@ -1,10 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,8 +21,8 @@ public sealed class RuntimeLifecycleTests
         await fixture.StartAsync(); var stopped = await fixture.StopAsync(); Assert.True(stopped.CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "lifecycle-inspection"),
-            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         var before = fixture.History(); using var revoked = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         ExtensionReleaseTrust? trust = trustState == "unprovisioned" ? null : new(
@@ -31,7 +31,7 @@ public sealed class RuntimeLifecycleTests
             ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 100, 100);
         await using var runtime = new ExtensionRuntimeLifecycle(fixture.Instance, database, lease, new(), fixture.Roots,
             resources, index, new ExecutionProviderRegistry(), trust);
-        runtime.ConfigurePorts(new(null, null, null, null, null, null));
+        runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
         Assert.Equal(trustState != "unprovisioned", runtime.HasReleaseTrust);
         var starting = runtime.StartAsync(default); var concurrent = runtime.StartAsync(default);
         await Task.WhenAll(starting, concurrent).WaitAsync(TimeSpan.FromSeconds(30));
@@ -48,12 +48,12 @@ public sealed class RuntimeLifecycleTests
         var target = Path.Combine(fixture.Roots.ExtensionPayloadRoot, "fixture-plugin");
         var lockError = Assert.Throws<IOException>(() => PhysicalObjectMove.OpenForMove(target).Dispose());
         Assert.Equal(32, Assert.IsType<System.ComponentModel.Win32Exception>(lockError.InnerException).NativeErrorCode);
-        using (var directory = PhysicalDirectoryHandle.Open(target))
+        using (var directory = PhysicalDirectoryHandle.Open(target, null))
         {
             var fileError = Assert.Throws<IOException>(() => directory.OpenOwnedFile("manifest.json").Dispose());
             Assert.Equal(32, Assert.IsType<System.ComponentModel.Win32Exception>(fileError.InnerException).NativeErrorCode);
         }
-        var conflict = Assert.Throws<IOException>(() => new ExtensionActivator(new(), lease, resources));
+        var conflict = Assert.Throws<IOException>(() => new ExtensionActivator(new(), lease, resources, null));
         Assert.Equal("extension_scope_inventory_already_bound", conflict.Message);
         await runtime.StopAsync(TimeSpan.FromSeconds(5)); Assert.Null(Assert.Single(runtime.ReadStates()).ActivationId);
         using (PhysicalObjectMove.OpenForMove(target)) { }
@@ -71,7 +71,7 @@ public sealed class RuntimeLifecycleTests
         var roots = new PayloadApplyRoots(Path.Combine(fixture.Instance.RuntimeRoot, "host"),
             Path.Combine(fixture.Instance.RuntimeRoot, "extensions"));
         await using var runtime = new ExtensionRuntimeLifecycle(fixture.Instance, fixture.Database, fixture.Lease,
-            fixture.Contracts, roots, fixture.Resources, fixture.Index, new ExecutionProviderRegistry());
+            fixture.Contracts, roots, fixture.Resources, fixture.Index, new ExecutionProviderRegistry(), null);
         Assert.False(runtime.HasReleaseTrust); await runtime.StartAsync(default); Assert.Empty(runtime.ReadStates());
         await runtime.StopAsync(TimeSpan.FromSeconds(5)); await runtime.StopAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<IOException>(() => runtime.StartAsync(default));

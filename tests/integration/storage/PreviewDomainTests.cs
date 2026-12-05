@@ -7,8 +7,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Media;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -32,14 +32,14 @@ public sealed class PreviewDomainTests
             using var nativeRegistration = fixture.LiveMedia.Previews.Register(activation, "native-left", fixture.LiveMedia);
             using var leftRegistration = fixture.LiveMedia.Previews.Register(activation, "left", leftSource);
             using var rightRegistration = fixture.LiveMedia.Previews.Register(activation, "right", rightSource); activation.Publish();
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             try
             {
                 await fixture.AwaitMainAsync();
                 await using var nativeLeft = await OpenAsync(fixture, context, "native-left");
                 await using var right = await OpenAsync(fixture, context, "right");
                 File.WriteAllText(Path.Combine(gate, "capture-1.armed"), "armed");
-                var nativeCapture = nativeLeft.CaptureAsync().AsTask();
+                var nativeCapture = nativeLeft.CaptureAsync(default).AsTask();
                 var leftReport = await OwnedCrashProcess.ReadReportAsync(Path.Combine(gate, "capture-1.ready.json"), TimeSpan.FromSeconds(4));
                 Assert.Equal(1, leftReport.GetProperty("ordinal").GetInt32());
                 var domain = Assert.Single(Domains(fixture.State));
@@ -50,7 +50,7 @@ public sealed class PreviewDomainTests
                 var leftFamily = ReadActiveFamily(previewJob, domain.Source);
                 var leftHelper = RequireReportedHelper(broker, leftFamily, leftReport);
                 File.WriteAllBytes(Path.Combine(gate, "left-family.json"), JsonSerializer.SerializeToUtf8Bytes(leftFamily));
-                var rightCapture = right.CaptureAsync().AsTask();
+                var rightCapture = right.CaptureAsync(default).AsTask();
                 await rightSource.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
                 Assert.Equal(leftFamily.Select(member => member.ProcessId), JobStateReader.ActiveProcessIds(previewJob).Order());
                 Assert.False(rightCapture.IsCompleted);
@@ -72,7 +72,7 @@ public sealed class PreviewDomainTests
                 Assert.All(rightFamily, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
 
                 await using var left = await OpenAsync(fixture, context, "left");
-                var leftCapture = left.CaptureAsync().AsTask();
+                var leftCapture = left.CaptureAsync(default).AsTask();
                 await Task.WhenAll(leftSource.Ready.Task, rightSource.Ready.Task).WaitAsync(TimeSpan.FromSeconds(20));
                 await left.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => leftCapture);
@@ -130,7 +130,7 @@ public sealed class PreviewDomainTests
         var before = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.Parent);
         var domain = Assert.Single(Domains(before)); Assert.False(domain.Closed);
         Assert.Throws<IOException>(() => PreviewDomainEvidence.RequireColdStopped(domain.Source));
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             PreviewDomainEvidence.RequireSourceInside(connection, transaction, domain.Source);
@@ -140,15 +140,15 @@ public sealed class PreviewDomainTests
         var installed = File.ReadAllBytes(source.Configuration);
         await fixture.KillOwnerAsync(); await fixture.RequireStoppedAsync();
         PreviewDomainEvidence.RequireColdStopped(domain.Source);
-        PreviewDomainEvidence.RequireStopped(source.Database, before);
+        PreviewDomainEvidence.RequireStopped(source.Database, before, null);
         var primary = Assert.Single(before.Jobs);
         Assert.Null(new JobClosureStore(source.Instance, source.Database, new()).ReadForExecutionEvidence(
-            fixture.Parent, primary.WriterId, primary.JobName, primary.SessionId));
+            fixture.Parent, primary.WriterId, primary.JobName, primary.SessionId, null));
         var configuration = Assert.Single(before.Attempt.ConfigurationPlans).Plan;
         var child = new OperationRecoveryStore(source.Database).ReadSnapshot().Journals.Single(item =>
             item.PlanPath == configuration.RelativePath && item.PlanDigest == configuration.Sha256);
         Assert.Throws<IOException>(() => StepWritersEvidence.RequireConfigurationStopped(source.Instance,
-            source.Database, new(), child.JournalId));
+            source.Database, new(), child.JournalId, null));
         Assert.Equal(installed, File.ReadAllBytes(source.Configuration));
         Assert.Null(new AttemptReceiptStore(source.Database).Read(fixture.Attempt));
     }
@@ -166,13 +166,13 @@ public sealed class PreviewDomainTests
             var activation = new ExtensionActivation("preview-domain-fixture");
             using var registration = fixture.LiveMedia.Previews.Register(activation, "window", fixture.LiveMedia); activation.Publish();
             var original = File.ReadAllBytes(fixture.Source.Configuration);
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             try
             {
                 await fixture.AwaitMainAsync();
                 await using var preview = await OpenAsync(fixture, context);
                 Assert.Empty(Domains(fixture.State));
-                Assert.True((await preview.CaptureAsync()).Width > 0);
+                Assert.True((await preview.CaptureAsync(default)).Width > 0);
                 var open = Assert.Single(Domains(fixture.State)); Assert.False(open.Closed);
                 var opened = Assert.Single(DomainEvents(fixture.State));
                 Assert.Equal("open", opened.Stage);
@@ -180,7 +180,7 @@ public sealed class PreviewDomainTests
                 RequireBound(fixture, open.Source);
                 Assert.Throws<IOException>(() => PreviewDomainEvidence.RequireColdStopped(open.Source));
                 Assert.True(OwnedPreviewJob.ObserveStopped(open.Source.JobName, open.Source.Primary.SessionId));
-                using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true))
+                using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true))
                 using (var command = connection.CreateCommand())
                 {
                     command.CommandText = "SELECT COUNT(*) FROM main.journal_writer_jobs WHERE journal_id=$parent OR job_name=$preview;";
@@ -196,7 +196,7 @@ public sealed class PreviewDomainTests
                 for (var ordinal = 0; ordinal < reopenCount; ordinal++)
                 {
                     await using var reopened = await OpenAsync(fixture, context);
-                    Assert.True((await reopened.CaptureAsync()).SizeBytes > 0);
+                    Assert.True((await reopened.CaptureAsync(default)).SizeBytes > 0);
                 }
                 Assert.Equal(open.Source, Assert.Single(Domains(fixture.State)).Source);
                 Assert.Equal(opened, Assert.Single(DomainEvents(fixture.State)));
@@ -215,12 +215,12 @@ public sealed class PreviewDomainTests
                 Assert.Equal(open.Source, closedEvent.Source);
                 Assert.True(closedEvent.TotalProcesses >= reopenCount + 1);
                 Assert.True(OwnedPreviewJob.ObserveStopped(closed.Source.JobName, closed.Source.Primary.SessionId));
-                PreviewDomainEvidence.RequireStopped(fixture.Source.Database, final);
+                PreviewDomainEvidence.RequireStopped(fixture.Source.Database, final, null);
                 var imageMetadata = new ImageMetadataRead(fixture.Source.Instance, fixture.Source.Database, new()).Read(final.Journal);
                 Assert.Equal(final.Attempt.AttemptId, imageMetadata.Plan.AttemptId);
                 Assert.NotEmpty(imageMetadata.Captures);
                 var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
-                PreviewDomainCodec.RequireHistory(history, final.Total, final.Attempt.ExecutionPlan.Sha256);
+                PreviewDomainCodec.RequireHistory(history, final.Total, final.Attempt.ExecutionPlan.Sha256, null);
                 var changed = JsonNode.Parse(final.Latest.Export())!.AsObject();
                 foreach (var participant in changed["participants"]!.AsArray().OfType<JsonObject>()
                     .Where(value => value["identity"]?["format"]?.GetValue<string>() == PreviewDomainCodec.Format))
@@ -228,7 +228,7 @@ public sealed class PreviewDomainTests
                 var changedHistory = history.ToArray();
                 changedHistory[^1] = JournalDocument.Read(JsonSerializer.SerializeToUtf8Bytes(changed), new());
                 Assert.Throws<IOException>(() => PreviewDomainCodec.RequireHistory(changedHistory, final.Total,
-                    final.Attempt.ExecutionPlan.Sha256));
+                    final.Attempt.ExecutionPlan.Sha256, null));
                 var validated = final.RequireValidatedRead();
                 validated.RequirePreviewHistory(history, final.Total);
                 Assert.Throws<IOException>(() => validated.RequirePreviewHistory(history, final.Total with { CaptureRuntime = null }));
@@ -279,7 +279,7 @@ public sealed class PreviewDomainTests
         var next = JsonNode.Parse(state.Latest.Export())!.AsObject(); next["revision"] = state.Latest.Revision + 1;
         next["participants"]!.AsArray().Add(closed);
         var forged = JournalDocument.Read(JsonSerializer.SerializeToUtf8Bytes(next), new());
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Throws<IOException>(() => PreviewDomainProjection.RequireInside(connection, transaction, state,
             state.Latest, forged, null));
@@ -287,7 +287,7 @@ public sealed class PreviewDomainTests
 
     private static void RequireBound(PcStageFixture fixture, PreviewDomainSource source)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         PreviewDomainEvidence.RequireSourceInside(connection, transaction, source); transaction.Commit();
     }

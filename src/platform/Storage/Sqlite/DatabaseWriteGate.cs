@@ -17,7 +17,7 @@ public sealed class DatabaseWriteGate
         _waitTimeout = waitTimeout;
     }
 
-    public IDisposable Enter(CancellationToken cancellationToken = default)
+    public IDisposable Enter(CancellationToken cancellationToken)
     {
         if (!_pending.Wait(0, cancellationToken)) throw new IOException("database_writer_capacity_exceeded");
         try

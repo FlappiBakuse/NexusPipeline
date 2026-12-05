@@ -2,9 +2,10 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -135,5 +136,5 @@ public sealed class PreferenceReconciliationTests
     }
     private static BoundExtensionPayload Binding(PackageServiceFixture fixture, Guid journalId) =>
         new ExtensionPayloadBinding(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database,
-            fixture.Package.Catalog.Contracts, fixture.Roots).Read(journalId);
+            fixture.Package.Catalog.Contracts, fixture.Roots).Read(journalId, null);
 }

@@ -85,7 +85,7 @@ public sealed class ConfigurationRevisionTests
         var before = new FileTreeSnapshot(FileObjectKind.File, [File("", 100)]);
         var after = sameShape ? new(FileObjectKind.File, new[] { File("", bytes) })
             : new FileTreeSnapshot(FileObjectKind.Directory, [Directory(""), File("main", 100)]);
-        var result = ConfigurationSynchronizationPolicy.Evaluate(before, after, TimeSpan.FromSeconds(seconds), valid);
+        var result = ConfigurationSynchronizationPolicy.Evaluate(before, after, TimeSpan.FromSeconds(seconds), valid, global::NexusPipeline.Core.Configuration.ConfigurationSyncTrigger.InitialDetection);
         Assert.Equal(reason, result.ReasonCode);
         Assert.Equal(reason == "configuration_sync_allowed", result.IsAllowed);
     }
@@ -134,7 +134,7 @@ public sealed class SynchronizationTriggerTests
     public void KeepsInitialThreshold(int milliseconds, bool allowed)
     {
         var saved = Single(100); var candidate = Single(100, 'b'); var elapsed = TimeSpan.FromMilliseconds(milliseconds);
-        var implicitInitial = ConfigurationSynchronizationPolicy.Evaluate(saved, candidate, elapsed, true);
+        var implicitInitial = ConfigurationSynchronizationPolicy.Evaluate(saved, candidate, elapsed, true, global::NexusPipeline.Core.Configuration.ConfigurationSyncTrigger.InitialDetection);
         var explicitInitial = ConfigurationSynchronizationPolicy.Evaluate(saved, candidate, elapsed, true, ConfigurationSyncTrigger.InitialDetection);
         Assert.Equal(allowed, implicitInitial.IsAllowed); Assert.Equal(allowed, explicitInitial.IsAllowed);
         Assert.Equal(allowed ? "configuration_sync_allowed" : "configuration_sync_not_due", implicitInitial.ReasonCode);

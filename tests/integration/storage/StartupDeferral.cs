@@ -6,10 +6,9 @@ using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -31,23 +30,23 @@ internal static class StartupDeferral
         saved = store.Read();
         using var lease = InstanceLease.Acquire(fixture.Instance, contracts);
         var roots = new PayloadApplyRoots(Path.GetDirectoryName(fixture.HostPath)!, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(fixture.Instance, contracts, fixture.Database, roots).Recover(lease);
+        var index = new StartupJournalRecovery(fixture.Instance, contracts, fixture.Database, roots, null).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
         var settings = new HostSettingsService(fixture.Instance, fixture.Database, lease, resources,
-            new(saved.Values.Desktop.Mode, saved.Values.Service, saved.Values.Updates.PluginSource));
+            new(saved.Values.Desktop.Mode, saved.Values.Service, saved.Values.Updates.PluginSource, default), null);
         await using var updates = new HostUpdateService(fixture.Instance, fixture.Database, lease, resources, contracts,
-            roots, UpdateReleaseTrust.Configured(), fixture.CreateUpdateClient);
+            roots, UpdateReleaseTrust.Configured(), fixture.CreateUpdateClient, null);
         await using var extensions = new ExtensionRuntimeLifecycle(fixture.Instance, fixture.Database, lease, contracts,
-            roots, resources, index, new ExecutionProviderRegistry());
+            roots, resources, index, new ExecutionProviderRegistry(), null);
         await using var packages = new ExtensionPackageService(fixture.Instance, fixture.Database, lease, contracts,
             roots, resources, index, extensions, createClient: null);
         using var externalDesktop = new NativeClientBinding(Environment.ProcessId);
         var lifetime = new Lifetime();
         await using var maintenance = new HostMaintenanceController(fixture.Instance, fixture.Database, lease, contracts,
-            roots, lifecycle, resources, lifetime, externalDesktop, inheritedOrigin: null);
+            roots, lifecycle, resources, lifetime, externalDesktop, inheritedOrigin: null, ownedDesktop: null, scheduling: null, desktopControl: null, serviceRestart: null, webPort: 0, mcpPort: default, remote: false);
         await using var automatic = new HostAutomaticUpdates(fixture.Instance, fixture.Database, settings, updates,
-            maintenance, packages, extensions, CancellationToken.None);
+            maintenance, packages, extensions, CancellationToken.None, null);
         Assert.False(await automatic.ApplyStartupAsync());
         Assert.Equal("automatic_startup_update_blocked", automatic.Status.FailureCode);
         Assert.Equal("0.18.1", automatic.Status.AvailableHostVersion);
@@ -60,7 +59,7 @@ internal static class StartupDeferral
         Assert.False(lifetime.Stopped);
         Assert.Equal("original", File.ReadAllText(Path.Combine(roots.HostPayloadRoot, "README.md")));
         fixture.UseOperation(operation, HostAutomaticUpdates.Subject);
-        var source = new UpdateSourceCodec(fixture.Instance, contracts).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, contracts).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         Assert.Equal(UpdateWindowMode.Headless, source.Window.Mode);
         Assert.False(source.Window.Visible);
         Console.WriteLine($"startup discovery=0.18.1; handoff=desktop_family_proof_required; persisted=NextStartup; operation={operation:D}");

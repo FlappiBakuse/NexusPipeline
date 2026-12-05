@@ -1,10 +1,11 @@
 using System.Runtime.Versioning;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -20,10 +21,10 @@ internal sealed class ScheduledContextFixture : IAsyncDisposable
     {
         var source = Base.Source;
         Schedules = new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Lifecycle, Base.Index,
-            Base.Service, _clock);
+            Base.Service, _clock, null, null);
         var catalog = Base.CreateCatalog();
         Installed = new(managedMode: "schedule-wait", catalog: catalog,
-            portDependencies: new(Schedules, null, null, null, null, null), managedPayloadEdit: directory =>
+            portDependencies: new(Schedules, null, null, null, null, null, null, null, null, null), managedPayloadEdit: directory =>
             {
                 var path = Path.Combine(directory, "activation-input.json");
                 var node = JsonNode.Parse(File.ReadAllBytes(path))!.AsObject();

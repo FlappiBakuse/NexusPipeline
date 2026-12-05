@@ -6,10 +6,11 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -28,7 +29,7 @@ public sealed class RetryHooksTests
         var source = provider.Source;
         new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
         var logs = new ExecutionLogReader(source.Instance, source.Database, new());
-        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, Assert.Single(state.Total.Steps).StepId);
+        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, Assert.Single(state.Total.Steps).StepId, global::NexusPipeline.Core.Records.RunLogRole.Main);
         var firstKey = key with { InvocationOrdinal = 1 };
         var secondKey = key with { InvocationOrdinal = 2 };
         var first = logs.Describe(firstKey);
@@ -90,21 +91,21 @@ public sealed class RetryHooksTests
         Assert.Single(Directory.GetFiles(provider.Marker + ".effects"));
         Assert.True(new ExecutionRunFinality(provider.Source.Instance, provider.Source.Database, new()).IsFinal(receipt));
         var prior = history.Single(item => item.Revision == deferred.BeforeRevision);
-        RetryHookEvidence.RequirePost(state.Attempt, state.Total, prior, deferred);
+        RetryHookEvidence.RequirePost(state.Attempt, state.Total, prior, deferred, 0);
         var evaluation = deferred.Evaluation;
         Assert.Throws<IOException>(() => RetryHookEvidence.RequirePost(state.Attempt, state.Total, prior,
-            deferred with { Evaluation = evaluation with { Budget = evaluation.Budget with { Remaining = TimeSpan.Zero } } }));
+            deferred with { Evaluation = evaluation with { Budget = evaluation.Budget with { Remaining = TimeSpan.Zero } } }, 0));
         Assert.Throws<IOException>(() => RetryHookEvidence.RequirePost(state.Attempt, state.Total, prior,
-            deferred with { Evaluation = evaluation with { BindingConsumedMilliseconds = state.Total.Steps[0].TotalTimeoutSeconds * 1000 } }));
+            deferred with { Evaluation = evaluation with { BindingConsumedMilliseconds = state.Total.Steps[0].TotalTimeoutSeconds * 1000 } }, 0));
         Assert.All(state.AllJobs, job => Assert.NotNull(new JobClosureStore(provider.Source.Instance, provider.Source.Database, new())
-            .ReadForExecutionEvidence(receipt.JournalId, job.WriterId, job.JobName, job.SessionId)));
+            .ReadForExecutionEvidence(receipt.JournalId, job.WriterId, job.JobName, job.SessionId, null)));
         if (configuration)
         {
             Assert.Equal(before, File.ReadAllBytes(provider.Source.Configuration));
             var reference = Assert.Single(invocation.ConfigurationPlans);
-            var plan = new ConfigurationPlanCodec(provider.Source.Instance, new(), new(provider.Source.Instance, new())).ReadStructure(reference);
-            var frozen = new NexusPipeline.Platform.Storage.Configuration.RunStateCodec(provider.Source.Instance,
-                new(), new(provider.Source.Instance, new())).ReadStructure(plan.RunState!);
+            var plan = new ConfigurationPlanCodec(provider.Source.Instance, new(provider.Source.Instance, new())).ReadStructure(reference);
+            var frozen = new NexusPipeline.Platform.Configuration.RunStateCodec(provider.Source.Instance,
+                new(provider.Source.Instance, new())).ReadStructure(plan.RunState!);
             Assert.Equal(1, frozen.Source.Revision); Assert.Equal(2, frozen.InitialPublicationRevision);
         }
         Assert.Equal(0, provider.Base.Count("resource_isolations"));
@@ -161,7 +162,7 @@ public sealed class RetryHooksTests
             fixture.Provider.Source.Lease, pre.Binding, "preHook");
         var bytes = state.Latest.Export();
         Assert.ThrowsAny<Exception>(() => new AttemptTerminalStore(fixture.Provider.Source.Instance,
-            fixture.Provider.Source.Database, new(), fixture.Provider.Source.Lease).RecordHookCollected(receipt.JournalId, late));
+            fixture.Provider.Source.Database, new(), fixture.Provider.Source.Lease, null).RecordHookCollected(receipt.JournalId, late));
         Assert.Equal(bytes, new OperationStateStore(fixture.Provider.Source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(["pre", "post"], fixture.Calls);
     }
@@ -174,12 +175,12 @@ public sealed class RetryHooksTests
         var inherited = Assert.Single(RetryHookCodec.Read(state.Latest.Root, state.Total)).Source!;
         var source = fixture.Provider.Source;
         var artifact = new HookEvidenceReader(source.Instance, source.Database, new())
-            .Read(inherited.Result.Binding, "preHook", inherited.Result.Artifact);
+            .Read(inherited.Result.Binding, "preHook", inherited.Result.Artifact, true);
         var blobs = new RuntimePayloadStore(source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, inherited.Result.Binding, artifact.RawOutput!);
         Assert.NotEmpty(raw.Parts); var part = raw.Parts[0].Content;
         blobs.Verify(inherited.Result.Artifact);
-        Assert.Equal(part.SizeBytes, RunLogFile.Read(source.Instance, part).LongLength);
+        Assert.Equal(part.SizeBytes, RunLogFile.Read(source.Instance, part, default).LongLength);
     }
 
     [Fact(DisplayName = "A Real Successful Pre From Another Run Cannot Become An Invocations Inherited Authority")]
@@ -225,7 +226,7 @@ public sealed class RetryHooksTests
         var retries = fixture.Retries;
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         _ = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
-        var second = Assert.IsType<AttemptReceipt>(await provider.Consumer.RunNextAsync());
+        var second = Assert.IsType<AttemptReceipt>(await provider.Consumer.RunNextAsync(default));
         Assert.Equal(first.Facts.RunId, second.Facts.RunId);
         Assert.Equal(2, second.Facts.Ordinal);
         Assert.Equal(EngineOutcome.Succeeded, second.Facts.Engine);

@@ -7,13 +7,13 @@ using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Records;
-using NexusPipeline.Platform.Storage.Secrets;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Records;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Host.Composition;
 
@@ -41,24 +41,24 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
 
     internal ExecutionRuntimeServices(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, HostLifecycle lifecycle, RecoveryIndex recovery, ExecutionProviderRegistry providers, SecretFieldService secrets,
-        NativeClientBinding? nativeBinding = null, NotificationStartupState? notifications = null,
-        Func<bool>? automationAllowed = null, Func<bool>? notificationsAllowed = null)
+        NativeClientBinding? nativeBinding, NotificationStartupState? notifications,
+        Func<bool>? automationAllowed, Func<bool>? notificationsAllowed)
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
         var inbox = new ExecutionAdmissionInbox();
         _state = lease.OpenState();
-        Retention = new(database, new(instance, database, contracts, lease, resources, recovery));
+        Retention = new(database, new(instance, database, contracts, lease, resources, recovery), null);
         _configurationCleanup = new(instance, database, contracts, lease, resources);
         Admission = new(instance, database, contracts, lease, resources, recovery, inbox, new(5, 5, 30),
             judgementRuntime: new(PhysicalPathPolicy.RuntimeProcessPath(),
-                JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers);
+                JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers, observer: null, payloadRoots: null);
         Notifications = new(instance, database, contracts, lease, resources, recovery, secrets) { AutomaticAllowed = notificationsAllowed };
         try { Notifications.InitializeStartup(notifications); }
         catch { Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
         var finality = new ExecutionRunFinality(instance, database, contracts);
         try { Authorization = new(instance, database, contracts, lease, finality, nativeBinding); }
         catch { Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
-        try { Completion = new(instance, database, contracts, lease, lifecycle, resources, recovery, finality, Authorization, Exit); }
+        try { Completion = new(instance, database, contracts, lease, lifecycle, resources, recovery, finality, Authorization, Exit, null); }
         catch
         {
             Authorization.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -67,11 +67,11 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         var terminal = new TerminalObserver(Notifications, Completion, () => Retention.OnRunEnded());
         LiveMedia = new(instance.InstanceId);
         Consumer = new(instance, database, contracts, lease, resources, recovery, inbox, terminal, LiveMedia, new(instance, database, contracts, lease, recovery));
-        Retry = new(instance, database, contracts, lease, Admission, terminal, automationAllowed, recovery);
+        Retry = new(instance, database, contracts, lease, Admission, terminal, automationAllowed, recovery, null);
         try
         {
             Scheduling = new(instance, database, lease, resources, lifecycle, recovery, Admission, contracts: contracts,
-                automaticAllowed: automationAllowed);
+                automaticAllowed: automationAllowed, clock: null);
             Notifications.BindSchedules(Scheduling);
         }
         catch
@@ -112,13 +112,18 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
                 try { await _consumerTask.ConfigureAwait(false); }
                 finally
                 {
-                    try { await Completion.StopAsync().ConfigureAwait(false); }
-                    finally
-                    {
-                        try { await Notifications.DisposeAsync().ConfigureAwait(false); }
-                        finally { await Authorization.DisposeAsync().ConfigureAwait(false); _retryStopping.Dispose(); }
-                    }
+                    await StopPublicationAsync().ConfigureAwait(false);
                 }
+            }
+        }
+
+        async Task StopPublicationAsync()
+        {
+            try { await Completion.StopAsync().ConfigureAwait(false); }
+            finally
+            {
+                try { await Notifications.DisposeAsync().ConfigureAwait(false); }
+                finally { await Authorization.DisposeAsync().ConfigureAwait(false); _retryStopping.Dispose(); }
             }
         }
     }

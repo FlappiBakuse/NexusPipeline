@@ -1,5 +1,5 @@
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 
 internal static class InstallerShortcutFixture
 {
@@ -11,7 +11,7 @@ internal static class InstallerShortcutFixture
         try
         {
             var expected = InstallerSnapshotCodec.Decode(File.ReadAllBytes(source), root);
-            if (!InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, new(manager, registry))))
+            if (!InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, new(manager, registry), "installation")))
                 throw new IOException("fixture_metadata_changed");
         }
         catch (Exception error) { failure = error; }

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -6,10 +7,11 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -34,7 +36,7 @@ public sealed class PayloadAcceptanceTests
         var claims = JournalResourceClaims.Read(fixture.Package.Catalog.Database, accepted.JournalId);
         Assert.Equal(source.Claims.Length, claims.Count);
         Assert.All(source.Claims, claim => Assert.Equal(claim.Mode, claims[claim.ResourceKey]));
-        Assert.Equal(BoundedJson.Serialize(original), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read()));
+        Assert.Equal(BoundedJson.Serialize(original, null), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read(), null));
         Assert.False(Directory.Exists(fixture.Target));
         var replay = fixture.Accept();
         Assert.False(replay.Acceptance.IsNew); Assert.Equal(accepted.Plan, replay.Plan);
@@ -52,7 +54,7 @@ public sealed class PayloadAcceptanceTests
         var planPath = Path.Combine(catalog.Instance.RuntimeRoot, accepted.Plan.RelativePath);
         var sourcePath = Path.Combine(catalog.Instance.RuntimeRoot, plan.ExtensionSource!.RelativePath);
         var planBytes = File.ReadAllBytes(planPath); var sourceBytes = File.ReadAllBytes(sourcePath);
-        JournalResourceClaims.VerifyInventory(catalog.Instance, catalog.Database, catalog.Contracts, fixture.Roots);
+        JournalClaimInventory.VerifyInventory(catalog.Instance, catalog.Database, catalog.Contracts, fixture.Roots);
         catalog.Database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -61,8 +63,8 @@ public sealed class PayloadAcceptanceTests
             command.Parameters.AddWithValue("$journal", accepted.JournalId.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
-        });
-        var error = Assert.Throws<IOException>(() => JournalResourceClaims.VerifyInventory(
+        }, false);
+        var error = Assert.Throws<IOException>(() => JournalClaimInventory.VerifyInventory(
             catalog.Instance, catalog.Database, catalog.Contracts, fixture.Roots));
         Assert.Equal("journal_resource_claims_unbound", error.Message);
         Assert.Equal(planBytes, File.ReadAllBytes(planPath)); Assert.Equal(sourceBytes, File.ReadAllBytes(sourcePath));
@@ -75,7 +77,7 @@ public sealed class PayloadAcceptanceTests
         _ = fixture.Prepare(); var accepted = fixture.Accept();
         var catalog = fixture.Package.Catalog; var database = catalog.Database;
         var registry = new OperationRecoveryStore(database); var gate = new JournalEffectGate(database);
-        using var history = new HistoryReadScope(catalog.Instance, database, catalog.Contracts);
+        using var history = new HistoryReadScope(catalog.Instance, database, catalog.Contracts, false);
         var before = registry.ReadSnapshot(accepted.JournalId);
         var journal = Assert.Single(before.Journals);
         Assert.Equal(EffectGateState.Unentered, gate.Read(accepted.JournalId).State);
@@ -90,11 +92,11 @@ public sealed class PayloadAcceptanceTests
             Assert.True(after.Revision > before.Revision);
             Assert.Equal(before.Revision, (long)command.ExecuteScalar()!);
             return after.Revision;
-        });
+        }, global::NexusPipeline.Platform.Storage.Sqlite.DatabaseDomain.Runtime);
         Assert.Equal(currentRevision, registry.ReadSnapshot(accepted.JournalId).Revision);
         Assert.Equal(EffectGateState.Entered, gate.Read(accepted.JournalId).State);
         Assert.Throws<IOException>(() => HistoryReadScope.ReadDatabase<int>(database,
-            (_, _) => throw new IOException("controlled_history_read_failure")));
+            (_, _) => throw new IOException("controlled_history_read_failure"), global::NexusPipeline.Platform.Storage.Sqlite.DatabaseDomain.Runtime));
         Assert.Equal(currentRevision, registry.ReadSnapshot(accepted.JournalId).Revision);
     }
 
@@ -152,7 +154,7 @@ public sealed class PayloadAcceptanceTests
     {
         using var fixture = new PayloadSourceFixture();
         var acceptance = new PayloadApplyAcceptance(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts,
-            fixture.Package.Catalog.Database, fixture.Roots);
+            fixture.Package.Catalog.Database, fixture.Roots, null);
         var identity = new OperationIdentity(fixture.Plan.OperationId, "local", new string('a', 64), "extension.apply");
         Assert.Equal("extension_apply_preparation_required",
             Assert.Throws<IOException>(() => acceptance.Accept(identity, fixture.Plan, DateTimeOffset.UtcNow)).Message);
@@ -171,10 +173,10 @@ public sealed class PayloadAcceptanceTests
         try { Assert.Throws<SqliteException>(() => fixture.Accept()); }
         finally { fixture.Package.Catalog.Sql("DROP TRIGGER main.fixture_reject_extension_registration;"); }
         Assert.Equal(count, fixture.Package.Catalog.Count("operations"));
-        Assert.Equal(BoundedJson.Serialize(original), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read()));
+        Assert.Equal(BoundedJson.Serialize(original, null), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read(), null));
         var actual = fixture.Accept(); Assert.True(actual.Acceptance.IsNew);
         Assert.True(fixture.Source(actual).InitializeEnabledPreference);
-        Assert.Equal(BoundedJson.Serialize(original), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read()));
+        Assert.Equal(BoundedJson.Serialize(original, null), BoundedJson.Serialize(new HostSettingsStore(fixture.Package.Catalog.Database).Read(), null));
         Assert.False(Directory.Exists(fixture.Target));
     }
 }

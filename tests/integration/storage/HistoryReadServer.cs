@@ -13,10 +13,11 @@ using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Records;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -56,7 +57,7 @@ internal sealed class HistoryReadServer : IAsyncDisposable
         WebApplication? app = null;
         try
         {
-            var database = NexusStateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance, null);
             var index = new RecoveryIndex();
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             HistoryReadSeed.Populate(new(database));
@@ -66,14 +67,14 @@ internal sealed class HistoryReadServer : IAsyncDisposable
             app = builder.Build();
             app.Use(ControlExceptionBoundary.InvokeAsync);
             var authority = new ControlAuthentication(instance.InstanceId, false, null,
-                () => new HostSettingsStore(database).Read(), null!, TimeProvider.System);
+                () => new HostSettingsStore(database).Read(), null!, TimeProvider.System, null);
             app.Use(authority.InvokeAsync);
-            var useCases = new RecordUseCases(new RunRecordStore(database), new AttemptHistoryReader(database),
+            var useCases = new RecordUseCases(new RunRecordStore(database), new AttemptHistoryReader(database, null),
                 new LogCatalogReader(instance, database), new ExecutionLogReader(instance, database, contracts),
                 new ImageCatalogReader(instance, database),
                 new RunRetentionService(instance, database, contracts, lease, resources, index));
             new RecordControl(authority, useCases, contracts).Map(app);
-            new RecordSummaryControl(authority, new(database), new(instance, database, contracts)).Map(app);
+            new RecordSummaryControl(authority, new(database, null), new(instance, database, contracts)).Map(app);
             await app.StartAsync();
             var address = new Uri(app.Services.GetRequiredService<IServer>().Features
                 .Get<IServerAddressesFeature>()!.Addresses.Single());

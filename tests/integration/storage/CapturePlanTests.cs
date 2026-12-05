@@ -5,8 +5,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -34,7 +34,7 @@ public sealed class CapturePlanTests
             .Append(runtime.Broker.Path).Order(StringComparer.Ordinal));
         var claims = ExecutionPlanResources.Claims(plan);
         foreach (var path in inputPaths)
-            Assert.All(PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference), expected => Assert.Contains(expected, claims));
+            Assert.All(PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, true), expected => Assert.Contains(expected, claims));
         var held = new List<IDisposable>();
         try
         {
@@ -124,7 +124,7 @@ public sealed class CapturePlanTests
 
         internal CapturePlanFixture(int runtimeFiles = 0)
         {
-            var image = ExecutionHookImages.Capture(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, true);
+            var image = ExecutionHookImages.Capture(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, true, null);
             var directory = Path.Combine(Source.Root, "capture-host"); Directory.CreateDirectory(directory);
             Broker = Path.Combine(directory, Path.GetFileName(image.Path)); File.Copy(image.Path, Broker);
             foreach (var file in image.RuntimeFiles)

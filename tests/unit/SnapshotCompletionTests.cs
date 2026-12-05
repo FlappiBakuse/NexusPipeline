@@ -79,7 +79,7 @@ public sealed class CompletionAdmissionTests
     {
         var fixture = new SnapshotCompletionFixture(); fixture.Publish(); var permit = fixture.Permit();
         var foreign = new RecoveryIndex();
-        new RecoveryCoordinator(fixture, fixture, foreign).VerifyAndPublish();
+        new RecoveryCoordinator(fixture, fixture, foreign, null).VerifyAndPublish();
         foreign.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations, fixture.Index.Current.ResourceHolds);
         var manager = new ResourceLeaseManager(new(foreign, TimeProvider.System));
         Assert.Equal(ResourceLeaseDenial.HostUnavailable, manager.TryCompleteSnapshots(permit, fixture.Claims).Denial);
@@ -137,7 +137,7 @@ public sealed class CompletionAdmissionTests
         if (range == "expanded") fixture.SetOwnHolds(SnapshotCompletionFixture.SlotA);
         if (range == "reference") fixture.Index.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations,
             fixture.Index.Current.ResourceHolds.Select(item => item with { Mode = ResourceClaimMode.Reference }).ToArray());
-        using var drain = fixture.Lifecycle.BeginCompletionDrain(Guid.NewGuid());
+        using var drain = fixture.Lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false);
         Assert.NotNull(drain);
         fixture.SetOwnHolds();
         var admission = fixture.Manager.TryCompleteSnapshots(fixture.Permit(), fixture.Claims);
@@ -286,7 +286,7 @@ public sealed class CompletionPermitTests
     public void RequiresCompletionPort()
     {
         var fixture = new SnapshotCompletionFixture();
-        new RecoveryCoordinator(fixture, new OrdinaryEvidence(), fixture.Index).VerifyAndPublish();
+        new RecoveryCoordinator(fixture, new OrdinaryEvidence(), fixture.Index, null).VerifyAndPublish();
         Assert.Empty(fixture.Index.Current.SnapshotCompletions);
         Assert.Null(fixture.Index.AuthorizeSnapshotCompletion(fixture.Parent.JournalId, fixture.Completion.SessionId, fixture.Completion.CompletionOperationId));
     }
@@ -407,7 +407,7 @@ internal sealed class SnapshotCompletionFixture : IRecoveryRegistry, ISnapshotCo
         _state = new(4, false, [Parent], Isolations(Parent), []);
         Completion = new(Parent.OperationId, Parent.JournalId, Parent.Revision, Parent.PlanDigest, Guid.NewGuid(), Guid.NewGuid(),
             "snapshot-subject", ConfigurationRunPhase.Interrupted, 2, new('b', 64), [SlotA, SlotB]);
-        Lifecycle = new(Index, TimeProvider.System); Manager = new(Lifecycle); Coordinator = new(this, this, Index);
+        Lifecycle = new(Index, TimeProvider.System); Manager = new(Lifecycle); Coordinator = new(this, this, Index, null);
         SetOwnHolds();
     }
 

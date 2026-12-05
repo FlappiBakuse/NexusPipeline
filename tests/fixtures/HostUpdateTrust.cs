@@ -3,7 +3,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
-namespace NexusPipeline.Platform.Storage.Maintenance;
+namespace NexusPipeline.Platform.Maintenance;
 
 internal static class HostUpdateTrust
 {

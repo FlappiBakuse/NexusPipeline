@@ -1,7 +1,7 @@
 namespace NexusPipeline.Core.Configuration;
 
 public sealed class RecoveryCoordinator(IRecoveryRegistry registry, IRecoveryEvidence evidence, RecoveryIndex index,
-    IRecoveryExecutionOwnership? ownership = null)
+    IRecoveryExecutionOwnership? ownership)
 {
     private readonly object _gate = new();
 
@@ -234,3 +234,9 @@ public static class RecoveryRegistryPolicy
     private static bool IsDigest(string? value) => value is { Length: 64 } &&
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
 }
+
+public enum FileEffectAction { PreserveOriginal, InstallCandidate, RetireCandidate, RestoreOriginal, RemoveOwned }
+public enum FileEffectState { Pending, Started, Completed, NotExecuted, Quarantined, Reverted }
+
+public sealed record FileEffect(Guid JournalId, string StepId, FileEffectAction Action, FileEffectState State,
+    string IntentDigest, string? ReceiptDigest);

@@ -4,9 +4,10 @@ using System.Text.Json;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.StorageTests;
 
@@ -31,7 +32,7 @@ public sealed class DeliveryReferenceTests
         var read = new NotificationDeliveryEvidence(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Snapshot.Reference);
         Assert.Equal(fixture.Snapshot.Reference, read.Reference);
         Assert.Equal(NotificationCatalogCodec.Encode(fixture.Snapshot.Document), NotificationCatalogCodec.Encode(read.Document));
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         var current = SecretFieldRows.ReadField(connection, null,
             SecretFieldKey.NotificationTask(fixture.Source.Instance.InstanceId, fixture.TaskId, NotificationSecretField.WebhookUrl));
         Assert.NotEqual(old.SecretId, current.SecretId);
@@ -50,7 +51,7 @@ public sealed class DeliveryReferenceTests
         if (conflict == "secret-cas")
         {
             await fixture.Replace();
-            using var catalog = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+            using var catalog = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
             var current = NotificationCatalogRows.ReadCurrent(catalog, null)!;
             var task = Assert.Single(new NotificationCatalogCodec(fixture.Source.Instance).Read(current.Reference).Document.Tasks);
             snapshot = codec.Prepare(snapshot.Document with { Catalog = current.Reference, CatalogRevision = current.Revision, Task = task });
@@ -71,7 +72,7 @@ public sealed class DeliveryReferenceTests
             Assert.Equal("notification_delivery_attachment_unbound", Assert.Throws<IOException>(() => fixture.Accept(snapshot)).Message);
         Assert.Equal(before, fixture.Operations());
         var after = fixture.Source.Snapshot(); Assert.Equal(evidence.Rows, after.Rows); Assert.Equal(evidence.Files, after.Files);
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM main.notification_deliveries;";
         Assert.Equal(0L, command.ExecuteScalar());
     }
@@ -84,7 +85,7 @@ public sealed class DeliveryReferenceTests
         var payload = Path.Combine(fixture.Source.Instance.RuntimeRoot, "secrets", "payloads", $"{old.SecretId:D}-{old.Digest}.dpapi");
         var original = File.ReadAllBytes(payload);
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database, new(), old.SecretId, old.Digest, old.SizeBytes));
-        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, false, true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "UPDATE main.notification_deliveries SET queued_json=json_set(queued_json,'$.unexpected',true);";

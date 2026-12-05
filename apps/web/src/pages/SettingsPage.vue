@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import type { InterfaceCategory } from '../control/interface';

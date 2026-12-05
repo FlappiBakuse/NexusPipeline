@@ -23,7 +23,7 @@ internal sealed class ConsoleHostFixture : IDisposable
     {
         var handles = new[] { _input.ClientSafePipeHandle.DangerousGetHandle(), _output.ClientSafePipeHandle.DangerousGetHandle(),
             _error.ClientSafePipeHandle.DangerousGetHandle() };
-        using var attributes = new ProcessHandleAttributes(handles);
+        using var attributes = new ProcessHandleAttributes(handles, null);
         var startup = new JobNative.ExtendedStartupInfo
         {
             Startup = new() { Size = (uint)Marshal.SizeOf<JobNative.ExtendedStartupInfo>(), Flags = 0x101,

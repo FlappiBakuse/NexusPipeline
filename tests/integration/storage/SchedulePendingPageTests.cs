@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Scheduling;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -18,7 +18,7 @@ public sealed class SchedulePendingPageTests(ITestOutputHelper output)
         var source = fixture.Source;
         source.Lease.BindDatabase(source.Database);
         var path = source.Database.DatabasePath;
-        using (var writer = DatabaseConnections.Open(path))
+        using (var writer = DatabaseConnections.Open(path, false, true))
         using (var transaction = writer.BeginTransaction(deferred: false))
         {
             ScheduleCapacityHistory.Seed(writer, transaction);
@@ -44,7 +44,7 @@ public sealed class SchedulePendingPageTests(ITestOutputHelper output)
         var source = fixture.Source;
         source.Lease.BindDatabase(source.Database);
         var path = source.Database.DatabasePath;
-        using (var writer = DatabaseConnections.Open(path))
+        using (var writer = DatabaseConnections.Open(path, false, true))
         using (var transaction = writer.BeginTransaction(deferred: false))
         {
             ScheduleCapacityHistory.Seed(writer, transaction);
@@ -82,7 +82,7 @@ public sealed class SchedulePendingPageTests(ITestOutputHelper output)
 
         SQLitePCL.sqlite3 Instrument(bool readOnly, DatabaseDomain domains)
         {
-            using var connection = DatabaseConnections.Open(path, readOnly: readOnly);
+            using var connection = DatabaseConnections.Open(path, readOnly: readOnly, allowPooling: true);
             var handle = connection.Handle!;
             SQLitePCL.raw.sqlite3_progress_handler(handle, 100, _ => { batches++; return 0; }, null);
             SQLitePCL.raw.sqlite3_trace(handle, trace, null);

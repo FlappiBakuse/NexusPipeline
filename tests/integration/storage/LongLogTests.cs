@@ -6,8 +6,8 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -30,7 +30,7 @@ public sealed class LongLogTests(ITestOutputHelper output)
         var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
         var instance = fixture.Base.Source.Instance;
         var blobs = new RuntimePayloadStore(instance, new());
-        using var recorder = new RawOutputRecorder(instance, RawOutputTestFile.PathFor(instance, binding), binding);
+        using var recorder = new RawOutputRecorder(instance, RawOutputTestFile.PathFor(instance, binding), binding, null, false, 67108864L, null, null, null, false);
         Assert.True(recorder.TryWrite(ProcessOutputSource.StandardOutput, "task:started\n"u8));
         var block = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("a\n", 4096)));
         var remaining = shortLines;
@@ -95,9 +95,9 @@ public sealed class LongLogTests(ITestOutputHelper output)
         await fixture.Complete();
         var receipt = new AttemptReceiptStore(fixture.Source.Database).Read(fixture.Binding.AttemptId)!;
         new LogCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
-        var key = new RunLogKey(fixture.Binding.RunId, fixture.Binding.AttemptId, fixture.Binding.StepId);
+        var key = new RunLogKey(fixture.Binding.RunId, fixture.Binding.AttemptId, fixture.Binding.StepId, global::NexusPipeline.Core.Records.RunLogRole.Main);
         var row = Assert.Single(new LogCatalogReader(fixture.Source.Instance, fixture.Source.Database)
-            .ReadPage(new(fixture.Binding.RunId, fixture.Binding.AttemptId)).Items);
+            .ReadPage(new(fixture.Binding.RunId, fixture.Binding.AttemptId, -1, 50)).Items);
         Assert.Equal(key, row.Key);
         Assert.Equal(raw.ObservedBytes, row.RecordedBytes);
         Assert.Equal(0, row.DiscardedBytes);

@@ -54,44 +54,51 @@ export async function ownerCases(): Promise<string[]> {
       } }));
       try {
         app.mount({}); await settle();
-        if (scenario.includes('.') || scenario === 'legacy-status') {
-          assert.equal(requests, 0); assert.equal(timers.size, 0); assert(state!.error);
-        } else if (scenario === 'network') {
-          assert.equal(requests, 1); assert.match(state!.error, /controlled_network_failure/);
-        } else if (scenario === 'initially-due') {
-          assert.equal(requests, 2); assert.equal(timers.size, 0);
-          assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
-        } else {
-          assert.equal(requests, 1); assert.equal(timers.size, 1); assert.equal(state!.items.size, users.length);
-          if (scenario === 'shared') {
-            assert.equal([...timers.values()][0]!.at, start + 10_000);
-            await advance(10_000);
-            assert.equal(requests, 1); assert.equal(state!.now, start + 10_000);
-            assert.equal(timers.size, 1);
-          }
-          if (scenario === 'due') {
-            assert.equal([...timers.values()][0]!.at, start + 750);
-            await advance(749); assert.equal(requests, 1);
-            await advance(1);
-            assert.equal(requests, 2); assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
-            await advance(1000); assert.equal(requests, 2); assert.equal(timers.size, 0);
-          }
-          if (scenario === 'document-hidden') {
-            page.visibilityState = 'hidden'; page.dispatchEvent(new Event('visibilitychange'));
-            assert.equal(timers.size, 0);
-            await advance(800); assert.equal(requests, 1);
-            page.visibilityState = 'visible'; page.dispatchEvent(new Event('visibilitychange'));
-            await settle();
+        if (scenario.includes('.') || ['legacy-status', 'network', 'initially-due'].includes(scenario)) {
+          assertInitialOutcome();
+          cases.push('actual account owner request/clock/error/permission lifecycle: ' + scenario);
+          continue;
+        }
+
+        function assertInitialOutcome() {
+          if (scenario === 'network') {
+            assert.equal(requests, 1); assert.match(state!.error, /controlled_network_failure/);
+          } else if (scenario === 'initially-due') {
             assert.equal(requests, 2); assert.equal(timers.size, 0);
+            assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
+          } else {
+            assert.equal(requests, 0); assert.equal(timers.size, 0); assert(state!.error);
           }
-          if (scenario === 'hidden') {
-            blocked = true; item.store.state.automation = { ...item.store.state.automation!,
-              catalogRevision: item.store.state.automation!.catalogRevision + 1 }; await settle();
-            const previous = { ...state!.items.get(users[0]!)! };
-            visible.value = false; await settle(); assert(signal!.aborted); assert.equal(timers.size, 0);
-            release!(); await settle();
-            assert.deepEqual(state!.items.get(users[0]!), previous);
-          }
+        }
+        assert.equal(requests, 1); assert.equal(timers.size, 1); assert.equal(state!.items.size, users.length);
+        if (scenario === 'shared') {
+          assert.equal([...timers.values()][0]!.at, start + 10_000);
+          await advance(10_000);
+          assert.equal(requests, 1); assert.equal(state!.now, start + 10_000);
+          assert.equal(timers.size, 1);
+        }
+        if (scenario === 'due') {
+          assert.equal([...timers.values()][0]!.at, start + 750);
+          await advance(749); assert.equal(requests, 1);
+          await advance(1);
+          assert.equal(requests, 2); assert.equal(state!.items.get(users[0]!)!.summaryTone, 'ok');
+          await advance(1000); assert.equal(requests, 2); assert.equal(timers.size, 0);
+        }
+        if (scenario === 'document-hidden') {
+          page.visibilityState = 'hidden'; page.dispatchEvent(new Event('visibilitychange'));
+          assert.equal(timers.size, 0);
+          await advance(800); assert.equal(requests, 1);
+          page.visibilityState = 'visible'; page.dispatchEvent(new Event('visibilitychange'));
+          await settle();
+          assert.equal(requests, 2); assert.equal(timers.size, 0);
+        }
+        if (scenario === 'hidden') {
+          blocked = true; item.store.state.automation = { ...item.store.state.automation!,
+            catalogRevision: item.store.state.automation!.catalogRevision + 1 }; await settle();
+          const previous = { ...state!.items.get(users[0]!)! };
+          visible.value = false; await settle(); assert(signal!.aborted); assert.equal(timers.size, 0);
+          release!(); await settle();
+          assert.deepEqual(state!.items.get(users[0]!), previous);
         }
         cases.push('actual account owner request/clock/error/permission lifecycle: ' + scenario);
       } finally { app.unmount(); item.store.dispose(); assert.equal(timers.size, 0); now = start; page.visibilityState = 'visible'; }

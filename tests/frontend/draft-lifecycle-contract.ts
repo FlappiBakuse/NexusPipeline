@@ -155,8 +155,9 @@ async function extensionMemory(parent: HTMLElement, check: Check) {
   try {
     const first = await registry.mount(manifest.extensionId, 'editor', holder, context);
     const entry = visits.at(-1)!; entry.ordinary.text = 'retained'; entry.secret.value = crypto.randomUUID();
-    let serialized = false;
-    try { JSON.stringify(entry.secret); serialized = true; } catch { }
+    let serialized: boolean;
+    try { JSON.stringify(entry.secret); serialized = true; }
+    catch { serialized = false; }
     check(!serialized && !JSON.stringify(entry.ordinary).includes(entry.secret.value), 'protected drafts reject ordinary JSON serialization');
     await first.scope.dispose();
     const reopened = await registry.mount(manifest.extensionId, 'editor', holder, { ...context });

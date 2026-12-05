@@ -39,7 +39,7 @@ public sealed class ClaimModeTests
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []); var operation = Guid.NewGuid();
         index.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations, [new(operation, "directory:a", "edit_pending") { Mode = ResourceClaimMode.Reference }]);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var manager = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid());
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false);
         Assert.NotNull(drain);
         index.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations, [new(operation, "directory:a", "edit_pending") { Mode = ResourceClaimMode.Mutation }]);
         var proof = index.AuthorizeContinuation(RecoveryHoldOwner.ConfigurationOperations, operation, new HashSet<string> { "directory:a" })!;

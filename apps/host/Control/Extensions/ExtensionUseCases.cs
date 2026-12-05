@@ -8,7 +8,7 @@ using NexusPipeline.Host.Control.Http;
 namespace NexusPipeline.Host.Control.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeline.Platform.Storage.Extensions.ExtensionRuntimeLifecycle runtime, IExtensionOperationQueries operations,
+internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeline.Platform.Extensions.ExtensionRuntimeLifecycle runtime, IExtensionOperationQueries operations,
     CancellationToken hostStopping, Func<bool> initialExtensionsPending)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)

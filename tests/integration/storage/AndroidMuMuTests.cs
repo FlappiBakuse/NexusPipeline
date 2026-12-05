@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -22,7 +22,7 @@ public sealed class AndroidMuMuTests
             Assert.Equal(ExecutionAndroidAction.DeviceState, commands[0].Action);
             var mapping = Assert.Single(state.Total.Steps).Target!.Android!.Mapping!;
             Assert.Equal(0, mapping.Index); Assert.Equal(16384, mapping.EndpointPort);
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             foreach (var command in commands)
             {
                 var frozen = reader.Request(state, command);
@@ -63,7 +63,7 @@ public sealed class AndroidMuMuTests
         await fixture.ExecuteAsync(async () =>
         {
             await fixture.RunAsync(); var state = fixture.State;
-            var reader = new AndroidResultEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidResultEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var intent = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             var before = reader.RequireCollected(state, intent, true).ToArray();
             File.Delete(Path.Combine(fixture.Directory, "fixture-device.json"));
@@ -98,7 +98,7 @@ public sealed class AndroidMuMuTests
         var fixture = new AndroidRuntimeFixture(mumu: true, forceClose: true, mainWait: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             await fixture.MainReadyAsync(); fixture.ChangeReportedPort(16385); fixture.Cancel();
             var receipt = Assert.IsType<AttemptReceipt>(await running);
             Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);

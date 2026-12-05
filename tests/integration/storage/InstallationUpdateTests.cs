@@ -3,8 +3,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -45,10 +45,10 @@ public sealed class InstallationUpdateTests
     public void CancelsUncommittedMetadata()
     {
         using var fixture = new InstallationUpdateFixture();
-        var before = InstallerMetadataInventory.Capture(fixture.Plan.TargetPath, fixture.Product.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Plan.TargetPath, fixture.Product.Paths, "installation");
         _ = fixture.Prepare();
         new MaintenanceInstallation(fixture.Instance, new()).CancelPreparation(fixture.Source, fixture.Plan, "test");
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(fixture.Plan.TargetPath, fixture.Product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(fixture.Plan.TargetPath, fixture.Product.Paths, "installation")));
         Assert.Equal(fixture.Original, new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(fixture.Plan.TargetPath));
         Assert.False(Directory.Exists(fixture.Checkpoint));
     }
@@ -85,7 +85,7 @@ public sealed class InstallationUpdateTests
         if (prefix != "native")
         {
             var proof = before.Files.Single(file => file.Role == "manager" && file.Name == InstallationAnchor.IdentityFile);
-            var backup = new InstallerMetadataBackup(fixture.Product.Paths, new(fixture.Product.Paths, "test"));
+            var backup = new InstallerMetadataBackup(fixture.Product.Paths, new(fixture.Product.Paths, "test", "installation"));
             File.Move(Path.Combine(fixture.Product.Paths.ManagerRoot, proof.Name), backup.BackupPath(proof));
             File.Move(Path.Combine(fixture.Checkpoint, "identity.pending"), Path.Combine(fixture.Product.Paths.ManagerRoot, proof.Name));
         }

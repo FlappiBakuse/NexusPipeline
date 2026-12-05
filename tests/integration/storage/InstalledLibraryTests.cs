@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using NexusPipeline.Core.Configuration;
 using System.Runtime.InteropServices;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Lifecycle;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -27,14 +27,14 @@ public sealed class InstalledLibraryTests
         using (var root = owner.Resources.TryAcquire(Guid.NewGuid(), [new("extension:fixture-plugin", ResourceClaimMode.Mutation)]).Lease)
         {
             Assert.NotNull(root);
-            using var stop = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default);
+            using var stop = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default, false);
             Assert.DoesNotContain(Modules(), path => StringComparer.OrdinalIgnoreCase.Equals(path, native));
             var moved = native + ".closed";
             File.Move(native, moved); File.Move(moved, native);
         }
         var second = await new InstalledActivationService(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, fixture.Roots, owner.Resources, owner.Index, owner.Store, fixture.Activator)
-            .ActivateAsync("fixture-plugin", default);
+            .ActivateAsync("fixture-plugin", default, null);
         Assert.NotEqual(first.ActivationId, second.ActivationId);
         Assert.Contains(Modules(), path => StringComparer.OrdinalIgnoreCase.Equals(path, native));
         await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));

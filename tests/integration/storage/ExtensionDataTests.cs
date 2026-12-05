@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -63,7 +63,7 @@ public sealed class ExtensionDataTests
             return new(HttpStatusCode.OK) { RequestMessage = message, Content = new StringContent("{\"accepted\":true}") };
         });
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", portDependencies:
-            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false)));
+            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false), null, null, null));
         var frontend = await FrontendInstalledTests.OpenAsync(fixture);
         try
         {
@@ -90,7 +90,7 @@ public sealed class ExtensionDataTests
             return Task.FromResult(response);
         });
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", portDependencies:
-            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false)));
+            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false), null, null, null));
         var frontend = await FrontendInstalledTests.OpenAsync(fixture);
         try { await Assert.ThrowsAsync<IOException>(() => Invoke(frontend, "http-request", new { url = "https://fixture.invalid/", method = "GET", maximum = fault == "length" ? 2 : 100 }, Guid.NewGuid())); }
         finally { await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
@@ -107,7 +107,7 @@ public sealed class ExtensionDataTests
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = message, Content = new StringContent("{}") });
         });
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", portDependencies:
-            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false)));
+            new(null, null, null, null, null, null, () => new HttpClient(handler, disposeHandler: false), null, null, null));
         var frontend = await FrontendInstalledTests.OpenAsync(fixture);
         try
         {
@@ -127,7 +127,7 @@ public sealed class ExtensionDataTests
     private static async Task<JsonElement> Invoke(InstalledFrontend frontend, string operation, object input,
         Guid? operationId = null, string subject = "local")
     {
-        var result = await frontend.InvokeAsync(operation, operationId, subject, true, JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default);
+        var result = await frontend.InvokeAsync(operation, operationId, subject, true, JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default, "application/json", null, default, default);
         using var parsed = JsonDocument.Parse(result.Content); return parsed.RootElement.Clone();
     }
 

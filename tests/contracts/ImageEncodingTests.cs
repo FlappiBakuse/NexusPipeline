@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.ContractTests;

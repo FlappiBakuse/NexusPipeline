@@ -39,8 +39,7 @@ internal static class EditorWriterFixture
                     if (File.Exists(target)) File.Delete(target);
                     if (Directory.Exists(target))
                     {
-                        foreach (var entry in Directory.EnumerateFileSystemEntries(target, "*", SearchOption.AllDirectories)) OwnedFixtureEvidence.RequirePath(entry);
-                        Directory.Delete(target, recursive: true);
+                        DeleteDirectory(target);
                     }
                     if (kind == "directory") { Directory.CreateDirectory(target); File.WriteAllText(Path.Combine(target, "edited.json"), "edited-directory"); }
                 }
@@ -59,5 +58,12 @@ internal static class EditorWriterFixture
         OwnedFixtureEvidence.WriteReport(report, new { status = "edited", processId = Environment.ProcessId,
             consoleInput = !Console.IsInputRedirected, consoleOutput = !Console.IsOutputRedirected, consoleError = !Console.IsErrorRedirected });
         await Task.Delay(Timeout.InfiniteTimeSpan); return 0;
+    }
+
+    private static void DeleteDirectory(string target)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(target, "*", SearchOption.AllDirectories))
+            OwnedFixtureEvidence.RequirePath(entry);
+        Directory.Delete(target, recursive: true);
     }
 }

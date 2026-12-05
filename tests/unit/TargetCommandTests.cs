@@ -81,7 +81,7 @@ public sealed class TargetCommandTests
         var first = Command(0, EngineOutcome.Succeeded);
         var second = Command(change == "gap" ? 2 : 1, EngineOutcome.Failed) with
         { CommandId = change == "duplicate" ? first.CommandId : Guid.NewGuid() };
-        Assert.Throws<ArgumentException>(() => TargetFactsPolicy.Compose(KnownPrimary(), Ready(), [first, second]));
+        Assert.Throws<ArgumentException>(() => TargetFactsPolicy.Compose(KnownPrimary(), Ready(), [first, second], null));
     }
 
     [Theory(DisplayName = "Primary Reason Wins An Equal Dominant Engine Before Stage Cleanup And Commands")]

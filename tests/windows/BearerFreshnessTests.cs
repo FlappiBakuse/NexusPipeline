@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -23,7 +23,7 @@ public sealed class BearerFreshnessTests
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, fixture.Service);
         var proof = Assert.IsType<VerifiedControlBearer>(verifier.Verify(token));
         proof.RequireCurrent();
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true))
         {
             using var query = DatabaseConnections.Command(connection, null, fault switch
             {

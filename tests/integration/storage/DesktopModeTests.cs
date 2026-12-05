@@ -32,7 +32,7 @@ public sealed class DesktopModeTests
         var lifecycle = new HostLifecycle(recovery, TimeProvider.System);
         using var binding = new NativeClientBinding(Environment.ProcessId);
         await using var desktop = new DesktopControl(binding, instance, new(), lifecycle,
-            new DesktopExitWatch(binding, lifecycle, app.Lifetime));
+            new DesktopExitWatch(binding, lifecycle, app.Lifetime, null), null, null, null, null, default);
         desktop.Map(app); await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new(address) };
@@ -87,15 +87,15 @@ public sealed class DesktopModeTests
         recovery.PublishVerified(0, 1, []);
         var lifecycle = new HostLifecycle(recovery, TimeProvider.System);
         var settings = HostSettings.Default;
-        var runtime = new HostSettingsRuntime(new(0, settings), new(settings.Desktop.Mode, settings.Service, settings.Updates.PluginSource));
+        var runtime = new HostSettingsRuntime(new(0, settings), new(settings.Desktop.Mode, settings.Service, settings.Updates.PluginSource, default));
         var reject = false;
         using var binding = new NativeClientBinding(Environment.ProcessId);
         await using var desktop = new DesktopControl(binding, instance, new(), lifecycle,
-            new DesktopExitWatch(binding, lifecycle, app.Lifetime), publishMode: mode =>
+            new DesktopExitWatch(binding, lifecycle, app.Lifetime, null), publishMode: mode =>
             {
                 if (reject) throw new IOException("controlled_mode_failure");
                 runtime.PublishDesktopMode(mode);
-            });
+            }, signer: null, presence: null, nativeClients: null, applicationStopping: default);
         desktop.Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -137,7 +137,7 @@ public sealed class DesktopModeTests
         File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(request));
         using var job = new OwnedWorkerJob();
         job.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
-            ["desktop-http", address, input, output, Environment.ProcessId.ToString(), "mode"], root, Guid.NewGuid(), Guid.NewGuid(), _ => { });
+            ["desktop-http", address, input, output, Environment.ProcessId.ToString(), "mode"], root, Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));

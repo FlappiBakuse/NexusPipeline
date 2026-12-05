@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -50,10 +50,10 @@ internal sealed class HostSecretsControl(ControlAuthentication authority, Secret
             await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
         }
         catch (UnauthorizedAccessException) when (!context.Response.HasStarted)
-        { await ControlErrors.Result(403, "control_local_origin_required").ExecuteAsync(context); }
-        catch (SecretBodyException error) { await ControlErrors.Result(error.Status, "secret_body_invalid").ExecuteAsync(context); }
+        { await ControlErrors.Result(403, "control_local_origin_required", default).ExecuteAsync(context); }
+        catch (SecretBodyException error) { await ControlErrors.Result(error.Status, "secret_body_invalid", default).ExecuteAsync(context); }
         catch (Exception error) when (!context.RequestAborted.IsCancellationRequested && !context.Response.HasStarted)
-        { await ControlErrors.Secret(error, true, instanceId: instanceId).ExecuteAsync(context); }
+        { await ControlErrors.Secret(error, true, instanceId: instanceId, operationId: default).ExecuteAsync(context); }
         finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
     }
 

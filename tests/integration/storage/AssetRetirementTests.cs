@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
@@ -5,10 +6,11 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -32,17 +34,17 @@ public sealed class AssetRetirementTests
         Assert.Empty(store.Read().Scripts);
         var journal = new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals.Single(value => value.JournalId == cleanupId);
         Assert.Equal(operation.OperationId, journal.OperationId);
-        var item = Assert.Single(CleanupJournalBinding.ReadPlan(fixture.Instance, new(), journal, fixture.Database).Items);
+        var item = Assert.Single(CleanupJournalBinding.ReadPlan(fixture.Instance, new(), journal, fixture.Database, null).Items);
         Assert.Equal(content, item.Blob);
         Assert.Equal(identity, item.Identity);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
         Assert.Equal(bytes, File.ReadAllBytes(path));
         var cleanup = new FileCleanupRecovery(new CleanupRecoverySession(fixture.Instance, cleanupId, new(), fixture.Database,
-            () => new(fixture.Instance.InstanceId, cleanupId, true, WriterState.Stopped)));
+            () => new(fixture.Instance.InstanceId, cleanupId, true, WriterState.Stopped), null, null));
         Assert.Equal(FileCleanupResult.Cleaned, cleanup.Execute());
         Assert.False(Path.Exists(path));
         var roots = new PayloadApplyRoots(Path.Combine(fixture.Root, "host"), Path.Combine(fixture.Instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database, roots).Recover(fixture.InstanceLease);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database, roots, null).Recover(fixture.InstanceLease);
         Assert.True(index.Current.IsReady);
         Assert.Empty(index.Current.Isolations);
         var replay = store.Commit(operation, changes, DateTimeOffset.UtcNow);
@@ -127,11 +129,11 @@ public sealed class AssetRetirementTests
         var result = Apply(store, Remove(catalog, Assert.Single(catalog.Scripts).Id));
         var id = Assert.Single(result.CleanupJournalIds);
         var cleanup = new FileCleanupRecovery(new CleanupRecoverySession(fixture.Instance, id, new(), fixture.Database,
-            () => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped)));
+            () => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped), null, null));
         Assert.Equal(FileCleanupResult.Cleaned, cleanup.Execute());
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
-        Assert.Equal(record, Assert.Single(records.ReadPage(new()).Items));
-        Assert.Equal(asset, Assert.Single(assets.ReadForRun(asset.RunId).Items));
+        Assert.Equal(record, Assert.Single(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
+        Assert.Equal(asset, Assert.Single(assets.ReadForRun(asset.RunId, null, 50).Items));
         using var stream = assets.OpenVerified(asset);
         var actual = new byte[bytes.Length];
         stream.ReadExactly(actual);
@@ -150,7 +152,7 @@ public sealed class AssetRetirementTests
     private static string ContentPath(AssetPreparationFixture fixture) => AutomationAttachmentFiles.PathFor(fixture.Instance, Content(fixture));
     private static bool IsOwned(AssetPreparationFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = DatabaseConnections.Command(connection, null, "SELECT 1 FROM automation_assets WHERE digest=$0;", Content(fixture).Sha256);
         return command.ExecuteScalar() is not null;
     }

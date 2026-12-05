@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Settings;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -107,7 +107,7 @@ public sealed class TransparentAutomationTests
         Assert.NotEqual(originalIdentity, identity);
         using var config = new RuntimeConfigStore(fixture.Instance, watch: false,
             beforeCapture: () => File.Move(externalPath, path, overwrite: true));
-        var prior = config.Read();
+        var prior = config.Read(true);
         var changes = new Dictionary<string, byte[]?> { ["judgements/" + Path.GetFileName(path)] = delete ? null : "candidate();"u8.ToArray() };
         if (delete)
         {
@@ -118,7 +118,7 @@ public sealed class TransparentAutomationTests
         var scriptsPath = Path.Combine(layout.Config, "scripts.json");
         var originalScripts = File.ReadAllBytes(scriptsPath);
 
-        Assert.Throws<RuntimeConfigConflictException>(() => config.Save(prior.Revision, changes));
+        Assert.Throws<RuntimeConfigConflictException>(() => config.Save(prior.Revision, changes, false, default, null, false));
 
         Assert.Equal(external, File.ReadAllBytes(path));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
@@ -161,8 +161,8 @@ public sealed class TransparentAutomationTests
         Assert.False(File.Exists(js));
         var py = Assert.Single(Directory.GetFiles(layout.Judgements, "*.py"));
         Assert.Equal(python, File.ReadAllText(py));
-        using var config = new RuntimeConfigStore(fixture.Instance);
-        Assert.Empty(config.Read().Diagnostics);
+        using var config = new RuntimeConfigStore(fixture.Instance, true, null);
+        Assert.Empty(config.Read(true).Diagnostics);
         File.WriteAllBytes(py, [0xff]);
         Assert.True(SpinWait.SpinUntil(() => config.Read(refresh: false).Diagnostics.Any(item =>
             item.FileName == "scripts.json" && item.Code == "automation_judgement_source_invalid"), TimeSpan.FromSeconds(5)));

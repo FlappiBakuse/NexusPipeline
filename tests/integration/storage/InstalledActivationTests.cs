@@ -5,10 +5,10 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -44,7 +44,7 @@ public sealed class InstalledActivationTests
         _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
         fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
         var context = fixture.Package.Catalog;
-        var before = fixture.Binding().Read(fixture.Accepted.JournalId);
+        var before = fixture.Binding().Read(fixture.Accepted.JournalId, null);
         var previous = fixture.Roots.ExtensionPayloadRoot;
         var current = previous + "-moved";
         Directory.Move(previous, current);
@@ -80,7 +80,7 @@ public sealed class InstalledActivationTests
         var raised = fixture.Package.Catalog.NewStore(fixture.Package.Catalog.NewVerifier(
             fixture.Package.Catalog.Signer.ExportSubjectPublicKeyInfo(), stableFloor: 100));
         var before = fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan);
-        var result = await Service(fixture, raised).ActivateAsync("fixture-plugin", default);
+        var result = await Service(fixture, raised).ActivateAsync("fixture-plugin", default, null);
         Assert.Equal(1, result.InstalledRevision);
         Assert.True(fixture.Activator.IsPublished("fixture-plugin", result.ActivationId));
         var after = fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan);
@@ -96,7 +96,7 @@ public sealed class InstalledActivationTests
         _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
         fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose(); Enable(fixture);
         var before = fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan);
-        var result = await Service(fixture, fixture.Package.Catalog.Store).ActivateAsync("fixture-plugin", default);
+        var result = await Service(fixture, fixture.Package.Catalog.Store).ActivateAsync("fixture-plugin", default, null);
         Assert.True(fixture.Activator.IsPublished("fixture-plugin", result.ActivationId));
         Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "activated.json")));
         Assert.Throws<IOException>(() => { using var locked = File.Open(Path.Combine(fixture.ActivationDirectory, "resource.bin"),
@@ -117,13 +117,13 @@ public sealed class InstalledActivationTests
         using var evidence = reader.ProtectCurrent("fixture-plugin", catalog.Lease)!;
         var accepted = Assert.IsType<ExtensionCatalogSaved>(evidence.ReadCurrent().Source.Package!.Catalog);
         var operation = catalog.Database.Write((connection, transaction) =>
-            ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, accepted));
+            ExtensionCatalogRows.RequireAcceptedInside(connection, transaction, accepted), false);
         void WriteDigest(string digest) => catalog.Database.Write((connection, transaction) =>
         {
             using var command = DatabaseConnections.Command(connection, transaction,
                 "UPDATE main.operations SET request_digest=$0 WHERE operation_id=$1;", digest, operation);
             return command.ExecuteNonQuery();
-        });
+        }, false);
         WriteDigest(new string('a', 64));
         try
         {
@@ -142,11 +142,11 @@ public sealed class InstalledActivationTests
         fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose(); Enable(fixture);
         using var other = new CatalogSigningKey();
         var revoked = fixture.Package.Catalog.NewStore(fixture.Package.Catalog.NewVerifier(other.ExportSubjectPublicKeyInfo()));
-        await Assert.ThrowsAnyAsync<Exception>(async () => await Service(fixture, revoked).ActivateAsync("fixture-plugin", default));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await Service(fixture, revoked).ActivateAsync("fixture-plugin", default, null));
         var before = fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan);
         Assert.Equal("not-attempted", before.Commit!.ActivationState);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await Service(fixture,
-            fixture.Package.Catalog.Store).ActivateAsync("fixture-plugin", new CancellationToken(canceled: true)));
+            fixture.Package.Catalog.Store).ActivateAsync("fixture-plugin", new CancellationToken(canceled: true), null));
     }
 
     [Fact(DisplayName = "A Parallel Formal Activator Cannot Replace The Instance Owned Inventory")]
@@ -154,7 +154,7 @@ public sealed class InstalledActivationTests
     {
         using var fixture = new InstallRuntimeFixture(savedEnabled: false);
         var failure = Assert.Throws<IOException>(() => new ExtensionActivator(fixture.Package.Catalog.Contracts,
-            fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources));
+            fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources, null));
         Assert.Equal("extension_scope_inventory_already_bound", failure.Message);
     }
 
@@ -170,9 +170,9 @@ public sealed class InstalledActivationTests
         var installed = new ExtensionInstalledEvidence(context.Instance, context.Database, context.Contracts, fixture.Roots)
             .ReadCurrent("fixture-plugin")!;
         using var root = context.Resources.TryAcquire(Guid.NewGuid(), InstalledActivationOrigin.Claims(context.Instance, installed)).Lease!;
-        using var inventory = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default);
+        using var inventory = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default, false);
         var origin = InstalledActivationOrigin.Prepare(context.Instance, context.Database, context.Lease, context.Contracts,
-            fixture.Roots, context.Store, context.Resources, context.Index, root, inventory, "fixture-plugin");
+            fixture.Roots, context.Store, context.Resources, context.Index, root, inventory, "fixture-plugin", null);
         var directory = Path.Combine(context.Instance.RuntimeRoot, "journals", installed.Metadata.JournalId.ToString("D"));
         var revision = Directory.GetFiles(directory).First();
         var bytes = File.ReadAllBytes(revision);
@@ -193,7 +193,7 @@ public sealed class InstalledActivationTests
             var catalog = Assert.IsType<ExtensionCatalogSaved>(bound.Source.Package!.Catalog);
             void SetReady(int ready)
             {
-                using var connection = DatabaseConnections.Open(context.Database.DatabasePath);
+                using var connection = DatabaseConnections.Open(context.Database.DatabasePath, false, true);
                 using var command = connection.CreateCommand();
                 command.CommandText = "UPDATE main.recovery_index_state SET ready=$ready WHERE singleton=1;";
                 command.Parameters.AddWithValue("$ready", ready);
@@ -215,7 +215,7 @@ public sealed class InstalledActivationTests
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
                 command.CommandText = "DELETE FROM main.extension_catalog_heads;";
                 return command.ExecuteNonQuery();
-            });
+            }, false);
             try { Assert.Throws<IOException>(() => origin.RequireCurrent()); }
             finally
             {
@@ -225,13 +225,13 @@ public sealed class InstalledActivationTests
                     command.CommandText = "INSERT INTO main.extension_catalog_heads(format,channel,sequence,catalog_sha) " +
                         "SELECT format,channel,sequence,catalog_sha FROM main.extension_catalog_acceptances;";
                     return command.ExecuteNonQuery();
-                });
+                }, false);
             }
             VerifyCurrent();
             Assert.Throws<IOException>(() => { using var writer = File.Open(revision, FileMode.Open, FileAccess.Write, FileShare.Read); });
             void ChangePhase(string phase)
             {
-                using var connection = DatabaseConnections.Open(context.Database.DatabasePath);
+                using var connection = DatabaseConnections.Open(context.Database.DatabasePath, false, true);
                 using var command = connection.CreateCommand();
                 command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
                 command.Parameters.AddWithValue("$phase", phase);
@@ -269,14 +269,14 @@ public sealed class InstalledActivationTests
         Directory.CreateDirectory(directory);
         using var job = new OwnedWorkerJob();
         var process = job.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
-            ["process-output", "wait", Path.Combine(directory, "ready")], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { });
+            ["process-output", "wait", Path.Combine(directory, "ready")], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
         var writer = new JournalWriter(Guid.NewGuid(), ProcessIdentityReader.Read(process.ProcessId));
         try
         {
             database.Write((connection, transaction) =>
             {
-                JournalWriterStore.Insert(connection, transaction, journal, writer); return true;
-            });
+                JournalWriterRegistration.Insert(connection, transaction, journal, writer); return true;
+            }, false);
             Assert.Equal("extension_original_writer_stop_unconfirmed", Assert.Throws<IOException>(() => origin.RequireCurrent()).Message);
             Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
             _ = origin.RequireCurrent();
@@ -290,7 +290,7 @@ public sealed class InstalledActivationTests
                 command.Parameters.AddWithValue("$journal", journal.ToString("D"));
                 command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));
                 return command.ExecuteNonQuery();
-            });
+            }, false);
         }
         _ = origin.RequireCurrent();
     }
@@ -311,6 +311,6 @@ public sealed class InstalledActivationTests
         using var root = fixture.Package.Catalog.Resources.TryAcquire(Guid.NewGuid(),
             [new("extension:fixture-plugin", ResourceClaimMode.Mutation)]).Lease!;
         Assert.NotNull(root);
-        using var stopped = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default);
+        using var stopped = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default, false);
     }
 }

@@ -24,7 +24,7 @@ public interface IConfigurationRecoverySession
 
 public sealed class ConfigurationRecovery(IConfigurationRecoverySession session)
 {
-    public ConfigurationRecoveryResult Recover(bool isExplicitQuarantineRecovery = false)
+    public ConfigurationRecoveryResult Recover(bool isExplicitQuarantineRecovery)
     {
         var inspection = session.Inspect();
         if (inspection.Phase == JournalPhase.Committed)

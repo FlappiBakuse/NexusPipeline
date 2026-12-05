@@ -6,8 +6,8 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Media;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Host.Control.Automation;
 
@@ -30,7 +30,7 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
     {
         request.Require(ControlCapability.AutomationRead);
         var saved = definitions.Read();
-        var bundle = new EncodedControlJson(bundles.Encode(saved, DateTimeOffset.UtcNow));
+        var bundle = new EncodedControlJson(bundles.Encode(saved, DateTimeOffset.UtcNow, default, null));
         request.Require(ControlCapability.AutomationRead);
         return new
         {
@@ -96,7 +96,7 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
     }
 
     internal object Change(AuthenticatedControlRequest request, AutomationControlChange command,
-        IReadOnlyList<Guid>? candidateIds = null, BindingDrafts? drafts = null)
+        IReadOnlyList<Guid>? candidateIds, BindingDrafts? drafts)
     {
         request.Require(ControlCapability.AutomationWrite);
         if (!command.Changes.Removed.IsEmpty) request.Require(ControlCapability.AutomationDelete);

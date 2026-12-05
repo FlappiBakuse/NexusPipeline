@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -16,7 +16,7 @@ public sealed class PreferenceViewTests
         await using var fixture = new PackageServiceFixture(enabled: null);
         var owner = fixture.Package.Catalog; var defaults = new HostSettingsStore(owner.Database).Read();
         var settings = new HostSettingsService(owner.Instance, owner.Database, owner.Lease, owner.Resources,
-            new(DesktopMode.Browser, defaults.Values.Service, defaults.Values.Updates.PluginSource));
+            new(DesktopMode.Browser, defaults.Values.Service, defaults.Values.Updates.PluginSource, default), null);
         Assert.Empty(settings.Read().Saved.Values.Extensions); Assert.Equal(0, settings.Read().Saved.Revision);
         await fixture.Runtime.StartAsync(default);
         var catalog = await fixture.Service.RefreshAsync("local", ExtensionStoreChannel.Stable, default);

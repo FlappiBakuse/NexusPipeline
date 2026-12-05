@@ -1,6 +1,6 @@
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -12,7 +12,7 @@ internal static class RawOutputTestFile
 
     internal static RawOutputReference Write(RuntimeInstance instance, StepEvidenceBinding binding, ReadOnlySpan<byte> data)
     {
-        using var recorder = new RawOutputRecorder(instance, PathFor(instance, binding), binding);
+        using var recorder = new RawOutputRecorder(instance, PathFor(instance, binding), binding, null, false, 67108864L, null, null, null, false);
         if (!data.IsEmpty && !recorder.TryWrite(ProcessOutputSource.StandardOutput, data))
             throw new IOException("fixture_output_not_recorded");
         recorder.Complete(ProcessOutputSource.StandardOutput, reachedEof: true);

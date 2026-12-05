@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -7,9 +8,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
@@ -31,13 +32,13 @@ internal static class ProviderCrashFixture
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
-                new JournalStartupAdmission(instance, new()));
+                new JournalStartupAdmission(instance, new(), null, null, null), null);
             var payloadRoots = new PayloadApplyRoots(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"));
-            var index = new StartupJournalRecovery(instance, new(), database, payloadRoots).Recover(lease);
+            var index = new StartupJournalRecovery(instance, new(), database, payloadRoots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
             var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
             var package = VerifiedProviderPackage.VerifyControlled(archive, deployed, "provider-fixture", new());
-            await new ExecutionRegistrationPort(scope, package, registry).RegisterAsync(default); scope.Publish();
+            await new ExecutionRegistrationPort(scope, package, registry, null).RegisterAsync(default); scope.Publish();
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(15, 15, 15),
                 null, null, null, registry);
             var operation = value.GetProperty("operationId").GetGuid();
@@ -45,7 +46,7 @@ internal static class ProviderCrashFixture
                 value.GetProperty("catalogRevision").GetInt64(), value.GetProperty("settingsRevision").GetInt64()), DateTimeOffset.UtcNow);
             var accepted = inbox.Take(operation) ?? throw new IOException("fixture_provider_admission_missing");
             var barrier = point is "RetentionPrepared" or "HandoffApplied" ? new Barrier(instance, database, point, report) : null;
-            var session = new AttemptRuntimeSession(instance, database, new(), lease, resources, index, accepted, barrier);
+            var session = new AttemptRuntimeSession(instance, database, new(), lease, resources, index, accepted, barrier, null, null, null, null, null);
             session.PrepareConfigurationGroups(); var stepId = session.StepIds.Single(); session.PrepareNextStep(stepId);
             session.EnterEffect(stepId);
             var running = session.ExecuteStepAsync(stepId, CancellationToken.None);
@@ -88,7 +89,7 @@ internal static class ProviderCrashFixture
     {
         var state = AttemptWriterState.Read(instance, database, new(), parent);
         var job = state.Steps.Single(); var binding = StepResultCodec.Binding(state.Latest.Root, job);
-        var root = new StepEvidenceReader(instance, database, new()).Context(binding).Root
+        var root = new StepEvidenceReader(instance, database, new()).Context(binding, "process").Root
             ?? throw new IOException("fixture_provider_root_missing");
         OwnedFixtureEvidence.WriteReport(report + ".prepared", new { status = "faultReady", point, binding, root,
             journalId = state.Journal.JournalId, attemptId = state.Attempt.AttemptId,

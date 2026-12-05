@@ -1,18 +1,21 @@
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Scheduling;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -60,7 +63,7 @@ public sealed class MinuteStoreTests
         using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(DateTimeOffset.UtcNow));
         var occurrence = fixture.CommitOnly(); await fixture.Scheduler.TickAsync();
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(occurrence.Frozen.RunId, receipt.Facts.RunId);
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
@@ -68,7 +71,7 @@ public sealed class MinuteStoreTests
         var count = fixture.Base.Count("journal_writer_job_roots");
         Assert.Equal(1, count);
         fixture.RequireActualClosure(occurrence.Frozen.StartOperationId);
-        await fixture.Scheduler.TickAsync(); Assert.Null(await fixture.Consumer.RunNextAsync());
+        await fixture.Scheduler.TickAsync(); Assert.Null(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(count, fixture.Base.Count("journal_writer_job_roots"));
         Assert.Empty(fixture.Store.ReadWaiting(64));
         Assert.Equal(occurrence.Frozen.OccurrenceId, fixture.CommitOnly().Frozen.OccurrenceId);
@@ -97,7 +100,7 @@ public sealed class MinuteStoreTests
         Assert.Equal(1, fixture.Count("scheduled_occurrences"));
         var originalId = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, firstTime.ToUnixTimeSeconds() / 60);
         var repeatedId = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, repeatedTime.ToUnixTimeSeconds() / 60);
-        using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using (var transaction = DatabaseConnections.BeginRead(reader))
         {
             var original = Assert.IsType<ScheduleMinuteDocument>(ScheduleMinuteRows.ReadMinute(reader, transaction, originalId, source.Instance.InstanceId));
@@ -206,12 +209,12 @@ public sealed class MinuteStoreTests
         var source = fixture.Source;
         var id = occurrence.Frozen.OccurrenceId;
         var operation = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var pending = ScheduleMinuteRows.PendingMinute.Read(connection, transaction, operation, source.Instance.InstanceId, new HashSet<Guid> { id });
         Assert.Equal(occurrence, pending.RequireWaiting(source.Database, id));
 
-        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath))
+        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath, false, true))
         using (var write = writer.BeginTransaction())
         {
             using var update = DatabaseConnections.Command(writer, write,
@@ -244,7 +247,7 @@ public sealed class MinuteStoreTests
         else fixture.Store.BlockWaiting(saved, "schedule_source_unavailable");
         var source = fixture.Source;
         var minute = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-        using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using (var transaction = DatabaseConnections.BeginRead(reader))
         {
             Assert.NotNull(ScheduleMinuteRows.ReadMinute(reader, transaction, minute, source.Instance.InstanceId));
@@ -274,7 +277,7 @@ public sealed class MinuteStoreTests
         var minute = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
         fixture.Sql("PRAGMA foreign_keys=OFF; INSERT INTO main.schedule_minute_occurrences(operation_id,position,occurrence_id) " +
             $"VALUES('{minute:D}',1,'{Guid.NewGuid():D}');");
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
             ScheduleMinuteRows.ReadMinute(connection, transaction, minute, source.Instance.InstanceId)).Message);
@@ -330,7 +333,7 @@ public sealed class MinuteStoreTests
         Assert.Equal(first.DeadlineUtc, accepted.DeadlineUtc);
         Assert.True(accepted.ConsumedMilliseconds >= first.ConsumedMilliseconds + 100);
         Assert.NotNull(accepted.JournalId);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(occurrence.Frozen.RunId, receipt.Facts.RunId);
         fixture.RequireActualClosure(occurrence.Frozen.StartOperationId);
     }
@@ -342,7 +345,7 @@ public sealed class MinuteStoreTests
         var occurrence = fixture.CommitOnly(); await fixture.Scheduler.TickAsync();
         var owned = fixture.Base.Take(occurrence.Frozen.StartOperationId);
         using var session = new AttemptRuntimeSession(fixture.Source.Instance, fixture.Source.Database, new(),
-            fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, owned);
+            fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, owned, null, null, null, null, null, null);
         session.PrepareConfigurationGroups();
         var step = Assert.Single(session.StepIds);
         session.PrepareNextStep(step); session.EnterEffect(step);
@@ -404,7 +407,7 @@ public sealed class MinuteStoreTests
         var count = fixture.Count("execution_run_budget_observations");
         var operations = fixture.Count("operations");
         var error = Assert.Throws<IOException>(() => fixture.Source.Database.Write((connection, transaction) =>
-        { RunBudgetRows.Append(connection, transaction, next); return true; }));
+        { RunBudgetRows.Append(connection, transaction, next); return true; }, false));
         Assert.Equal("execution_run_budget_unbound", error.Message);
         Assert.Equal(count, fixture.Count("execution_run_budget_observations"));
         Assert.Equal(operations, fixture.Count("operations"));
@@ -416,7 +419,7 @@ public sealed class MinuteStoreTests
     {
         using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(DateTimeOffset.UtcNow));
         var occurrence = fixture.CommitOnly(); await fixture.Scheduler.TickAsync();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         fixture.RequireActualClosure(occurrence.Frozen.StartOperationId);
         var original = Assert.IsType<RunBudgetObservation>(fixture.Budget(receipt.Facts.RunId));
         fixture.Source.Lease.Dispose();
@@ -444,7 +447,7 @@ public sealed class MinuteStoreTests
         });
         var before = fixture.Fingerprints();
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
-            Path.Combine(fixture.Source.Root, "schedule-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new())));
+            Path.Combine(fixture.Source.Root, "schedule-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new(), null, null, null), null));
         Assert.Equal(damage == "header" ? "database_foreign_key_failure" : "schedule_minute_metadata_unbound", error.Message);
         Assert.Equal(before.OrderBy(pair => pair.Key), fixture.Fingerprints().OrderBy(pair => pair.Key));
     }
@@ -461,9 +464,9 @@ public sealed class MinuteStoreTests
         await Task.Delay(remaining + TimeSpan.FromMilliseconds(150));
         Assert.True(DateTimeOffset.UtcNow >= target); Assert.True(waiting.Elapsed > TimeSpan.Zero);
         await fixture.Scheduler.TickAsync();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT occurrence_id FROM main.scheduled_occurrences;";
@@ -473,6 +476,6 @@ public sealed class MinuteStoreTests
         Assert.Equal(occurrence.Frozen.RunId, receipt.Facts.RunId);
         fixture.RequireActualClosure(occurrence.Frozen.StartOperationId);
         Assert.Equal(1, fixture.Base.Count("journal_writer_job_roots"));
-        Assert.Null(await fixture.Consumer.RunNextAsync());
+        Assert.Null(await fixture.Consumer.RunNextAsync(default));
     }
 }

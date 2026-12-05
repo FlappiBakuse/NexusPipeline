@@ -8,12 +8,13 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -107,14 +108,14 @@ public sealed class MaaOriginalProcessRetryTests
             var inbox = new ExecutionAdmissionInbox();
             var admission = new ExecutionAdmissionService(catalog.Instance, catalog.Database, catalog.Contracts, catalog.Lease,
                 catalog.Resources, catalog.Index, inbox, new(15, 15, 15), payloadRoots: installed.Roots,
-                judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null));
+                judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null), observer: null, providers: null);
             admission.ConfigureTaskAdapters(adapters);
             var runtime = new ExecutionRuntimeConsumer(catalog.Instance, catalog.Database, catalog.Contracts,
-                catalog.Lease, catalog.Resources, catalog.Index, inbox);
+                catalog.Lease, catalog.Resources, catalog.Index, inbox, null, null, null);
             runtime.ConfigureTaskAdapters(adapters);
             var settings = new HostSettingsStore(catalog.Database).Read();
             var accepted = admission.Start(Guid.NewGuid(), subject, new(new BindingTarget(binding.Id), saved.Revision, settings.Revision), DateTimeOffset.UtcNow);
-            var receipt = Assert.IsType<AttemptReceipt>(await runtime.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await runtime.RunNextAsync(default));
             Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
             for (var index = 0; index < paths.Length; index++)
                 Assert.Equal(original[index], File.ReadAllBytes(Path.Combine(directory, paths[index])));
@@ -130,12 +131,12 @@ public sealed class MaaOriginalProcessRetryTests
             var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
             var task = Assert.Single(state.Total.Steps);
             if (pcStartup) Assert.False(task.Target!.LaunchByHost);
-            var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, task, evidence.TaskAdapter!);
+            var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, task, evidence.TaskAdapter!, 0, null);
             Assert.All(observed.Observations.Where(item => retry.Selection.SelectedIds.Contains(item.TaskId)),
                 item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
             if (repeated || unstarted)
             {
-                var before = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, task, retry.PreviousObservation);
+                var before = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, task, retry.PreviousObservation, 0, null);
                 if (repeated)
                 {
                     Assert.Equal(1, before.Observations.Single(item => item.TaskId == failed).CompletedRepetitions);
@@ -153,7 +154,7 @@ public sealed class MaaOriginalProcessRetryTests
             var closures = new JobClosureStore(catalog.Instance, catalog.Database, catalog.Contracts);
             var roots = new[] { retry.PreviousBinding, result.Binding }.Select(item =>
             {
-                var closure = closures.ReadForExecutionEvidence(item.ParentJournalId, item.WriterId, item.JobName, item.SessionId);
+                var closure = closures.ReadForExecutionEvidence(item.ParentJournalId, item.WriterId, item.JobName, item.SessionId, null);
                 Assert.NotNull(closure);
                 Assert.True(closure.WasExecuted);
                 Assert.All(closure.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));

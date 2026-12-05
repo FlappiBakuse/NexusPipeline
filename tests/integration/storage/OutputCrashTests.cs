@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -48,8 +49,8 @@ public sealed class OutputCrashTests(ITestOutputHelper output)
         var stopped = await owner.StopAsync(); Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-editor-owner.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var recovered = index.Current;
         var session = new ConfigurationEditStore(fixture.Instance, database, new()).LookupBegin(operation, request);

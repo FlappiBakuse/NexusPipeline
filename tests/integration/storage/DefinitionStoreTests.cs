@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -10,15 +11,16 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Core.Maintenance;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -37,15 +39,15 @@ public sealed class DefinitionStoreTests
     public async Task ConsumesEffectiveOverrides(int groups)
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
         var useCases = new AutomationUseCases(definitions, new(new()));
         var authority = new AuthenticatedControlRequest(ControlOrigin.Local, "override-fixture", null, () => new(false, false));
         var rawTasks = ImmutableArray.Create(Guid.NewGuid(), Guid.NewGuid());
         var overrideTasks = ImmutableArray.Create(Guid.NewGuid(), rawTasks[0]);
-        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new());
+        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new(), null);
         foreach (var (id, index) in rawTasks.Append(overrideTasks[0]).Select((id, index) => (id, index)))
             _ = await notifications.SaveAsync(Guid.NewGuid(), "override-fixture", index, id, 0,
-                new("Override task " + index, "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), []);
+                new("Override task " + index, "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), [], default);
         var general = (groups & 1) != 0; var notification = (groups & 2) != 0; var advanced = (groups & 4) != 0;
         foreach (var variant in Enumerable.Range(0, 4))
         {
@@ -81,9 +83,9 @@ public sealed class DefinitionStoreTests
             Assert.Equal(!advanced, effective.GetProperty("postFinalOnly").GetBoolean());
             using var draft = source.Prepare(new QueueTarget(source.QueueId));
             Assert.True(draft.Explanation.HasRunnable, string.Join(",", draft.Explanation.Items.Select(item => item.ReasonCode)));
-            using var prepared = source.Builder.Freeze(draft);
+            using var prepared = source.Builder.Freeze(draft, null);
             var plan = prepared.Plan.ReadWire();
-            var bundle = NexusPipeline.Platform.Storage.Notifications.ExecutionNotificationSource.ReadBundle(source.Instance, new(),
+            var bundle = NexusPipeline.Platform.Notifications.ExecutionNotificationSource.ReadBundle(source.Instance, new(),
                 new(plan.DefinitionBundle.RelativePath, plan.DefinitionBundle.SizeBytes, plan.DefinitionBundle.Sha256));
             ExecutionPlanSources.Validate(plan, bundle);
             var step = plan.Steps.SingleOrDefault(item => item.BindingId == raw.Id.ToString("D"));
@@ -101,7 +103,7 @@ public sealed class DefinitionStoreTests
                     { MaximumSuccessfulRunsPerDay = 2 } : item).ToArray() };
                 Assert.Equal("execution_daily_limit_unbound", Assert.Throws<IOException>(() => ExecutionPlanSources.Validate(damaged, bundle)).Message);
             }
-            var routes = NexusPipeline.Platform.Storage.Notifications.ExecutionNotificationSource.ReadRoutes(plan, bundle);
+            var routes = NexusPipeline.Platform.Notifications.ExecutionNotificationSource.ReadRoutes(plan, bundle);
             var route = routes.SingleOrDefault(item => item.SourceId == raw.Id);
             if (general && variant == 0 || notification && variant % 2 == 0) Assert.Null(route);
             else
@@ -131,7 +133,7 @@ public sealed class DefinitionStoreTests
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var definitions = new AutomationDefinitionService(fixture.Instance, new(), fixture.Database, lease, resources, index);
+        var definitions = new AutomationDefinitionService(fixture.Instance, new(), fixture.Database, lease, resources, index, null);
         var useCases = new AutomationUseCases(definitions, new(new()));
         var authority = new AuthenticatedControlRequest(ControlOrigin.Local, "fixture", null,
             () => new ControlPermissionSnapshot(false, false));
@@ -179,10 +181,10 @@ public sealed class DefinitionStoreTests
         var binding = current.Bindings[0];
         var edits = Empty(current.Revision) with { Bindings = [binding with { UserId = Guid.NewGuid() }] };
         var operation = Identity(edits);
-        var before = BoundedJson.Serialize(current);
+        var before = BoundedJson.Serialize(current, null);
         Assert.Equal("automation_binding_identity_changed", Assert.Throws<AutomationDefinitionException>(() =>
             fixture.Store.Commit(operation, edits, DateTimeOffset.UtcNow)).Message);
-        Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read()));
+        Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read(), null));
         var corrected = Empty(current.Revision) with { Bindings = [binding with { IsEnabled = true }] };
         Assert.True(fixture.Store.Commit(AutomationDefinitionStore.Identity(operation.OperationId, "fixture", corrected), corrected, DateTimeOffset.UtcNow).IsNew);
     }
@@ -195,7 +197,7 @@ public sealed class DefinitionStoreTests
         var result = fixture.Store.Commit(Identity(request), request, DateTimeOffset.UtcNow);
         Assert.True(result.IsNew);
         Assert.Equal(1, result.CatalogRevision);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         var current = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(request.Roots[0].Path, Assert.Single(current.Roots).Path);
         Assert.Equal("--fixture", Assert.Single(current.Scripts).Arguments.Single());
@@ -233,7 +235,7 @@ public sealed class DefinitionStoreTests
         var initial = Definitions(fixture.Root);
         fixture.Store.Commit(Identity(initial), initial, DateTimeOffset.UtcNow);
         var current = fixture.Store.Read();
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "concurrent-inspection"));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "concurrent-inspection"), null, null);
         var stores = new[] { fixture.Store, new AutomationDefinitionStore(database) };
         var edits = Enumerable.Range(0, 2).Select(index => Empty(current.Revision) with
             { Users = [current.Users[0] with { Name = "Writer " + index }] }).ToArray();
@@ -263,12 +265,12 @@ public sealed class DefinitionStoreTests
         var request = Empty(current.Revision) with { Users = [current.Users[0] with { Name = "Must roll back" }],
             Queues = [current.Queues[0] with { Name = "Failing queue update" }] };
         var operation = Identity(request);
-        var before = BoundedJson.Serialize(current);
+        var before = BoundedJson.Serialize(current, null);
         Sql(fixture.Database, "CREATE TRIGGER main.fixture_fail_queue BEFORE UPDATE ON queues BEGIN SELECT RAISE(ABORT,'fixture_write_failure'); END;");
         try
         {
             Assert.Throws<SqliteException>(() => fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow));
-            Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read()));
+            Assert.Equal(before, BoundedJson.Serialize(fixture.Store.Read(), null));
         }
         finally { Sql(fixture.Database, "DROP TRIGGER main.fixture_fail_queue;"); }
         Assert.True(fixture.Store.Commit(operation, request, DateTimeOffset.UtcNow).IsNew);
@@ -286,7 +288,7 @@ public sealed class DefinitionStoreTests
         var removedBinding = current.Bindings.Single(value => value.UserId == user.Id);
         var record = new CompletedRunRecord(current.Scripts[0].Id, user.Id, DateTimeOffset.UtcNow, 123,
             new(Guid.NewGuid(), Guid.NewGuid(), 1, EngineOutcome.Succeeded, BusinessOutcome.Succeeded,
-                LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"));
+                LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"), global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
         var records = new RunRecordStore(fixture.Database);
         records.AppendCompleted([record]);
         var deletion = Empty(current.Revision) with { Removed = [new(AutomationDefinitionKind.User, user.Id, user.Revision)] };
@@ -296,7 +298,7 @@ public sealed class DefinitionStoreTests
         Assert.Single(after.Bindings);
         Assert.Equal(current.Queues[0].ScriptIds.ToArray(), after.Queues[0].ScriptIds.ToArray());
         Assert.Equal(current.Queues[0].Revision, after.Queues[0].Revision);
-        Assert.Equal(record, Assert.Single(records.ReadPage(new()).Items));
+        Assert.Equal(record, Assert.Single(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
     }
 
     [Fact(DisplayName = "Script And Queue Edits Keep Repeated Ordinals While Script Removal Updates Only Its Queue Members")]
@@ -393,7 +395,7 @@ public sealed class DefinitionStoreTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         return new(root, instance, database, new(database));
     }
 

@@ -39,7 +39,7 @@ internal sealed class OwnedCrashProcess : IDisposable
             using var output = new FileStream(identityPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
             output.Write(JsonSerializer.SerializeToUtf8Bytes(identity));
             output.Flush(flushToDisk: true);
-        });
+        }, null);
         return Identity;
     }
 

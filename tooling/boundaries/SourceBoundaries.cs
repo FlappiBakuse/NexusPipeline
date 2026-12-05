@@ -5,6 +5,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 internal static class SourceBoundaries
 {
+    private static readonly HashSet<string> StorageUpwardNamespaces = new(StringComparer.Ordinal)
+    {
+        "Automation", "Composition", "Configuration", "Emulation", "Execution", "Extensions", "Installation",
+        "Maintenance", "Notifications", "Records", "Scheduling", "Security", "Settings"
+    };
+
     internal static int Verify(string root)
     {
         root = Path.GetFullPath(root);
@@ -35,10 +41,13 @@ internal static class SourceBoundaries
             var source = Path.GetRelativePath(root, tree.FilePath).Replace('\\', '/');
             var model = compilation.GetSemanticModel(tree);
             var syntax = tree.GetRoot();
-            var scheduling = source.StartsWith("src/platform/Storage/Scheduling/", StringComparison.Ordinal);
-            var notifications = source.StartsWith("src/platform/Storage/Notifications/", StringComparison.Ordinal);
-            var configurationEvidence = source.StartsWith("src/platform/Storage/Configuration/", StringComparison.Ordinal) &&
-                Path.GetFileName(source) is "ConfigurationRunBinding.cs" or "ConfigurationRunStore.cs" or "ConfigurationRunController.cs" or
+            if (source.StartsWith("src/platform/Storage/", StringComparison.Ordinal))
+                foreach (var (reference, dependency) in StorageDependencies(syntax, model))
+                    Error("STORAGE_NO_UPWARD_DEPENDENCY", reference, dependency.ToDisplayString());
+            var scheduling = source.StartsWith("src/platform/Scheduling/", StringComparison.Ordinal);
+            var notifications = source.StartsWith("src/platform/Notifications/", StringComparison.Ordinal);
+            var configurationEvidence = source.StartsWith("src/platform/Configuration/", StringComparison.Ordinal) &&
+                Path.GetFileName(source) is "ConfigurationRunStore.cs" or "ConfigurationRunController.cs" or
                     "ConfigurationRunInventory.cs" or "ConfigurationRunProgress.cs" or "EditOutputRecorder.cs" or "RunStopEvidence.cs" or
                     "RunCompletionService.cs" or "RunRecoveryBinding.cs" or "SnapshotCompletion.cs";
             if (!source.EndsWith(".g.cs", StringComparison.Ordinal) &&
@@ -70,24 +79,28 @@ internal static class SourceBoundaries
             if (source.StartsWith("apps/host/Control/Http/", StringComparison.Ordinal))
                 foreach (var creation in syntax.DescendantNodes().OfType<ObjectCreationExpressionSyntax>())
                     if (model.GetTypeInfo(creation).Type is INamedTypeSymbol type &&
-                        type.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Sqlite" &&
+                        (type.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Sqlite" ||
+                         type.ToDisplayString() is "NexusPipeline.Platform.Execution.AttemptReceiptStore" or
+                             "NexusPipeline.Platform.Records.RecordAssetStore" or "NexusPipeline.Platform.Records.RunRecordStore" or
+                             "NexusPipeline.Platform.Security.SecretFieldStore" or "NexusPipeline.Platform.Settings.HostSettingsStore") &&
                         (type.Name.EndsWith("Store", StringComparison.Ordinal) || type.Name == "NexusStateDatabase"))
                         Error("HTTP_USE_CASE_REQUIRED", creation, type.ToDisplayString());
-            if (source.StartsWith("src/platform/Storage/Execution/", StringComparison.Ordinal))
+            if (source.StartsWith("src/platform/Execution/", StringComparison.Ordinal) &&
+                !source.StartsWith("src/platform/Execution/Judgement/", StringComparison.Ordinal))
                 foreach (var creation in syntax.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>())
                     if (model.GetTypeInfo(creation).Type is INamedTypeSymbol configuration &&
-                        configuration.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Configuration" &&
+                        configuration.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Configuration" &&
                         configuration.Name is "ConfigurationRunController" or "ConfigurationEditExchange")
                         Error("CONFIGURATION_SESSION_FACTORY_REQUIRED", creation, configuration.ToDisplayString());
             foreach (var identifier in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
                 var referencedType = model.GetSymbolInfo(identifier).Symbol;
                 var dependency = referencedType as INamedTypeSymbol ?? referencedType?.ContainingType;
-                if (source == "src/platform/Storage/Configuration/ConfigurationRunController.cs" &&
-                    dependency?.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Execution" &&
+                if (source == "src/platform/Configuration/ConfigurationRunController.cs" &&
+                    dependency?.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Execution" &&
                     dependency.Name is "StepWriterScope" or "StepResultCodec" or "AttemptWriterState" or "ExecutionInvocationStore")
                     Error("CONFIGURATION_WRITER_OWNER_REQUIRED", identifier, dependency.ToDisplayString());
-                if (configurationEvidence && dependency?.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Storage.Execution" &&
+                if (configurationEvidence && dependency?.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform.Execution" &&
                     (dependency.Name.EndsWith("Codec", StringComparison.Ordinal) ||
                         dependency.Name is "AttemptPreparedBinding" or "AttemptPreparedProjection" or "RunConfigurationBinding"))
                     Error("CONFIGURATION_RUN_EVIDENCE_REQUIRED", identifier, dependency.ToDisplayString());
@@ -98,27 +111,26 @@ internal static class SourceBoundaries
                     Error("PAYLOAD_RECLAMATION_STARTUP_OWNER_REQUIRED", identifier, referencedType.ToDisplayString());
                 if (identifier.Identifier.ValueText == "LocalExplorer" &&
                     referencedType is INamedTypeSymbol { Name: "LocalExplorer" } && ownerNamespace == "NexusPipeline.Platform.Storage" &&
-                    source is not ("src/platform/Storage/LocalExplorer.cs" or "apps/host/Control/Http/RuntimeStorageControl.cs"))
+                    source is not ("src/platform/Storage/Files/LocalExplorer.cs" or "apps/host/Control/Http/RuntimeStorageControl.cs"))
                     Error("LOCAL_EXPLORER_CONTROL_REQUIRED", identifier, referencedType.ToDisplayString());
                 if (dependency is not null &&
-                    (ownerNamespace == "NexusPipeline.Platform.Storage.Configuration" &&
-                        (dependency.Name.EndsWith("Codec", StringComparison.Ordinal) || dependency.Name == "ConfigurationRunRows") ||
-                    ownerNamespace == "NexusPipeline.Platform.Storage.Journals" &&
-                        dependency.Name is ("ConfigurationPlanCodec" or "ConfigurationJournalBinding")))
+                    (ownerNamespace == "NexusPipeline.Platform.Configuration" &&
+                        (dependency.Name.EndsWith("Codec", StringComparison.Ordinal) ||
+                        dependency.Name is "ConfigurationRunRows" or "ConfigurationJournalBinding")))
                 {
-                    if (source == "src/platform/Storage/Execution/ConfigurationCompletionBinding.cs")
+                    if (source == "src/platform/Execution/Completion/ConfigurationCompletionBinding.cs")
                         Error("CONFIGURATION_COMPLETION_INVENTORY_REQUIRED", identifier, dependency.ToDisplayString());
-                    if (source is "src/platform/Storage/Execution/RunBindingEvidence.cs" or "src/platform/Storage/Execution/AttemptTerminalEvidence.cs")
+                    if (source is "src/platform/Execution/Admission/RunBindingEvidence.cs" or "src/platform/Execution/Runtime/AttemptTerminalEvidence.cs")
                         Error("CONFIGURATION_RESTORATION_OWNER_REQUIRED", identifier, dependency.ToDisplayString());
                 }
                 if ((scheduling || notifications) && dependency is not null)
                 {
-                    if (scheduling && (ownerNamespace == "NexusPipeline.Platform.Storage.Notifications" ||
+                    if (scheduling && (ownerNamespace == "NexusPipeline.Platform.Notifications" ||
                         ownerNamespace == "NexusPipeline.Platform.Storage.Sqlite" && dependency.Name.StartsWith("Notification", StringComparison.Ordinal)))
                         Error("SCHEDULE_NOTIFICATION_PORT_REQUIRED", identifier, dependency.ToDisplayString());
-                    if (notifications && ownerNamespace == "NexusPipeline.Platform.Storage.Scheduling" &&
+                    if (notifications && ownerNamespace == "NexusPipeline.Platform.Scheduling" &&
                         dependency.Name is not ("WorkInvocationEvidence" or "WorkStartEvidence" or "WorkNotificationOrigin" or "IWorkNotificationPorts") &&
-                        !(dependency.Name == "PersistentScheduleService" && source == "src/platform/Storage/Notifications/NotificationRuntime.cs" &&
+                        !(dependency.Name == "PersistentScheduleService" && source == "src/platform/Notifications/NotificationRuntime.cs" &&
                           identifier.FirstAncestorOrSelf<MethodDeclarationSyntax>() is
                               { Identifier.ValueText: "BindSchedules", Parent: ClassDeclarationSyntax { Identifier.ValueText: "NotificationRuntime" } }))
                         Error("NOTIFICATION_WORK_EVIDENCE_REQUIRED", identifier, dependency.ToDisplayString());
@@ -153,5 +165,25 @@ internal static class SourceBoundaries
             foreach (var target in graph[node].Order(StringComparer.Ordinal)) Visit(target);
             stack.RemoveAt(stack.Count - 1); colors[node] = 2;
         }
+    }
+
+    private static IEnumerable<(SyntaxNode Reference, ISymbol Dependency)> StorageDependencies(SyntaxNode syntax, SemanticModel model)
+    {
+        foreach (var reference in syntax.DescendantNodes().Where(node => node is SimpleNameSyntax or ImplicitObjectCreationExpressionSyntax))
+        {
+            var info = model.GetSymbolInfo(reference);
+            var dependency = info.Symbol ?? info.CandidateSymbols.FirstOrDefault(IsStorageUpwardDependency);
+            if (dependency is not null && IsStorageUpwardDependency(dependency)) yield return (reference, dependency);
+        }
+    }
+
+    private static bool IsStorageUpwardDependency(ISymbol symbol)
+    {
+        if (symbol is IAliasSymbol alias) symbol = alias.Target;
+        for (var owner = symbol as INamespaceSymbol ?? symbol.ContainingNamespace; owner is { IsGlobalNamespace: false };
+            owner = owner.ContainingNamespace)
+            if (StorageUpwardNamespaces.Contains(owner.Name) && owner.ContainingNamespace.ToDisplayString() == "NexusPipeline.Platform")
+                return true;
+        return false;
     }
 }

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -188,7 +188,7 @@ public sealed class ExecutionPlanTests
             Assert.Equal(bytes, fixture.Codec.Read(reference).Export());
             Assert.Throws<IOException>(() => fixture.Codec.Inspect(fixture.Plan, JsonSerializer.SerializeToUtf8Bytes(fixture.Bundle)));
             Assert.Throws<IOException>(() => fixture.Codec.Freeze(fixture.Plan));
-            var codec = new NexusPipeline.Platform.Storage.Execution.AttemptPlanCodec(fixture.Instance, new(), fixture.Blobs);
+            var codec = new NexusPipeline.Platform.Execution.AttemptPlanCodec(fixture.Instance, new(), fixture.Blobs);
             Assert.Throws<IOException>(() => codec.Freeze(attempt));
             Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, reference.RelativePath)));
         }

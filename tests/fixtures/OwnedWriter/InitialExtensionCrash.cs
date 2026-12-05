@@ -1,11 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class InitialExtensionCrash
@@ -27,8 +27,8 @@ internal static class InitialExtensionCrash
             var roots = new PayloadApplyRoots(input.HostRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
             Directory.CreateDirectory(roots.ExtensionPayloadRoot);
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
-                new JournalStartupAdmission(instance, new(), roots), lease);
-            var recovery = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+                new JournalStartupAdmission(instance, new(), roots, null, null), lease);
+            var recovery = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
             await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources,
                 recovery, new(), ExtensionReleaseTrust.Configured());

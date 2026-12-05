@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -27,7 +27,7 @@ public sealed class ReceiptFanoutTests
             Assert.False(status.IsSettled);
         }
         Assert.Equal(0, fixture.Delivery.MaterializePending(1));
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT operation_id,acceptance_id,task_id,relative_path,size_bytes,sha256 FROM main.notification_deliveries ORDER BY operation_id;";
@@ -42,7 +42,7 @@ public sealed class ReceiptFanoutTests
                 Assert.Contains(task, fixture.TaskIds);
                 delivered[task] = delivered.GetValueOrDefault(task) + 1;
                 var snapshot = new NotificationDeliveryEvidence(fixture.Source.Instance, fixture.Source.Database, new())
-                    .ReadFromSnapshot(new(rows.GetString(3), rows.GetInt64(4), rows.GetString(5)), connection, transaction);
+                    .ReadFromSnapshot(new(rows.GetString(3), rows.GetInt64(4), rows.GetString(5)), connection, transaction, null);
                 Assert.Equal(id, snapshot.Document.OperationId);
                 Assert.Equal(task, snapshot.Document.Task.TaskId);
             }

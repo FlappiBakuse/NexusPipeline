@@ -35,6 +35,7 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   page.on('response', async response => {
     if (new URL(response.url()).pathname === '/control/v1/media/previews' && response.ok())
+      // lint-allow: LLM_NO_SILENT_CATCH - Playwright may release the response body while a page is closing; only parsed preview grants count.
       try { grants.push(await response.json()); } catch {}
   });
   await page.addInitScript(() => {
@@ -125,6 +126,7 @@ try {
   process.exitCode = 1;
 } finally {
   release?.(); nextRelease?.();
+  // lint-allow: LLM_NO_SILENT_CATCH - Cancel is best-effort during teardown; always close the browser afterward.
   try { await cancel(); } catch {}
   await browser?.close();
 }

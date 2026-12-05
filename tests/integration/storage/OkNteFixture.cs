@@ -4,10 +4,10 @@ using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
@@ -28,7 +28,7 @@ internal sealed class OkNteFixture : IAsyncDisposable
         var secrets = new SecretAccessPolicy(Source.Instance, Source.Database, Source.Lease, Execution.Resources);
         Installation = new(catalog: Execution.CreateCatalog(), originalManifest: Inputs.Manifest,
             originalManifestBytes: Inputs.ManifestBytes, packageArchive: Inputs.Archive,
-            portDependencies: new(null, null, secrets, null, null, null),
+            portDependencies: new(null, null, secrets, null, null, null, null, null, null, null),
             payloadRoots: new(AppContext.BaseDirectory, Path.Combine(Source.Instance.RuntimeRoot, "extensions")));
         var adapters = new TaskAdapterService(Source.Instance, Source.Database, Source.Lease, Execution.Resources, new(),
             Installation.Roots, Installation.Activator, secrets);
@@ -68,9 +68,9 @@ internal sealed class OkNteFixture : IAsyncDisposable
         new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Commit(
             ConfigurationRevisionStore.Identity(Guid.NewGuid(), "oknte-restart", saved), saved, DateTimeOffset.UtcNow);
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index,
-            Execution.Inbox, new(15, 15, 15), payloadRoots: Installation.Roots);
+            Execution.Inbox, new(15, 15, 15), payloadRoots: Installation.Roots, observer: null, judgementRuntime: null, providers: null);
         Service.ConfigureTaskAdapters(adapters);
-        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index, Execution.Inbox);
+        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Execution.Resources, Execution.Index, Execution.Inbox, null, null, null);
         Consumer.ConfigureTaskAdapters(adapters);
     }
 

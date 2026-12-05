@@ -19,7 +19,7 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         var details = report.Details ?? throw new IOException("diagnostic_details_required");
         var checks = new List<DiagnosticCheck>
         {
-            new("host.version", "pass", "host.current"),
+            new("host.version", "pass", "host.current", default),
             Administrator(), InstallWrite(),
             new("web.listener", "pass", "listener.bound", webPort),
             new("mcp.listener", mcpPort is null ? "notRequired" : "pass", mcpPort is null ? "listener.disabled" : "listener.bound", mcpPort),
@@ -54,8 +54,8 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         try { catalog = definitions(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or AutomationDefinitionException)
         {
-            checks.Add(new("dependency.python", "notRun", "python.available"));
-            checks.Add(new("dependency.adb", "notRun", "adb.selected"));
+            checks.Add(new("dependency.python", "notRun", "python.available", default));
+            checks.Add(new("dependency.adb", "notRun", "adb.selected", default));
             return;
         }
         var python = catalog.Scripts.Count(value => value.Judgement.Language == AutomationJudgementLanguage.Python);
@@ -80,10 +80,10 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
-            return new("host.admin-integrity", new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ? "pass" : "warn", "host.admin");
+            return new("host.admin-integrity", new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) ? "pass" : "warn", "host.admin", default);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException)
-        { return new("host.admin-integrity", "notRun", "host.admin"); }
+        { return new("host.admin-integrity", "notRun", "host.admin", default); }
     }
 
     private DiagnosticCheck InstallWrite()
@@ -92,15 +92,15 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         try
         {
             var root = PhysicalPathPolicy.NormalizeWithoutLinks(payloadRoot);
-            if (!Directory.Exists(root)) return new("host.install-write", "fail", "install.permission");
+            if (!Directory.Exists(root)) return new("host.install-write", "fail", "install.permission", default);
             probe = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, ".nexus-doctor-" + Guid.NewGuid().ToString("N")));
-            using (var file = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.WriteThrough))
-            { file.WriteByte(0); file.Flush(true); }
+            using (var file = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1))
+                file.WriteByte(0);
             File.Delete(probe); probe = null;
-            return new("host.install-write", "pass", "install.permission");
+            return new("host.install-write", "pass", "install.permission", default);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        { return new("host.install-write", "fail", "install.permission"); }
+        { return new("host.install-write", "fail", "install.permission", default); }
         finally
         {
             if (probe is not null)

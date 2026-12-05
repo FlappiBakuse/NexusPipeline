@@ -6,13 +6,14 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -101,7 +102,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
         Service = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, new(15, 15, 15),
             null, null, mode.StartsWith("device-", StringComparison.Ordinal) ? new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null) : null, Registry);
         Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox,
-            liveMedia: new ExecutionLiveMedia(Source.Instance.InstanceId));
+            liveMedia: new ExecutionLiveMedia(Source.Instance.InstanceId), terminalObserver: null, configurationFactory: null);
     }
 
     internal static async Task<ProviderRuntimeFixture> PrepareAsync(string mode, bool configuration = false, bool invalidContract = false,
@@ -113,7 +114,7 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
             retrySafe, retryApproved, maximumAttempts, saveConfigurations, resourceIds, retryDelaySeconds);
         try
         {
-            await new ExecutionRegistrationPort(fixture.Scope, fixture.Package.Verify(), fixture.Registry).RegisterAsync(default);
+            await new ExecutionRegistrationPort(fixture.Scope, fixture.Package.Verify(), fixture.Registry, null).RegisterAsync(default);
             fixture.Scope.Publish();
             return fixture;
         }
@@ -148,14 +149,14 @@ internal sealed class ProviderRuntimeFixture : IAsyncDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), "provider-runtime-fixture", Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }
 
     internal async Task<AttemptReceipt> RunAsync()
     {
-        var receipt = Assert.IsType<AttemptReceipt>(await Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await Consumer.RunNextAsync(default));
         _finished = true; return receipt;
     }
 

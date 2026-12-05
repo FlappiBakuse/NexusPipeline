@@ -6,8 +6,8 @@ public enum RecordDurationKind { Measured, CheckpointLowerBound, Unknown }
 public enum EndTimeKind { MeasuredTerminal, ReconciledTerminalObservation, DeclinedRetryObservation }
 
 public sealed record CompletedRunRecord(Guid AutomationId, Guid? UserId, DateTimeOffset EndedAt,
-    long? DurationMilliseconds, AttemptFacts FinalAttempt, RecordDurationKind DurationKind = RecordDurationKind.Measured,
-    EndTimeKind EndTimeKind = EndTimeKind.MeasuredTerminal)
+    long? DurationMilliseconds, AttemptFacts FinalAttempt, RecordDurationKind DurationKind,
+    EndTimeKind EndTimeKind)
 {
     public void Validate()
     {
@@ -28,10 +28,10 @@ public sealed record CompletedRunRecord(Guid AutomationId, Guid? UserId, DateTim
 
 public sealed record RecordCursor(DateTimeOffset EndedAt, Guid RunId);
 public enum RecordScope { All, Groups }
-public sealed record RecordQuery(int Limit = 50, Guid? AutomationId = null, Guid? UserId = null,
-    BusinessOutcome? Business = null, RecordCursor? After = null,
-    DateTimeOffset? EndedFromInclusive = null, DateTimeOffset? EndedUntilExclusive = null, LifecycleOutcome? Lifecycle = null,
-    RecordScope Scope = RecordScope.All)
+public sealed record RecordQuery(int Limit, Guid? AutomationId, Guid? UserId,
+    BusinessOutcome? Business, RecordCursor? After,
+    DateTimeOffset? EndedFromInclusive, DateTimeOffset? EndedUntilExclusive, LifecycleOutcome? Lifecycle,
+    RecordScope Scope)
 {
     public void Validate()
     {
@@ -52,4 +52,22 @@ public interface IRunRecordStore
 {
     void AppendCompleted(IReadOnlyList<CompletedRunRecord> records);
     RecordPage ReadPage(RecordQuery query);
+}
+
+public sealed record AttemptHistoryQuery(Guid RunId, int AfterOrdinal, int Limit);
+public sealed record AttemptHistoryPage(IReadOnlyList<AttemptReceipt> Items, int? NextOrdinal);
+
+public interface IAttemptHistoryReader
+{
+    AttemptHistoryPage ReadPage(AttemptHistoryQuery query);
+}
+
+public static class AttemptHistoryPolicy
+{
+    public static void Validate(AttemptHistoryQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (query.RunId == Guid.Empty || query.AfterOrdinal is < 0 or > 99 || query.Limit is < 1 or > 100)
+            throw new ArgumentException("attempt_history_query_invalid");
+    }
 }

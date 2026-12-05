@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import type { ActiveStep } from '../control/execution';
 import type { HistoryImage } from '../control/records';
 import AttemptLogs from './AttemptLogs.vue';

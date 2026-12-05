@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Networking;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Windows;
 using Xunit;
 
@@ -37,7 +37,7 @@ internal sealed class LocalAuthorizationFixture : IAsyncDisposable
             Authorization = new(Source.Instance, Source.Database, new(), Source.Lease, finality, _binding, Clock);
             Completion = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Lifecycle, Base.Resources,
                 Base.Index, finality, Authorization, new RecordingHostExit(), Power, Clock);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver: Completion);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver: Completion, liveMedia: null, configurationFactory: null);
             var operation = Guid.NewGuid(); var request = Source.Request(new QueueTarget(Source.QueueId));
             Accepted = local ? Authorization.StartLocal(Base.Service, operation, "local-confirmation-fixture", request, DateTimeOffset.UtcNow)
                 : Base.Service.Start(operation, "local-confirmation-fixture", request, DateTimeOffset.UtcNow);
@@ -48,7 +48,7 @@ internal sealed class LocalAuthorizationFixture : IAsyncDisposable
     internal async Task<AttemptReceipt> Run()
     {
         _ = Completion.RunAsync();
-        var receipt = Assert.IsType<AttemptReceipt>(await Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(90)));
+        var receipt = Assert.IsType<AttemptReceipt>(await Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(90)));
         await WaitUntil(() => Completion.PendingOperationId is not { } operation ||
             Completion.Read(operation)?.Phase == CompletionEffectPhase.Countdown);
         return receipt;

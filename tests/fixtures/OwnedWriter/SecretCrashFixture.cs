@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class SecretCrashFixture
@@ -15,10 +16,10 @@ internal static class SecretCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = NexusStateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
             var recovery = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
             var operation = Guid.NewGuid(); var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential");
             using var mutation = resources.TryAcquire(operation, [new("secrets:fields", ResourceClaimMode.Mutation)]).Lease

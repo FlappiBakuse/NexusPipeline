@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -37,11 +37,11 @@ internal sealed class JudgementOwnedStep : IAsyncDisposable
                 fixture.Accepted.JournalId, step.StepId, configuration, DateTimeOffset.UtcNow);
             ConfigurationSession = session;
         }
-        Scope = new(source.Instance, source.Database, new(), source.Lease, fixture.Accepted.JournalId, step.StepId);
+        Scope = new(source.Instance, source.Database, new(), source.Lease, fixture.Accepted.JournalId, step.StepId, "process", default, null);
         if (ConfigurationSession is { } id)
             Controller = new(source.Instance, source.Database, new(), source.Lease, fixture.Base.Index, id,
-                JudgementIntegrationFixture.Subject, _accepted.Prepared.Configurations[step.StepId], Scope, deferRegistration: true);
-        else Writer = new(source.Instance, source.Lease, Scope, deferRegistration: true);
+                JudgementIntegrationFixture.Subject, _accepted.Prepared.Configurations[step.StepId], Scope, deferRegistration: true, payloadRoots: null, restorationObserver: null);
+        else Writer = new(source.Instance, source.Lease, Scope, deferRegistration: true, persistenceObserver: null);
     }
 
     internal void Prepare()
@@ -52,9 +52,9 @@ internal sealed class JudgementOwnedStep : IAsyncDisposable
         Owner = new(Binding.AttemptId, new StepEvidenceReader(source.Instance, source.Database, new()).Judgement(state.Total, Binding.StepId));
         Worker = new(source.Instance, source.Database, new(), state.Total, Binding, Owner,
             () => StepResultAdmission.SuppressesLocalStop(source.Database, state),
-            _observeProbe ?? ((request, token) => JudgementNativeProbes.ObserveAsync(request, token)));
-        Collector = Controller is not null ? new(source.Instance, source.Database, new(), source.Lease, Binding, Controller, Owner, Worker) :
-            new(source.Instance, source.Database, new(), source.Lease, Binding, Writer!, Owner, Worker);
+            _observeProbe ?? ((request, token) => JudgementNativeProbes.ObserveAsync(request, token, null)));
+        Collector = Controller is not null ? new(source.Instance, source.Database, new(), source.Lease, Binding, Controller, Owner, Worker, null, null, null, null) :
+            new(source.Instance, source.Database, new(), source.Lease, Binding, Writer!, Owner, Worker, null, null, null, null);
     }
 
     internal void Start() { Scope.EnterApplying(); Collector.Start(); }
@@ -74,23 +74,23 @@ internal sealed class JudgementOwnedStep : IAsyncDisposable
         if (Controller is not null) await Controller.FinishAsync(Guid.NewGuid(), interrupted: false);
         var terminal = Terminal(); terminal.FreezeDispatch(_fixture.Accepted.JournalId, interrupted: false);
         terminal.CloseUndispatched(_fixture.Accepted.JournalId); terminal.MarkApplied(_fixture.Accepted.JournalId);
-        terminal.Commit(_fixture.Accepted.JournalId, LifecycleOutcome.Completed, "execution_completed"); _completed = true;
+        terminal.Commit(_fixture.Accepted.JournalId, LifecycleOutcome.Completed, "execution_completed", null, null); _completed = true;
     }
 
     internal void CompleteCollectedCancellation()
     {
         var terminal = Terminal();
         terminal.CloseUndispatched(_fixture.Accepted.JournalId); terminal.MarkApplied(_fixture.Accepted.JournalId);
-        terminal.Commit(_fixture.Accepted.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested"); _completed = true;
+        terminal.Commit(_fixture.Accepted.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested", null, null); _completed = true;
     }
 
     internal async Task CompletePreparedCancellation()
     {
         await StopPrimary(); if (Worker is not null) await Worker.StopAsync(TimeSpan.FromSeconds(10));
-        _fixture.Cancel(); Terminal().CommitPreparedCancellation(_fixture.Accepted.JournalId); _completed = true;
+        _fixture.Cancel(); Terminal().CommitPreparedCancellation(_fixture.Accepted.JournalId, null, null); _completed = true;
     }
 
-    private AttemptTerminalStore Terminal() => new(_fixture.Source.Instance, _fixture.Source.Database, new(), _fixture.Source.Lease);
+    private AttemptTerminalStore Terminal() => new(_fixture.Source.Instance, _fixture.Source.Database, new(), _fixture.Source.Lease, null);
 
     public async ValueTask DisposeAsync()
     {

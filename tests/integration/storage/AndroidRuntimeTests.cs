@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -25,7 +25,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         {
             var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
             using var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-                fixture.Base.Resources, fixture.Base.Index, accepted, observer);
+                fixture.Base.Resources, fixture.Base.Index, accepted, observer, null, null, null, null, null);
             try
             {
                 var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, CancellationToken.None);
@@ -43,16 +43,16 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             var state = AttemptWriterState.Read(source.Instance, source.Database, new(), binding.ParentJournalId);
             var registration = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total,
                 state.Attempt.ExecutionPlan.Sha256), item => item.Binding == binding);
-            var request = new AndroidControlEvidence(source.Instance, source.Database, new()).Request(state, registration);
+            var request = new AndroidControlEvidence(source.Instance, source.Database, new(), null).Request(state, registration);
             var connection = Assert.IsType<SqliteConnection>(DatabaseWriteScope.Borrow(source.Database.DatabasePath));
             using var transaction = connection.BeginTransaction(deferred: false);
             var expected = Assert.IsType<ProcessIdentity>(TargetRootFacts.ReadCommandInside(connection, transaction, registration));
             var journal = binding.ParentJournalId.ToString("D");
             var target = binding.TargetId.ToString("D");
             var now = TimeProvider.System;
-            var clock = new AndroidControlClock(new(now, now.GetTimestamp(), TimeSpan.Zero, DateTimeOffset.MaxValue), TimeSpan.FromMinutes(1));
+            var clock = new AndroidControlClock(new(now, now.GetTimestamp(), TimeSpan.Zero, DateTimeOffset.MaxValue, default), TimeSpan.FromMinutes(1));
             var expired = new AndroidControlClock(new(now, now.GetTimestamp(), TimeSpan.FromSeconds(1),
-                now.GetUtcNow().AddSeconds(-1)), TimeSpan.FromMinutes(1));
+                now.GetUtcNow().AddSeconds(-1), default), TimeSpan.FromMinutes(1));
             void Persist() => TargetRootFacts.InsertCommandInside(connection, transaction, state, registration, request, expected, clock);
             Assert.Equal("execution_total_budget_exhausted", Assert.Throws<IOException>(() =>
                 TargetRootFacts.InsertCommandInside(connection, transaction, state, registration, request, expected, expired)).Message);
@@ -121,7 +121,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             var state = fixture.State; var result = fixture.Collected();
             Assert.Equal(TargetCleanupOutcome.Completed, result.Cleanup.Outcome);
             Assert.Equal(TargetCleanupVerification.DeviceOffline, result.Cleanup.Verification);
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var registered = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
             Assert.Equal(registered.Length, result.Commands.Length);
             Assert.All(registered, command =>
@@ -148,7 +148,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         await fixture.ExecuteAsync(async () =>
         {
             await fixture.RunAsync(); var state = fixture.State;
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var first = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[0];
             var command = Assert.Single(fixture.Collected().Commands, item => item.Binding == first.Binding);
             var collection = reader.Collection(state, first, command.Collection, true);
@@ -168,7 +168,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             await fixture.RunAsync(); var state = fixture.State; var result = fixture.Collected();
             Assert.Equal(TargetCleanupOutcome.Unverified, result.Cleanup.Outcome);
             Assert.Equal(TargetCleanupVerification.None, result.Cleanup.Verification);
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var last = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[^1];
             var collection = reader.Collection(state, last, result.Commands[^1].Collection, true);
             var native = reader.Observation(state, last, collection.Observation, true);
@@ -191,7 +191,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             Assert.Equal(TargetCleanupOutcome.Unverified, result.Cleanup.Outcome);
             Assert.Empty(result.Cleanup.ConfirmationCommands);
             Assert.Equal(TargetCleanupVerification.None, result.Cleanup.Verification);
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var probes = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)
                 .Where(command => command.Action == ExecutionAndroidAction.OfflineProbe).ToArray();
             Assert.NotEmpty(probes);
@@ -224,7 +224,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             var receipt = await fixture.RunAsync(); var state = fixture.State;
             Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
             var result = fixture.Collected(); Assert.Equal(TargetCleanupOutcome.Failed, result.Cleanup.Outcome);
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var last = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[^1];
             var collection = reader.Collection(state, last, result.Commands[^1].Collection, true);
             var native = reader.Observation(state, last, collection.Observation, true);
@@ -273,10 +273,10 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         var fixture = new AndroidRuntimeFixture(forceClose: false, overflowAction: "connect");
         await fixture.ExecuteAsync(async () =>
         {
-            await Assert.ThrowsAnyAsync<IOException>(() => fixture.Consumer.RunNextAsync());
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.Consumer.RunNextAsync(default));
             Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
             var state = fixture.State; var registered = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var collected = Assert.Single(fixture.Collected().Commands);
             var closure = reader.Collection(state, registered, collected.Collection, true);
             var observed = reader.Observation(state, registered, closure.Observation, true);
@@ -300,7 +300,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
             var state = fixture.State; var first = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[0];
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var actual = Assert.Single(fixture.Collected().Commands, item => item.Binding == first.Binding);
             var collection = reader.Collection(state, first, actual.Collection, true);
             var observation = reader.Observation(state, first, collection.Observation, true);

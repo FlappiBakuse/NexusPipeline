@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { AutomationEntity, ScriptDraft, UserDraft } from '../app/automation-draft';
+import type { AutomationEntity, ScriptDraft, UserDraft } from '../control/automation';
 import { loadedScriptIcon } from '../control/script-icons';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 import AccountAvatar from './AccountAvatar.vue';
 import { locale, t } from '../app/locale';
 import { completionLabels } from './execution-plan';
-import type { AccountSummary } from '../control/account-summary';
+import type { AccountSummary } from '../control/automation';
 import type { ExtensionState } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
 type Row = AutomationEntity;
@@ -140,7 +140,7 @@ function nextLabel(item?: AccountSummary): string {
 async function openSummary(row: Row): Promise<void> {
   const run = props.summaries.get(row.id)?.runId;
   if (!run) { emit('edit', row); return; }
-  await props.store.navigate('history');
+  await props.store.navigate('history', false);
   if (props.store.state.page === 'history') location.hash = '#/history?run=' + encodeURIComponent(run) + '&user=' + encodeURIComponent(row.id);
 }
 </script>

@@ -1,13 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -28,16 +29,16 @@ public sealed class QueueRuntimeTests
         var conflicting = claims.First(claim => claim.Mode == ResourceClaimMode.Mutation && claim.ResourceKey.StartsWith("automation:", StringComparison.Ordinal));
         using var blocker = Assert.IsType<ResourceOperationLease>(fixture.Base.Resources.TryAcquire(Guid.NewGuid(), [conflicting]).Lease);
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, store, fixture.Base.Service, TimeProvider.System);
-        dispatch.Tick(default);
-        Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(occurrence, Assert.Single(store.ReadWaiting()).Occurrence);
+        dispatch.Tick(default, true, null);
+        Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(occurrence, Assert.Single(store.ReadWaiting(64)).Occurrence);
         var firstBudget = Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.RunId));
-        blocker.Dispose(); dispatch.Tick(default);
+        blocker.Dispose(); dispatch.Tick(default, true, null);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
         var acceptedBudget = Assert.IsType<RunBudgetObservation>(fixture.Budget(occurrence.RunId));
         Assert.Equal(firstBudget.FirstPreparedAtUtc, acceptedBudget.FirstPreparedAtUtc); Assert.Equal(firstBudget.DeadlineUtc, acceptedBudget.DeadlineUtc);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(occurrence.RunId, receipt.Facts.RunId); fixture.RequireActualClosure(occurrence.StartOperationId);
-        dispatch.Tick(default); Assert.Empty(store.ReadWaiting()); Assert.Null(await fixture.Consumer.RunNextAsync());
+        dispatch.Tick(default, true, null); Assert.Empty(store.ReadWaiting(64)); Assert.Null(await fixture.Consumer.RunNextAsync(default));
         RequireNoPolling(fixture, dispatch);
         Assert.Equal(1, fixture.Count("startup_queue_batches")); Assert.Equal(1, fixture.Count("journal_writer_job_roots"));
         StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
@@ -50,7 +51,7 @@ public sealed class QueueRuntimeTests
         using var fixture = new ScheduleNativeFixture();
         var store = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, TimeProvider.System);
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, store, fixture.Base.Service, TimeProvider.System);
-        dispatch.Tick(default);
+        dispatch.Tick(default, true, null);
         Enable(fixture);
         Assert.Empty(store.Commit().Occurrences);
         RequireNoPolling(fixture, dispatch);
@@ -63,11 +64,11 @@ public sealed class QueueRuntimeTests
         using var fixture = new ScheduleNativeFixture();
         var store = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, TimeProvider.System);
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, store, fixture.Base.Service, TimeProvider.System);
-        dispatch.Tick(default, canCommit: false);
+        dispatch.Tick(default, canCommit: false, conflicts: null);
         Assert.Equal(0, fixture.Count("startup_queue_batches"));
-        Enable(fixture); dispatch.Tick(default);
+        Enable(fixture); dispatch.Tick(default, true, null);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(Assert.Single(store.Commit().Occurrences).RunId, receipt.Facts.RunId);
     }
 
@@ -81,7 +82,7 @@ public sealed class QueueRuntimeTests
         var queue = Assert.Single(catalog.Queues);
         Assert.True(queue.RunOnStartup);
         var codec = new AutomationBundleCodec(new());
-        var exported = codec.Encode(catalog, PlanBuilderFixture.CreatedAt);
+        var exported = codec.Encode(catalog, PlanBuilderFixture.CreatedAt, default, null);
         using var wire = System.Text.Json.JsonDocument.Parse(exported);
         var exportedQueue = Assert.Single(wire.RootElement.GetProperty("queues").EnumerateArray());
         Assert.Equal(fixture.Source.QueueId, exportedQueue.GetProperty("id").GetGuid());
@@ -96,7 +97,7 @@ public sealed class QueueRuntimeTests
         {
             Assert.Contains("fixture_failure", Assert.Throws<SqliteException>(() => store.Commit()).Message, StringComparison.Ordinal);
             Assert.Equal(before, fixture.Base.Counts()); Assert.Equal(0, fixture.Count("startup_queue_batches"));
-            Assert.Empty(store.ReadWaiting());
+            Assert.Empty(store.ReadWaiting(64));
             Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         }
         finally { fixture.Sql("DROP TRIGGER main.fail_startup_occurrence;"); }
@@ -105,7 +106,7 @@ public sealed class QueueRuntimeTests
         var committed = Assert.Single(batch.Occurrences);
         Assert.Equal((fixture.Source.QueueId, queue.Revision, catalog.Revision, settingsRevision),
             (committed.QueueId, committed.QueueRevision, committed.CatalogRevision, committed.SettingsRevision));
-        var waiting = Assert.Single(store.ReadWaiting()).Occurrence;
+        var waiting = Assert.Single(store.ReadWaiting(64)).Occurrence;
         Assert.Equal(committed, waiting);
         Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
     }
@@ -120,12 +121,12 @@ public sealed class QueueRuntimeTests
         using var nextLease = InstanceLease.Acquire(fixture.Source.Instance, new());
         StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
         var index = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions"))).Recover(nextLease);
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(nextLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
         var next = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, nextLease, resources, TimeProvider.System);
         next.RetirePriorOwners(); var second = Assert.Single(next.Commit().Occurrences);
         Assert.NotEqual(first.OccurrenceId, second.OccurrenceId); Assert.NotEqual(first.RunId, second.RunId);
-        Assert.Equal(second, Assert.Single(next.ReadWaiting()).Occurrence);
+        Assert.Equal(second, Assert.Single(next.ReadWaiting(64)).Occurrence);
         Assert.Equal(1, fixture.Count("startup_queue_outcomes")); Assert.Equal(2, fixture.Count("startup_queue_batches"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
@@ -140,9 +141,9 @@ public sealed class QueueRuntimeTests
 
     private static void RequireNoPolling(ScheduleNativeFixture fixture, StartupQueueDispatch dispatch)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = "BEGIN EXCLUSIVE;"; command.ExecuteNonQuery();
-        try { dispatch.Tick(default); }
+        try { dispatch.Tick(default, true, null); }
         finally { command.CommandText = "ROLLBACK;"; command.ExecuteNonQuery(); }
     }
 }

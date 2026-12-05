@@ -3,8 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -22,13 +22,13 @@ public sealed class NativeResumeTests(ITestOutputHelper output)
         await fixture.InstallAsync();
         var accepted = fixture.Service.Start(Guid.NewGuid(), "native-resume",
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var step = Assert.Single(state.Total.Steps);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, step, evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, step, evidence.TaskAdapter!, 0, null);
         output.WriteLine(JsonSerializer.Serialize(new { receipt.Facts, facts = result.Latest, observed.Observations,
             selection = step.Tasks.Where(task => task.IsSelected).Select(task => task.TaskId),
             emitted = File.Exists(fixture.Log) ? File.ReadAllText(fixture.Log) : null }));

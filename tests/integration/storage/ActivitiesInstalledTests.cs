@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Diagnostics;
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -19,7 +19,7 @@ public sealed class ActivitiesInstalledTests
         using var responses = new ActivityHttpSources(live);
         using var execution = new ExecutionAdmissionFixture();
         using var installed = new InstallRuntimeFixture(catalog: execution.CreateCatalog(),
-            portDependencies: new(null, null, null, null, null, null, () => new HttpClient(responses, disposeHandler: false)),
+            portDependencies: new(null, null, null, null, null, null, () => new HttpClient(responses, disposeHandler: false), null, null, null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
         try
         {
@@ -55,7 +55,7 @@ public sealed class ActivitiesInstalledTests
                 Assert.Equal("fresh", feed.GetProperty("cacheState").GetString());
                 Assert.NotEqual(JsonValueKind.Null, feed.GetProperty("lastGoodAt").ValueKind);
             }
-            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT o.subject_id FROM main.extension_documents d JOIN main.operations o ON o.operation_id=d.operation_id " +
                 "WHERE d.extension_id='game-activities' AND d.name LIKE 'feed-%';";
@@ -72,7 +72,7 @@ public sealed class ActivitiesInstalledTests
         using var inputs = new BuiltExtensionInputs("game-activities", "NEXUS_PACKAGED_ACTIVITIES_RECEIPT");
         using var execution = new ExecutionAdmissionFixture();
         using var installed = new InstallRuntimeFixture(catalog: execution.CreateCatalog(),
-            portDependencies: new(null, null, null, null, null, null, () => new HttpClient()),
+            portDependencies: new(null, null, null, null, null, null, () => new HttpClient(), null, null, null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
         try
         {
@@ -83,7 +83,7 @@ public sealed class ActivitiesInstalledTests
             ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
                 installed.Roots, execution.Resources, execution.Index);
             var frontend = Assert.IsType<InstalledFrontend>(installed.Activator.RequirePublishedRuntime("game-activities").Frontend);
-            var result = await frontend.InvokeAsync("read-state", null, "activities:reader", false, "{}"u8.ToArray(), () => { }, default);
+            var result = await frontend.InvokeAsync("read-state", null, "activities:reader", false, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
             using var state = JsonDocument.Parse(result.Content);
             Assert.Empty(state.RootElement.GetProperty("selectedFeedIds").EnumerateArray());
             Assert.Equal(8, state.RootElement.GetProperty("gameOrder").GetArrayLength());
@@ -112,7 +112,7 @@ public sealed class ActivitiesInstalledTests
         Guid? id = null, Action? requireCaller = null)
     {
         var result = await frontend.InvokeAsync(operation, id, "activities:editor", false,
-            JsonSerializer.SerializeToUtf8Bytes(input), requireCaller ?? (() => { }), default);
+            JsonSerializer.SerializeToUtf8Bytes(input), requireCaller ?? (() => { }), default, "application/json", null, default, default);
         using var json = JsonDocument.Parse(result.Content);
         return json.RootElement.Clone();
     }

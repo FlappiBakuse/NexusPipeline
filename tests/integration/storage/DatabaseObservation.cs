@@ -10,7 +10,7 @@ internal sealed class DatabaseObservation : IDisposable
 
     internal DatabaseObservation(NexusStateDatabase database)
     {
-        _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        _connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         try
         {
             _transaction = _connection.BeginTransaction(deferred: true);

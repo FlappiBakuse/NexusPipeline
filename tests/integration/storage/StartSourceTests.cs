@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Runtime.Versioning;
 using System.Text;
@@ -6,10 +7,11 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -27,7 +29,7 @@ public sealed class StartSourceTests
         var change = new HostSettingsChange(before.Revision, before.Values with { AutomaticRetry = new(approved, 7) });
         var result = source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retry-settings", change), change, DateTimeOffset.UtcNow);
         Assert.Equal(new AutomaticRetryPreferences(approved, 7), result.Saved.Values.AutomaticRetry);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal(HostSettings.Default.AutomaticRetry, HostSettingsRows.Read(connection, transaction, before.Revision).Values.AutomaticRetry);
     }
@@ -50,7 +52,7 @@ public sealed class StartSourceTests
         };
         var request = source.Request(target); var operation = Guid.NewGuid(); const string subject = "start-source-fixture";
         var accepted = fixture.Service.Start(operation, subject, request, DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var frozen = StartSourceRows.Read(connection, transaction, operation);
         Assert.Equal(request, frozen.Request); Assert.Equal(subject, frozen.Identity.SubjectId);
@@ -92,14 +94,14 @@ public sealed class StartSourceTests
         var accepted = fixture.Service.Start(Guid.NewGuid(), "source-diagnostic",
             source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
         var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
-            fixture.Resources, fixture.Index, fixture.Inbox);
-        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync());
+            fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
+        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         Assert.Equal(accepted.JournalId, receipt.JournalId);
         source.Lease.Dispose();
-        var admission = new JournalStartupAdmission(source.Instance, new());
-        var verified = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "valid-source-copy"), admission);
+        var admission = new JournalStartupAdmission(source.Instance, new(), null, null, null);
+        var verified = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "valid-source-copy"), admission, null);
         Assert.Equal(source.Database.DatabasePath, verified.DatabasePath);
-        using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(verified.DatabasePath, readOnly: true, allowPooling: true))
         using (var read = DatabaseConnections.BeginRead(connection))
             Assert.Equal(accepted.JournalId, StartSourceRows.Read(connection, read, accepted.Acceptance.OperationId).JournalId);
         fixture.Execute(field switch
@@ -111,7 +113,7 @@ public sealed class StartSourceTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All);
         Assert.NotEmpty(before);
         Assert.Equal("execution_start_source_unbound", Assert.Throws<IOException>(() =>
-            NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "source-diagnostic-copy"), admission)).Message);
+            NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "source-diagnostic-copy"), admission, null)).Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(source.Database.DatabasePath, DatabaseDomain.All));
     }
 

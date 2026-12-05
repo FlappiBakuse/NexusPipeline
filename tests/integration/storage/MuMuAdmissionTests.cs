@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -72,7 +72,7 @@ public sealed class MuMuAdmissionTests
             Assert.All(saved.Result.HelperStopped!.AllFamily,
                 member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             var state = fixture.State;
-            AndroidCollectedCodec.RequireResolved(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
+            AndroidCollectedCodec.RequireResolved(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, null);
             fixture.VerifyOriginal();
         });
     }
@@ -113,7 +113,7 @@ public sealed class MuMuAdmissionTests
     {
         var source = fixture.Source; var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, accepted, observer);
+            fixture.Base.Resources, fixture.Base.Index, accepted, observer, null, null, null, null, null);
         Exception? original = null;
         try { var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, CancellationToken.None); inspect(receipt); }
         catch (Exception error) { original = error; }

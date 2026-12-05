@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class BatchCrashFixture
@@ -16,9 +17,9 @@ internal static class BatchCrashFixture
         var root = input.RootElement;
         var instance = new InstanceRoot(new()).OpenExisting(root.GetProperty("runtimeRoot").GetString()!);
         using var instanceLease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, root.GetProperty("diagnosticRoot").GetString()!, new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, root.GetProperty("diagnosticRoot").GetString()!, new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(root.GetProperty("fixtureRoot").GetString()!, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(instanceLease);
+            new(root.GetProperty("fixtureRoot").GetString()!, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var operation = root.GetProperty("operation").Deserialize<OperationIdentity>()!;
         var batch = root.GetProperty("batch").Deserialize<ConfigurationRevisionBatch>()!;

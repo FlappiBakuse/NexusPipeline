@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,7 +26,7 @@ public sealed class OperationStateTests
         var operation = new NexusPipeline.Core.Operations.OperationIdentity(operationId, "fixture:writer", plan.Sha256, "configuration.exchange");
         new OperationRecoveryStore(fixture.Source.Database).AcceptPrepared(operation,
             new(id, operationId, JournalKind.ConfigExchange, JournalPhase.Prepared, 1, plan.RelativePath, plan.Sha256, resources),
-            [], DateTimeOffset.UtcNow);
+            [], DateTimeOffset.UtcNow, null);
         var body = JsonSerializer.SerializeToNode(new
         {
             format = "nexus.execution.journal", version = 1, instanceId = instance.InstanceId,
@@ -49,7 +49,7 @@ public sealed class OperationStateTests
         Assert.Equal(new long[] { 1, 2 }, store.ReadAllRevisions(id).Select(document => document.Revision));
         Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "journals")));
         Assert.False(Directory.Exists(Path.Combine(instance.RuntimeRoot, "blobs")));
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var stored = DatabaseConnections.Command(connection, null, "SELECT bytes FROM runtime_payloads WHERE reference=$0;", plan.RelativePath);
         Assert.Equal("{}"u8.ToArray(), Assert.IsType<byte[]>(stored.ExecuteScalar()));
         using var mode = DatabaseConnections.Command(connection, null, "PRAGMA journal_mode;");
@@ -57,7 +57,7 @@ public sealed class OperationStateTests
 
         bool Advance()
         {
-            try { _ = new OperationStateStore(instance, contracts).Append(id, 1, next); return true; }
+            try { _ = new OperationStateStore(instance, contracts).Append(id, 1, next, null, false); return true; }
             catch (IOException error) when (error.Message == "journal_revision_conflict") { return false; }
         }
     }

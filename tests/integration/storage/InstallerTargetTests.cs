@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,8 +21,8 @@ public sealed class InstallerTargetTests
         var expected = bytes.ToArray();
         var target = InstallerTargetManifest.Read(bytes, InstallerIdentityFixture.Digest(bytes), "test");
         bytes[0] = 0;
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var id = Guid.NewGuid();
-        var frame = store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target);
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var id = Guid.NewGuid();
+        var frame = store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target, workerSha256: null, ownedSource: null);
         Assert.Equal(expected, frame.TargetManifest);
         Assert.Equal(expected, store.Read(fixture.Application, id).TargetManifest);
         Assert.Equal(expected, store.ReadPending(fixture.Application).TargetManifest);
@@ -85,7 +85,7 @@ public sealed class InstallerTargetTests
         var store = new InstallerCheckpointStore(fixture.Paths, fault == "profile" ? "production" : "test",
             fault == "scope" ? "ownership" : "installation");
         Assert.Throws<IOException>(() => store.Create(fixture.Application, Guid.NewGuid(), fault == "digest" ? new('a', 64) : target.Sha256,
-            InstallerRetainedFixture.Parent(), target: target));
+            InstallerRetainedFixture.Parent(), target: target, workerSha256: null, ownedSource: null));
         Assert.False(Directory.Exists(fixture.Paths.ManagerRoot));
     }
 
@@ -94,8 +94,8 @@ public sealed class InstallerTargetTests
     {
         using var fixture = new InstallerMetadataFixture();
         var bytes = Manifest(fixture.Root); var target = InstallerTargetManifest.Read(bytes, InstallerIdentityFixture.Digest(bytes), "test");
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var id = Guid.NewGuid();
-        store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target);
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var id = Guid.NewGuid();
+        store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target, workerSha256: null, ownedSource: null);
         var originalPath = Path.Combine(fixture.Paths.ManagerRoot, "metadata-checkpoint/prepared.protected");
         var original = File.ReadAllBytes(originalPath);
         var planned = store.Plan(fixture.Application, id, store.Capture(fixture.Application));
@@ -112,8 +112,8 @@ public sealed class InstallerTargetTests
         using var fixture = new InstallerMetadataFixture();
         var bytes = Manifest(fixture.Root).Concat(Enumerable.Repeat((byte)' ', 1200000)).ToArray();
         var target = InstallerTargetManifest.Read(bytes, InstallerIdentityFixture.Digest(bytes), "test");
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var id = Guid.NewGuid();
-        store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target);
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var id = Guid.NewGuid();
+        store.Create(fixture.Application, id, target.Sha256, InstallerRetainedFixture.Parent(), target: target, workerSha256: null, ownedSource: null);
         Assert.Equal(bytes, store.ReadPending(fixture.Application).TargetManifest);
         store.Plan(fixture.Application, id, store.Capture(fixture.Application));
         Assert.Equal(bytes, store.Read(fixture.Application, id).TargetManifest);
@@ -124,7 +124,7 @@ public sealed class InstallerTargetTests
     [Fact(DisplayName = "Ordinary Protected Secret Callers Retain Their Existing Output Size Boundary")]
     public void PreservesSecretBudget()
     {
-        var error = Assert.Throws<IOException>(() => WindowsDataProtection.Transform(new byte[1200000], "Controlled budget"u8.ToArray(), protect: true));
+        var error = Assert.Throws<IOException>(() => WindowsDataProtection.Transform(new byte[1200000], "Controlled budget"u8.ToArray(), protect: true, maximumOutputBytes: 1048576));
         Assert.Equal("secret_protection_output_invalid", error.Message);
     }
 
@@ -167,8 +167,8 @@ public sealed class InstallerTargetTests
     public void RequiresFrozenTarget()
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test");
-        var frame = store.Create(fixture.Application, Guid.NewGuid(), new('a', 64), InstallerRetainedFixture.Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation");
+        var frame = store.Create(fixture.Application, Guid.NewGuid(), new('a', 64), InstallerRetainedFixture.Parent(), null, null, null);
         Assert.Throws<IOException>(() => InstallerTargetManifest.Read(frame));
     }
 

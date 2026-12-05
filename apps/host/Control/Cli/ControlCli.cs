@@ -73,7 +73,7 @@ internal static class ControlCli
                     operationId = command.OperationId, body = document?.RootElement
                 }, Json));
             }
-            catch (JsonException) { return Failure(5, "control_cli_response_invalid", command.OperationId); }
+            catch (JsonException) { return Failure(5, "control_cli_response_invalid", command.OperationId, false); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
             return response.IsSuccessStatusCode ? 0 : response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? 3 :
                 response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound or HttpStatusCode.Gone ? 4 : 5;
@@ -122,7 +122,7 @@ internal static class ControlCli
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
-    private static int Failure(int exit, string code, Guid? operation, bool binary = false)
+    private static int Failure(int exit, string code, Guid? operation, bool binary)
     {
         Console.Error.WriteLine(code);
         var response = JsonSerializer.Serialize(new { format = "nexus.control.cli-response", version = 1,

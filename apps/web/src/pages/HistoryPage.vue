@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { recordPage } from '../control/models';
 import type { RecordPage, RecordRow } from '../control/models';
 import { objectValue, arrayValue } from '../control/client';
@@ -108,7 +108,7 @@ async function loadSummary(): Promise<void> {
     if (summaryOwner === controller) summaryBusy.value = false;
   }
 }
-async function load(target = 1, reset = true): Promise<void> {
+async function load(target: number, reset: boolean): Promise<void> {
   owner?.abort();
   if (!props.visible || !chosenUser.value) {
     page.value = undefined;
@@ -164,7 +164,7 @@ function chooseUser(date: string, id: string, total: number | null): void {
   chosenUser.value = id;
   updateTotal(date, id, total);
   clearSelection();
-  void load();
+  void load(1, true);
 }
 function backToDates(): void {
   chosenUser.value = '';
@@ -179,17 +179,17 @@ const link = new HistoryLink(
     chosenDate.value = localDate(new Date(String(row.endedAt)));
     chosenUser.value = String(row.userId || 'null');
     selectedTotal.value = null;
-    await load();
+    await load(1, true);
   },
   () => summaryOwner?.abort()
 );
 const { selected, detailOpen, attemptId, deepLinkError } = link;
-const select = (row: RecordRow) => link.select(row);
+const select = (row: RecordRow) => link.select(row, '', false);
 const clearSelection = () => link.clear();
 const chooseAttempt = (id: string) => link.chooseAttempt(id);
 async function refreshPage(): Promise<void> {
   await loadSummary();
-  await load();
+  await load(1, true);
 }
 watch(() => props.store.state.preparationRevision, () => {
   if (props.visible) void refreshPage();

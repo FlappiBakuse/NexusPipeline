@@ -22,7 +22,7 @@ internal static class OwnedFixtureProcess
             using var output = new FileStream(receipt + ".launch.json", FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough);
             output.Write(JsonSerializer.SerializeToUtf8Bytes(identity, JsonSerializerOptions.Web));
             output.Flush(flushToDisk: true);
-        });
+        }, null);
         using var process = Process.GetProcessById(launched.ProcessId);
         _ = process.Handle;
         if (process.StartTime.ToUniversalTime() != launched.CreatedAtUtc) throw new IOException("Fixture process identity changed");

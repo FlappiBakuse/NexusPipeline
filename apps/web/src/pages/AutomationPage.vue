@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch, toRefs } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import ModalTransition from '../components/ModalTransition.vue';
 import BindingEditorDialog from './BindingEditorDialog.vue';
 import AutomationRows from './AutomationRows.vue';
@@ -9,7 +9,7 @@ import AutomationDeleteDialog from './AutomationDeleteDialog.vue';
 import ScriptTypes, { type ScriptChoice } from './ScriptTypes.vue';
 import type { ExtensionState } from '../control/extensions';
 import { scriptPathKey } from './script-paths';
-import type { AutomationDraft } from '../app/automation-draft';
+import type { AutomationDraft } from '../control/automation';
 import type { AutomationBundle } from '../control/wire.generated';
 import AutomationExchange from './AutomationExchange.vue';
 import { automationSession, AutomationCommands, AutomationEditor, type EntityKind, AutomationSave } from './automation-editor';
@@ -208,7 +208,7 @@ watch(editing, (value) => {
   if (!value) activeKind.value = props.kind;
 });
 watch(() => props.visible, visible => { if (!visible) deleting.value = null; });
-function openRow(row: unknown, global = false): void {
+function openRow(row: unknown, global: boolean): void {
   activeKind.value = props.kind;
   userGlobal.value = global;
   edit(row);
@@ -257,7 +257,7 @@ function openRow(row: unknown, global = false): void {
         :feedback="rowFeedback"
         :summaries="summaries.items"
         :summary-now="summaries.now"
-        @edit="openRow($event)"
+        @edit="openRow($event, false)"
         @global="openRow($event, true)"
         @remove="askRemove"
         @reorder="reorder"

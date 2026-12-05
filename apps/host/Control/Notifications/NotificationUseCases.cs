@@ -5,8 +5,8 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.Host.Control.Notifications;
 

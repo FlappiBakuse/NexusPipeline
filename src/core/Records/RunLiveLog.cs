@@ -9,7 +9,7 @@ public sealed record LiveLogTail(RunLogKey Key, long LastSequence, long Observed
 
 public interface ILiveLogReader
 {
-    LiveLogTail ReadTail(RunLogKey key, int maximumBytes = 65536);
+    LiveLogTail ReadTail(RunLogKey key, int maximumBytes);
     LiveLogSubscription Subscribe(RunLogKey key);
 }
 
@@ -50,13 +50,13 @@ public sealed class LiveLogFeed(RunLogKey key)
     private bool _complete, _closed, _omitted;
     private string? _failure;
 
-    public LiveLogTail ReadTail(int maximumBytes = 65536)
+    public LiveLogTail ReadTail(int maximumBytes)
     {
         if (maximumBytes is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         lock (_gate) return Tail(maximumBytes);
     }
 
-    public LiveLogSubscription Subscribe(Action? released = null)
+    public LiveLogSubscription Subscribe(Action? released)
     {
         lock (_gate)
         {
@@ -69,7 +69,7 @@ public sealed class LiveLogFeed(RunLogKey key)
     }
 
     public void Publish(long observedOffset, string source, ReadOnlySpan<byte> bytes,
-        int? fileSourceId = null, long? fileOffset = null)
+        int? fileSourceId, long? fileOffset)
     {
         if (observedOffset < 0 || bytes.Length is < 1 or > 8192 || source is not ("stdout" or "stderr" or "file") ||
             (source == "file") != fileSourceId.HasValue || fileSourceId.HasValue != fileOffset.HasValue ||
@@ -94,7 +94,7 @@ public sealed class LiveLogFeed(RunLogKey key)
         }
     }
 
-    public void Complete(bool durableComplete, string? failureCode = null)
+    public void Complete(bool durableComplete, string? failureCode)
     {
         lock (_gate)
         {

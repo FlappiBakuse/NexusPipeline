@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 

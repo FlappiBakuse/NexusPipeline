@@ -9,8 +9,8 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Extensibility.Scheduling;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -56,21 +56,21 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
         Dispatch = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, Clock);
         Notifications = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, Base.Index,
             new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()));
-        Notifications.InitializeStartup();
+        Notifications.InitializeStartup(null);
         Tick = new(new ScheduleOccurrenceStore(source.Instance, source.Database, source.Lease, Base.Resources, Clock),
             new ScheduledExecutionAdmission(source.Instance, source.Database, source.Lease, Base.Service, Clock),
-            Clock, lifecycle: Base.Lifecycle, providers: Dispatch);
+            Clock, lifecycle: Base.Lifecycle, providers: Dispatch, startup: null, runDays: null, automaticAllowed: null, database: null, recovery: null, config: null);
     }
 
     internal async Task SaveNotification(Uri address)
     {
         var source = Base.Source;
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new());
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new(), null);
         using var url = new SecretValue(address.AbsoluteUri);
         _ = await catalog.SaveAsync(Guid.NewGuid(), "local:scheduled-native", 0, NotificationTask, 0,
             new("scheduled task", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
                 WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" }),
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
     }
 
     internal async Task Activate()

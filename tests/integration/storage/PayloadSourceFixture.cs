@@ -5,9 +5,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -38,15 +38,15 @@ internal sealed class PayloadSourceFixture : IDisposable
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
                 new("settings:host", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)
-            }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(
-                ExtensionWorkspacePath.For(target, Package.OperationId))));
+            }.Concat(PhysicalResourceAdmission.Read(target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
+                ExtensionWorkspacePath.For(target, Package.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
             _root = Package.Catalog.Resources.TryAcquire(Package.OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
             _package = Package.Prepare(_root);
             var candidate = _package.CaptureCandidate(_root, Package.Blobs, CancellationToken.None);
             var journal = Guid.NewGuid(); var metadata = candidate.Use(_root, Package.Blobs, CancellationToken.None, (binding, tree) =>
             {
                 ExtensionCatalogSaved catalog;
-                using (var connection = DatabaseConnections.Open(Package.Catalog.Database.DatabasePath, readOnly: true))
+                using (var connection = DatabaseConnections.Open(Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true))
                 using (var transaction = connection.BeginTransaction(deferred: true))
                 {
                     catalog = ExtensionCatalogRows.ReadHead(connection, transaction, binding.Catalog!.Channel)

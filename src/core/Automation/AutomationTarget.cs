@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Operations;
 
 namespace NexusPipeline.Core.Automation;
 
@@ -87,4 +88,15 @@ public static class AutomationTargetPolicy
         value.Split('.').All(part => part.Length > 0 && (char.IsAsciiLetter(part[0]) || part[0] == '_') &&
             part.All(character => char.IsAsciiLetterOrDigit(character) || character == '_'));
     private static void Reject() => throw new AutomationDefinitionException("automation_target_invalid");
+}
+
+public sealed record AutomationChangeResult(Guid OperationId, long CatalogRevision, bool IsNew)
+{
+    public ImmutableArray<Guid> CleanupJournalIds { get; init; } = [];
+}
+
+public interface IAutomationDefinitionStore
+{
+    AutomationCatalog Read();
+    AutomationChangeResult Commit(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt);
 }

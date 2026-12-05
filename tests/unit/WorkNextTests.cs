@@ -10,7 +10,7 @@ public sealed class WorkNextTests
     [InlineData(true)]
     public void ExcludesAcceptedDays(bool accepted)
     {
-        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "UTC", [1], 600, 60, []);
+        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "UTC", [1], 600, 60, [], default);
         var now = new DateTimeOffset(2026, 10, 26, 9, 30, 0, TimeSpan.Zero);
         var next = WorkNextPolicy.Find(task, now, (_, _) => accepted);
         if (accepted) Assert.Null(next);
@@ -21,7 +21,7 @@ public sealed class WorkNextTests
     [Fact(DisplayName = "A Repeated Local Minute Has Two UTC Candidates But Only One Accepted Local Occurrence")]
     public void HandlesRepeatedTime()
     {
-        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "America/New_York", [0, 1], 90, 60, []);
+        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "America/New_York", [0, 1], 90, 60, [], default);
         var now = new DateTimeOffset(2026, 11, 1, 5, 20, 0, TimeSpan.Zero);
         Assert.Equal(now.AddMinutes(10), WorkNextPolicy.Find(task, now, (_, _) => false));
         var afterFirst = now.AddMinutes(20);
@@ -33,7 +33,7 @@ public sealed class WorkNextTests
     [Fact(DisplayName = "A Skipped Local Minute Does Not Become An Invented UTC Schedule")]
     public void SkipsMissingTime()
     {
-        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "America/New_York", [0, 1], 150, 60, []);
+        var task = new WorkTaskPlan(Guid.NewGuid(), 1, true, "America/New_York", [0, 1], 150, 60, [], default);
         var now = new DateTimeOffset(2026, 3, 8, 6, 0, 0, TimeSpan.Zero);
         Assert.Equal(new DateTimeOffset(2026, 3, 9, 6, 30, 0, TimeSpan.Zero), WorkNextPolicy.Find(task, now, (_, _) => false));
     }

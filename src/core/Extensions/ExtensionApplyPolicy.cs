@@ -20,7 +20,7 @@ public sealed class ExtensionApplyException(string reasonCode) : Exception(reaso
 public static class ExtensionApplyPolicy
 {
     public static ExtensionApplyPlan Freeze(ExtensionApplySelection selection, ExtensionInstalledRevision? original,
-        bool desiredEnabled, ExtensionObservedActivity activity, bool allowSameVersionRefresh = false)
+        bool desiredEnabled, ExtensionObservedActivity activity, bool allowSameVersionRefresh)
     {
         ArgumentNullException.ThrowIfNull(selection);
         ExtensionIdentifiers.Require(selection.ExtensionId);
@@ -70,3 +70,39 @@ public static class ExtensionApplyPolicy
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static ExtensionApplyException Invalid(string reason) => new(reason);
 }
+
+public sealed class ExtensionActivation
+{
+    private int _state;
+    public Guid ActivationId { get; } = Guid.NewGuid();
+    public string ExtensionId { get; }
+    public bool IsPublished => Volatile.Read(ref _state) == 1;
+    public bool IsAccepting => Volatile.Read(ref _state) != 2;
+
+    public ExtensionActivation(string extensionId)
+    {
+        ExtensionIdentifiers.Require(extensionId);
+        ExtensionId = extensionId;
+    }
+
+    public void Publish()
+    {
+        if (Interlocked.CompareExchange(ref _state, 1, 0) != 0)
+            throw new InvalidOperationException("extension_activation_not_pending");
+    }
+
+    public void Revoke() => Interlocked.Exchange(ref _state, 2);
+}
+
+public static class ExtensionIdentifiers
+{
+    public static void Require(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > 80 || value[0] is not (>= 'a' and <= 'z') || value[^1] == '-' ||
+            value.Contains("--", StringComparison.Ordinal) ||
+            value.Any(character => character is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '-')))
+            throw new ArgumentException("extension_identity_invalid");
+    }
+}
+
+public sealed record PublishedExtensionScope(string ExtensionId, Guid ActivationId);

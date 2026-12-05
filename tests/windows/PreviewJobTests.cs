@@ -14,7 +14,7 @@ public sealed class PreviewJobTests
         var directory = Directory.CreateDirectory(Path.Combine(Root(), "preview-domain-burst-" + Guid.NewGuid().ToString("N"))).FullName;
         var primaryMembers = new List<ProcessIdentity>();
         using var main = new OwnedWorkerJob();
-        var primaryObserver = main.ObserveProcessIdentities(identity => { lock (primaryMembers) primaryMembers.Add(identity); });
+        var primaryObserver = main.ObserveProcessIdentities(identity => { lock (primaryMembers) primaryMembers.Add(identity); }, null);
         var instance = Guid.NewGuid(); var attempt = Guid.NewGuid();
         using var primaryOutput = new OwnedProcessOutput();
         var ready = Path.Combine(directory, "primary.json");
@@ -34,7 +34,7 @@ public sealed class PreviewJobTests
             const int batchSize = 128;
             for (var offset = 0; offset < totalHelpers; offset += batchSize)
             {
-                using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { });
+                using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { }, null);
                 try
                 {
                     for (var index = offset; index < Math.Min(offset + batchSize, totalHelpers); index++)
@@ -71,7 +71,7 @@ public sealed class PreviewJobTests
     {
         var directory = Directory.CreateDirectory(Path.Combine(Root(), "preview-domain-cancel-" + Guid.NewGuid().ToString("N"))).FullName;
         using var domain = new OwnedPreviewJob(Name());
-        using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { });
+        using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { }, null);
         using var output = new OwnedProcessOutput();
         var marker = Path.Combine(directory, "must-not-write.json");
         OwnedWorkerIdentity? suspended = null;

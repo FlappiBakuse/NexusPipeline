@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -46,7 +46,7 @@ public sealed class WorkPublicationTests
             Assert.Equal(original.Bytes, File.ReadAllBytes(original.Path));
         });
         Assert.Equal(bytes, File.ReadAllBytes(unknown)); Assert.Equal(identity, PhysicalObjectIdentity.Read(unknown));
-        Assert.Equal(fixture.Producer.Latest.Export(), fixture.Original.Binding().Read(fixture.Producer.Plan.JournalId).Latest.Export());
+        Assert.Equal(fixture.Producer.Latest.Export(), fixture.Original.Binding().Read(fixture.Producer.Plan.JournalId, null).Latest.Export());
     }
 
     [Fact(DisplayName = "An Invalidated Producer Artifact After Work Commit Cannot Publish A Ready Execution Index")]

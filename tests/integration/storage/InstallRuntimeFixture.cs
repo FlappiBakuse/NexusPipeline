@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -102,7 +103,7 @@ internal sealed class InstallRuntimeFixture : IDisposable
                 _ = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
             }
             var registry = new OperationRecoveryStore(Package.Catalog.Database);
-            var state = registry.ReadSnapshot(); _ = registry.PublishVerified(state.Revision);
+            var state = registry.ReadSnapshot(); _ = registry.PublishVerified(state.Revision, 0L);
             var parent = payloadRoots?.ExtensionPayloadRoot ?? Path.Combine(Package.Root, "installed"); Directory.CreateDirectory(parent);
             Roots = payloadRoots ?? new(Path.Combine(Package.Root, "host-payload"), parent); Target = Path.Combine(parent, extensionId);
             var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
@@ -110,28 +111,28 @@ internal sealed class InstallRuntimeFixture : IDisposable
                 new("extension:" + extensionId, ResourceClaimMode.Mutation),
                 new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
                 new("settings:host", savedEnabled.HasValue ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation)
-            }.Concat(PhysicalResourceAdmission.Read(Target)).Concat(PhysicalResourceAdmission.Read(
-                ExtensionWorkspacePath.For(Target, Package.OperationId))));
+            }.Concat(PhysicalResourceAdmission.Read(Target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
+                ExtensionWorkspacePath.For(Target, Package.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
             Root = Package.Catalog.Resources.TryAcquire(Package.OperationId, claims).Lease ?? throw new IOException("fixture_root_unavailable");
             Verified = Package.Prepare(Root);
             var candidate = Verified.CaptureCandidate(Root, Package.Blobs, default);
             Prepared = PreparedExtensionPayload.PrepareFirstInstall(Package.Catalog.Instance, Package.Catalog.Database,
                 Package.Catalog.Lease, Package.Catalog.Resources, Package.Catalog.Index, Root, candidate, Roots,
                 Package.Catalog.Contracts, "local", default);
-            Accepted = new PayloadApplyAcceptance(Package.Catalog.Instance, Package.Catalog.Contracts, Package.Catalog.Database, Roots)
+            Accepted = new PayloadApplyAcceptance(Package.Catalog.Instance, Package.Catalog.Contracts, Package.Catalog.Database, Roots, null)
                 .AcceptPrepared(Prepared, DateTimeOffset.UtcNow);
             Activator = existingActivator ?? new(Package.Catalog.Contracts, Package.Catalog.Lease, Package.Catalog.Resources, providers);
             if (existingActivator is null)
                 _ = new InstalledPortFactory(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Lease,
                     Package.Catalog.Resources, Activator, Package.Catalog.Contracts, Package.Catalog.Index,
-                    portDependencies ?? new(null, null, null, null, null, null));
+                    portDependencies ?? new(null, null, null, null, null, null, null, null, null, null));
         }
         catch { Dispose(); throw; }
     }
 
     internal PayloadApplySession Session(IPayloadPersistenceObserver? observer = null) => new(Package.Catalog.Instance,
         Package.Catalog.Database, Package.Catalog.Lease, Package.Catalog.Contracts, Roots, Activator, observer);
-    internal ExtensionPhysicalJournal Physical() => new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots);
+    internal ExtensionPhysicalJournal Physical() => new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots, null, null);
     internal PayloadCommitStore Committer(IPayloadPersistenceObserver? observer = null) =>
         new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots, observer);
     internal ExtensionPayloadBinding Binding() => new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots);

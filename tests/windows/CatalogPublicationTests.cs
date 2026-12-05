@@ -6,7 +6,7 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,11 +21,11 @@ public sealed class CatalogPublicationTests
     public async Task RollsBackCatalogAndFieldReceiptsOnCommitFault(NotificationSecretField? field)
     {
         using var runtime = SecretTestRuntime.Create();
-        var service = new NotificationCatalogService(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, runtime.Index, new());
+        var service = new NotificationCatalogService(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, runtime.Index, new(), null);
         var task = Guid.NewGuid();
         var operation = Guid.NewGuid();
         var faultOperation = field is { } child ? NotificationPublicationCodec.ChildOperation(operation, child) : operation;
-        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, false, true);
         using var trigger = connection.CreateCommand();
         trigger.CommandText = $"""
             CREATE TRIGGER main.notification_fault BEFORE INSERT ON operation_deduplication
@@ -35,7 +35,7 @@ public sealed class CatalogPublicationTests
         using var endpoint = new SecretValue("https://notification-fixture.invalid/test");
         var input = new NotificationTaskInput("task", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default);
         ValueTask<NotificationTaskCatalog> Save() => service.SaveAsync(operation, "local:fixture", 0, task, 0, input,
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, endpoint)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, endpoint)], default);
         await Assert.ThrowsAsync<SqliteException>(async () => await Save());
         Assert.Equal(0, service.Read().Revision);
         Assert.False((await runtime.Store.GetStateAsync(SecretFieldKey.NotificationTask(runtime.Instance.InstanceId, task,

@@ -1,5 +1,5 @@
 import { shallowReactive } from 'vue';
-import { abortable } from './abortable';
+import { abortable } from './control-reads';
 import { boundedBytes, type ControlClient } from './client';
 import { extensionIcon, loadedExtensionIcon } from './extension-icons';
 import { imageFormat } from './image-format';
@@ -97,7 +97,7 @@ async function loadIcon(current: IconCache, id: string, entry: IconEntry): Promi
     signal.throwIfAborted();
     if (blob) icons.set(id, URL.createObjectURL(blob));
   } catch {
-    // Keep the fallback for this revision when the optional icon is unavailable.
+    return;
   }
 }
 

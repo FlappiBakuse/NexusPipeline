@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -32,7 +33,7 @@ public sealed class AssetCrashTests(ITestOutputHelper output)
         Assert.Equal(identity.ProcessId, report.GetProperty("processId").GetInt32());
         var instance = report.GetProperty("Instance").Deserialize<RuntimeInstance>()!;
         Assert.Equal(Path.Combine(root, "runtime"), instance.RuntimeRoot);
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "before-stop"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "before-stop"), null, null);
         var journalId = report.GetProperty("journalId").GetGuid();
         Assert.Equal(new WriterStopObservation(true, WriterState.Running), new JournalWriterStore(database).Observe(journalId));
         var reference = report.GetProperty("plan").Deserialize<BlobReference>()!;
@@ -46,15 +47,15 @@ public sealed class AssetCrashTests(ITestOutputHelper output)
         Assert.Equal(new WriterStopObservation(true, WriterState.Stopped), new JournalWriterStore(database).Observe(journalId));
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"), new JournalStartupAdmission(instance, new(), roots));
-        var index = new StartupJournalRecovery(instance, new(), reopened, roots).Recover(lease);
+        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, new(), reopened, roots, null).Recover(lease);
         var final = Assert.Single(new OperationRecoveryStore(reopened).ReadSnapshot().Journals);
         Assert.Equal(expectedPhase, final.Phase);
         Assert.Equal(published ? 1 : 0, new AutomationDefinitionStore(reopened).Read().Scripts.Length);
         Assert.Equal(before, File.Exists(target) ? PhysicalObjectIdentity.Read(target) : null);
         Assert.True(index.Current.IsReady);
         Assert.Equal(expectedPhase == JournalPhase.Quarantined, index.Current.Isolations.Count != 0);
-        var second = new StartupJournalRecovery(instance, new(), reopened, roots).Recover(lease);
+        var second = new StartupJournalRecovery(instance, new(), reopened, roots, null).Recover(lease);
         Assert.True(second.Current.IsReady);
         output.WriteLine(JsonSerializer.Serialize(new { interruption, identity, stoppedExitCode, stopped, report, final,
             preservedFileIdentity = before, published, isolationCount = index.Current.Isolations.Count }));

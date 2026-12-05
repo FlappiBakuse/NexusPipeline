@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 using System.IO.Compression;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

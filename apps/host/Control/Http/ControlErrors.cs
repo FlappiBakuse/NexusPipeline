@@ -1,5 +1,5 @@
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,7 +17,7 @@ internal static class ControlErrors
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
         { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
-    public static IResult Result(int status, string code, Guid? operationId = null) =>
+    public static IResult Result(int status, string code, Guid? operationId) =>
         Response(status, code, operationId, Guid.NewGuid());
 
     private static IResult Response(int status, string code, Guid? operationId, Guid correlationId) => Results.Json(new
@@ -26,15 +26,15 @@ internal static class ControlErrors
         message = "The control request could not be completed.", correlationId, operationId
     }, Options, statusCode: status);
 
-    internal static IResult Reported(int status, string code, string stage, Exception error, Guid? operationId = null,
-        Guid? instanceId = null) => new ReportedControlError(status, code, stage, error, operationId, instanceId);
+    internal static IResult Reported(int status, string code, string stage, Exception error, Guid? operationId,
+        Guid? instanceId) => new ReportedControlError(status, code, stage, error, operationId, instanceId);
 
-    internal static void RecordLifetime(string stage, Guid ownerId, Exception error, Guid? instanceId = null, Guid? correlationId = null)
+    internal static void RecordLifetime(string stage, Guid ownerId, Exception error, Guid? instanceId, Guid? correlationId)
     {
         try
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { kind = "control-lifetime.failure", stage, ownerId,
-                instanceId, correlationId, causes = ExecutionFailureTrace.Describe(error) }, Options));
+                instanceId, correlationId, causes = ExecutionFailureTrace.Describe(error, false) }, Options));
         }
         catch (Exception loggingFailure) when (loggingFailure is IOException or ObjectDisposedException) { }
     }
@@ -57,14 +57,14 @@ internal static class ControlErrors
                     logger.Log(level, "Control failure {CorrelationId} {Stage} {Code} for {Route} {InstanceId} {OperationId} {Activity}: {Causes}",
                         correlationId, handoff?.Stage ?? stage, code, (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText,
                         instanceId ?? handoff?.InstanceId, identifier, handoff?.Activity,
-                        JsonSerializer.Serialize(ExecutionFailureTrace.Describe(error), Options));
+                        JsonSerializer.Serialize(ExecutionFailureTrace.Describe(error, false), Options));
             }
             catch (Exception loggingFailure) when (loggingFailure is IOException or ObjectDisposedException or AggregateException) { }
             return Response(status, code, identifier, correlationId).ExecuteAsync(context);
         }
     }
 
-    public static IResult Secret(Exception error, bool reading, Guid? operationId = null, Guid? instanceId = null) => error switch
+    public static IResult Secret(Exception error, bool reading, Guid? operationId, Guid? instanceId) => error switch
     {
         OperationConflictException => Result(409, "operation_conflict", operationId),
         System.Text.EncoderFallbackException when reading => Result(409, "secret_unavailable", operationId),
@@ -92,7 +92,7 @@ internal static class ControlExceptionBoundary
             var handoff = HostHandoffDiagnostic.Read(error);
             var identifier = handoff?.OperationId ?? instanceId ?? Guid.Empty;
             if (CleanupFailures.Read(error).Count != 0)
-                ControlErrors.RecordLifetime(handoff?.Stage ?? "request-cancel-cleanup", identifier, error, instanceId ?? handoff?.InstanceId);
+                ControlErrors.RecordLifetime(handoff?.Stage ?? "request-cancel-cleanup", identifier, error, instanceId ?? handoff?.InstanceId, default);
         }
         catch (Exception error) when (!context.Response.HasStarted)
         {
@@ -146,7 +146,7 @@ internal static class ControlExceptionBoundary
                 error.Message is not ("run_log_not_active" or "run_log_subscription_limit");
             if (!report)
             {
-                await ControlErrors.Result(status, code).ExecuteAsync(context);
+                await ControlErrors.Result(status, code, default).ExecuteAsync(context);
                 return;
             }
             var stage = context.Request.Path == "/control/v1/extensions/reconcile" ? error.Message switch
@@ -155,7 +155,7 @@ internal static class ControlExceptionBoundary
                     "extension_installation_consumption_unavailable" or "extension_runtime_stopping" => error.Message,
                 _ => "extension-reconciliation"
             } : "request";
-            await ControlErrors.Reported(status, code, stage, error, instanceId: instanceId).ExecuteAsync(context);
+            await ControlErrors.Reported(status, code, stage, error, instanceId: instanceId, operationId: default).ExecuteAsync(context);
         }
     }
 }

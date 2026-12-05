@@ -32,7 +32,7 @@ internal static class MediaPluginFixture
         Require(typeof(IExtension).IsAssignableFrom(type), "Plugin entry does not implement current SDK");
         var context = new RunMediaContext(settings.GetProperty("instanceId").GetGuid(), settings.GetProperty("runId").GetGuid(), settings.GetProperty("attemptId").GetGuid());
         var authorization = new Authorization(context);
-        var source = new ScreenshotSource(new PreviewImage(width, height, png));
+        var source = new ScreenshotSource(new PreviewImage(width, height, png, default));
         var registry = new MediaPreviewRegistry(authorization);
         RunScreenshotPort? retainedScreenshotPort = null;
         var activator = new ExtensionActivator(reader);
@@ -52,14 +52,14 @@ internal static class MediaPluginFixture
             }), default);
         using var preview = registry.Open(context, "live-screenshot", "current-task");
         Require(source.Calls == 0, "Plugin started unrequested capture");
-        var first = await preview.CaptureAsync();
+        var first = await preview.CaptureAsync(default);
         Require(first.Png.Span.SequenceEqual(png) && source.Calls == 1, "Plugin did not return the requested frame");
         var wrongContextRejected = false;
         try { using var unexpected = registry.Open(new(context.InstanceId, Guid.NewGuid(), context.AttemptId), "live-screenshot", "current-task"); }
         catch (UnauthorizedAccessException) { wrongContextRejected = true; }
         Require(wrongContextRejected && source.Calls == 1, "Wrong run reached the screenshot source");
         source.BlockNext();
-        var late = preview.CaptureAsync().AsTask();
+        var late = preview.CaptureAsync(default).AsTask();
         await source.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         preview.Dispose();
         source.Release.SetResult();
@@ -67,7 +67,7 @@ internal static class MediaPluginFixture
         Require(lateRejected, "Closed preview accepted a late frame");
         using var next = registry.Open(context, "live-screenshot", "current-task");
         source.BlockNext();
-        var revoked = next.CaptureAsync().AsTask();
+        var revoked = next.CaptureAsync(default).AsTask();
         await source.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         authorization.Allowed = false;
         source.Release.SetResult();
@@ -89,7 +89,7 @@ internal static class MediaPluginFixture
         Require(failedActivationRejected, "Controlled activation failure did not propagate");
         await using var reactivated = await activator.ActivateManagedAsync(manifestBytes, "live-screenshot", Factory, default);
         using var restoredPreview = registry.Open(context, "live-screenshot", "current-task");
-        Require((await restoredPreview.CaptureAsync()).Png.Span.SequenceEqual(png), "Rollback prevented clean reactivation");
+        Require((await restoredPreview.CaptureAsync(default)).Png.Span.SequenceEqual(png), "Rollback prevented clean reactivation");
         var report = new
         {
             status = "PASS", scope = "Actual independently packaged SDK and plugin DLL in an owned fixture worker; screenshot input is synthetic",

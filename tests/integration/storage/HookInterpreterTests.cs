@@ -6,9 +6,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -25,16 +25,16 @@ public sealed class HookInterpreterTests
     {
         using var fixture = new InterpretedHooksFixture(extension, configuration: false, accept: false);
         var source = fixture.Source; var scope = new NativeScope(source.Instance, fixture.FrozenPre);
-        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, deferRegistration: true);
+        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, deferRegistration: true, persistenceObserver: null);
         using var output = new OwnedProcessOutput();
-        var capture = new ProcessOutputCapture(output);
+        var capture = new ProcessOutputCapture(output, 128, 4096);
         var lines = new List<ProcessOutputLine>();
         var reading = ReadLines();
         writer.RegisterPreparedJob(); var root = writer.Start(output);
         Exception? primary = null;
         try
         {
-            var exit = await writer.AwaitRootAsync(TimeSpan.FromSeconds(30));
+            var exit = await writer.AwaitRootAsync(TimeSpan.FromSeconds(30), default);
             Assert.Equal(0, exit); Assert.True(scope.Job!.GetAccounting().ActiveProcesses >= 1);
             var stopped = await writer.StopAsync(TimeSpan.FromSeconds(20));
             Assert.True((await capture.DrainAsync(TimeSpan.FromSeconds(10))).IsComplete); await reading;
@@ -88,7 +88,7 @@ public sealed class HookInterpreterTests
             { PreHook = fixture.Binding.PreHook! with { Arguments = [value] } };
         var before = source.Snapshot();
         Assert.Throws<IOException>(() => ExecutionHookInputs.Read(binding, fixture.WorkingDirectory, fixture.FrozenPre.WorkingDirectoryIdentity,
-            catalog.Roots.ToDictionary(root => root.Id)));
+            catalog.Roots.ToDictionary(root => root.Id), null));
         var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
     }
 
@@ -123,6 +123,6 @@ public sealed class HookInterpreterTests
         public void CloseAdmission(long elapsedMilliseconds) { if (_elapsed is not null && _elapsed != elapsedMilliseconds) throw new IOException("fixture_native_elapsed_changed"); _elapsed = elapsedMilliseconds; }
         public FrozenJobClosure BindClosure(FrozenJobClosure closure, long elapsedMilliseconds) =>
             _elapsed == elapsedMilliseconds && closure.Root == _root ? closure with { RunElapsedMilliseconds = elapsedMilliseconds } : throw new IOException("fixture_native_closure_unbound");
-        public BlobReference RecordClosed(FrozenJobClosure closure) => new JobClosureCodec(instance, new ContractReader()).Encode(closure).Reference;
+        public BlobReference RecordClosed(FrozenJobClosure closure) => new JobClosureCodec(instance).Encode(closure).Reference;
     }
 }

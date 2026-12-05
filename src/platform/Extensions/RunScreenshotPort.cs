@@ -30,6 +30,7 @@ public sealed class RunScreenshotPort : IRunScreenshotPort
     {
         if (!_declared) throw new UnauthorizedAccessException("media_capture_capability_required");
         EnsurePublished();
+        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the managed plugin's capture request before authorizing access.
         var admitted = _reader.Read<MediaCapture>(JsonSerializer.SerializeToUtf8Bytes(request), "media-capture.schema.json");
         var context = new RunMediaContext(Guid.Parse(admitted.InstanceId), Guid.Parse(admitted.RunId), Guid.Parse(admitted.AttemptId));
         _authorization.AssertAllowed(context, _scope.Activation.ExtensionId);

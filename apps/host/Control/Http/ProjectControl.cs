@@ -15,10 +15,10 @@ internal sealed class ProjectControl(ControlAuthentication authority, ProjectUse
             if (action is not ("context" or "discover" or "select" or "result" or "preview" or "page" or "release"))
                 throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, action == "select" ? ControlCapability.ConfigurationEdit : ControlCapability.ConfigurationRead);
-            new ControlQueryValues(context.Request.Query).Validate();
-            using var body = await ControlRequestBody.ReadAsync(context);
+            new ControlQueryValues(context.Request.Query).Validate(256);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             var command = projects.Validate(action, body.Root);
-            var result = await projects.ExecuteAsync(request, command, context.RequestAborted);
+            var result = await projects.ExecuteAsync(request, command, context.RequestAborted, null, null, default, null, null);
             return Results.Json(result, NotificationUseCases.Json);
         });
     }

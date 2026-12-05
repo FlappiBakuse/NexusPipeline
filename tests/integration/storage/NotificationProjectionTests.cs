@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -21,7 +21,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         var path = source.Database.DatabasePath;
         var last = $"fa7293c7-28de-41ef-b83b-{history:D12}";
         const string orphan = "fa7293c7-28de-41ef-b83b-000000012001";
-        using (var writer = DatabaseConnections.Open(path))
+        using (var writer = DatabaseConnections.Open(path, false, true))
         using (var transaction = writer.BeginTransaction(deferred: false))
         {
             using var seed = DatabaseConnections.Command(writer, transaction, """
@@ -49,7 +49,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         const string update = "UPDATE main.notification_deliveries SET updated_at=$0 WHERE operation_id=$1;";
         Change(update, "2026-01-02T00:00:00Z", last);
         var changed = CountInstructions();
-        using (var other = DatabaseConnections.Open(path, allowPooling: false))
+        using (var other = DatabaseConnections.Open(path, allowPooling: false, readOnly: false))
         using (var restore = DatabaseConnections.Command(other, null, update, "2026-01-01T00:00:00Z", last))
             Assert.Equal(1, restore.ExecuteNonQuery());
         var full = CountInstructions();
@@ -62,7 +62,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         Change("DELETE FROM main.operations WHERE operation_id=$0;", orphan);
         Assert.True(queue.VerifySettled());
 
-        using (var other = DatabaseConnections.Open(path, allowPooling: false))
+        using (var other = DatabaseConnections.Open(path, allowPooling: false, readOnly: false))
         using (var remove = DatabaseConnections.Command(other, null,
             "UPDATE main.notification_deliveries SET receipt_json=NULL WHERE operation_id=$0;", last))
             Assert.Equal(1, remove.ExecuteNonQuery());
@@ -75,7 +75,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
 
         void RequireNoTriggers(bool readOnly)
         {
-            using var connection = DatabaseConnections.Open(path, readOnly);
+            using var connection = DatabaseConnections.Open(path, readOnly, true);
             using var query = DatabaseConnections.Command(connection, null,
                 "SELECT count(*) FROM temp.sqlite_schema WHERE type='trigger';");
             Assert.Equal(0L, query.ExecuteScalar());
@@ -83,7 +83,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
 
         void Change(string sql, params object[] parameters)
         {
-            using var writer = DatabaseConnections.Open(path);
+            using var writer = DatabaseConnections.Open(path, false, true);
             using var command = DatabaseConnections.Command(writer, null, sql, parameters);
             Assert.Equal(1, command.ExecuteNonQuery());
         }
@@ -92,7 +92,7 @@ public sealed class NotificationProjectionTests(ITestOutputHelper output)
         {
             var batches = 0;
             SQLitePCL.sqlite3 handle;
-            using (var connection = DatabaseConnections.Open(path, readOnly: true)) handle = connection.Handle!;
+            using (var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true)) handle = connection.Handle!;
             SQLitePCL.raw.sqlite3_progress_handler(handle, 100, _ => { batches++; return 0; }, null);
             try { Assert.True(queue.VerifySettled()); }
             finally { SQLitePCL.raw.sqlite3_progress_handler(handle, 0, null, null); }

@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

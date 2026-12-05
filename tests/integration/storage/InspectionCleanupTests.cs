@@ -12,7 +12,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "small-inspection-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var identity = new NexusPipeline.Core.Operations.OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.command");
         database.Accept(identity, DateTimeOffset.UtcNow);
         for (var repeat = 0; repeat < 2; repeat++)
@@ -28,8 +28,8 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "large-inspection-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath))
+        var database = NexusStateDatabase.CreateFresh(instance, null);
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, false, true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "PRAGMA journal_mode=DELETE; CREATE TABLE inspection_fixture(value BLOB);";
@@ -72,7 +72,7 @@ public sealed class InspectionCleanupTests(ITestOutputHelper output)
         try
         {
             Console.SetError(captured);
-            return NexusStateDatabase.OpenExisting(instance, diagnostic);
+            return NexusStateDatabase.OpenExisting(instance, diagnostic, null, null);
         }
         finally
         {

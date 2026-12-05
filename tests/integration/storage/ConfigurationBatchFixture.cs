@@ -1,8 +1,8 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -21,12 +21,12 @@ internal sealed class ConfigurationBatchFixture
     {
         Root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "config-batch-" + Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(Root, "runtime"));
-        Database = NexusStateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance, null);
         var changes = AutomationDefinitionSeed.Create(Root);
         var definitions = new AutomationDefinitionStore(Database);
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
         Binding = changes.Bindings[0].Id; OtherBinding = changes.Bindings[1].Id;
-        Revisions = new(Instance, Database, new()); Batches = new(Instance, Database, new());
+        Revisions = new(Instance, Database, new()); Batches = new(Instance, Database, new(), null);
     }
 
     internal ConfigurationRevisionChange Capture(string resource, string text, long expectedRevision = 0)

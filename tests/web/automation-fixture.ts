@@ -3,7 +3,7 @@ import { createStore } from '../../apps/web/src/app/store';
 import { automationSession, AutomationEditor, AutomationCommands, AutomationSave } from '../../apps/web/src/pages/automation-editor';
 
 export function fixture() {
-  const store = createStore(new ControlClient('http://127.0.0.1'));
+  const store = createStore(new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis)));
   store.state.capabilities = { instanceId: 'fixture', capabilities: ['automation.write', 'operations.read'] } as never;
   const queue = { id: crypto.randomUUID(), name: 'Queue', order: 0, scriptIds: [], completionAction: 'none', scheduleEnabled: true };
   const schedule = { id: crypto.randomUUID(), queueId: queue.id, enabled: true, weekdays: [1], localMinute: 330,
@@ -17,13 +17,13 @@ export function fixture() {
   store.client.write = (async (_path: string, body: any, decode: (value: unknown) => unknown) => {
     requests.push(structuredClone(body));
     if (failure === 'conflict' || body.expectedCatalogRevision !== catalog.catalogRevision)
-      throw new ControlFailure(409, 'revision_conflict', undefined, body.operationId);
+      throw new ControlFailure(409, 'revision_conflict', undefined, body.operationId, false);
     const savedQueue = body.queues[0];
     const prior = catalog.revisions.find(row => row.kind === 'queue' && row.id === savedQueue.value.id)?.revision || 0;
-    if (savedQueue.expectedRevision !== prior) throw new ControlFailure(409, 'revision_conflict');
+    if (savedQueue.expectedRevision !== prior) throw new ControlFailure(409, 'revision_conflict', undefined, undefined, false);
     for (const item of body.schedules) {
       const revision = catalog.revisions.find(row => row.kind === 'schedule' && row.id === item.value.id)?.revision || 0;
-      if (item.expectedRevision !== revision) throw new ControlFailure(409, 'revision_conflict');
+      if (item.expectedRevision !== revision) throw new ControlFailure(409, 'revision_conflict', undefined, undefined, false);
     }
     catalog = { ...catalog, catalogRevision: catalog.catalogRevision + 1,
       revisions: [{ kind: 'queue', id: savedQueue.value.id, revision: prior + 1 },

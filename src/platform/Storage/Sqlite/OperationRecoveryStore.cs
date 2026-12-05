@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using System.Globalization;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
@@ -11,13 +11,13 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
 {
     internal NexusStateDatabase Database => database;
     public (OperationAcceptance Acceptance, Guid JournalId) AcceptPrepared(OperationIdentity identity, RegisteredJournal journal,
-        IReadOnlyList<FileEffect> effects, DateTimeOffset acceptedAt, IReadOnlyList<ResourceClaim>? resourceClaims = null)
+        IReadOnlyList<FileEffect> effects, DateTimeOffset acceptedAt, IReadOnlyList<ResourceClaim>? resourceClaims)
     {
         var claims = resourceClaims?.ToArray();
         var frozenEffects = effects.ToArray();
-        var writer = JournalWriterStore.CurrentWriter;
+        var writer = JournalWriterRegistration.CurrentWriter;
         return database.Write((connection, transaction) => AcceptPreparedInside(connection, transaction, identity, journal,
-            frozenEffects, acceptedAt, claims, writer));
+            frozenEffects, acceptedAt, claims, writer), false);
     }
 
     internal static (OperationAcceptance Acceptance, Guid JournalId) AcceptPreparedInside(SqliteConnection connection,
@@ -41,7 +41,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             if (!reader.Read() || reader.IsDBNull(0)) throw new IOException("accepted_operation_requires_reconciliation");
             return (acceptance, Guid.Parse(reader.GetString(0)));
         }
-        RegisterInside(connection, transaction, journal, effects, writer);
+        RegisterInside(connection, transaction, journal, effects, writer, default);
         if (resourceClaims is not null) JournalResourceClaims.Insert(connection, transaction, journal.JournalId, resourceClaims);
         return (acceptance, journal.JournalId);
     }
@@ -51,16 +51,16 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         Validate(journal);
         if (journal.Phase != JournalPhase.Prepared || journal.Revision != 1)
             throw new IOException("journal_initial_state_invalid");
-        var writer = JournalWriterStore.CurrentWriter;
+        var writer = JournalWriterRegistration.CurrentWriter;
         database.Write((connection, transaction) =>
         {
-            RegisterInside(connection, transaction, journal, [], writer);
+            RegisterInside(connection, transaction, journal, [], writer, default);
             return true;
-        });
+        }, false);
     }
 
     internal static void RegisterInside(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal,
-        IReadOnlyList<FileEffect> effects, JournalWriter writer, Guid? parentJournalId = null)
+        IReadOnlyList<FileEffect> effects, JournalWriter writer, Guid? parentJournalId)
     {
         Validate(journal);
         if (journal.Kind == JournalKind.FileCleanup && effects.Any(item => item.Action != FileEffectAction.RemoveOwned))
@@ -71,7 +71,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             SELECT $0,journal_id FROM operation_journals
             WHERE journal_id=$1 AND operation_kind='runAttempt' AND phase<>'committed';
             """, journal.JournalId, parent) != 1) throw new IOException("recovery_family_unbound");
-        JournalWriterStore.Insert(connection, transaction, journal.JournalId, writer);
+        JournalWriterRegistration.Insert(connection, transaction, journal.JournalId, writer);
         FileEffectRows.Insert(connection, transaction, journal.JournalId, effects);
         IncrementIndex(connection, transaction);
     }
@@ -80,11 +80,11 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         ReadJournalInside(connection, transaction, journalId);
 
     internal static RecoveryRegistrySnapshot ReadValidatedSnapshotInside(SqliteConnection connection, SqliteTransaction transaction) =>
-        ReadSnapshot(connection, transaction);
+        ReadSnapshot(connection, transaction, default, false);
 
     internal RegisteredJournal ReadJournal(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var result = ReadJournalInside(connection, transaction, journalId);
         transaction.Commit(); return result;
@@ -92,14 +92,14 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
 
     internal RegisteredJournal? FindJournal(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        return FindJournalInside(connection, transaction, journalId);
+        return FindJournalInside(connection, transaction, journalId, null);
     }
 
     internal RegisteredJournal ReadOperationJournal(Guid operationId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT initial_journal_id FROM main.operations WHERE operation_id=$id;";
@@ -111,7 +111,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     }
 
     internal static RegisteredJournal ReadJournalInside(SqliteConnection connection, SqliteTransaction transaction, Guid journalId) =>
-        FindJournalInside(connection, transaction, journalId) ?? throw new IOException("journal_not_registered");
+        FindJournalInside(connection, transaction, journalId, null) ?? throw new IOException("journal_not_registered");
 
     internal static (RegisteredJournal Journal, Dictionary<string, ResourceClaimMode> Claims) ReadWithClaimsInside(
         SqliteConnection connection, SqliteTransaction transaction, Guid journalId)
@@ -122,7 +122,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     }
 
     private static RegisteredJournal? FindJournalInside(SqliteConnection connection, SqliteTransaction transaction, Guid journalId,
-        Dictionary<string, ResourceClaimMode>? claims = null)
+        Dictionary<string, ResourceClaimMode>? claims)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT operation_id,operation_kind,phase,revision,plan_path,plan_digest FROM main.operation_journals WHERE journal_id=$id;";
@@ -178,12 +178,12 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         }
     }
 
-    internal IEnumerable<RegisteredJournal> ReadHistory(bool completedFamiliesOnly = false, string after = "")
+    internal IEnumerable<RegisteredJournal> ReadHistory(bool completedFamiliesOnly, string after)
     {
         while (true)
         {
             RegisteredJournal[] page;
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             {
                 page = ReadHistoryInside(connection, transaction, completedFamiliesOnly, after).Take(128).ToArray();
@@ -196,7 +196,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     }
 
     internal static IEnumerable<RegisteredJournal> ReadHistoryInside(SqliteConnection connection, SqliteTransaction transaction,
-        bool completedFamiliesOnly = false, string after = "")
+        bool completedFamiliesOnly, string after)
     {
         while (true)
         {
@@ -247,7 +247,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
 
     internal IEnumerable<RecoveryRegistrySnapshot> ReadCompleted()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var after = "";
         while (true)
@@ -258,7 +258,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             command.Parameters.AddWithValue("$after", after);
             var owners = new List<Guid>();
             using (var rows = command.ExecuteReader()) while (rows.Read()) owners.Add(Guid.ParseExact(rows.GetString(0), "D"));
-            foreach (var owner in owners) yield return ReadSnapshot(connection, transaction, owner);
+            foreach (var owner in owners) yield return ReadSnapshot(connection, transaction, owner, false);
             if (owners.Count < 128) break;
             after = owners[^1].ToString("D");
         }
@@ -294,17 +294,17 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         }
     }
 
-    public void Advance(RegisteredJournal journal, long expectedRevision, NoEffectEvidence? noEffect = null, bool hasVerifiedRecoveryEvidence = false)
+    public void Advance(RegisteredJournal journal, long expectedRevision, NoEffectEvidence? noEffect, bool hasVerifiedRecoveryEvidence)
     {
         database.Write((connection, transaction) =>
         {
             AdvanceInside(connection, transaction, journal, expectedRevision, noEffect, hasVerifiedRecoveryEvidence);
             return true;
-        });
+        }, false);
     }
 
     internal void AdvanceInside(SqliteConnection connection, SqliteTransaction transaction, RegisteredJournal journal,
-        long expectedRevision, NoEffectEvidence? noEffect = null, bool hasVerifiedRecoveryEvidence = false)
+        long expectedRevision, NoEffectEvidence? noEffect, bool hasVerifiedRecoveryEvidence)
     {
             Validate(journal);
             var current = ReadJournalInside(connection, transaction, journal.JournalId);
@@ -318,7 +318,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
                 throw new IOException("journal_transition_rejected");
             if (current.Phase == JournalPhase.Prepared && journal.Phase is JournalPhase.Applying or JournalPhase.Committed)
                 JournalEffectGate.Require(connection, transaction, journal.JournalId,
-                    journal.Phase == JournalPhase.Applying ? EffectGateState.Entered : EffectGateState.Sealed);
+                    journal.Phase == JournalPhase.Applying ? EffectGateState.Entered : EffectGateState.Sealed, false);
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = "UPDATE main.operation_journals SET phase=$phase,revision=$revision WHERE journal_id=$id AND revision=$expected;";
@@ -349,9 +349,9 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
 
     public RecoveryRegistrySnapshot ReadSnapshot()
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = ReadSnapshot(connection, transaction, includeHistory: true);
+        var result = ReadSnapshot(connection, transaction, includeHistory: true, requiredJournalId: default);
         transaction.Commit(); return result;
     }
 
@@ -359,19 +359,19 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
     internal RecoveryRegistrySnapshot ReadActiveSnapshot() => ReadSnapshot(null);
 
     internal RecoveryRegistrySnapshot ReadSnapshot(Guid? requiredJournalId) =>
-        HistoryReadScope.ReadSnapshot(database, requiredJournalId, (connection, transaction) => ReadSnapshot(connection, transaction, requiredJournalId));
+        HistoryReadScope.ReadSnapshot(database, requiredJournalId, (connection, transaction) => ReadSnapshot(connection, transaction, requiredJournalId, false));
 
     internal static RecoveryRegistrySnapshot ReadInspectedSnapshot(DatabaseInspection inspection)
     {
         var path = Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db");
-        using var connection = DatabaseConnections.Open(path);
+        using var connection = DatabaseConnections.Open(path, false, true);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = ReadSnapshot(connection, transaction);
+        var result = ReadSnapshot(connection, transaction, default, false);
         transaction.Commit();
         return result;
     }
 
-    public RecoveryRegistrySnapshot PublishVerified(long expectedRevision, long minimumRevision = 0)
+    public RecoveryRegistrySnapshot PublishVerified(long expectedRevision, long minimumRevision)
     {
         return database.Write((connection, transaction) =>
         {
@@ -381,12 +381,12 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
             command.Parameters.AddWithValue("$expected", expectedRevision);
             command.Parameters.AddWithValue("$minimum", minimumRevision);
             if (command.ExecuteNonQuery() != 1) throw new IOException("recovery_index_revision_conflict");
-            return ReadSnapshot(connection, transaction);
-        });
+            return ReadSnapshot(connection, transaction, default, false);
+        }, false);
     }
 
-    internal static RecoveryRegistrySnapshot ReadSnapshot(SqliteConnection connection, SqliteTransaction transaction, Guid? requiredJournalId = null,
-        bool includeHistory = false)
+    internal static RecoveryRegistrySnapshot ReadSnapshot(SqliteConnection connection, SqliteTransaction transaction, Guid? requiredJournalId,
+        bool includeHistory)
     {
         using var timing = StartupProfile.Measure("history.sql-snapshot");
         var journals = ReadJournals(connection, transaction, requiredJournalId, includeHistory);
@@ -444,12 +444,12 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         return result;
     }
 
-    private const string ActiveRoots = """
+    private static readonly string ActiveRoots = """
         WITH active_work(journal_id) AS (
             SELECT journal_id FROM operation_journals INDEXED BY journals_unfinished_read WHERE phase<>'committed'
             UNION SELECT journal_id FROM file_effects INDEXED BY file_effects_pending_read WHERE state='pending'
-            UNION SELECT j.journal_id FROM maintenance_operations m JOIN operation_journals j ON j.operation_id=m.operation_id
-                WHERE j.operation_kind='updateApply' AND m.state<>2
+            UNION
+        """ + " " + StorageRuntimeServices.Current.PendingRecoveryJournalsQuery + " " + """
         ), active_roots(root) AS (
             SELECT DISTINCT coalesce(c.parent_id,w.journal_id)
             FROM active_work w LEFT JOIN operation_state_children c ON c.journal_id=w.journal_id

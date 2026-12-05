@@ -4,8 +4,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -33,7 +33,7 @@ public sealed class ProviderRuntimeTests
         Assert.Equal(terminal.Decision, replay.Terminal); Assert.Equal(native.Root, replay.Archive.Peer);
         Assert.Equal(native.ProviderControl, terminal.Artifact); Assert.True(replay.EventCount >= 2);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(item.Binding.ParentJournalId, item.Binding.WriterId, item.Binding.JobName, item.Binding.SessionId);
+            .ReadForExecutionEvidence(item.Binding.ParentJournalId, item.Binding.WriterId, item.Binding.JobName, item.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.Contains(native.Root!, closure.Family);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var capacity = JournalCapacityPolicy.Measure(state.Total);
@@ -66,7 +66,7 @@ public sealed class ProviderRuntimeTests
         Assert.Empty(ProviderTerminalCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
         var job = Assert.Single(fixture.State.Steps);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(fixture.Accepted.JournalId, job.WriterId, job.JobName, job.SessionId);
+            .ReadForExecutionEvidence(fixture.Accepted.JournalId, job.WriterId, job.JobName, job.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));
@@ -86,7 +86,7 @@ public sealed class ProviderRuntimeTests
         var native = StepEvidenceCodec.Read(new(fixture.Source.Instance, new()), item.Binding, item.Latest.Artifact);
         if (declared) Assert.Equal(0, native.ExitCode);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(item.Binding.ParentJournalId, item.Binding.WriterId, item.Binding.JobName, item.Binding.SessionId);
+            .ReadForExecutionEvidence(item.Binding.ParentJournalId, item.Binding.WriterId, item.Binding.JobName, item.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         Assert.Equal(declared, state.Total.Steps.Single().Provider!.GracefulStop == true);
@@ -110,7 +110,7 @@ public sealed class ProviderRuntimeTests
         var content = refs.Where(reference => reference.RelativePath.StartsWith("blobs/content/", StringComparison.Ordinal)).ToArray();
         Assert.NotEmpty(content);
         var retained = new PlanReferenceClosure(fixture.Source.Instance, new(),
-            new(fixture.Source.Instance, new()), fixture.Source.Database).Read(parent, fixture.Accepted.Plan);
+            new(fixture.Source.Instance, new()), fixture.Source.Database).Read(parent, fixture.Accepted.Plan, null);
         Assert.All(content, reference => Assert.Contains(reference, retained));
     }
     [Theory(DisplayName = "Real Control Frames With Another Identity Sequence Or Length Cannot Publish A Provider Terminal")]

@@ -10,7 +10,7 @@ public sealed class DesktopExitTests
     public void BindsPayloadOwner()
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         using var root = resources.TryCompletePayload(drain).Lease!;
         using var exit = resources.PrepareDesktopExit(drain, root);
@@ -20,7 +20,7 @@ public sealed class DesktopExitTests
         var decision = exit.RequestPermit(lifecycle, session, correlation);
         Assert.NotNull(decision.Permit); Assert.Equal(session, decision.Permit.SessionId); Assert.Equal(correlation, decision.Permit.CorrelationId);
         Assert.Equal(HostLifecyclePhase.ClosePermitted, lifecycle.Phase);
-        Assert.False(lifecycle.CanFinalizeAfterExit(session));
+        Assert.False(lifecycle.CanFinalizeAfterExit(session, default));
         Assert.Throws<InvalidOperationException>(() => exit.RequestPermit(lifecycle, session, correlation));
         root.Dispose(); Assert.False(drain.ReleaseFinishedEffect());
         exit.Dispose(); Assert.True(drain.ReleaseFinishedEffect());
@@ -30,7 +30,7 @@ public sealed class DesktopExitTests
     public void RejectsForeignScopes()
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         using var root = resources.TryCompletePayload(drain).Lease!;
         Assert.Throws<InvalidOperationException>(() => new ResourceLeaseManager(NewLifecycle()).PrepareDesktopExit(drain, root));

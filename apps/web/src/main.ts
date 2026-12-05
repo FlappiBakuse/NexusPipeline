@@ -12,7 +12,7 @@ import './styles/app-shell.css';
 import './styles/painted-controls.css';
 import './ui/button-progress.css';
 import './styles/disclosure.css';
-registerElements();
+registerElements(customElements);
 createApp(App)
   .component('FormSelect', FormSelect)
   .component('FormDate', FormDate)

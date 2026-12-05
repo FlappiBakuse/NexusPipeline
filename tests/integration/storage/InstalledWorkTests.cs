@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -18,9 +18,9 @@ public sealed class InstalledWorkTests
         using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, null, null, null, null, null),
+            portDependencies: new(schedules, null, null, null, null, null, null, null, null, null),
             managedManifestEdit: manifest => manifest["capabilities"]!.AsArray().Add("schedule.register"));
         var task = Guid.NewGuid();
         var other = Guid.NewGuid();
@@ -75,7 +75,7 @@ public sealed class InstalledWorkTests
         {
             var id = Guid.NewGuid();
             var reply = await frontend.InvokeAsync("manual-run", id, "remote:work", false,
-                JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7 }), () => { }, default, clientId: client);
+                JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7 }), () => { }, default, clientId: client, contentType: "application/json", fileName: null, clientLifetime: default);
             using var receipt = JsonDocument.Parse(reply.Content);
             Assert.True(receipt.RootElement.GetProperty("IsNew").GetBoolean());
             invocations.Add(id, (receipt.RootElement.GetProperty("RunId").GetGuid(), receipt.RootElement.GetProperty("AttemptId").GetGuid()));
@@ -87,7 +87,7 @@ public sealed class InstalledWorkTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+                using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
                 using (var check = DatabaseConnections.Command(connection, null, "SELECT status FROM main.operations WHERE operation_id=$0;", id.ToString("D")))
                     if ((string?)check.ExecuteScalar() == status) return;
                 await Task.Delay(20, timeout.Token);
@@ -97,7 +97,7 @@ public sealed class InstalledWorkTests
         async Task CheckHistory(bool running, IReadOnlyList<Guid> accepted, string newestCompletion)
         {
             var reply = await frontend.InvokeAsync("manual-state", null, "remote:work", false,
-                JsonSerializer.SerializeToUtf8Bytes(new { taskId = task, revision = 7 }), () => { }, default, clientId: client);
+                JsonSerializer.SerializeToUtf8Bytes(new { taskId = task, revision = 7 }), () => { }, default, clientId: client, contentType: "application/json", fileName: null, clientLifetime: default);
             using var state = JsonDocument.Parse(reply.Content);
             var result = Assert.Single(state.RootElement.GetProperty("Tasks").EnumerateArray());
             Assert.Equal(running, result.GetProperty("IsRunning").GetBoolean());
@@ -116,9 +116,9 @@ public sealed class InstalledWorkTests
         using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, null, null, null, null, null),
+            portDependencies: new(schedules, null, null, null, null, null, null, null, null, null),
             managedManifestEdit: manifest => manifest["capabilities"]!.AsArray().Add("schedule.register"));
         var taskId = Guid.NewGuid();
         File.WriteAllBytes(Path.Combine(installed.ActivationDirectory, "manual-task.json"), JsonSerializer.SerializeToUtf8Bytes(new { TaskId = taskId, Revision = 7, Hold = hold }));
@@ -127,17 +127,17 @@ public sealed class InstalledWorkTests
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7, operationId = Guid.NewGuid(), runId = Guid.NewGuid(), localDate = "2099-01-01" });
         try
         {
-            var clockReply = await frontend.InvokeAsync("manual-clock", null, "remote:work", false, "{}"u8.ToArray(), () => { }, default);
+            var clockReply = await frontend.InvokeAsync("manual-clock", null, "remote:work", false, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
             using var clock = JsonDocument.Parse(clockReply.Content);
             Assert.Equal(TimeProvider.System.LocalTimeZone.Id, clock.RootElement.GetProperty("TimeZoneId").GetString());
             Assert.InRange(clock.RootElement.GetProperty("UtcNow").GetDateTimeOffset(), DateTimeOffset.UtcNow.AddSeconds(-5), DateTimeOffset.UtcNow.AddSeconds(5));
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false,
-                payload, () => { }, default).AsTask());
+                payload, () => { }, default, "application/json", null, default, default).AsTask());
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => frontend.InvokeAsync("manual-current", null, "remote:work", false,
-                payload, () => { }, default, clientId: clientId).AsTask());
+                payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default).AsTask());
             using var clientLifetime = new CancellationTokenSource();
             var reply = await frontend.InvokeAsync("manual-run", operation, "remote:work", false, payload, () => { }, default,
-                clientId: clientId, clientLifetime: clientLifetime.Token);
+                clientId: clientId, clientLifetime: clientLifetime.Token, contentType: "application/json", fileName: null);
             using var receipt = JsonDocument.Parse(reply.Content);
             Assert.True(receipt.RootElement.GetProperty("IsNew").GetBoolean());
             clientLifetime.Cancel();
@@ -159,10 +159,10 @@ public sealed class InstalledWorkTests
             {
                 Assert.Null(state.Result);
                 var quiescing = frontend.InvokeAsync("manual-quiesce", Guid.NewGuid(), "remote:work", false, payload, () => { }, default,
-                    clientId: clientId).AsTask();
+                    clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default).AsTask();
                 await WaitFileAsync(Path.Combine(installed.ActivationDirectory, "quiesce-entered"));
                 await Assert.ThrowsAsync<InvalidOperationException>(() => frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false,
-                    payload, () => { }, default, clientId: clientId).AsTask());
+                    payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default).AsTask());
                 Assert.True(File.Exists(Path.Combine(installed.ActivationDirectory, "manual-stopped")));
                 File.WriteAllText(Path.Combine(installed.ActivationDirectory, "quiesce-release"), "release");
                 _ = await quiescing;
@@ -171,7 +171,7 @@ public sealed class InstalledWorkTests
             state = ReadState(installed);
             Assert.Equal(hold ? "unknown" : "returned", state.Result!.Completion);
             Assert.Equal(hold ? (BusinessOutcome?)null : BusinessOutcome.NotApplicable, state.Result.Returned?.Business);
-            var factsReply = await frontend.InvokeAsync("manual-state", null, "remote:work", false, payload, () => { }, default);
+            var factsReply = await frontend.InvokeAsync("manual-state", null, "remote:work", false, payload, () => { }, default, "application/json", null, default, default);
             using var facts = JsonDocument.Parse(factsReply.Content);
             var taskFact = Assert.Single(facts.RootElement.GetProperty("Tasks").EnumerateArray());
             Assert.Equal(taskId, taskFact.GetProperty("TaskId").GetGuid()); Assert.False(taskFact.GetProperty("IsRunning").GetBoolean());
@@ -180,7 +180,7 @@ public sealed class InstalledWorkTests
             Assert.Equal(state.Source.Document.Invocation.RunId, runFact.GetProperty("RunId").GetGuid());
             Assert.Equal(state.Result.Completion, runFact.GetProperty("Completion").GetString());
             File.Delete(Path.Combine(installed.ActivationDirectory, "manual-task.json"));
-            var replay = await frontend.InvokeAsync("manual-run", operation, "remote:work", false, payload, () => { }, default, clientId: Guid.NewGuid());
+            var replay = await frontend.InvokeAsync("manual-run", operation, "remote:work", false, payload, () => { }, default, clientId: Guid.NewGuid(), contentType: "application/json", fileName: null, clientLifetime: default);
             using var replayJson = JsonDocument.Parse(replay.Content);
             Assert.False(replayJson.RootElement.GetProperty("IsNew").GetBoolean());
             Assert.Equal(state.Source.Document.Invocation.RunId, replayJson.RootElement.GetProperty("RunId").GetGuid());
@@ -198,9 +198,9 @@ public sealed class InstalledWorkTests
         using var execution = new ExecutionAdmissionFixture(); using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, null, null, null, null, null),
+            portDependencies: new(schedules, null, null, null, null, null, null, null, null, null),
             managedManifestEdit: manifest => manifest["capabilities"]!.AsArray().Add("schedule.register"));
         var taskId = Guid.NewGuid();
         File.WriteAllBytes(Path.Combine(installed.ActivationDirectory, "manual-task.json"), JsonSerializer.SerializeToUtf8Bytes(new { TaskId = taskId, Revision = 7, Hold = false }));
@@ -208,8 +208,8 @@ public sealed class InstalledWorkTests
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7 }); var clientId = Guid.NewGuid();
         try
         {
-            _ = await frontend.InvokeAsync("manual-leak", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId);
-            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId);
+            _ = await frontend.InvokeAsync("manual-leak", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
+            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
             await WaitResultAsync(installed);
             Assert.Equal("returned", ReadState(installed).Result!.Completion);
         }
@@ -222,9 +222,9 @@ public sealed class InstalledWorkTests
         using var execution = new ExecutionAdmissionFixture(); using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, null, null, null, null, null),
+            portDependencies: new(schedules, null, null, null, null, null, null, null, null, null),
             managedManifestEdit: manifest => manifest["capabilities"]!.AsArray().Add("schedule.register"));
         var taskId = Guid.NewGuid(); var input = Path.Combine(installed.ActivationDirectory, "manual-task.json");
         File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { TaskId = taskId, Revision = 7, Hold = false }));
@@ -232,12 +232,12 @@ public sealed class InstalledWorkTests
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7 }); var clientId = Guid.NewGuid();
         try
         {
-            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId);
+            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
             await WaitResultAsync(installed);
             var first = ReadState(installed); var previous = first.Source.Document.Invocation;
             File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { TaskId = taskId, Revision = 7, Hold = false,
                 PreviousRunId = previous.RunId, PreviousAttemptId = previous.AttemptId }));
-            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId);
+            _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
             await WaitFileAsync(Path.Combine(installed.ActivationDirectory, "writer-proof.json"));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var states = new List<ManualWorkState>();

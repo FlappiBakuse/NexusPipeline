@@ -1,8 +1,9 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -61,7 +62,7 @@ public sealed class WorkScopeTests
         Assert.NotNull(root);
         using var prepared = await PreparedWorkCleanup.PrepareAsync(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, fixture.Original.Roots, owner.Resources, fixture.Original.Activator, root, plan, "local", true, default);
-        var accepted = new FileCleanupAcceptance(owner.Instance, owner.Contracts, owner.Database, payloadRoots: fixture.Original.Roots)
+        var accepted = new FileCleanupAcceptance(owner.Instance, owner.Contracts, owner.Database, payloadRoots: fixture.Original.Roots, observer: null)
             .AcceptPrepared(prepared.Identity, prepared, DateTimeOffset.UtcNow);
         using var protection = prepared.Execution.ProtectEvidence(plan);
         Assert.NotNull(protection);
@@ -73,7 +74,7 @@ public sealed class WorkScopeTests
             File.WriteAllBytes(unknown, unknownBytes);
         else
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.operations SET status='accepted' WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$operation", fixture.Producer.Plan.OperationId.ToString("D"));
@@ -86,7 +87,7 @@ public sealed class WorkScopeTests
         if (change == "unknown-sibling") Assert.Equal(unknownBytes, File.ReadAllBytes(unknown));
         else
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$operation", fixture.Producer.Plan.OperationId.ToString("D"));

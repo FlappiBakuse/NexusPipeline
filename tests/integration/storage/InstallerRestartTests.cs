@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -125,7 +125,7 @@ public sealed class InstallerRestartTests
             return target;
         }
         var frame = InstallerExchangeTests.PublishFrame(fixture, payload, stage != "planned", stage is "observed" or "committed");
-        if (stage == "committed") new InstallerCheckpointStore(fixture.Product.Paths, "test").CommitTransition(frame);
+        if (stage == "committed") new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").CommitTransition(frame, false);
         return frame;
     }
 

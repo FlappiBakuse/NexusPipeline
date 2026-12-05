@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -41,7 +41,7 @@ public sealed class ControlBudgetTests
         foreach (var part in raw.Parts)
         {
             Assert.Equal(output.Length, part.Offset);
-            output.Write(RunLogFile.Read(blobs.Instance, part.Content));
+            output.Write(RunLogFile.Read(blobs.Instance, part.Content, default));
         }
         Assert.Equal(expected, output.ToArray());
         Assert.Equal(0, fixture.Base.Count("resource_isolations"));

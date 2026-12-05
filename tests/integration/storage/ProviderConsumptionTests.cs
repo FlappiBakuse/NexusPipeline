@@ -5,11 +5,12 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -37,7 +38,7 @@ public sealed class ProviderConsumptionTests
             File.WriteAllText(sibling, "{}");
             try { Assert.ThrowsAny<IOException>(() => provider.Use(package => package.Manifest.ExtensionId)); }
             finally { File.Delete(sibling); }
-            using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
             command.Parameters.AddWithValue("$journal", fixture.Accepted.JournalId.ToString("D"));
@@ -77,7 +78,7 @@ public sealed class ProviderConsumptionTests
         using (var actual = fixture.Providers.Acquire("fixture-plugin"))
             Assert.Equal("fixture-plugin", actual.Use(package => package.Manifest.ExtensionId));
         var accepted = fixture.Start();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.NotApplicable, receipt.Facts.Business);
@@ -88,7 +89,7 @@ public sealed class ProviderConsumptionTests
         Assert.Equal(result.Binding, terminal.Binding);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadForExecutionEvidence(result.Binding.ParentJournalId, result.Binding.WriterId,
-                result.Binding.JobName, result.Binding.SessionId);
+                result.Binding.JobName, result.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.NotEmpty(closure.Family);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
     }

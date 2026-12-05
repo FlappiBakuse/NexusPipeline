@@ -3,6 +3,7 @@ using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Security;
 
 internal static class SecretStoreFixture
 {
@@ -29,8 +30,8 @@ internal static class SecretStoreFixture
         if (!root.StartsWith(allowed + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Secret reader escaped owned root");
         var instance = new InstanceRoot(new ContractReader()).OpenExisting(root);
         if (instance.InstanceId != settings.RootElement.GetProperty("instanceId").GetGuid()) throw new IOException("Secret fixture instance changed");
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(input)!, "reader-diagnostics"));
-        var store = new SecretFieldStore(instance, database);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(input)!, "reader-diagnostics"), null, null);
+        var store = new SecretFieldStore(instance, database, null);
         using var material = await store.ReadAsync(new("fixture-extension", settings.RootElement.GetProperty("subjectId").GetGuid(), "credential"), default);
         var matches = false;
         material.Use(chars => matches = chars.SequenceEqual("persistent-secret-fixture-canary-018"));

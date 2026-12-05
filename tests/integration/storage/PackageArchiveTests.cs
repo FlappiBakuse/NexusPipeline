@@ -30,11 +30,11 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
     {
         var content = Enumerable.Range(0, 32768).Select(index => (byte)index).ToArray();
         using var input = new MemoryStream(SafeZipFixture.BuildCompressed(descriptor, content), writable: false);
-        using var archive = ExtensionPackageArchive.Open(input);
+        using var archive = ExtensionPackageArchive.Open(input, default);
         var file = Assert.Single(archive.Files, item => item.RelativePath == "data.bin");
         Assert.Equal(content.LongLength, file.SizeBytes);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(content)), file.Sha256);
-        Assert.Equal("{}"u8.ToArray(), archive.ReadManifest());
+        Assert.Equal("{}"u8.ToArray(), archive.ReadManifest(default));
     }
 
     [Fact(DisplayName = "A Verified Archive Candidate Keeps Implicit Parents And Copies Checked Members Without Expanded Cas")]
@@ -42,11 +42,11 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader(); var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        _ = NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase.CreateFresh(instance);
+        _ = NexusPipeline.Platform.Storage.Sqlite.NexusStateDatabase.CreateFresh(instance, null);
         var data = Enumerable.Range(0, 65536).Select(index => (byte)index).ToArray();
         var bytes = SafeZipFixture.Build(new ExtensionZipSpec("nested/deeper/value.bin", data));
         using var input = new MemoryStream(bytes, writable: false);
-        using var archive = ExtensionPackageArchive.Open(input);
+        using var archive = ExtensionPackageArchive.Open(input, default);
         Assert.Equal(new[] { "", "nested", "nested/deeper" }, archive.Directories);
         var captured = archive.CaptureCandidate(new(instance, contracts), CancellationToken.None);
         Assert.All(captured.Contents, content => Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, content.RelativePath))));
@@ -55,7 +55,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
         using var output = new MemoryStream();
         frozen.CopyFile("nested/deeper/value.bin", output, default);
         Assert.Equal(data, output.ToArray());
-        Assert.Equal("{}"u8.ToArray(), frozen.ReadManifest());
+        Assert.Equal("{}"u8.ToArray(), frozen.ReadManifest(default));
         var expected = Assert.Single(archive.Files, item => item.RelativePath == "nested/deeper/value.bin");
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(data)), expected.Sha256);
     }
@@ -66,7 +66,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
         var members = Enumerable.Range(0, 512).Select(index =>
             new ExtensionZipSpec($"members/{index:D4}.bin", [(byte)(index >> 8), (byte)index])).ToArray();
         using var input = new MemoryStream(SafeZipFixture.Build(members), writable: false);
-        using var inspected = ExtensionPackageArchive.Open(input);
+        using var inspected = ExtensionPackageArchive.Open(input, default);
         var entries = new CountedEntries(inspected.Directories.Select(path => new FileTreeEntry(path, FileObjectKind.Directory, 0, null))
             .Concat(inspected.Files.Select(file => new FileTreeEntry(file.RelativePath, FileObjectKind.File, file.SizeBytes, file.Sha256)))
             .ToArray());
@@ -79,7 +79,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
             frozen.CopyFile(member.Name, bytes, default);
             Assert.Equal(member.Bytes, bytes.ToArray());
         }
-        Assert.Equal("{}"u8.ToArray(), frozen.ReadManifest());
+        Assert.Equal("{}"u8.ToArray(), frozen.ReadManifest(default));
         report.WriteLine($"frozen ZIP: {entries.Count} expected nodes, {members.Length + 1} archive members, {entries.Visits} visits to expected nodes");
         Assert.Equal(entries.Count, entries.Visits);
     }
@@ -88,7 +88,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
     public void RejectsUnboundFrozenMembers()
     {
         using var input = new MemoryStream(SafeZipFixture.Build(new ExtensionZipSpec("data.bin", [5, 13])), writable: false);
-        using var inspected = ExtensionPackageArchive.Open(input);
+        using var inspected = ExtensionPackageArchive.Open(input, default);
         var entries = inspected.Files.Select(file => new FileTreeEntry(file.RelativePath, FileObjectKind.File, file.SizeBytes, file.Sha256)).ToArray();
         var data = Assert.Single(entries, file => file.RelativePath == "data.bin");
         input.Position = 0;
@@ -143,7 +143,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
         };
         var bytes = SafeZipFixture.Build(entries);
         using var input = new MemoryStream(bytes, writable: false);
-        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input));
+        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input, default));
         Assert.Equal(bytes, input.ToArray());
     }
 
@@ -173,7 +173,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
             SafeZipFixture.W32(bytes, next + 16, 1); SafeZipFixture.W32(bytes, local + 14, 1);
         }
         using var input = new MemoryStream(bytes, writable: false);
-        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input));
+        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input, default));
     }
 
     [Theory(DisplayName = "Unsupported Or Inconsistent Metadata Is Rejected Before Bcl Entry Materialization")]
@@ -203,7 +203,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
             default: SafeZipFixture.W32(bytes, central + 24, 250000000); break;
         }
         using var input = new MemoryStream(bytes, writable: false);
-        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input));
+        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input, default));
     }
 
     [Theory(DisplayName = "File Entry And Implicit Tree Budgets Cannot Be Split Into Independent Allowances")]
@@ -222,7 +222,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
                 "r" + index + "/" + string.Join("/", Enumerable.Repeat("d", 128)) + "/f", [1]))
         };
         using var input = new MemoryStream(SafeZipFixture.Build(specs.ToArray()), writable: false);
-        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input));
+        Assert.ThrowsAny<IOException>(() => ExtensionPackageArchive.Open(input, default));
     }
 
     [Fact(DisplayName = "Matching Local And Central Crc Metadata Cannot Hide Actual Bad Content On The Target Runtime")]
@@ -232,7 +232,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
         var incorrect = SafeZipFixture.U32(bytes, central + 16) ^ 1;
         SafeZipFixture.W32(bytes, central + 16, incorrect); SafeZipFixture.W32(bytes, 14, incorrect);
         using var input = new MemoryStream(bytes, writable: false);
-        Assert.Throws<IOException>(() => ExtensionPackageArchive.Open(input));
+        Assert.Throws<IOException>(() => ExtensionPackageArchive.Open(input, default));
     }
 
     [Fact(DisplayName = "The Existing Provider Still Holds Its Actual Archive And Every Deployed File After Shared Zip Verification")]

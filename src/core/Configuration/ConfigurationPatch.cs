@@ -18,7 +18,7 @@ public sealed record ConfigurationAccessGrant(ConfigurationSelector Selector, bo
 public sealed record ConfigurationDocumentAccess(ImmutableArray<ConfigurationAccessGrant> Read,
     ImmutableArray<ConfigurationAccessGrant> Write, ImmutableArray<ConfigurationSelector> Protected);
 public sealed record ConfigurationPatchBinding(Guid OperationId, string ResourceId, long Revision, string SourceSha256);
-public sealed record ConfigurationValueEdit(ConfigurationSelector Selector, JsonElement Expected, JsonElement Value, bool ExpectedExists = true);
+public sealed record ConfigurationValueEdit(ConfigurationSelector Selector, JsonElement Expected, JsonElement Value, bool ExpectedExists);
 public sealed record ConfigurationPatchRequest(ConfigurationPatchBinding Binding, ImmutableArray<ConfigurationValueEdit> Edits);
 
 public interface IConfigurationValueReader

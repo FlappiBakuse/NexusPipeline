@@ -7,7 +7,7 @@ internal sealed record CapturePngInfo(int Width, int Height, int ColorType);
 
 internal static class BoundedCapturePng
 {
-    internal static CapturePngInfo Verify(Stream input, bool allowRgba, bool allowAncillary = false)
+    internal static CapturePngInfo Verify(Stream input, bool allowRgba, bool allowAncillary)
     {
         if (!input.CanRead || !input.CanSeek || input.Length is < 57 or > CapturePngSpool.MaximumBytes) throw Invalid();
         var position = input.Position;
@@ -152,5 +152,19 @@ internal static class BoundedCapturePng
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}
+
+internal static class RgbCapturePng
+{
+    internal static CapturePngInfo Verify(Stream input, int width, int height)
+    {
+        try
+        {
+            var info = BoundedCapturePng.Verify(input, allowRgba: false, allowAncillary: false);
+            if (info.Width != width || info.Height != height) throw new IOException("capture_rgb_png_invalid");
+            return info;
+        }
+        catch (IOException error) { throw new IOException("capture_rgb_png_invalid", error); }
     }
 }

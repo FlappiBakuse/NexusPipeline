@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.StorageTests;
 
@@ -73,9 +73,9 @@ internal sealed class ApplicationTreeFixture
         Saved = Saved with { Stage = "original-preservation-started" };
         foreach (var name in ApplicationTree.Roots.Take(count))
         {
-            var tree = ApplicationTree.Slice(Plan.Before, name);
+            var tree = ApplicationTree.Slice(Plan.Before, name, null);
             PhysicalObjectMove.MoveVerified(new(Path.Combine(Target, name), Plan.Before.OriginalIdentity!, tree.OriginalIdentity!,
-                Path.Combine(Work, "before-" + name), Saved.WorkspaceIdentity!, tree.Snapshot.Shape));
+                Path.Combine(Work, "before-" + name), Saved.WorkspaceIdentity!, tree.Snapshot.Shape), null);
         }
     }
 
@@ -86,7 +86,7 @@ internal sealed class ApplicationTreeFixture
             var tree = ApplicationTree.Slice(Plan.Candidate, name, Saved.CandidateObjects);
             PhysicalObjectMove.MoveVerified(new(Path.Combine(Work, "candidate", name),
                 Saved.CandidateObjects.Single(item => item.RelativePath.Length == 0).Identity, tree.OriginalIdentity!,
-                Path.Combine(Target, name), Plan.Before.OriginalIdentity!, tree.Snapshot.Shape));
+                Path.Combine(Target, name), Plan.Before.OriginalIdentity!, tree.Snapshot.Shape), null);
         }
     }
 }

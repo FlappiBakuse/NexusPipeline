@@ -5,11 +5,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -32,7 +33,7 @@ internal sealed class NotificationReceiptFixture : IDisposable
     internal NotificationReceiptFixture(NotificationTaskInput? input = null)
     {
         if (input is not null) Input = input;
-        Catalog = new(Source.Instance, Source.Database, Source.Lease, _source.Base.Resources, _source.Base.Index, new());
+        Catalog = new(Source.Instance, Source.Database, Source.Lease, _source.Base.Resources, _source.Base.Index, new(), null);
         Delivery = new(Source.Instance, Source.Database, new(), Source.Lease);
         Registration = new(Source.Instance, Source.Database, new(), Source.Lease, new(Source.Instance, Source.Database, new()));
     }
@@ -46,13 +47,13 @@ internal sealed class NotificationReceiptFixture : IDisposable
         TaskIds = [TaskId];
         using (var secret = new SecretValue("https://notification-fixture.invalid/source"))
             _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:receipt-fixture", 0, TaskId, 0, Input,
-                edits ?? [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)]);
+                edits ?? [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)], default);
         for (var index = 1; index < taskCount; index++)
         {
             var id = Guid.NewGuid();
             using var secret = new SecretValue("https://notification-fixture.invalid/source/" + index);
             _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:receipt-fixture", index, id, 0,
-                Input with { Name = "receipt task " + index }, [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)]);
+                Input with { Name = "receipt task " + index }, [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)], default);
             TaskIds = TaskIds.Add(id);
         }
         var catalog = Source.Definitions.Read();
@@ -72,14 +73,14 @@ internal sealed class NotificationReceiptFixture : IDisposable
                 content.SizeBytes, NexusPipeline.Core.Records.RecordAssetKind.Screenshot));
         });
         var consumer = new ExecutionRuntimeConsumer(Source.Instance, Source.Database, new(), Source.Lease,
-            _source.Base.Resources, _source.Base.Index, _source.Base.Inbox, terminalObserver ?? observer);
+            _source.Base.Resources, _source.Base.Index, _source.Base.Inbox, terminalObserver ?? observer, null, null);
         _ = _source.Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject,
             Source.Request(new QueueTarget(Source.QueueId)), DateTimeOffset.UtcNow);
         afterAccept?.Invoke();
-        Receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync());
+        Receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         Assert.Null(consumer.FailureCode);
         if (!readSnapshot) return;
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var reference = NotificationReceiptRows.Find(connection, transaction, Receipt.Facts.AttemptId);
         Assert.NotNull(reference);
@@ -91,18 +92,18 @@ internal sealed class NotificationReceiptFixture : IDisposable
     {
         using var replacement = new SecretValue("https://notification-fixture.invalid/replacement");
         _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:receipt-fixture", TaskIds.Length, TaskId, 1, Input,
-            [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)]);
+            [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)], default);
     }
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 
     internal long Count(string table)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = $"SELECT count(*) FROM {DatabaseTables.Name(table)};";
         return (long)command.ExecuteScalar()!;
     }

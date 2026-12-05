@@ -7,8 +7,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -32,7 +32,7 @@ internal sealed class CompletionPreflightFixture : IDisposable
         try
         {
             using (var root = Run.Acquire(Run.Request))
-            using (var prepared = Run.Preparation.Prepare(root, Run.Owner, Run.Execution.Plan, Run.StepId, Run.Request)) Parent = Run.Parent(prepared);
+            using (var prepared = Run.Preparation.Prepare(root, Run.Owner, Run.Execution.Plan, Run.StepId, Run.Request, default)) Parent = Run.Parent(prepared);
             var input = Path.Combine(Run.Source.Root, "intent-owner-input.json"); _report = input + ".report";
             File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { runtimeRoot = Run.Source.Instance.RuntimeRoot,
                 request = Run.Request, parent = Parent, sessionId = SessionId, completionOperationId = CompletionId,

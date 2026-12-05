@@ -42,7 +42,7 @@ internal sealed class DownloadBodyFixture(byte[] bytes, string runtimeRoot, stri
         if (_fault == "cleanup") Assert.Equal(_unknown, File.ReadAllBytes(Path.Combine(directory, "unknown.bin")));
         else Assert.False(Directory.Exists(directory));
         using var reference = resources.TryAcquire(Guid.NewGuid(),
-            PhysicalResourceAdmission.Read(directory, ResourceClaimMode.Reference)).Lease;
+            PhysicalResourceAdmission.Read(directory, ResourceClaimMode.Reference, true)).Lease;
         Assert.NotNull(reference);
     }
 

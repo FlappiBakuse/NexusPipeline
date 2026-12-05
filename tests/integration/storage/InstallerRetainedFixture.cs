@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Win32;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -23,14 +24,14 @@ internal sealed class InstallerRetainedFixture : IDisposable
     internal InstallerRetainedFixture(bool initialized = true)
     {
         Product.Begin(); Product.InstallPayload();
-        var identity = Product.Owner.Register(Product.Application, Product.Transaction);
+        var identity = Product.Owner.Register(Product.Application, Product.Transaction, null);
         Runtime = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
         if (initialized)
         {
             using var lease = InstanceLease.Acquire(Runtime, new());
             var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
             _ = new StartupJournalRecovery(Runtime, new(), database,
-                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions"))).Recover(lease);
+                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")), null).Recover(lease);
             File.WriteAllBytes(Marker, "Retained account and configuration fixture"u8.ToArray());
         }
         Identity = identity with { State = "retained-data" };

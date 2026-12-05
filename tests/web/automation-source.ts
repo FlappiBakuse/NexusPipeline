@@ -86,7 +86,7 @@ export async function sourceCases(): Promise<string[]> {
   assert.throws(() => readSource(response, scriptId, 'maaend', 'D:\\other', 3), /script_source_response_invalid/);
   assert.throws(() => readSource(response, scriptId, 'maaend', directory, 4), /script_source_response_invalid/);
   for (const uncertain of [true, false]) {
-    const client = new ControlClient('http://127.0.0.1');
+    const client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
     const store = createStore(client);
     try {
       store.state.capabilities = { instanceId: 'fixture', hostVersion: 'fixture', capabilities: ['configuration.edit', 'configuration.read', 'operations.read', 'automation.read'] };

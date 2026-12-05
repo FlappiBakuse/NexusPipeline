@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.WindowsTests;

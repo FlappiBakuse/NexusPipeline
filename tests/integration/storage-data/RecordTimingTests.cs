@@ -27,6 +27,6 @@ public sealed class RecordTimingTests
         {
             EndTimeKind = kind == RecordDurationKind.Measured ? EndTimeKind.ReconciledTerminalObservation : EndTimeKind.MeasuredTerminal
         }]));
-        Assert.Equal(record, Assert.Single(store.ReadPage(new()).Items));
+        Assert.Equal(record, Assert.Single(store.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
     }
 }

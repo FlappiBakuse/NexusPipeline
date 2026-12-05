@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -53,13 +54,13 @@ public sealed class AndroidOwnerTests
         {
             var job = Assert.Single(before.Jobs);
             Assert.NotNull(new JobClosureStore(source.Instance, source.Database, new())
-                .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId));
+                .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId, null));
         }
         else
         {
             Assert.Null(original.Parent);
             Assert.All(before.Jobs, job => Assert.Null(new JobClosureStore(source.Instance, source.Database, new())
-                .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId)));
+                .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId, null)));
         }
         var commands = fixture.ObservedCommands().Select(path => (Path.GetFileName(path),
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))).ToArray();
@@ -76,7 +77,7 @@ public sealed class AndroidOwnerTests
             var installed = File.ReadAllBytes(source.Configuration);
             var identity = PhysicalObjectIdentity.Read(source.Configuration);
             var refusal = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-                Path.Combine(source.Root, "capture-restart-diagnostics"), new JournalStartupAdmission(instance, new())));
+                Path.Combine(source.Root, "capture-restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", refusal.Message);
             var unchanged = AttemptWriterState.Read(instance, source.Database, new(), fixture.Parent);
             Assert.Equal(before.Latest.Export(), unchanged.Latest.Export());
@@ -98,16 +99,16 @@ public sealed class AndroidOwnerTests
             {
                 RequireCaptureRefusal(); RequireUnknownControl();
                 var blockedRestart = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-                    Path.Combine(source.Root, "capture-live-recoverer-diagnostics"), new JournalStartupAdmission(instance, new())));
+                    Path.Combine(source.Root, "capture-live-recoverer-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
                 Assert.Equal("startup_journal_writer_stop_unconfirmed", blockedRestart.Message);
                 RequireUnknownControl();
             }
             else
             {
                 var isolated = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "capture-restart-diagnostics"),
-                    new JournalStartupAdmission(instance, new()));
+                    new JournalStartupAdmission(instance, new(), null, null, null), null);
                 var restart = new StartupJournalRecovery(instance, new(), isolated,
-                    new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+                    new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
                 var blocked = restart.Recover(lease);
                 var manager = new ResourceLeaseManager(new HostLifecycle(blocked, TimeProvider.System));
                 new RecoveryCompletionService(instance, isolated, new(), lease, manager, blocked).ReconcilePending();
@@ -122,9 +123,9 @@ public sealed class AndroidOwnerTests
             {
                 var admitted = NexusStateDatabase.OpenExisting(instance,
                     Path.Combine(source.Root, "capture-pending-diagnostics", Guid.NewGuid().ToString("N")),
-                    new JournalStartupAdmission(instance, new()));
+                    new JournalStartupAdmission(instance, new(), null, null, null), null);
                 var refusal = Assert.Throws<IOException>(() => new StartupJournalRecovery(instance, new(), admitted,
-                    new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease));
+                    new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease));
                 Assert.Equal("execution_capture_collection_pending", refusal.Message);
             }
             void RequireUnknownControl()
@@ -144,7 +145,7 @@ public sealed class AndroidOwnerTests
                 if (captured)
                 {
                     using var opened = new CaptureEvidenceReader(instance, source.Database, new())
-                        .OpenCaptured(saved.State.Binding, saved.State.Result!);
+                        .OpenCaptured(saved.State.Binding, saved.State.Result!, default);
                     using var bytes = new MemoryStream(); opened.CopyTo(bytes); Assert.Equal(png, bytes.ToArray());
                 }
                 else Assert.Null(saved.Result);
@@ -152,9 +153,9 @@ public sealed class AndroidOwnerTests
             }
         }
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "capture-restart-diagnostics"),
-            new JournalStartupAdmission(instance, new()));
+            new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var completion = new RecoveryCompletionService(instance, database, new(), lease, resources, index);
         completion.ReconcilePending();
@@ -176,7 +177,7 @@ public sealed class AndroidOwnerTests
             Assert.Equal(original.State.Result, saved.State.Result);
             Assert.Equal("captured", saved.Result!.Outcome); Assert.Equal(original.Result!.Png, saved.Result.Png);
             using var opened = new CaptureEvidenceReader(instance, database, new())
-                .OpenCaptured(saved.State.Binding, saved.State.Result!);
+                .OpenCaptured(saved.State.Binding, saved.State.Result!, default);
             using var bytes = new MemoryStream(); opened.CopyTo(bytes);
             Assert.Equal(png, bytes.ToArray());
         }
@@ -198,7 +199,7 @@ public sealed class AndroidOwnerTests
     private static CaptureSavedEvidence ReadCapture(RuntimeInstance instance, NexusStateDatabase database,
         AttemptWriterState state) => Assert.Single(new CaptureEvidenceReader(instance, database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new OperationStateStore(instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(instance, new()).ReadAllRevisions(state.Journal.JournalId), null));
 
     private static string ContentPath(RuntimeInstance instance, BlobReference reference) =>
         Path.Combine(instance.RuntimeRoot, reference.RelativePath.Replace('/', Path.DirectorySeparatorChar));

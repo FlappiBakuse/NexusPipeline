@@ -37,7 +37,7 @@ public sealed class FileCleanupRecovery(ICleanupRecoverySession session)
         return Finish(inspection.Items);
     }
 
-    public FileCleanupResult Recover(bool isExplicitQuarantineRecovery = false)
+    public FileCleanupResult Recover(bool isExplicitQuarantineRecovery)
     {
         var inspection = Freeze(session.InspectRecovery());
         if (inspection.Phase == JournalPhase.Committed)

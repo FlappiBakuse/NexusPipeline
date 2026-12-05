@@ -13,7 +13,7 @@ internal sealed class ExecutionRegistrationPort : IExecutionRegistrationPort
     private int _registered;
 
     internal ExecutionRegistrationPort(ExtensionScope scope, VerifiedProviderPackage package, ExecutionProviderRegistry registry,
-        VerifiedProviderPackage.Prepared? prepared = null)
+        VerifiedProviderPackage.Prepared? prepared)
     {
         if (scope.Activation.ExtensionId != package.Manifest.ExtensionId ||
             prepared is not null && !ReferenceEquals(prepared.Package, package))

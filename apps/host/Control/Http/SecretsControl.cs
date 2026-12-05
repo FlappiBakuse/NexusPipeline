@@ -38,19 +38,19 @@ internal sealed class SecretsControl(ISecretFieldStore store, Guid instanceId)
 
     private async Task<IResult> StatusAsync(HttpContext context, string extensionId, string subjectId, string field)
     {
-        if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretStatus)) return ControlErrors.Result(403, "access_denied");
+        if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretStatus)) return ControlErrors.Result(403, "access_denied", default);
         try
         {
             var status = await store.GetStateAsync(Key(context, extensionId, subjectId, field), context.RequestAborted);
             return Status(status);
         }
         catch (Exception error) when (!context.RequestAborted.IsCancellationRequested)
-        { return ControlErrors.Secret(error, true, instanceId: instanceId); }
+        { return ControlErrors.Secret(error, true, instanceId: instanceId, operationId: default); }
     }
 
     private async Task<IResult> ChangeAsync(HttpContext context, string extensionId, string subjectId, string field)
     {
-        if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretWrite)) return ControlErrors.Result(403, "access_denied");
+        if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretWrite)) return ControlErrors.Result(403, "access_denied", default);
         Guid? operationId = null;
         try
         {
@@ -79,7 +79,7 @@ internal sealed class SecretsControl(ISecretFieldStore store, Guid instanceId)
     private async Task ReadAsync(HttpContext context, string extensionId, string subjectId, string field)
     {
         if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretRead))
-        { await ControlErrors.Result(403, "access_denied").ExecuteAsync(context); return; }
+        { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
         byte[]? bytes = null;
         try
         {
@@ -87,7 +87,7 @@ internal sealed class SecretsControl(ISecretFieldStore store, Guid instanceId)
             using var body = await SecretRequestBody.ReadAsync(context, 0);
             using var value = await store.ReadAsync(key, context.RequestAborted);
             if (!LocalControlAccess.IsAllowed(context, LocalControlCapability.SecretRead))
-            { await ControlErrors.Result(403, "access_denied").ExecuteAsync(context); return; }
+            { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
             value.Use(characters =>
             {
                 bytes = new byte[Utf8.GetByteCount(characters)];
@@ -98,9 +98,9 @@ internal sealed class SecretsControl(ISecretFieldStore store, Guid instanceId)
             context.Response.Headers.XContentTypeOptions = "nosniff";
             await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
         }
-        catch (SecretBodyException error) { await ControlErrors.Result(error.Status, error.Message).ExecuteAsync(context); }
+        catch (SecretBodyException error) { await ControlErrors.Result(error.Status, error.Message, default).ExecuteAsync(context); }
         catch (Exception error) when (!context.RequestAborted.IsCancellationRequested && !context.Response.HasStarted)
-        { await ControlErrors.Secret(error, true, instanceId: instanceId).ExecuteAsync(context); }
+        { await ControlErrors.Secret(error, true, instanceId: instanceId, operationId: default).ExecuteAsync(context); }
         finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
     }
 

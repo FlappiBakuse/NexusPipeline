@@ -1,8 +1,9 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -25,7 +26,7 @@ public sealed class RunHistoryTests
         var capture = new RunProgressCapture(source.Instance, source.Database, new());
         ConfigurationRunStatus Current() => runs.Read(fixture.Session.SessionId, ConfigurationRunFixture.Subject)!;
         using (var sample = capture.Read(Current(), fixture.Writer, sealedOutput: false))
-            Assert.All(progress.Publish(Guid.NewGuid(), ConfigurationRunFixture.Subject, sample).Session.Resources,
+            Assert.All(progress.Publish(Guid.NewGuid(), ConfigurationRunFixture.Subject, sample, default, null).Session.Resources,
                 resource => Assert.Equal(2, resource.CurrentRevision));
         var published = Current();
         using (var unchanged = capture.Read(published, fixture.Writer, sealedOutput: false))
@@ -44,7 +45,7 @@ public sealed class RunHistoryTests
         fixture.Restore(verifySavedBaseline: false);
         using (var sample = capture.Read(Current(), fixture.Writer, sealedOutput: true))
             Assert.Equal(ConfigurationRunPhase.Completed,
-                progress.Publish(Guid.NewGuid(), ConfigurationRunFixture.Subject, sample, ConfigurationRunPhase.Completed).Session.Phase);
+                progress.Publish(Guid.NewGuid(), ConfigurationRunFixture.Subject, sample, ConfigurationRunPhase.Completed, null).Session.Phase);
         ConfigurationRunInventory.VerifyReadOnly(source.Instance, source.Database, new());
         var where = $"binding_id='{main.Target.Address.BindingId:D}' AND resource_id='main' AND revision=2";
         fixture.Base.Execute(field switch
@@ -55,14 +56,14 @@ public sealed class RunHistoryTests
         });
         var saved = new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(main.Target.Address)!;
         Assert.Equal(3, saved.Revision); Assert.Contains("\"count\":42", fixture.Base.Read(saved.Tree));
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Equal(1, ConfigurationRevisionRows.Read(connection, transaction, main.Target.Address, 1,
-                new(new(source.Instance, new()))).Revision.Revision);
+                new(new(source.Instance, new())), null).Revision.Revision);
         var suffixes = new[] { "", "-wal", "-shm", "-journal" }; var path = source.Database.DatabasePath;
         var before = suffixes.Where(suffix => File.Exists(path + suffix)).ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(path + suffix));
         Assert.Equal(reason, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(source.Instance,
-            Path.Combine(source.Root, "intermediate-" + field), new JournalStartupAdmission(source.Instance, new()))).Message);
+            Path.Combine(source.Root, "intermediate-" + field), new JournalStartupAdmission(source.Instance, new(), null, null, null), null)).Message);
         Assert.Equal(before.Keys.Order(), suffixes.Where(suffix => File.Exists(path + suffix)).Order());
         foreach (var pair in before) Assert.Equal(pair.Value, File.ReadAllBytes(path + pair.Key));
         fixture.Base.VerifyOriginal();

@@ -3,9 +3,9 @@ using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Automation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -20,7 +20,7 @@ internal sealed class ExecutionSequentialFixture : IDisposable
     internal AcceptedExecutionAdmission Accepted => _accepted ?? throw new InvalidOperationException();
     internal Guid ParentId => Accepted.Receipt.JournalId;
     internal IReadOnlyList<ExecutionPlanStep> Steps => Accepted.Prepared.Total.Plan.ReadWire().Steps;
-    internal AttemptTerminalStore Terminal => new(Source.Instance, Source.Database, new(), Source.Lease);
+    internal AttemptTerminalStore Terminal => new(Source.Instance, Source.Database, new(), Source.Lease, null);
     internal string Marker { get; }
     internal IReadOnlyDictionary<string, Guid> Sessions { get; }
     private readonly List<SequentialNativeStep> _native = [];
@@ -76,7 +76,7 @@ internal sealed class ExecutionSequentialFixture : IDisposable
         catch { _accepted?.Dispose(); Base.Dispose(); throw; }
     }
 
-    internal StepWriterScope Scope(int index) => new(Source.Instance, Source.Database, new(), Source.Lease, ParentId, Steps[index].StepId);
+    internal StepWriterScope Scope(int index) => new(Source.Instance, Source.Database, new(), Source.Lease, ParentId, Steps[index].StepId, "process", default, null);
     private static (AutomationScript[] Scripts, AutomationBinding[] Bindings) LimitSuccessors(AutomationScript head, Guid secondUser, Guid thirdUser, string marker)
     {
         var scripts = new[] { secondUser, thirdUser }.Select((_, index) => head with
@@ -118,17 +118,17 @@ internal sealed class SequentialNativeStep : IDisposable
         _fixture = fixture; var source = fixture.Source; Scope = fixture.Scope(index); var stepId = fixture.Steps[index].StepId;
         if (fixture.Sessions.TryGetValue(stepId, out var session))
             Controller = new(source.Instance, source.Database, new(), source.Lease, fixture.Base.Index, session, ExecutionSequentialFixture.Subject,
-                fixture.Accepted.Prepared.Configurations[stepId], Scope);
-        else Writer = new(source.Instance, source.Lease, Scope);
+                fixture.Accepted.Prepared.Configurations[stepId], Scope, false, null, null);
+        else Writer = new(source.Instance, source.Lease, Scope, null, false);
         var state = fixture.State; Binding = StepResultCodec.Binding(state.Latest.Root, state.Steps.Single(item => item.StepId == stepId));
-        Collector = Writer is not null ? new(source.Instance, source.Database, new(), source.Lease, Binding, Writer) :
-            new(source.Instance, source.Database, new(), source.Lease, Binding, Controller!);
+        Collector = Writer is not null ? new(source.Instance, source.Database, new(), source.Lease, Binding, Writer, null, null, null, null, null, null) :
+            new(source.Instance, source.Database, new(), source.Lease, Binding, Controller!, null, null, null, null, null, null);
     }
     internal void Start() { Scope.EnterApplying(); Collector.Start(); }
     internal async Task Exit()
     {
-        Assert.Equal(37, await (Writer is not null ? Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)) :
-            Controller!.AwaitRootAsync(TimeSpan.FromSeconds(10))));
+        Assert.Equal(37, await (Writer is not null ? Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default) :
+            Controller!.AwaitRootAsync(TimeSpan.FromSeconds(10), default)));
         await Collector.ObserveExitAsync();
     }
     internal async Task Stop()

@@ -4,10 +4,10 @@ using MailKit.Net.Smtp;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Security;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -29,9 +29,9 @@ public sealed class NotificationSmtpTests
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)],
             indexedFixtureImage: NotificationWebhookTests.Png);
-        fixture.Delivery.MaterializePending();
+        fixture.Delivery.MaterializePending(64);
         await using var sender = Sender(fixture, sink, trustFixtureCertificate: true);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         var state = await NotificationWebhookTests.Send(fixture, sender, reference);
         Assert.True(state == NotificationDeliveryState.Succeeded,
             $"state={state};tlsAttempts={sink.TlsAttempts};tls={sink.TlsNegotiated};certificateChecks={sink.CertificateChecks};sinkFailures={string.Join(',', sink.Failures)}");
@@ -49,9 +49,9 @@ public sealed class NotificationSmtpTests
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.Ssl);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
-        fixture.Delivery.MaterializePending();
+        fixture.Delivery.MaterializePending(64);
         await using var sender = Sender(fixture, sink, trustFixtureCertificate: false);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         Assert.Equal(NotificationDeliveryState.Unknown, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(0, sink.Authenticated); Assert.Equal(0, sink.Messages);
         Assert.False(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
@@ -64,9 +64,9 @@ public sealed class NotificationSmtpTests
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.None);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
-        fixture.Delivery.MaterializePending();
+        fixture.Delivery.MaterializePending(64);
         await using var sender = Sender(fixture, sink, trustFixtureCertificate: false);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         Assert.Equal(NotificationDeliveryState.Unknown, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(NotificationDeliveryState.Unknown, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(1, sink.Messages); Assert.False(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
@@ -79,12 +79,12 @@ public sealed class NotificationSmtpTests
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.None);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
-        fixture.Delivery.MaterializePending();
+        fixture.Delivery.MaterializePending(64);
         var payload = Assert.Single(Assert.Single(fixture.Snapshot.Document.Tasks).Secrets.Where(item => item.Payload is not null)).Payload!;
         var path = new SecretPayloadFiles(fixture.Source.Instance, new UserSecretProtector()).PathFor(payload);
         var bytes = File.ReadAllBytes(path); bytes[0] ^= 1; File.WriteAllBytes(path, bytes);
         await using var sender = Sender(fixture, sink, trustFixtureCertificate: false);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         Assert.Equal(NotificationDeliveryState.Failed, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(0, sink.Authenticated); Assert.Equal(0, sink.Messages);
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(fixture.Source.Database).Read(fixture.Receipt.Facts.AttemptId));
@@ -100,9 +100,9 @@ public sealed class NotificationSmtpTests
                 SmtpFrom = "sender@example.invalid", SmtpTo = "recipient@example.invalid，invalid@" }));
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
-        fixture.Delivery.MaterializePending();
+        fixture.Delivery.MaterializePending(64);
         await using var sender = Sender(fixture, sink, false);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         Assert.Equal(NotificationDeliveryState.Failed, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(0, sink.Authenticated); Assert.Equal(0, sink.Messages);
     }
@@ -118,6 +118,6 @@ public sealed class NotificationSmtpTests
             ServerCertificateValidationCallback = (_, certificate, _, _) => sink.VerifyCertificate(certificate) } : null;
         return new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
             new(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
-            smtpClientFactory: factory);
+            smtpClientFactory: factory, endpoints: null);
     }
 }

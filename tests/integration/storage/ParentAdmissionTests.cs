@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

@@ -167,7 +167,7 @@ public sealed class PcFactsTests
     public void PreservesPrimaryFacts(TargetExecutionOutcome outcome, EngineOutcome expected)
     {
         var primary = new ExecutionStepFact("binding-fixture", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_primary_not_dispatched");
-        var composed = TargetFactsPolicy.Compose(primary, new(outcome, "execution_target_observed"));
+        var composed = TargetFactsPolicy.Compose(primary, new(outcome, "execution_target_observed"), null, null);
         Assert.Equal(primary, composed.Primary);
         Assert.Equal(expected, composed.Combined.Engine);
         Assert.Equal(BusinessOutcome.Unverified, composed.Combined.Business);
@@ -177,18 +177,18 @@ public sealed class PcFactsTests
     public void KeepsAcceptedBusiness()
     {
         var primary = new ExecutionStepFact("binding-fixture", EngineOutcome.Failed, BusinessOutcome.Succeeded, "execution_nonzero_exit");
-        var composed = TargetFactsPolicy.Compose(primary, new(TargetExecutionOutcome.OwnedReady, "execution_target_owned_ready"));
+        var composed = TargetFactsPolicy.Compose(primary, new(TargetExecutionOutcome.OwnedReady, "execution_target_owned_ready"), null, null);
         Assert.Equal(EngineOutcome.Failed, composed.Combined.Engine);
         Assert.Equal(BusinessOutcome.Succeeded, composed.Combined.Business);
         Assert.Throws<ArgumentException>(() => TargetFactsPolicy.Compose(primary,
-            new(TargetExecutionOutcome.ReadinessTimedOut, "execution_target_readiness_timeout")));
+            new(TargetExecutionOutcome.ReadinessTimedOut, "execution_target_readiness_timeout"), null, null));
     }
     [Fact(DisplayName = "An Unresolved Registered Target Keeps Known Main Business But Cannot Become Overall Success")]
     public void RejectsUnresolvedSuccess()
     {
         var primary = new ExecutionStepFact("binding-fixture", EngineOutcome.Succeeded, BusinessOutcome.Succeeded, "execution_business_succeeded");
         var composed = TargetFactsPolicy.Compose(primary,
-            new(TargetExecutionOutcome.UnverifiedDispatch, "execution_target_dispatch_unverified"));
+            new(TargetExecutionOutcome.UnverifiedDispatch, "execution_target_dispatch_unverified"), null, null);
         Assert.Equal(primary, composed.Primary);
         Assert.Equal(EngineOutcome.Unknown, composed.Combined.Engine);
         Assert.Equal(BusinessOutcome.Succeeded, composed.Combined.Business);

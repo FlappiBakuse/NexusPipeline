@@ -98,7 +98,7 @@ internal static class JudgementJavascriptFiles
         }));
         files.CreateDataProperty("writeText", new ClrFunction(engine, "writeText", (_, arguments) =>
             arguments.Length == 2 && arguments[0].IsString() && arguments[1].IsString() &&
-            access.WriteText(arguments[0].AsString(), arguments[1].AsString())));
+            access.WriteText(arguments[0].AsString(), arguments[1].AsString(), null)));
         files.CreateDataProperty("list", new ClrFunction(engine, "list", (_, arguments) =>
             arguments.Length == 0 ? convert(access.Files) : JsValue.Null));
         return files;

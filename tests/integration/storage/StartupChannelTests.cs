@@ -53,7 +53,7 @@ public sealed class StartupChannelTests(ITestOutputHelper output)
         try
         {
             Console.SetError(observed);
-            using var profile = StartupProfile.Begin("startup-pipe-read-fixture");
+            using var profile = StartupProfile.Begin("startup-pipe-read-fixture", null);
             using var channel = new StartupChannel();
             channel.Bind(Environment.ProcessId);
             using var client = new NamedPipeClientStream(".", channel.Name, PipeDirection.InOut, PipeOptions.Asynchronous);

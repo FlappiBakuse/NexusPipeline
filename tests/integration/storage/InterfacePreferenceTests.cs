@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -20,7 +21,7 @@ public sealed class InterfacePreferenceTests
         var preferences = new InterfacePreferences(source.Lease, fixture.Resources);
         Assert.Equal(0, preferences.Read().Revision);
 
-        var firstValues = new InterfaceValues("light", ["history-counts"], ["proxy"], ["service"], "en-US");
+        var firstValues = new InterfaceValues("light", ["history-counts"], ["proxy"], ["service"], "en-US", null);
         var firstOperation = Guid.NewGuid();
         var first = preferences.Save(firstOperation, "local:interface-test", 0, firstValues);
         Assert.Equal(1, first.Revision);
@@ -55,14 +56,14 @@ public sealed class InterfacePreferenceTests
                 NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease)).Message);
             Assert.Equal("database_group_unknown_entry", Assert.Throws<IOException>(() =>
                 NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-unknown"),
-                    new JournalStartupAdmission(source.Instance, new()), reopenedLease)).Message);
+                    new JournalStartupAdmission(source.Instance, new(), null, null, null), reopenedLease)).Message);
             Assert.Equal(new byte[] { 9, 7, 5 }, File.ReadAllBytes(unexpected));
         }
         finally { File.Delete(unexpected); }
 
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease).InstanceId);
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-reopen"),
-            new JournalStartupAdmission(source.Instance, new()), reopenedLease).InstanceId);
+            new JournalStartupAdmission(source.Instance, new(), null, null, null), reopenedLease).InstanceId);
         var reopened = new InterfacePreferences(reopenedLease, fixture.Resources);
         AssertSnapshot(next, reopened.Read());
         Assert.Equal(savedBytes, File.ReadAllBytes(path));

@@ -49,7 +49,7 @@ public static class TaskSelectionPolicy
         {
             var selector = targets[choice.TaskId];
             var before = Boolean(reader.Read(selector));
-            return new ConfigurationValueEdit(selector, JsonSerializer.SerializeToElement(before), JsonSerializer.SerializeToElement(choice.Enabled));
+            return new ConfigurationValueEdit(selector, JsonSerializer.SerializeToElement(before), JsonSerializer.SerializeToElement(choice.Enabled), true);
         }).ToImmutableArray();
         return ConfigurationPatchPolicy.Freeze(new ConfigurationPatchRequest(reader.Binding, edits));
     }

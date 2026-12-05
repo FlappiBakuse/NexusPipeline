@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -28,7 +29,7 @@ public sealed class RunStateTests
             try
             {
                 Assert.Equal(state.Source.Address, fixture.Codec.ReadStructure(reference).Source.Address);
-                var foreign = new RunStateCodec(fixture.Instance with { InstanceId = Guid.NewGuid() }, new(), fixture.Blobs);
+                var foreign = new RunStateCodec(fixture.Instance with { InstanceId = Guid.NewGuid() }, fixture.Blobs);
                 Assert.Equal("configuration_run_state_identity_invalid", Assert.Throws<IOException>(() => foreign.ReadStructure(reference)).Message);
             }
             finally { locked.Unlock(0, locked.Length); }
@@ -50,8 +51,8 @@ public sealed class RunStateTests
         var fixture = Create(taskCount: 256);
         using var state = fixture.Codec.Freeze(fixture.State);
         var candidate = new ConfigurationTaskTransformation(fixture.Blobs).Select(fixture.State.ConfigurationOperationId,
-            fixture.State.Source, fixture.State.Tasks);
-        var codec = new ConfigurationPlanCodec(fixture.Instance, new(), fixture.Blobs);
+            fixture.State.Source, fixture.State.Tasks, default, null);
+        var codec = new ConfigurationPlanCodec(fixture.Instance, fixture.Blobs);
         using var prepared = codec.Freeze(Exchange(fixture, state.Reference, candidate));
         _ = codec.Read(prepared.Reference);
         var before = GC.GetAllocatedBytesForCurrentThread();
@@ -91,7 +92,7 @@ public sealed class RunStateTests
         var reference = prepared.Reference;
         var targetBefore = File.ReadAllBytes(fixture.Target);
         File.Delete(fixture.SourcePath);
-        var reopened = new RunStateCodec(fixture.Instance, new(), fixture.Blobs).Read(reference);
+        var reopened = new RunStateCodec(fixture.Instance, fixture.Blobs).Read(reference);
         Assert.Equal(fixture.State.Source.Address, reopened.Source.Address);
         Assert.Equal(fixture.State.Source.Contract, reopened.Source.Contract);
         Assert.Equal(fixture.State.Source.Tree.Entries, reopened.Source.Tree.Entries);
@@ -182,7 +183,7 @@ public sealed class RunStateTests
     {
         var fixture = Create();
         using var state = fixture.Codec.Freeze(fixture.State);
-        var candidate = new ConfigurationTaskTransformation(fixture.Blobs).Select(fixture.State.ConfigurationOperationId, fixture.State.Source, fixture.State.Tasks);
+        var candidate = new ConfigurationTaskTransformation(fixture.Blobs).Select(fixture.State.ConfigurationOperationId, fixture.State.Source, fixture.State.Tasks, default, null);
         var plan = Exchange(fixture, state.Reference, candidate);
         plan = fault switch
         {
@@ -191,7 +192,7 @@ public sealed class RunStateTests
             _ => plan with { Candidate = Archive(fixture.State.Source.Tree) }
         };
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        Assert.ThrowsAny<Exception>(() => new ConfigurationPlanCodec(fixture.Instance, new(), fixture.Blobs).Freeze(plan));
+        Assert.ThrowsAny<Exception>(() => new ConfigurationPlanCodec(fixture.Instance, fixture.Blobs).Freeze(plan));
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
     }
 
@@ -202,16 +203,16 @@ public sealed class RunStateTests
         BlobReference reference; FrozenConfigurationExchange plan;
         using (var state = fixture.Codec.Freeze(fixture.State))
         {
-            var selected = new ConfigurationTaskTransformation(fixture.Blobs).Select(fixture.State.ConfigurationOperationId, fixture.State.Source, fixture.State.Tasks);
-            using var prepared = new ConfigurationPlanCodec(fixture.Instance, new(), fixture.Blobs).Freeze(Exchange(fixture, state.Reference, selected));
+            var selected = new ConfigurationTaskTransformation(fixture.Blobs).Select(fixture.State.ConfigurationOperationId, fixture.State.Source, fixture.State.Tasks, default, null);
+            using var prepared = new ConfigurationPlanCodec(fixture.Instance, fixture.Blobs).Freeze(Exchange(fixture, state.Reference, selected));
             reference = prepared.Reference; plan = prepared.Plan;
             var journal = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1, reference.RelativePath, reference.Sha256, ["fixture:run-config"]);
-            new OperationRecoveryStore(fixture.Database).AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), journal, [], DateTimeOffset.UtcNow);
+            new OperationRecoveryStore(fixture.Database).AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), journal, [], DateTimeOffset.UtcNow, null);
         }
         var entry = fixture.State.Source.Tree.Entries.Single();
         var content = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         Assert.DoesNotContain(plan.Before.Contents.Concat(plan.Candidate.Contents), item => item.Sha256 == content.Sha256);
-        var candidates = new CleanupPlanCodec(fixture.Instance, new(), fixture.Blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
+        var candidates = new CleanupPlanCodec(fixture.Instance, new(), fixture.Blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
         fixture.Blobs.Verify(content);
         Assert.Equal("external original", File.ReadAllText(fixture.Target));
     }
@@ -222,7 +223,7 @@ public sealed class RunStateTests
         var fixture = Create();
         var rule = fixture.State.Tasks[0].Rule with { Declaration = new(new ConfigurationSelectorTasks(
             [new("plugin:daily", new([new ConfigurationProperty("tasks"), new ConfigurationProperty("daily")]))]), ["plugin:daily"]) };
-        var tasks = new ConfigurationTaskTransformation(fixture.Blobs).Capture(fixture.State.ConfigurationOperationId, fixture.State.Source, [rule]);
+        var tasks = new ConfigurationTaskTransformation(fixture.Blobs).Capture(fixture.State.ConfigurationOperationId, fixture.State.Source, [rule], default);
         using var prepared = fixture.Codec.Freeze(fixture.State with { Tasks = tasks });
         File.Delete(fixture.SourcePath);
         var reopened = fixture.Codec.Read(prepared.Reference);
@@ -231,7 +232,7 @@ public sealed class RunStateTests
         Assert.True(reopened.Tasks[0].Initial.Values["plugin:daily"]);
         using var repeated = fixture.Codec.Freeze(reopened);
         Assert.Equal(prepared.Reference, repeated.Reference);
-        var selected = new ConfigurationTaskTransformation(fixture.Blobs).Select(reopened.ConfigurationOperationId, reopened.Source, reopened.Tasks);
+        var selected = new ConfigurationTaskTransformation(fixture.Blobs).Select(reopened.ConfigurationOperationId, reopened.Source, reopened.Tasks, default, null);
         var saved = Assert.Single(selected.Entries);
         using var bytes = fixture.Blobs.OpenVerified(new($"blobs/content/{saved.Sha256}.bin", saved.SizeBytes, saved.Sha256!));
         using var document = JsonDocument.Parse(bytes);
@@ -251,7 +252,7 @@ public sealed class RunStateTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "run-state-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance); var blobs = new RuntimePayloadStore(instance, new());
+        var database = NexusStateDatabase.CreateFresh(instance, null); var blobs = new RuntimePayloadStore(instance, new());
         var taskIds = Enumerable.Range(0, taskCount).Select(index => taskCount == 1 ? "daily" : $"daily{index:000}").ToImmutableArray();
         var sourcePath = Path.Combine(root, "source.json");
         File.WriteAllBytes(sourcePath, JsonSerializer.SerializeToUtf8Bytes(new { tasks = taskIds.ToDictionary(id => id, _ => true), count = 7 }));
@@ -261,10 +262,10 @@ public sealed class RunStateTests
         var access = new ConfigurationDocumentAccess([new(selector, true)], [new(selector, true)], []);
         var rule = new RunTaskRule("", ConfigurationSyntax.Json, access, new(new ConfigurationMapTasks(selector), taskIds), []);
         var configurationOperationId = Guid.NewGuid();
-        var tasks = new ConfigurationTaskTransformation(blobs).Capture(configurationOperationId, source, [rule]);
+        var tasks = new ConfigurationTaskTransformation(blobs).Capture(configurationOperationId, source, [rule], default);
         var state = new FrozenRunState(instance.InstanceId, Guid.NewGuid(), configurationOperationId, source, 2, true, tasks);
         var target = Path.Combine(root, "external.json"); File.WriteAllText(target, "external original");
-        return new(root, sourcePath, target, instance, database, blobs, state, new(instance, new(), blobs));
+            return new(root, sourcePath, target, instance, database, blobs, state, new(instance, blobs));
     }
 
     private static string[] Fingerprints(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)

@@ -25,11 +25,11 @@ export function useSettingsSession(store: AppStore, valid: (category: string) =>
       format: 'nexus.control.host-settings', version: 1, operationId: value.id,
       expectedRevision: value.revision, values: value.values
     });
-    const read = async (accepted?: number, authority = store.client.authoritySignal) => {
-      await store.refreshSettings(accepted, authority);
+    const read = async (accepted: number | undefined, authority: AbortSignal) => {
+      await store.refreshSettings(accepted, authority, false);
       return current();
     };
-    owner = new SettingsWrites({ current, signal: store.editors.signal, read,
+    owner = new SettingsWrites({ current, signal: store.editors.signal, read: () => read(undefined, store.client.authoritySignal),
       write: async value => {
         const command = body(value);
         const authority = store.client.authoritySignal;

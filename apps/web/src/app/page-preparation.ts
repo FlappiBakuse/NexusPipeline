@@ -3,14 +3,14 @@ import { extensionList } from '../control/extensions';
 import { sevenDays } from '../pages/dashboard-summary';
 import { localDate, timeRange } from '../pages/history-format';
 import { objectValue, arrayValue, type Decoder } from '../control/client';
-import { retryRead } from '../control/read-retry';
+import { retryRead } from '../control/client';
 import { PreparedReadRevoked } from '../control/control-reads';
 import { dashboardCards } from '../control/interface';
 import { notificationCatalog } from '../pages/notification-types';
 
 export async function preparePages(store: AppStore, signal: AbortSignal,
-  progress: (done: number, total: number) => void, foreground = false,
-  settled = new Set<string>()): Promise<{ failures: unknown[]; revoked: number }> {
+  progress: (done: number, total: number) => void, foreground: boolean,
+  settled: Set<string>): Promise<{ failures: unknown[]; revoked: number }> {
   const include = (...pages: string[]) => !foreground || pages.includes(store.state.page);
   const read = <T>(path: string, decode?: Decoder<T>) =>
     retryRead(() => store.client.prepareRead(path, signal, decode), signal);

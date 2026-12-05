@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -62,7 +62,7 @@ public sealed class FrontendInstalledTests
             Assert.Equal(ControlCapability.SettingsWrite, await frontend.CapabilityAsync("save-state", default));
             var entered = false;
             await Assert.ThrowsAnyAsync<IOException>(() => frontend.InvokeAsync("save-state", Guid.NewGuid(), "local", true,
-                "{}"u8.ToArray(), () => entered = true, default).AsTask());
+                "{}"u8.ToArray(), () => entered = true, default, "application/json", null, default, default).AsTask());
             Assert.False(entered);
         }
         finally
@@ -102,13 +102,13 @@ public sealed class FrontendInstalledTests
             await Assert.ThrowsAsync<IOException>(() => frontend.ReadAssetAsync("1", default).AsTask());
             var clientId = Guid.NewGuid();
             var result = await frontend.InvokeAsync("read-state", null, "remote:actual", false,
-                JsonSerializer.SerializeToUtf8Bytes(new { clientId = Guid.NewGuid() }), () => { }, default, clientId: clientId);
+                JsonSerializer.SerializeToUtf8Bytes(new { clientId = Guid.NewGuid() }), () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
             using var json = JsonDocument.Parse(result.Content);
             Assert.Equal("remote:actual", json.RootElement.GetProperty("SubjectId").GetString());
             Assert.False(json.RootElement.GetProperty("IsLocal").GetBoolean());
             Assert.Equal(clientId, json.RootElement.GetProperty("ClientId").GetGuid());
             var anonymous = await frontend.InvokeAsync("read-state", null, "remote:actual", false,
-                JsonSerializer.SerializeToUtf8Bytes(new { clientId }), () => { }, default);
+                JsonSerializer.SerializeToUtf8Bytes(new { clientId }), () => { }, default, "application/json", null, default, default);
             using var withoutClient = JsonDocument.Parse(anonymous.Content);
             Assert.Equal(JsonValueKind.Null, withoutClient.RootElement.GetProperty("ClientId").ValueKind);
         }
@@ -130,9 +130,9 @@ public sealed class FrontendInstalledTests
         {
             Assert.Equal(capability, await frontend.CapabilityAsync(operation, default));
             await Assert.ThrowsAsync<IOException>(() => frontend.InvokeAsync(operation, null, "local", true,
-                "{}"u8.ToArray(), () => { }, default).AsTask());
+                "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default).AsTask());
             var id = Guid.NewGuid();
-            var result = await frontend.InvokeAsync(operation, id, "local", true, "{}"u8.ToArray(), () => { }, default);
+            var result = await frontend.InvokeAsync(operation, id, "local", true, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
             using var json = JsonDocument.Parse(result.Content);
             Assert.Equal(id, json.RootElement.GetProperty("OperationId").GetGuid());
         }
@@ -161,7 +161,7 @@ public sealed class FrontendInstalledTests
             var revoked = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => held.Result);
             Assert.Equal("fixture_caller_revoked", revoked.Message);
             await Assert.ThrowsAnyAsync<JsonException>(() => frontend.InvokeAsync("bad-json", null, "local", true,
-                "{}"u8.ToArray(), () => { }, default).AsTask());
+                "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default).AsTask());
             var missing = await Assert.ThrowsAsync<IOException>(() => frontend.CapabilityAsync("missing", default).AsTask());
             Assert.Equal("extension_frontend_operation_unavailable", missing.Message);
         }
@@ -173,7 +173,7 @@ public sealed class FrontendInstalledTests
     {
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend");
         var frontend = await OpenAsync(fixture);
-        var work = frontend.InvokeAsync("wait", null, "local", true, "{}"u8.ToArray(), () => { }, default).AsTask();
+        var work = frontend.InvokeAsync("wait", null, "local", true, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default).AsTask();
         try
         {
             using var entered = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -195,7 +195,7 @@ public sealed class FrontendInstalledTests
         var frontend = await OpenAsync(fixture);
         using var client = new CancellationTokenSource();
         var work = frontend.InvokeAsync("wait", null, "local", true, "{}"u8.ToArray(), () => { }, default,
-            clientId: Guid.NewGuid(), clientLifetime: client.Token).AsTask();
+            clientId: Guid.NewGuid(), clientLifetime: client.Token, contentType: "application/json", fileName: null).AsTask();
         try
         {
             using var entered = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -204,7 +204,7 @@ public sealed class FrontendInstalledTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => work);
             Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "frontend-stopped")));
             Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "cleaned.json")));
-            _ = await frontend.InvokeAsync("read-state", null, "another:client", false, "{}"u8.ToArray(), () => { }, default);
+            _ = await frontend.InvokeAsync("read-state", null, "another:client", false, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
         }
         finally { await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
     }
@@ -245,7 +245,7 @@ public sealed class FrontendInstalledTests
         var sibling = Path.Combine(journal, "9999999999.json");
         void ChangePhase(string phase)
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
             command.Parameters.AddWithValue("$journal", installed.Metadata.JournalId.ToString("D"));
@@ -277,7 +277,7 @@ public sealed class FrontendInstalledTests
             }
             Assert.Equal(bytes, File.ReadAllBytes(metadata));
             Assert.Equal(identity, PhysicalObjectIdentity.Read(metadata));
-            var recovered = await frontend.InvokeAsync("read-state", null, "local", true, "{}"u8.ToArray(), () => { }, default);
+            var recovered = await frontend.InvokeAsync("read-state", null, "local", true, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
             using var response = JsonDocument.Parse(recovered.Content);
             Assert.Equal("read-state", response.RootElement.GetProperty("Operation").GetString());
         }
@@ -290,7 +290,7 @@ public sealed class FrontendInstalledTests
         var id = Guid.NewGuid();
         return (id, Path.Combine(fixture.ActivationDirectory, "frontend-read-" + id.ToString("N")),
             frontend.InvokeAsync("coordinated-read", null, "local", true, JsonSerializer.SerializeToUtf8Bytes(new { id }),
-                requireCaller, cancellation).AsTask());
+                requireCaller, cancellation, "application/json", null, default, default).AsTask());
     }
 
     private static async Task RequireHeldReadAsync((Guid Id, string Marker, Task<FrontendContent> Result) held)

@@ -4,8 +4,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -37,7 +37,7 @@ public sealed class CrossVolumeTests
         foreach (var resource in status.Resources)
         {
             var physical = new OperationStateStore(fixture.Base.Instance, new()).Read(resource.JournalId);
-            var prepared = ConfigurationJournalBinding.Read(fixture.Base.Instance, physical, new(), fixture.Base.Database).Prepared!;
+            var prepared = ConfigurationJournalBinding.Read(fixture.Base.Instance, physical, new(), fixture.Base.Database, null).Prepared!;
             Assert.Equal(targetVolume, prepared.Plan.ParentIdentity.VolumeSerial);
             Assert.Equal(targetVolume, PhysicalObjectIdentity.Read(prepared.WorkPath).VolumeSerial);
             Assert.Equal(targetVolume, PhysicalObjectIdentity.Read(prepared.Plan.TargetPath).VolumeSerial);

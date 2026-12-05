@@ -2,7 +2,7 @@
 
 const TRAY_RECLAIM_MS = 300_000;
 
-function createTrayReclaim(release, schedule = setTimeout, unschedule = clearTimeout) {
+function createTrayReclaim(release, schedule, unschedule) {
   let hidden;
 
   function cancel(window) {

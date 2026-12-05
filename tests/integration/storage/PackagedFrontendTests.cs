@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -12,9 +12,9 @@ public sealed class PackagedFrontendTests
     {
         using var inputs = new BuiltExtensionInputs("live-screenshot", "NEXUS_PACKAGED_SCREENSHOT_RECEIPT");
         using var execution = new ExecutionAdmissionFixture(); var source = execution.Source;
-        var media = new NexusPipeline.Platform.Storage.Execution.ExecutionLiveMedia(source.Instance.InstanceId);
+        var media = new NexusPipeline.Platform.Execution.ExecutionLiveMedia(source.Instance.InstanceId);
         using var installed = new InstallRuntimeFixture(catalog: execution.CreateCatalog(),
-            portDependencies: new(null, null, null, media.Previews, media, media),
+            portDependencies: new(null, null, null, media.Previews, media, media, null, null, null, null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
         try
         {

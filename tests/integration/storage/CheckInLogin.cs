@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Desktop;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Security;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -86,7 +86,7 @@ public sealed class CheckInLogin
         var payload = new { editorSessionId = editorId, platformId = platform, fieldGeneration = 0 };
         using var outsider = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => fixture.Frontend.InvokeAsync("begin-browser-login", Guid.NewGuid(), "fixture:unbound-client", false,
-            JsonSerializer.SerializeToUtf8Bytes(payload), () => { }, outsider.Token, clientId: Guid.NewGuid(), clientLifetime: outsider.Token).AsTask());
+            JsonSerializer.SerializeToUtf8Bytes(payload), () => { }, outsider.Token, clientId: Guid.NewGuid(), clientLifetime: outsider.Token, contentType: "application/json", fileName: null).AsTask());
         fixture.Logins!.Poll(fixture.Native!);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var pending = fixture.Call("begin-browser-login", payload, cancellation: deadline.Token);

@@ -4,7 +4,7 @@ using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Media;
 
@@ -39,8 +39,7 @@ internal static class MuMuCaptureProtocol
     internal static T Decode<T>(ReadOnlyMemory<byte> bytes)
     {
         using var parsed = StrictJson.Parse(bytes);
-        var value = parsed.RootElement.Deserialize<T>(StepResultCodec.Options) ?? throw Invalid();
-        if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(value, StepResultCodec.Options))) throw Invalid();
+        var value = StrictJson.DecodeExact<T>(parsed.RootElement, StepResultCodec.Options) ?? throw Invalid();
         return value;
     }
 
@@ -82,16 +81,16 @@ internal static class MuMuCaptureProtocol
             sequence != 2 && value.StandardOutputBytes + value.StandardErrorBytes > MuMuCaptureSequence.MaximumInfoBytes ||
             !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(value.StandardOutputSha256) ||
             !NexusPipeline.Core.Configuration.FileTreePolicy.Digest(value.StandardErrorSha256)) throw Invalid();
-        TargetJobEvidence.RequireInventory(value.Stopped);
+        TargetJobEvidence.RequireInventory(value.Stopped, false);
         if (value.Stopped.ActiveProcesses != 0 || value.Stopped.TotalProcesses == 0 ||
             !value.Stopped.LivingFamily.IsEmpty || value.Stopped.LimitFlags != 0x00002000) throw Invalid();
     }
 
     internal static Task WriteAsync<T>(Stream output, T value, CancellationToken cancellation) =>
-        JudgementWorkerFraming.WriteAsync(output, Encode(value), cancellation);
+        JudgementWorkerFraming.WriteAsync(output, Encode(value), cancellation, 2097152);
 
     internal static async Task<T> ReadAsync<T>(Stream input, CancellationToken cancellation) =>
-        Decode<T>(await JudgementWorkerFraming.ReadAsync(input, cancellation).ConfigureAwait(false) ?? throw Invalid());
+        Decode<T>(await JudgementWorkerFraming.ReadAsync(input, cancellation, 2097152).ConfigureAwait(false) ?? throw Invalid());
 
     internal static async Task WriteBytesAsync(Stream output, ReadOnlyMemory<byte> bytes, CancellationToken cancellation)
     {

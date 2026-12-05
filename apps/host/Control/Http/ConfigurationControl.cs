@@ -2,7 +2,7 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using System.Runtime.Versioning;
 
 namespace NexusPipeline.Host.Control.Http;
@@ -54,7 +54,7 @@ internal sealed class ConfigurationValueControl(ControlAuthentication authority,
         {
             if (action is not ("preview" or "apply")) throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, ControlCapability.ConfigurationEdit); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-configuration-value.schema.json");
             return Results.Json(values.Execute(request, ControlQueryValues.Id(bindingId), action, body.Root), NotificationUseCases.Json);
         });
@@ -71,7 +71,7 @@ internal sealed class ConfigurationReadControl(ControlAuthentication authority, 
         app.MapGet("/control/v1/configuration/bindings/{bindingId}/resources", (HttpContext context, string bindingId) =>
         {
             authority.Require(context, ControlCapability.ConfigurationRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             return Results.Json(reader.Read(ControlQueryValues.Id(bindingId)), NotificationUseCases.Json);
         });
     }
@@ -85,7 +85,7 @@ internal sealed class ConfigurationImportControl(ControlAuthentication authority
         app.MapPost("/control/v1/configuration/import", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ConfigurationEdit);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             using var body = await ControlRequestBody.ReadAsync(context, 16384);
             var result = await imports.ExecuteAsync(request, body.Root, context.RequestAborted);
             return Results.Json(result, NotificationUseCases.Json);

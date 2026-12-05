@@ -4,7 +4,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -34,7 +34,7 @@ public sealed class MuMuDiscoveryTests
         var before = fixture.Base.Counts();
         using var discovery = fixture.Prepare(endpoint);
         var manager = discovery.ReadManager();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         discovery.Use(endpoint, manager, mapping =>
         {
             Assert.Equal(3, mapping.Index); Assert.Equal(endpoint, mapping.Endpoint); Assert.Equal(manager.Sha256, mapping.ManagerImageSha256);
@@ -71,7 +71,7 @@ public sealed class MuMuDiscoveryTests
         var before = fixture.Base.Counts();
         using var discovery = fixture.Prepare();
         var error = await Record.ExceptionAsync(() => discovery.DiscoverAsync(
-            mode == "timeout" ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(15)));
+            mode == "timeout" ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(15), default));
         if (mode == "malformed") Assert.IsType<JsonException>(error);
         else Assert.IsType<IOException>(error);
         Assert.Throws<IOException>(() => discovery.Use("127.0.0.1:16384", discovery.ReadManager(), _ => true));
@@ -106,7 +106,7 @@ public sealed class MuMuDiscoveryTests
     {
         using var fixture = new MuMuDiscoveryFixture();
         using var discovery = fixture.Prepare();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         var manager = discovery.ReadManager();
         Assert.Throws<IOException>(() => discovery.Use("localhost:16384", manager, _ => true));
         var changed = discovery.ReadManager() with { Sha256 = new string('a', 64) };

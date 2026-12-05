@@ -93,7 +93,7 @@ public sealed class DesktopControlTests
                     using var input = new FileStream(config, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
                     input.Write(JsonSerializer.SerializeToUtf8Bytes(new { address = host.Address.AbsoluteUri, verificationKey = host.VerificationKey }));
                     input.Flush(flushToDisk: true);
-                });
+                }, null);
             Assert.NotNull(host);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             while (!File.Exists(output)) await Task.Delay(20, deadline.Token);
@@ -208,7 +208,7 @@ public sealed class DesktopControlTests
         using var job = new OwnedWorkerJob();
         job.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
             ["desktop-http", address.AbsoluteUri, input, output, Environment.ProcessId.ToString()], root,
-            Guid.NewGuid(), Guid.NewGuid(), identity => File.WriteAllText(Path.Combine(root, "foreign-identity.json"), JsonSerializer.Serialize(identity)));
+            Guid.NewGuid(), Guid.NewGuid(), identity => File.WriteAllText(Path.Combine(root, "foreign-identity.json"), JsonSerializer.Serialize(identity)), null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         while (!File.Exists(output)) await Task.Delay(20, deadline.Token);
         using var result = JsonDocument.Parse(File.ReadAllBytes(output));

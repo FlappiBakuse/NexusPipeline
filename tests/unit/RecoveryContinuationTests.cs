@@ -77,7 +77,7 @@ public sealed class RecoveryContinuationTests
     {
         var (index, lifecycle, manager) = Ready(); var accepted = Guid.NewGuid(); var late = Guid.NewGuid();
         index.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations, [new(accepted, "slot:a", "pending")]);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid());
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false);
         Assert.NotNull(drain);
         index.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations, [new(accepted, "slot:a", "pending"), new(late, "slot:b", "pending"),
             new(accepted, "slot:expanded", "pending")]);

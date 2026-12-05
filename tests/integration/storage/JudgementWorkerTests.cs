@@ -184,7 +184,7 @@ def nexus_judge(value):
     {
         var bytes = new byte[4 + bodyBytes]; BinaryPrimitives.WriteInt32LittleEndian(bytes, size);
         using var stream = new MemoryStream(bytes);
-        var error = await Assert.ThrowsAsync<IOException>(() => JudgementWorkerFraming.ReadAsync(stream, CancellationToken.None));
+        var error = await Assert.ThrowsAsync<IOException>(() => JudgementWorkerFraming.ReadAsync(stream, CancellationToken.None, 2097152));
         Assert.Equal("judgement_worker_frame_" + fault, error.Message);
     }
 

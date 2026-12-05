@@ -67,10 +67,12 @@ async function collectValues(policy, privateSession, pages, passive) {
           return result;
         })()`);
         if (origin(frame.url) !== address || !captured || typeof captured !== 'object' || Array.isArray(captured)) continue;
-        for (const rule of rules) if (typeof captured[rule.id] === 'string' && captured[rule.id].length <= 32768) {
-          if (values[rule.id] !== undefined && values[rule.id] !== captured[rule.id]) throw new Error('browser_login_storage_conflict');
-          values[rule.id] = captured[rule.id];
-        }
+        rules.forEach(({ id }) => {
+          const value = captured[id];
+          if (typeof value !== 'string' || value.length > 32768) return;
+          if (values[id] !== undefined && values[id] !== value) throw new Error('browser_login_storage_conflict');
+          values[id] = value;
+        });
       } catch (error) {
         if (error?.message === 'browser_login_storage_conflict') throw error;
       }
@@ -104,12 +106,13 @@ function watchResponses(contents, policy, values, pending, stopped, fail) {
           const bytes = body.base64Encoded ? Buffer.from(body.body, 'base64') : Buffer.from(body.body, 'utf8');
           try {
             if (stopped() || bytes.length > 32768) return;
-            const parsed = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+            const parsed = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes), {});
             for (const rule of saved.rules) {
               const value = selected(parsed, rule.selector);
               if (value !== undefined) values[rule.id] = value;
             }
           } finally { bytes.fill(0); }
+        // lint-allow: LLM_NO_SILENT_CATCH - Chromium may evict a response body before it is read; leave the associated login value unset.
         } catch { }
       })();
       pending.add(work); void work.finally(() => pending.delete(work));

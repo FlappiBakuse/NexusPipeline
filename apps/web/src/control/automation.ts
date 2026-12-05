@@ -1,6 +1,23 @@
-import type { AutomationBundle, AutomationTarget, AutomationBindingPolicyOverrides, ControlAutomationChange, ControlAutomationImport,
-  AutomationPathsPortablePath, ConfigurationSelectorAccess } from './wire.generated';
-import { arrayValue, booleanValue, boundedInteger, ControlFailure, dateValue, enumValue, integerValue, objectValue, stringValue } from './client';
+import type {
+  AutomationBundle,
+  AutomationTarget,
+  AutomationBindingPolicyOverrides,
+  ControlAutomationChange,
+  ControlAutomationImport,
+  AutomationPathsPortablePath,
+  ConfigurationSelectorAccess
+} from './wire.generated';
+import {
+  arrayValue,
+  booleanValue,
+  boundedInteger,
+  ControlFailure,
+  dateValue,
+  enumValue,
+  integerValue,
+  objectValue,
+  stringValue
+} from './client';
 
 type Script = AutomationBundle['scripts'][number];
 type Binding = AutomationBundle['bindings'][number];
@@ -170,3 +187,49 @@ export function automationBundle(value: unknown): AutomationBundle {
         sizeBytes: boundedInteger(attachment.sizeBytes, 0, 8388608) };
     }) };
 }
+
+export interface AccountSummary {
+  userId: string;
+  summaryReason: 'no_bindings' | 'not_run' | 'record_deleted' | 'no_task_report' | 'latest';
+  summaryTone: 'bad' | 'warn' | 'muted' | 'ok';
+  runId: string | null;
+  activeCount: number;
+  nextRunAt: string | null;
+  queueId: string | null;
+}
+interface AccountSummarySnapshot {
+  catalogRevision: number;
+  progressRevision: number;
+  observedAt: string;
+  items: AccountSummary[];
+}
+export function accountSummaries(value: unknown, users: readonly string[]): AccountSummarySnapshot {
+  const row = objectValue(value);
+  const items = arrayValue(row.items, value => {
+    const item = objectValue(value);
+    const result: AccountSummary = {
+      userId: stringValue(item.userId),
+      summaryReason: enumValue(item.summaryReason, ['no_bindings', 'not_run', 'record_deleted', 'no_task_report', 'latest']),
+      summaryTone: enumValue(item.summaryTone, ['bad', 'warn', 'muted', 'ok']),
+      runId: item.runId === null ? null : stringValue(item.runId),
+      activeCount: boundedInteger(item.activeCount, 0, 10000),
+      nextRunAt: item.nextRunAt === null ? null : dateValue(item.nextRunAt),
+      queueId: item.queueId === null ? null : stringValue(item.queueId)
+    };
+    if (!users.includes(result.userId) || (result.nextRunAt === null) !== (result.queueId === null) ||
+        result.summaryReason === 'record_deleted' && result.runId !== null)
+      throw new TypeError('account_summary_unbound');
+    return result;
+  });
+  if (items.length !== users.length || new Set(items.map(item => item.userId)).size !== users.length)
+    throw new TypeError('account_summary_identity_invalid');
+  return { catalogRevision: integerValue(row.catalogRevision), progressRevision: integerValue(row.progressRevision),
+    observedAt: dateValue(row.observedAt), items };
+}
+
+export type ScriptDraft = AutomationBundle['scripts'][number];
+export type UserDraft = AutomationBundle['users'][number];
+export type QueueDraft = AutomationBundle['queues'][number];
+export type AutomationEntity = ScriptDraft | UserDraft | QueueDraft;
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+export type AutomationDraft = Partial<Mutable<ScriptDraft & UserDraft & QueueDraft>>;

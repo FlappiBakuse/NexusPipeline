@@ -12,10 +12,12 @@ using NexusPipeline.Platform.Processes;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.StorageTests;
 
@@ -36,9 +38,9 @@ public sealed class RuntimeStorageTests
             var database = NexusStateDatabase.OpenCurrent(instance, lease);
             var key = new NexusPipeline.Core.Secrets.SecretFieldKey("fixture-extension", Guid.NewGuid(), "token");
             using var secret = new NexusPipeline.Core.Secrets.SecretValue("startup-cleanup-fixture");
-            var store = new SecretFieldStore(instance, database);
+            var store = new SecretFieldStore(instance, database, null);
             var committed = await store.ApplyAsync(Guid.NewGuid(), key, 0, NexusPipeline.Core.Secrets.SecretDisposition.Set, secret, default);
-            var files = new NexusPipeline.Platform.Storage.Secrets.SecretPayloadFiles(instance, new());
+            var files = new NexusPipeline.Platform.Security.SecretPayloadFiles(instance, new());
             using (var orphan = files.WriteCandidate(key, secret)) orphanPath = files.PathFor(orphan.Identity);
             livePath = Directory.GetFiles(Path.GetDirectoryName(orphanPath)!, $"{committed.SecretId:D}-*.dpapi").Single();
             unknownPath = Path.Combine(Path.GetDirectoryName(orphanPath)!, $"{Guid.NewGuid():D}-{new string('0', 64)}.dpapi");
@@ -82,7 +84,7 @@ public sealed class RuntimeStorageTests
 
         var ordinary = Path.Combine(layout.Config, "accounts.json");
         var settings = Path.Combine(layout.Config, "settings.json");
-        File.WriteAllBytes(settings, RuntimeConfigStore.Encode(HostSettings.Default with
+        File.WriteAllBytes(settings, RuntimeDocumentFile.Encode(HostSettings.Default with
             { Service = HostSettings.Default.Service with { AllowRemoteAccess = true } }));
         await WithHost(root, async ready =>
         {
@@ -126,6 +128,55 @@ public sealed class RuntimeStorageTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoversCapturedConfigFilesAccordingToSqliteCommit(bool committed)
+    {
+        var instance = new InstanceRoot(new()).OpenOrCreate(OwnedRoot());
+        using var lease = InstanceLease.Acquire(instance, new());
+        _ = RuntimeStorage.Initialize(instance, lease);
+        using var config = new RuntimeConfigStore(instance, false, null);
+        var directory = new RuntimeLayout(instance).Config;
+        var root = new NexusPipeline.Core.Automation.AutomationRoot(Guid.NewGuid(), 1, "New root",
+            NexusPipeline.Core.Automation.AutomationRootKind.Script, OwnedRoot());
+        var changes = new Dictionary<string, byte[]?>
+        {
+            ["roots.json"] = RuntimeDocumentFile.Encode(new[] { root }),
+            ["scripts.json"] = "[ ]\n"u8.ToArray()
+        };
+        var originals = changes.Keys.ToDictionary(name => name, name => File.ReadAllBytes(Path.Combine(directory, name)));
+        var marker = Path.Combine(directory, RuntimeConfigStore.PendingFile);
+        var publication = Guid.NewGuid();
+        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(instance), readOnly: false, allowPooling: false))
+        using (var transaction = connection.BeginTransaction())
+        {
+            using var command = DatabaseConnections.Command(connection, transaction,
+                "INSERT INTO main.config_publication VALUES(1,$0) ON CONFLICT(singleton) DO UPDATE SET publication_id=excluded.publication_id;",
+                publication.ToString("D"));
+            command.ExecuteNonQuery();
+            Assert.Throws<OperationCanceledException>(() => config.Save(config.Read(true).Revision, changes, false, publication, () =>
+            {
+                Assert.True(File.Exists(marker));
+                foreach (var (name, bytes) in changes)
+                {
+                    var path = Path.Combine(directory, name);
+                    Assert.False(File.Exists(path));
+                    Assert.Equal(bytes, File.ReadAllBytes(path + ".tmp"));
+                }
+                if (committed) transaction.Commit();
+                throw new OperationCanceledException("config publication interrupted");
+            }, false));
+        }
+        using var reopened = new RuntimeConfigStore(instance, false, null);
+        Assert.Empty(reopened.Read(true).Diagnostics);
+        foreach (var (name, bytes) in changes)
+            Assert.Equal(committed ? bytes : originals[name], File.ReadAllBytes(Path.Combine(directory, name)));
+        Assert.False(File.Exists(marker));
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        Assert.Empty(Directory.GetFiles(directory, "*.before"));
+    }
+
     [Fact]
     public void CompletesConfigCommitAndDetectsSameTimestampEdits()
     {
@@ -134,15 +185,15 @@ public sealed class RuntimeStorageTests
         var instance = new InstanceRoot(new()).OpenOrCreate(OwnedRoot());
         using var lease = InstanceLease.Acquire(instance, new());
         _ = RuntimeStorage.Initialize(instance, lease);
-        using var config = new RuntimeConfigStore(instance);
+        using var config = new RuntimeConfigStore(instance, true, null);
         var path = new RuntimeLayout(instance).Config;
         var roots = Path.Combine(path, "roots.json");
-        var prior = config.Read();
+        var prior = config.Read(true);
         var id = Guid.NewGuid();
         var root = new NexusPipeline.Core.Automation.AutomationRoot(id, 1, "A", NexusPipeline.Core.Automation.AutomationRootKind.Script, OwnedRoot());
         _ = config.Save(prior.Revision, new Dictionary<string, JsonElement>
-            { ["roots.json"] = JsonSerializer.SerializeToElement(new[] { root }, RuntimeConfigStore.Json) });
-        var before = config.Read();
+            { ["roots.json"] = JsonSerializer.SerializeToElement(new[] { root }, RuntimeDocumentFile.Json) }, false);
+        var before = config.Read(true);
         var original = File.ReadAllBytes(roots);
         var time = File.GetLastWriteTimeUtc(roots);
         var changed = original.ToArray();
@@ -153,14 +204,14 @@ public sealed class RuntimeStorageTests
         Assert.True(SpinWait.SpinUntil(() => config.Read(refresh: false).Revision != before.Revision, TimeSpan.FromSeconds(5)));
         using var empty = JsonDocument.Parse("[]");
         Assert.Throws<RuntimeConfigConflictException>(() => config.Save(before.Revision,
-            new Dictionary<string, JsonElement> { ["roots.json"] = empty.RootElement }));
+            new Dictionary<string, JsonElement> { ["roots.json"] = empty.RootElement }, false));
 
         var scripts = Path.Combine(path, "scripts.json");
-        var nextRoots = RuntimeConfigStore.Encode(new[] { root with { Name = "C" } });
+        var nextRoots = RuntimeDocumentFile.Encode(new[] { root with { Name = "C" } });
         var script = new NexusPipeline.Core.Automation.AutomationScript(Guid.NewGuid(), 1, "Script",
             NexusPipeline.Core.Automation.AutomationKind.Generic, id, null, new(id, "fixture.exe"), [], [], [],
             new(1, 0, 0), new(NexusPipeline.Core.Automation.AutomationJudgementLanguage.Keywords, [], [], null));
-        var nextScripts = RuntimeConfigStore.Encode(new[] { NexusPipeline.Platform.Storage.Automation.AutomationConfigStore.ScriptDocument.From(script, null) });
+        var nextScripts = RuntimeDocumentFile.Encode(new[] { NexusPipeline.Platform.Automation.AutomationConfigStore.ScriptDocument.From(script, null) });
         var originalScripts = File.ReadAllBytes(scripts);
         var originalRootsIdentity = PhysicalObjectIdentity.Read(roots);
         var originalScriptsIdentity = PhysicalObjectIdentity.Read(scripts);
@@ -169,7 +220,7 @@ public sealed class RuntimeStorageTests
         File.WriteAllBytes(roots, nextRoots);
         File.WriteAllBytes(scripts + ".tmp", nextScripts);
         var marker = Path.Combine(path, RuntimeConfigStore.PendingFile);
-        File.WriteAllBytes(marker, RuntimeConfigStore.Encode(new
+        File.WriteAllBytes(marker, RuntimeDocumentFile.Encode(new
         {
             revision = publication,
             ready = true,
@@ -179,15 +230,15 @@ public sealed class RuntimeStorageTests
                 new { fileName = "scripts.json", before = ConfigFingerprint.Hash(originalScripts), after = ConfigFingerprint.Hash(nextScripts), identity = originalScriptsIdentity }
             }
         }));
-        using var reopened = new RuntimeConfigStore(instance);
-        var recovered = reopened.Read();
+        using var reopened = new RuntimeConfigStore(instance, true, null);
+        var recovered = reopened.Read(true);
         Assert.Empty(recovered.Diagnostics);
         Assert.Equal(nextScripts, File.ReadAllBytes(scripts));
         Assert.False(File.Exists(marker));
         Assert.Throws<RuntimeConfigValidationException>(() => reopened.Save(recovered.Revision,
-            new Dictionary<string, JsonElement> { ["roots.json"] = empty.RootElement }));
+            new Dictionary<string, JsonElement> { ["roots.json"] = empty.RootElement }, false));
         _ = reopened.Save(recovered.Revision, new Dictionary<string, JsonElement>
-            { ["roots.json"] = empty.RootElement, ["scripts.json"] = empty.RootElement });
+            { ["roots.json"] = empty.RootElement, ["scripts.json"] = empty.RootElement }, false);
         Assert.Empty(Directory.GetFiles(path, "*.tmp"));
         var bytes = File.ReadAllBytes(roots);
         Assert.Equal("[]\n"u8.ToArray(), bytes);
@@ -220,14 +271,14 @@ public sealed class RuntimeStorageTests
         var report = new ExecutionRunView(Guid.NewGuid(), run, facts.AttemptId, 1, "committed", false,
             [new("step-1", script.ToString("D"), account.ToString("D"), binding.ToString("D"), [], "collected", [])
                 { Business = "Succeeded", Engine = "Succeeded" }]);
-        var record = new CompletedRunRecord(script, account, end, 120000, facts);
+        var record = new CompletedRunRecord(script, account, end, 120000, facts, global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
         const string logText = "archived octets";
-        var logKey = new RunLogKey(run, facts.AttemptId, "step-1");
+        var logKey = new RunLogKey(run, facts.AttemptId, "step-1", global::NexusPipeline.Core.Records.RunLogRole.Main);
         var logBinding = new StepEvidenceBinding(instance.InstanceId, Guid.NewGuid(), report.OperationId, run, facts.AttemptId,
             "step-1", "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Guid.NewGuid(), 0, new string('a', 64));
         var location = RunFileLocation.Create(instance, run, start, "Daily: run");
         RawOutputReference output;
-        using (var writer = new RawOutputRecorder(instance, Path.Combine(location.Directory, "a01_01_account_script_main.log"), logBinding))
+        using (var writer = new RawOutputRecorder(instance, Path.Combine(location.Directory, "a01_01_account_script_main.log"), logBinding, null, false, 67108864L, null, null, null, false))
         {
             Assert.True(writer.TryWrite(ProcessOutputSource.StandardOutput, System.Text.Encoding.UTF8.GetBytes(logText)));
             writer.Complete(ProcessOutputSource.StandardOutput, true);

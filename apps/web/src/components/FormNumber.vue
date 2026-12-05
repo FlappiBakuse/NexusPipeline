@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, useAttrs } from 'vue';
-import { useFormLabel } from './form-label';
+import { useFormLabel } from './form-validation';
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{
   modelValue?: unknown;

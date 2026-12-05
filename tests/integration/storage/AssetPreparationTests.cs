@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -131,7 +132,7 @@ public sealed class AssetPreparationTests
         var reference = new BlobReference(asset.Content.RelativePath, asset.Content.SizeBytes, asset.Content.Sha256);
         var path = AutomationAttachmentFiles.PathFor(fixture.Instance, reference);
         var blobs = new RuntimePayloadStore(fixture.Instance, new());
-        var item = new NexusPipeline.Platform.Storage.Journals.FrozenCleanupItem("asset-gc", reference,
+        var item = new FrozenCleanupItem("asset-gc", reference,
             PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!), PhysicalObjectIdentity.Read(path));
         var cleanup = new OwnedFileCleanup(fixture.Instance, fixture.Database);
         Assert.Equal(CleanupStepResult.SkippedReferenced, cleanup.RemoveVerified(item));
@@ -156,7 +157,7 @@ public sealed class AssetPreparationTests
         var input = new byte[checked((int)frozen.Length)];
         frozen.ReadExactly(input);
         var roots = plan.Roots.ToDictionary(root => Guid.Parse(root.SourceRootId), root => root.Path);
-        var imports = new AutomationImportService(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index);
+        var imports = new AutomationImportService(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index, null);
         Assert.Null(imports.ReadAccepted(fixture.Operation.OperationId, fixture.Operation.SubjectId, input, roots,
             plan.ExpectedCatalogRevision, plan.PreviewDigest));
         Assert.All(plan.Assets, asset => Assert.False(File.Exists(AutomationAttachmentFiles.PathFor(fixture.Instance, AssetPlanCodec.Reference(asset.Content)))));
@@ -181,7 +182,7 @@ public sealed class AssetPreparationTests
         if (fault == "unknown-entry") File.WriteAllText(Path.Combine(workspace, "unknown.json"), "{}");
         else if (fault == "missing-started")
         {
-            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
             using var remove = DatabaseConnections.Command(connection, null,
                 "DELETE FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;", plan.JournalId,
                 AssetEvidenceStore.FileName(asset, "started"));
@@ -194,7 +195,7 @@ public sealed class AssetPreparationTests
         });
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         var error = Record.Exception(() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "rejected-startup"),
-            new NexusPipeline.Platform.Storage.Journals.JournalStartupAdmission(fixture.Instance, new())));
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null));
         Assert.True(error is IOException or System.Text.Json.JsonException, error?.ToString() ?? "Expected read-only rejection");
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         Assert.Empty(new AutomationDefinitionStore(fixture.Database).Read().Scripts);
@@ -262,7 +263,7 @@ public sealed class AssetPreparationTests
                     command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
                     Assert.Equal(1, command.ExecuteNonQuery());
                     return true;
-                });
+                }, false);
             }
             else if (fault == "writer")
             {
@@ -276,7 +277,7 @@ public sealed class AssetPreparationTests
         Assert.NotNull(identity);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(content));
         Assert.Equal(new byte[] { 5, 7, 0 }, File.ReadAllBytes(content));
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var command = DatabaseConnections.Command(connection, null,
             "SELECT 1 FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;",
             plan.JournalId, AssetEvidenceStore.FileName(asset, "completed")))
@@ -289,7 +290,7 @@ public sealed class AssetPreparationTests
 
     private static void MutateReceipt(AssetPreparationFixture fixture, string journal, string name, Action<JsonNode> change)
     {
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
         using var command = DatabaseConnections.Command(connection, null,
             "SELECT receipt_json FROM asset_preparation_receipts WHERE journal_id=$0 AND name=$1;", journal, name);
         var document = JsonNode.Parse(Assert.IsType<byte[]>(command.ExecuteScalar()))!;
@@ -314,7 +315,7 @@ public sealed class AssetPreparationTests
         Assert.Equal(AutomationImportState.Published, result.State);
         Assert.True(result.IsNew);
         Assert.Equal(1, result.CatalogRevision);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopen"));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopen"), null, null);
         var blobs = new RuntimePayloadStore(fixture.Instance, new());
         foreach (var asset in fixture.Prepared.Plan.ReadWire().Assets)
         {

@@ -8,7 +8,7 @@ public sealed class AttemptCoordinatorTests
     [Fact(DisplayName = "Every Step Is Collected And Its Configuration Restored Before The Next Preparation And Final Publication")]
     public async Task OrdersStepCompletion()
     {
-        var session = new Session(); var result = await new ExecutionAttemptCoordinator().RunAsync(session);
+        var session = new Session(); var result = await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Equal(session.Receipt, result);
         Assert.False(session.RestoredUncollectedStep);
         Assert.True(session.PreparedSuccessorAfterRestoringPredecessor);
@@ -22,7 +22,7 @@ public sealed class AttemptCoordinatorTests
     public async Task CollectsCancelledPreparation(bool afterPreparation)
     {
         var session = new Session { CancelBeforePreparation = !afterPreparation, CancelAfterPreparation = afterPreparation };
-        await new ExecutionAttemptCoordinator().RunAsync(session);
+        await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.False(session.HasEnteredEffect); Assert.DoesNotContain(session.Trace, item => item.StartsWith("enter:", StringComparison.Ordinal));
         Assert.DoesNotContain(session.Trace, item => item.StartsWith("execute:", StringComparison.Ordinal));
         Assert.DoesNotContain("prepare:b", session.Trace); Assert.DoesNotContain("applied", session.Trace);
@@ -44,7 +44,7 @@ public sealed class AttemptCoordinatorTests
     public async Task RecoversFailedExecution()
     {
         var session = new Session { ExecutionFailure = new IOException("fixture_execution_failed") };
-        var error = await Assert.ThrowsAsync<IOException>(() => new ExecutionAttemptCoordinator().RunAsync(session));
+        var error = await Assert.ThrowsAsync<IOException>(() => new ExecutionAttemptCoordinator().RunAsync(session, default));
         Assert.Equal("fixture_execution_failed", error.Message); Assert.Equal("quarantine", session.Trace.Last());
         Assert.DoesNotContain("prepare:b", session.Trace); Assert.DoesNotContain(session.Trace, item => item.StartsWith("commit:", StringComparison.Ordinal));
     }
@@ -53,7 +53,7 @@ public sealed class AttemptCoordinatorTests
     public async Task BlocksFailedRestoration()
     {
         var session = new Session { FailRestoration = true };
-        await Assert.ThrowsAsync<IOException>(() => new ExecutionAttemptCoordinator().RunAsync(session));
+        await Assert.ThrowsAsync<IOException>(() => new ExecutionAttemptCoordinator().RunAsync(session, default));
         Assert.Contains("collect:a", session.Trace); Assert.Contains("restore:a", session.Trace); Assert.Equal("quarantine", session.Trace.Last());
         Assert.DoesNotContain("prepare:b", session.Trace); Assert.DoesNotContain(session.Trace, item => item.StartsWith("commit:", StringComparison.Ordinal));
     }
@@ -62,7 +62,7 @@ public sealed class AttemptCoordinatorTests
     public async Task StopsExhaustedBudget()
     {
         var session = new Session { ExhaustAfterFirstRestore = true };
-        await new ExecutionAttemptCoordinator().RunAsync(session);
+        await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Contains("restore:a", session.Trace); Assert.DoesNotContain("prepare:b", session.Trace);
         Assert.Contains("freeze:TotalBudgetExhausted", session.Trace); Assert.Equal("commit:TotalBudgetExhausted", session.Trace.Last());
     }
@@ -71,7 +71,7 @@ public sealed class AttemptCoordinatorTests
     public async Task PreservesTargetFailure()
     {
         var session = new Session { ExecutionStop = ExecutionStopReason.TargetUnavailable };
-        await new ExecutionAttemptCoordinator().RunAsync(session);
+        await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.DoesNotContain("prepare:b", session.Trace);
         Assert.Equal(new[] { "freeze:TargetUnavailable", "collectRemaining", "closeSuffix", "applied", "restoreRemaining", "commit:TargetUnavailable" },
             session.Trace.TakeLast(6));
@@ -81,7 +81,7 @@ public sealed class AttemptCoordinatorTests
     public async Task FreezesStepOrder()
     {
         var session = new Session { MutateStepList = true };
-        await new ExecutionAttemptCoordinator().RunAsync(session);
+        await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Empty(session.StepIds); Assert.Equal(new[] { "prepare:a", "prepare:b" }, session.Trace.Where(item => item.StartsWith("prepare:", StringComparison.Ordinal)));
     }
 
@@ -90,7 +90,7 @@ public sealed class AttemptCoordinatorTests
     {
         var session = new Session { InvalidStop = true };
         Assert.Equal("execution_stop_request_invalid", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            new ExecutionAttemptCoordinator().RunAsync(session))).Message);
+            new ExecutionAttemptCoordinator().RunAsync(session, default))).Message);
         Assert.Equal(new[] { "groups", "quarantine" }, session.Trace);
     }
 

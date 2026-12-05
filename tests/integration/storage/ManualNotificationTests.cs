@@ -3,9 +3,9 @@ using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -23,19 +23,19 @@ public sealed class ManualNotificationTests
         using var execution = new ExecutionAdmissionFixture(); using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new());
         await using var notifications = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease, execution.Resources, execution.Index, secrets);
-        notifications.BindSchedules(schedules); notifications.InitializeStartup();
+        notifications.BindSchedules(schedules); notifications.InitializeStartup(null);
         var target = Guid.NewGuid(); var missing = Guid.NewGuid(); var taskId = Guid.NewGuid();
-        var targets = new NotificationCatalogService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new());
+        var targets = new NotificationCatalogService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new(), null);
         using (var url = new SecretValue(sink.Address.AbsoluteUri))
             _ = await targets.SaveAsync(Guid.NewGuid(), "fixture:notify", 0, target, 0,
                 new("manual target", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
                     WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" }),
-                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, null, null, null, null, null), managedManifestEdit: manifest =>
+            portDependencies: new(schedules, null, null, null, null, null, null, null, null, null), managedManifestEdit: manifest =>
             {
                 manifest["capabilities"]!.AsArray().Add("schedule.register");
                 manifest["capabilities"]!.AsArray().Add("notification.submit");
@@ -50,7 +50,7 @@ public sealed class ManualNotificationTests
             using var clientLifetime = new CancellationTokenSource();
             _ = await frontend.InvokeAsync("manual-run", operation, "fixture:notify", false,
                 JsonSerializer.SerializeToUtf8Bytes(new { taskId, revision = 7 }), () => { }, default,
-                clientId: Guid.NewGuid(), clientLifetime: clientLifetime.Token); clientLifetime.Cancel();
+                clientId: Guid.NewGuid(), clientLifetime: clientLifetime.Token, contentType: "application/json", fileName: null); clientLifetime.Cancel();
             if (failFanout)
             {
                 await WaitFile("manual-notification-failed");
@@ -68,7 +68,7 @@ public sealed class ManualNotificationTests
             Assert.Equal(0, execution.Count("notification_scheduled_sources")); Assert.Equal(0, execution.Count("scheduled_provider_occurrences"));
             Assert.Equal(0, execution.Count("schedule_minute_claims"));
             await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => frontend.InvokeAsync("manual-notify", Guid.NewGuid(), "fixture:notify", false,
-                "{}"u8.ToArray(), () => { }, default, clientId: Guid.NewGuid()).AsTask());
+                "{}"u8.ToArray(), () => { }, default, clientId: Guid.NewGuid(), contentType: "application/json", fileName: null, clientLifetime: default).AsTask());
             var closeSession = Guid.NewGuid(); Assert.Null(execution.Lifecycle.RequestClose(closeSession, Guid.NewGuid()).Permit);
             Assert.Equal(HostLifecyclePhase.Draining, execution.Lifecycle.Phase);
             File.WriteAllText(Path.Combine(directory, "manual-notification-release"), "release");

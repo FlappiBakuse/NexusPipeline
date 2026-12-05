@@ -4,9 +4,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -9,10 +10,10 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -43,7 +44,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         var started = Stopwatch.GetTimestamp();
         var admission = new MeasuredAdmission(new ScheduledExecutionAdmission(source.Instance, source.Database, source.Lease,
             fixture.Base.Service, clock), started);
-        var scheduler = new ScheduleRuntimeService(fixture.Store, admission, clock);
+        var scheduler = new ScheduleRuntimeService(fixture.Store, admission, clock, null, null, null, null, null, null, null, null);
         try
         {
             await scheduler.TickAsync();
@@ -110,7 +111,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         var receipts = new Dictionary<Guid, AttemptReceipt>();
         for (var index = 0; index < count; index++)
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.True(receipts.TryAdd(receipt.Facts.RunId, receipt));
         }
         var completeMs = phase.Elapsed.TotalMilliseconds;
@@ -120,7 +121,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Equal(count, fixture.Count("journal_writer_job_roots"));
         Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         await fixture.Scheduler.TickAsync();
-        Assert.Null(await fixture.Consumer.RunNextAsync());
+        Assert.Null(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(count * 3, fixture.Count("execution_run_budget_observations"));
 
         var reopened = NexusStateDatabase.ObserveMaintenancePeer(source.Instance);
@@ -243,7 +244,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         var minuteWriteReached = false;
         SQLitePCL.strdelegate_trace trace = (_, sql) =>
             minuteWriteReached |= sql.StartsWith("BEGIN IMMEDIATE", StringComparison.Ordinal);
-        using (var writer = DatabaseConnections.Open(path))
+        using (var writer = DatabaseConnections.Open(path, false, true))
         {
             using var setup = writer.BeginTransaction(deferred: false);
             ScheduleCapacityHistory.Seed(writer, setup);
@@ -313,7 +314,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
             catch (Exception error) { writeError = error; }
         };
         SQLitePCL.sqlite3 handle;
-        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath))
+        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath, false, true))
         {
             handle = writer.Handle!;
             SQLitePCL.raw.sqlite3_trace(handle, inject, null);
@@ -392,7 +393,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Equal(0, fixture.Count("operation_journals"));
         ScheduleMinuteInventory.Verify(fixture.Source.Database);
         var origin = Assert.Throws<IOException>(() => PreparedExecutionOrigin.Capture(
-            fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, occurrence.Frozen.OccurrenceId));
+            fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, occurrence.Frozen.OccurrenceId, false, false));
         Assert.Equal("execution_occurrence_blocked", origin.Message);
         await fixture.Scheduler.TickAsync();
         Assert.Equal(1, fixture.Count("schedule_occurrence_outcomes"));
@@ -416,21 +417,21 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         fixture.Source.Lease.Dispose();
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
         var index = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var inbox = new ExecutionAdmissionInbox();
         var service = new ExecutionAdmissionService(fixture.Source.Instance, fixture.Source.Database, new(), lease,
-            resources, index, inbox, new(5, 6, 7));
+            resources, index, inbox, new(5, 6, 7), null, null, null, null);
         var store = new ScheduleOccurrenceStore(fixture.Source.Instance, fixture.Source.Database, lease, resources, fixture.Clock);
         var scheduler = new ScheduleRuntimeService(store, new ScheduledExecutionAdmission(fixture.Source.Instance,
-            fixture.Source.Database, lease, service, fixture.Clock), fixture.Clock);
+            fixture.Source.Database, lease, service, fixture.Clock), fixture.Clock, null, null, null, null, null, null, null, null);
         await scheduler.TickAsync(); await scheduler.StopAsync();
         Assert.Equal(saved, fixture.Budget(occurrence.Frozen.RunId));
         Assert.Empty(store.ReadWaiting(64)); Assert.Equal(0, inbox.PendingCount);
         Assert.Equal(1, fixture.Count("schedule_occurrence_outcomes"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         var rejected = Assert.Throws<IOException>(() => service.StartScheduled(
-            PreparedExecutionOrigin.Capture(fixture.Source.Instance, fixture.Source.Database, lease, occurrence.Frozen.OccurrenceId),
+            PreparedExecutionOrigin.Capture(fixture.Source.Instance, fixture.Source.Database, lease, occurrence.Frozen.OccurrenceId, false, false),
             DateTimeOffset.UtcNow));
         Assert.Equal("execution_occurrence_blocked", rejected.Message);
     }
@@ -441,7 +442,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         var clock = new MovingScheduleClock(DateTimeOffset.UtcNow);
         using var fixture = new ScheduleNativeFixture(clock);
         var checkpoint = fixture.Store.ReadCheckpoint();
-        var scan = ScheduleMinutePolicy.Scan(fixture.Source.Instance.InstanceId, fixture.Source.Definitions.Read(), checkpoint.Watermark, clock.GetUtcNow());
+        var scan = ScheduleMinutePolicy.Scan(fixture.Source.Instance.InstanceId, fixture.Source.Definitions.Read(), checkpoint.Watermark, clock.GetUtcNow(), null);
         clock.Advance();
         Assert.Equal("schedule_scan_changed", Assert.Throws<IOException>(() => fixture.Store.CommitMinute(scan)).Message);
         var calls = clock.ReadCount;

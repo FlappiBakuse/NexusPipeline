@@ -3,8 +3,9 @@ using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -119,7 +120,7 @@ public sealed class ConfigurationPlanTests
         var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(root), archive.Capture(target, CancellationToken.None), archive.Capture(candidatePath, CancellationToken.None));
-        return new(root, instance.RuntimeRoot, plan, new(instance, contracts, blobs), blobs, scanner);
+        return new(root, instance.RuntimeRoot, plan, new(instance, blobs), blobs, scanner);
     }
 
     private static void Prepare(string path, string shape)

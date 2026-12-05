@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Media;
 
@@ -27,7 +27,7 @@ internal static class OwnedCaptureCommand
         Exception? primary = null;
         try
         {
-            job.ObserveProcessIdentities(_ => { });
+            job.ObserveProcessIdentities(_ => { }, null);
             cancellation.ThrowIfCancellationRequested();
             output = new OwnedProcessOutput();
             var root = job.Start(image.Path, arguments, Path.GetDirectoryName(image.Path)!,

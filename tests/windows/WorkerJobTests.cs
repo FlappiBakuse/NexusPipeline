@@ -36,7 +36,7 @@ public sealed class WorkerJobTests
                 using var stream = new FileStream(receipt, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
                 stream.Write(JsonSerializer.SerializeToUtf8Bytes(observed));
                 stream.Flush(flushToDisk: true);
-            });
+            }, null);
             await AwaitFileAsync(ready);
             using var output = JsonDocument.Parse(File.ReadAllBytes(ready));
             Assert.Equal(identity.ProcessId, output.RootElement.GetProperty("processId").GetInt32());
@@ -71,7 +71,7 @@ public sealed class WorkerJobTests
             {
                 original = identity;
                 throw new IOException("Controlled durable registration failure");
-            }));
+            }, null));
         var actual = Assert.IsType<OwnedWorkerIdentity>(original);
         var process = new ProcessIdentity(actual.ProcessId, actual.CreatedAtUtc, actual.ImagePath, actual.ImageSha256, actual.UserSid, actual.IsElevated);
         var elapsed = Stopwatch.StartNew();

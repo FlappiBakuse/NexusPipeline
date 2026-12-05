@@ -6,7 +6,7 @@ namespace NexusPipeline.Platform.Media;
 
 internal static class PngScanlineEncoder
 {
-    internal static void Write(Stream output, int width, int height, Action<int, byte[]> readBgraRow, bool alpha = false)
+    internal static void Write(Stream output, int width, int height, Action<int, byte[]> readBgraRow, bool alpha)
     {
         if (width is < 1 or > 8192 || height is < 1 or > 8192 || (long)width * height > 33554432)
             throw new IOException("capture_dimensions_invalid");

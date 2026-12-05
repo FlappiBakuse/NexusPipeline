@@ -1,5 +1,6 @@
 import type { UiElement } from '@nexuspipeline/extension-sdk';
-import { t } from '../app/locale';
+import { t, locale } from '../app/locale';
+import { onMounted, onUpdated, ref, watch, type Ref, type ObjectDirective } from 'vue';
 
 const observed = new WeakSet<HTMLElement>();
 let toast: UiElement<'nexus-toast'> | undefined;
@@ -56,3 +57,40 @@ export function validateForm(root: HTMLElement | undefined): boolean {
   toast.message = t('请修正无效字段后再保存。');
   return false;
 }
+
+export function useFormLabel(root: Ref<HTMLElement | undefined>, attrs: Record<string, unknown>) {
+  const label = ref('');
+  function refresh(): void {
+    label.value = String(attrs['aria-label'] || root.value?.closest('label')?.textContent?.trim() || '');
+  }
+  onMounted(refresh);
+  onUpdated(refresh);
+  watch(locale, refresh, { flush: 'post' });
+  return label;
+}
+
+const owners = new WeakMap<HTMLElement, UiElement<'nexus-tooltip'>>();
+
+function update(element: HTMLElement, text: string | undefined): void {
+  let tooltip = owners.get(element);
+  if (!text) {
+    tooltip?.remove();
+    owners.delete(element);
+    return;
+  }
+  if (!tooltip) {
+    tooltip = document.createElement('nexus-tooltip') as UiElement<'nexus-tooltip'>;
+    tooltip.anchor = element;
+    const caption = element.querySelector(':scope > .field-help-caption');
+    if (caption) caption.append(tooltip);
+    else element.after(tooltip);
+    owners.set(element, tooltip);
+  }
+  tooltip.content = text;
+}
+
+export const fieldHelp: ObjectDirective<HTMLElement, string | undefined> = {
+  mounted: (element, binding) => update(element, binding.value),
+  updated: (element, binding) => update(element, binding.value),
+  beforeUnmount: (element) => update(element, undefined)
+};

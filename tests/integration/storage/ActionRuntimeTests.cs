@@ -3,10 +3,10 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Scheduling;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -26,7 +26,7 @@ public sealed class ActionRuntimeTests
         }
         EditQueue(queue => queue with { RunOnStartup = true });
         var startup = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, TimeProvider.System);
-        _ = startup.Commit(); Assert.Single(startup.ReadWaiting());
+        _ = startup.Commit(); Assert.Single(startup.ReadWaiting(64));
         EditQueue(queue => queue with { RunOnStartup = false });
         var receipt = await fixture.RunToReceipt();
         Assert.Equal(HostLifecyclePhase.Draining, fixture.Base.Lifecycle.Phase);
@@ -34,7 +34,7 @@ public sealed class ActionRuntimeTests
         Assert.Null(fixture.Completion.Read(fixture.Completion.PendingOperationId.Value));
         Assert.Null(fixture.Base.Resources.TryAcquire(Guid.NewGuid(), [new("unrelated", ResourceClaimMode.Mutation)]).Lease);
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, startup, fixture.Base.Service, TimeProvider.System);
-        dispatch.Tick(default, canCommit: false); Assert.Empty(startup.ReadWaiting());
+        dispatch.Tick(default, canCommit: false, conflicts: null); Assert.Empty(startup.ReadWaiting(64));
         var countdown = await fixture.WaitFor(CompletionEffectPhase.Countdown);
         await fixture.Completion.CancelAsync(countdown.OperationId, CompletionActionStore.HostSubject, default);
         Assert.Equal(0, fixture.Power.Calls);

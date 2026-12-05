@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Security;
@@ -53,7 +54,7 @@ internal sealed class StartupProgress : IDisposable
             Advance(StartupStage.OpeningInstance);
             _desktop = Task.Run(() =>
             {
-                using var profile = StartupProfile.Begin("desktop.launch");
+                using var profile = StartupProfile.Begin("desktop.launch", null);
                 var desktop = new OwnedDesktop(instance, payloadRoot, _signer, Intent, presentation.Desktop.MinimizeToTray, _channel,
                     presentation.Locale == HostLocale.ZhCn ? "zh-CN" : "en-US", presentation.Theme);
                 try { desktop.Start(); return desktop; }

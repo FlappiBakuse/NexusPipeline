@@ -4,8 +4,8 @@ using NexusPipeline.Host.Composition;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Host.Lifecycle;
@@ -29,7 +29,7 @@ internal static class MaintenanceHostStart
             void Enter(string value)
             {
                 stage = value;
-                MaintenanceDiagnostic.Record(instance, operationId, "startup", stage);
+                MaintenanceDiagnostic.Record(instance, operationId, "startup", stage, null, null, default);
             }
             Enter("entry");
             var roots = new PayloadApplyRoots(options.InstalledRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
@@ -72,7 +72,7 @@ internal static class MaintenanceHostStart
                 await startup.AwaitHelperAsync(handoff.Token);
                 Enter("verify-receipt");
                 if (restored is null)
-                    new MaintenanceCommitStore(instance, database, contracts, roots, verifier).Commit(lease, startup, options.JobName);
+                    new MaintenanceCommitStore(instance, database, contracts, roots, verifier, null).Commit(lease, startup, options.JobName);
                 else
                 {
                     var completed = startup.RequireCompleted(lease);
@@ -86,19 +86,19 @@ internal static class MaintenanceHostStart
                 using var origin = startup.DetachCompletedOrigin(lease);
                 startup.Dispose(); bootstrap.Dispose(); producer.Dispose(); restored?.Dispose();
                 Enter("application");
-                return await NexusPipeline.Host.Desktop.DesktopStartup.RunAsync(instance.RuntimeRoot, null, startupLease: lease, maintenanceOrigin: origin, resumeWindow: windowIntent);
+                return await NexusPipeline.Host.Desktop.DesktopStartup.RunAsync(instance.RuntimeRoot, null, startupLease: lease, maintenanceOrigin: origin, resumeWindow: windowIntent, nativeClientProcessId: default, launchDesktop: false, installationBundle: default, showStartupProgress: false);
             }
             catch (Exception error)
             {
                 // Releasing the startup origin can terminate this process before outer failure handling.
-                MaintenanceDiagnostic.Record(instance, operationId, "startup", stage, error);
+                MaintenanceDiagnostic.Record(instance, operationId, "startup", stage, error, null, default);
                 throw;
             }
         }
         catch (Exception error) when (error is IOException or ArgumentException or System.Text.Json.JsonException or
             System.ComponentModel.Win32Exception or UnauthorizedAccessException or OperationCanceledException or InvalidOperationException)
         {
-            MaintenanceDiagnostic.Record(observedInstance, operationId, "startup", stage, error);
+            MaintenanceDiagnostic.Record(observedInstance, operationId, "startup", stage, error, null, default);
             Console.Error.WriteLine("maintenance_candidate_startup_rejected");
             return 1;
         }

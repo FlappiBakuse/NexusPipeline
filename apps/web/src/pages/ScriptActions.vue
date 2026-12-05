@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
 import { automationBundle } from '../control/automation';
-import { BlobDownloads } from '../control/blob-downloads';
+import { BlobDownloads } from '../control/media-pool';
 import { t } from '../app/locale';
 
 const props = defineProps<{

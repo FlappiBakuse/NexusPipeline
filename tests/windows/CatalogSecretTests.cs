@@ -4,8 +4,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Security;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,7 +23,7 @@ public sealed class CatalogSecretTests
         using var secret = new SecretValue("notification-original-signing-secret");
         var input = new NotificationTaskInput("original", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default);
         var original = await service.SaveAsync(originalOperation, "local:notification-fixture", 0, taskId, 0, input,
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url), new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, secret)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url), new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, secret)], default);
         var oldUrl = await Status(runtime, taskId, NotificationSecretField.WebhookUrl);
         var oldSecret = await Status(runtime, taskId, NotificationSecretField.WebhookSecret);
         Assert.True(oldUrl.IsReadable); Assert.True(oldSecret.IsReadable);
@@ -33,24 +32,24 @@ public sealed class CatalogSecretTests
         using var replacement = new SecretValue("https://notification-fixture.invalid/replacement");
         var next = await service.SaveAsync(Guid.NewGuid(), "local:notification-fixture", 1, taskId, 1, input with { Name = "replacement" },
             [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement),
-             new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Clear, null)]);
+             new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Clear, null)], default);
         Assert.Equal(2, next.Revision);
         var replaced = await Status(runtime, taskId, NotificationSecretField.WebhookUrl);
         Assert.Equal(2, replaced.Revision); Assert.NotEqual(oldUrl.SecretId, replaced.SecretId);
         Assert.False((await Status(runtime, taskId, NotificationSecretField.WebhookSecret)).IsConfigured);
         AssertMaterial(runtime, taskId, NotificationSecretField.WebhookUrl, replaced.SecretId!.Value, "https://notification-fixture.invalid/replacement");
         var replay = await service.SaveAsync(originalOperation, "local:notification-fixture", 0, taskId, 0, input,
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url), new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, secret)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url), new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, secret)], default);
         Assert.Equal(original.Revision, replay.Revision);
         Assert.Equal(original.Tasks.ToArray(), replay.Tasks.ToArray());
         Assert.Equal(replaced, await Status(runtime, taskId, NotificationSecretField.WebhookUrl));
-        var deleted = await service.DeleteAsync(Guid.NewGuid(), "local:notification-fixture", 2, taskId, 2);
+        var deleted = await service.DeleteAsync(Guid.NewGuid(), "local:notification-fixture", 2, taskId, 2, default);
         Assert.Empty(deleted.Tasks);
         var rejectedOperation = Guid.NewGuid();
         var error = await Assert.ThrowsAsync<IOException>(async () =>
-            await service.SaveAsync(rejectedOperation, "local:notification-fixture", 3, taskId, 0, input, []));
+            await service.SaveAsync(rejectedOperation, "local:notification-fixture", 3, taskId, 0, input, [], default));
         Assert.Equal("notification_task_id_retired", error.Message);
-        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT 1 FROM main.operations WHERE operation_id=$id;";
         command.Parameters.AddWithValue("$id", rejectedOperation.ToString("D"));
         Assert.Null(command.ExecuteScalar());
@@ -66,7 +65,7 @@ public sealed class CatalogSecretTests
         using var oldSecretValue = new SecretValue("notification-before");
         await service.SaveAsync(Guid.NewGuid(), "local:notification-fixture", 0, taskId, 0, input,
             [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, oldUrlValue),
-             new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, oldSecretValue)]);
+             new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, oldSecretValue)], default);
         var oldUrl = await Status(runtime, taskId, NotificationSecretField.WebhookUrl);
         var oldSecret = await Status(runtime, taskId, NotificationSecretField.WebhookSecret);
         using var newUrl = new SecretValue("https://notification-fixture.invalid/after");
@@ -77,7 +76,7 @@ public sealed class CatalogSecretTests
         using var prepared = new NotificationCatalogPreparation(runtime.Instance, runtime.Database).Freeze(
             operationId, "local:notification-fixture", new(NotificationCatalogChange.Save, 1, taskId, 1, input with { Name = "after" }, [], null),
             [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, newUrl),
-             new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Set, newSecret)]);
+             new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Set, newSecret)], null);
         ExecuteSql(runtime, "CREATE TRIGGER main.notification_final_fault BEFORE INSERT ON operation_deduplication WHEN json_type(NEW.receipt_json,'$.publication')='object' BEGIN SELECT RAISE(ABORT,'notification_final_fault'); END;");
         var acceptance = new NotificationCatalogAcceptance(runtime.Instance, runtime.Database);
         Assert.Throws<SqliteException>(() => acceptance.Accept(prepared, DateTimeOffset.UtcNow));
@@ -86,7 +85,7 @@ public sealed class CatalogSecretTests
         Assert.Equal(oldSecret, await Status(runtime, taskId, NotificationSecretField.WebhookSecret));
         AssertMaterial(runtime, taskId, NotificationSecretField.WebhookUrl, oldUrl.SecretId!.Value, "https://notification-fixture.invalid/before");
         AssertMaterial(runtime, taskId, NotificationSecretField.WebhookSecret, oldSecret.SecretId!.Value, "notification-before");
-        using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, allowPooling: true))
         {
             Assert.Null(NotificationCatalogRows.ReadReceipt(connection, null, operationId));
         }
@@ -99,14 +98,14 @@ public sealed class CatalogSecretTests
     }
 
     private static NotificationCatalogService Service(SecretTestRuntime runtime) =>
-        new(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, runtime.Index, new());
+        new(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, runtime.Index, new(), null);
 
     private static ValueTask<SecretFieldStatus> Status(SecretTestRuntime runtime, Guid taskId, NotificationSecretField field) =>
         runtime.Store.GetStateAsync(SecretFieldKey.NotificationTask(runtime.Instance.InstanceId, taskId, field), default);
 
     private static void AssertMaterial(SecretTestRuntime runtime, Guid taskId, NotificationSecretField field, Guid id, string expected)
     {
-        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT protection_scheme,owner_sid,digest,size_bytes,state FROM main.secret_payloads WHERE secret_id=$id;";
         command.Parameters.AddWithValue("$id", id.ToString("D"));
@@ -120,7 +119,7 @@ public sealed class CatalogSecretTests
 
     private static void ExecuteSql(SecretTestRuntime runtime, string sql)
     {
-        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 }

@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -28,7 +29,7 @@ internal sealed class ExecutionAdmissionFixture : IDisposable
         try
         {
             Index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions"))).Recover(Source.Lease);
+                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Source.Lease);
             Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
             Service = NewService(observer);
         }
@@ -36,7 +37,7 @@ internal sealed class ExecutionAdmissionFixture : IDisposable
     }
 
     internal ExecutionAdmissionService NewService(IAttemptPersistenceObserver? observer = null) =>
-        new(Source.Instance, Source.Database, new(), Source.Lease, Resources, Index, Inbox, new(5, 6, 7), observer, judgementRuntime: _judgementRuntime);
+        new(Source.Instance, Source.Database, new(), Source.Lease, Resources, Index, Inbox, new(5, 6, 7), observer, judgementRuntime: _judgementRuntime, payloadRoots: null, providers: null);
 
     internal ExtensionCatalogFixture CreateCatalog() => new(Source.Instance, Source.Database, Source.Lease, Index, Resources, Lifecycle);
 

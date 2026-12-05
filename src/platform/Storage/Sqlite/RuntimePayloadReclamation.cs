@@ -12,10 +12,10 @@ internal static partial class RuntimePayloadReclamation
     {
         lease.VerifyHeld(instance);
         if (database.HistoryRebuildPending || database.Recovery.RequiresConfirmation) return 0;
-        var removed = database.Write(Sweep);
+        var removed = database.Write(Sweep, false);
         if (removed != 0)
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath);
+            using var connection = DatabaseConnections.Open(database.DatabasePath, false, true);
             using var checkpoint = DatabaseConnections.Command(connection, null, "PRAGMA wal_checkpoint(PASSIVE);");
             checkpoint.ExecuteNonQuery();
         }

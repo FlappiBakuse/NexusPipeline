@@ -5,12 +5,12 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -55,8 +55,8 @@ public sealed class ProjectSourceTests
         var selected = File.ReadAllBytes(fixture.ConfigurationFile!);
         ConfigurationRevisionBatch candidate;
         using (var source = new SelectedProjectSource(host.Instance, host.Database, host.Lease, host.Resources,
-            binding, 1, "maas", () => { }, draft: owner))
-        using (var mounts = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, source))
+            binding, 1, "maas", () => { }, draft: owner, actualRoot: null))
+        using (var mounts = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, source, null, null, default))
         {
             Assert.True(mounts.TryRead(file, out var first, default));
             Assert.Equal(selected, first!.Content.ToArray());
@@ -66,8 +66,8 @@ public sealed class ProjectSourceTests
         }
         File.WriteAllText(fixture.ConfigurationFile!, "{}");
         using var reopened = new SelectedProjectSource(host.Instance, host.Database, host.Lease, host.Resources,
-            binding, 1, "maas", () => { }, draft: owner);
-        using var retained = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, reopened, staged: candidate);
+            binding, 1, "maas", () => { }, draft: owner, actualRoot: null);
+        using var retained = new ProjectConfigMounts(host.Instance, host.Database, host.Lease, host.Resources, reopened, staged: candidate, actualRoot: null, cancellation: default);
         Assert.True(retained.TryRead(file, out var previous, default));
         Assert.Equal(selected, previous!.Content.ToArray());
         Assert.Empty(fixture.Revisions.ReadCurrentRevisions(binding));
@@ -80,7 +80,7 @@ public sealed class ProjectSourceTests
     {
         using var fixture = new ProjectSourceFixture(configuration: true, file: true);
         var host = fixture.Catalog;
-        using var drafts = new BindingDrafts(host.Instance, host.Database, new());
+        using var drafts = new BindingDrafts(host.Instance, host.Database, new(), null);
         var definitions = new AutomationDefinitionStore(host.Database);
         var catalog = definitions.Read(); var script = Assert.Single(catalog.Scripts);
         var user = new AutomationUser(Guid.NewGuid(), 0, "Draft account", 2);
@@ -88,7 +88,7 @@ public sealed class ProjectSourceTests
         var owner = new DraftBindingIdentity(user.Id, script.Id, script.Revision);
         var candidate = Guid.NewGuid(); var parent = Guid.NewGuid();
         var key = new SecretFieldKey("maa-framework", binding.Id, "password");
-        var fields = new SecretFieldStore(host.Instance, host.Database);
+        var fields = new SecretFieldStore(host.Instance, host.Database, null);
         var saved = fixture.Revisions.Read(fixture.Address)!;
         var address = new ConfigurationAddress(binding.Id, "account");
         var batch = new ConfigurationRevisionBatch([new(address, 0, 1, saved.Contract, saved.Tree, ConfigurationUpdateKind.Manual)]);
@@ -101,7 +101,7 @@ public sealed class ProjectSourceTests
         var file = Path.Combine(host.Instance.RuntimeRoot, "secrets", "payloads", $"{protectedFile.Id:D}-{protectedFile.Payload.Sha256}.dpapi");
         Assert.Throws<OperationConflictException>(() => encrypted.RequireProofs(
             DraftProjectSecrets.Proofs(host.Instance, host.Database, candidate, "maa-framework", binding.Id, Edits(changed))));
-        drafts.StageManaged(candidate, "editor", new string('a', 64), owner, batch, encrypted);
+        drafts.StageManaged(candidate, "editor", new string('a', 64), owner, batch, encrypted, null);
         Assert.Contains(new ResourceClaim("secrets:fields", ResourceClaimMode.Mutation), drafts.Claims([candidate], "editor"));
         Assert.Throws<ConfigurationException>(() => drafts.ReadProtections(candidate, "other", binding.Id, owner));
         Assert.False(File.Exists(file));
@@ -120,7 +120,7 @@ public sealed class ProjectSourceTests
             {
                 encrypted.Publish(connection, transaction, parent, DateTimeOffset.UtcNow);
                 throw new IOException("fixture rollback");
-            }));
+            }, false));
         }
         Assert.False(File.Exists(file)); Assert.False((await fields.GetStateAsync(key, default)).IsConfigured);
         var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding], [], [], []);
@@ -154,7 +154,7 @@ public sealed class ProjectSourceTests
     {
         using var fixture = new ProjectSourceFixture(configuration: true, file: true);
         var host = fixture.Catalog;
-        using var drafts = new BindingDrafts(host.Instance, host.Database, new());
+        using var drafts = new BindingDrafts(host.Instance, host.Database, new(), null);
         var definitions = new AutomationDefinitionStore(host.Database);
         var catalog = definitions.Read();
         var script = Assert.Single(catalog.Scripts);
@@ -169,7 +169,7 @@ public sealed class ProjectSourceTests
             new(id, "0.1.0", ExtensionPackageKind.ManagedCode, digest, digest), Guid.NewGuid(), new("fixture", 1, digest));
         var project = new DraftProjectContract(root.Id, root.Revision, Previous(script.ExtensionId!), Previous("maa-framework"));
         drafts.StageManaged(candidate, "editor", digest, owner,
-            new([new(ProjectChoiceStore.Address(binding.Id), 0, 1, saved.Contract, saved.Tree, ConfigurationUpdateKind.Manual)]), project: project);
+            new([new(ProjectChoiceStore.Address(binding.Id), 0, 1, saved.Contract, saved.Tree, ConfigurationUpdateKind.Manual)]), project: project, secrets: null);
         Assert.Contains(new ResourceClaim("extension:maa-framework", ResourceClaimMode.Reference), drafts.Claims([candidate], "editor"));
         var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding], [], [], []);
         var operation = AutomationDefinitionStore.DraftIdentity(Guid.NewGuid(), "editor", changes, [candidate]);
@@ -197,7 +197,7 @@ public sealed class ProjectSourceTests
         Guid Stage()
         {
             var id = Guid.NewGuid();
-            drafts.StageManaged(id, "editor", digest, owner, batch);
+            drafts.StageManaged(id, "editor", digest, owner, batch, null, null);
             return id;
         }
         var abandoned = Stage();
@@ -342,8 +342,8 @@ public sealed class ProjectSourceTests
         using var fixture = new ProjectSourceFixture(); fixture.Write("interface.json", "{}"u8.ToArray());
         using var source = fixture.Open(); Assert.NotNull(source.Read("interface.json", default));
         Assert.Null(source.Read("missing.json", default));
-        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "interface.json"))).Lease);
-        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "missing.json"))).Lease);
+        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "interface.json"), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease);
+        Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(Path.Combine(fixture.Path, "missing.json"), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease);
         Assert.Throws<IOException>(() => File.WriteAllText(Path.Combine(fixture.Path, "interface.json"), "changed"));
         Assert.Throws<IOException>(() => File.Delete(Path.Combine(fixture.Path, "interface.json")));
         Assert.Throws<IOException>(() => Directory.Move(fixture.Path, fixture.Path + "-moved"));
@@ -446,8 +446,8 @@ internal sealed class ProjectSourceFixture : IDisposable
             if (importConfiguration)
             {
                 File.AppendAllText(ConfigurationFile, "\n");
-                var importer = new ConfigurationImportService(Catalog.Instance, Catalog.Database, Catalog.Contracts, Catalog.Lease, Catalog.Resources);
-                _ = importer.Import("fixture", new(Guid.NewGuid(), Binding, 1, script.Revision, [new("account", 0)]), DateTimeOffset.UtcNow);
+                var importer = new ConfigurationImportService(Catalog.Instance, Catalog.Database, Catalog.Contracts, Catalog.Lease, Catalog.Resources, null, null);
+                _ = importer.Import("fixture", new(Guid.NewGuid(), Binding, 1, script.Revision, [new("account", 0)]), DateTimeOffset.UtcNow, default, false, null, null);
             }
             else
             {
@@ -460,10 +460,10 @@ internal sealed class ProjectSourceFixture : IDisposable
 
     internal void Write(string path, byte[] bytes) => File.WriteAllBytes(System.IO.Path.Combine(Path, path), bytes);
     internal SelectedProjectSource Open(Action? check = null) => new(Catalog.Instance, Catalog.Database, Catalog.Lease, Catalog.Resources,
-        Binding, 1, _extensionId, check ?? (() => { }));
+        Binding, 1, _extensionId, check ?? (() => { }), null, null);
     internal void Save(ConfigurationRevisionChange change)
     {
-        var batch = new ConfigurationRevisionBatch([change]); var store = new ConfigurationBatchStore(Catalog.Instance, Catalog.Database, new());
+        var batch = new ConfigurationRevisionBatch([change]); var store = new ConfigurationBatchStore(Catalog.Instance, Catalog.Database, new(), null);
         using var prepared = store.Prepare(batch);
         store.Commit(ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow);
     }

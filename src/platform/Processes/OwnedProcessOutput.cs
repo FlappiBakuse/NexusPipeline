@@ -35,7 +35,7 @@ public sealed class OwnedProcessOutput : IDisposable
     }
 
     internal bool Create(string image, StringBuilder commandLine, string directory, out JobNative.ProcessInformation process,
-        SafeKernelHandle? maintenanceStartupJob = null, IntPtr frozenEnvironment = default)
+        SafeKernelHandle? maintenanceStartupJob, IntPtr frozenEnvironment)
     {
         lock (_gate)
         {
@@ -111,7 +111,7 @@ internal sealed class ProcessHandleAttributes : IDisposable
     private SafeKernelHandle? _job;
     private bool _jobRetained, _initialized;
 
-    internal ProcessHandleAttributes(IntPtr[] handles, SafeKernelHandle? maintenanceStartupJob = null)
+    internal ProcessHandleAttributes(IntPtr[] handles, SafeKernelHandle? maintenanceStartupJob)
     {
         try
         {

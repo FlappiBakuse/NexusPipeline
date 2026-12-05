@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -40,7 +40,7 @@ public sealed class SpecializedProtocolTests
         var secrets = new SecretAccessPolicy(source.Instance, source.Database, source.Lease, execution.Resources);
         using var installed = new InstallRuntimeFixture(catalog: execution.CreateCatalog(),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive,
-            portDependencies: new(null, null, secrets, null, null, null));
+            portDependencies: new(null, null, secrets, null, null, null, null, null, null, null));
         try
         {
             var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
@@ -81,9 +81,8 @@ public sealed class SpecializedProtocolTests
                 var actual = JsonSerializer.SerializeToNode(result)!;
                 foreach (var expectation in vector.GetProperty("expect").EnumerateObject())
                 {
-                    JsonNode? value = actual;
-                    foreach (var step in expectation.Name.Split('.'))
-                        value = value is JsonArray array ? array[int.Parse(step, System.Globalization.CultureInfo.InvariantCulture)] : value![step];
+                    var value = expectation.Name.Split('.').Aggregate<string, JsonNode?>(actual, (current, step) =>
+                        current is JsonArray array ? array[int.Parse(step, System.Globalization.CultureInfo.InvariantCulture)] : current![step]);
                     Assert.True(JsonNode.DeepEquals(value, JsonNode.Parse(expectation.Value.GetRawText())),
                         vector.GetProperty("name").GetString() + ": " + expectation.Name);
                 }

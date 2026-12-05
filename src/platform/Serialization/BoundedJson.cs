@@ -4,13 +4,13 @@ namespace NexusPipeline.Platform.Serialization;
 
 public static class BoundedJson
 {
-    public static byte[] Serialize<T>(T value, JsonSerializerOptions? options = null)
+    public static byte[] Serialize<T>(T value, JsonSerializerOptions? options)
         => Serialize(value, options, StrictJson.MaximumBytes);
 
     internal static byte[] Serialize<T>(T value, JsonSerializerOptions? options, int maximumBytes)
     {
         if (maximumBytes is < 1 or > 32 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
-        using var output = new LimitedOutput(maximumBytes);
+        using var output = new LimitedOutput(maximumBytes, true);
         JsonSerializer.Serialize(output, value, options);
         return output.ToArray();
     }
@@ -21,7 +21,7 @@ public static class BoundedJson
         JsonSerializer.Serialize(output, value);
     }
 
-    private sealed class LimitedOutput(int maximumBytes, bool storeBytes = true) : MemoryStream
+    private sealed class LimitedOutput(int maximumBytes, bool storeBytes) : MemoryStream
     {
         public override void Write(byte[] buffer, int offset, int count)
         {

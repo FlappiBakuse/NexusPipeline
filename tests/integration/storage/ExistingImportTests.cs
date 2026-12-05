@@ -5,7 +5,7 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -75,8 +75,8 @@ public sealed class ExistingImportTests
     private static ExchangeUseCases UseCases(ExecutionAdmissionFixture fixture)
     {
         var source = fixture.Source;
-        return new(new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index),
-            new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index), new(new()));
+        return new(new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null),
+            new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null), new(new()));
     }
 
     private static AuthenticatedControlRequest Caller() => new(ControlOrigin.Remote, "existing-import", null, () => new(false, false));
@@ -93,7 +93,7 @@ public sealed class ExistingImportTests
         {
             format = "nexus.control.automation-import", version = 1, operationId = operation, action,
             expectedRevision = catalog.Revision, previewDigest = digest,
-            bundle = JsonSerializer.Deserialize<JsonElement>(new AutomationBundleCodec(new()).Encode(imported, DateTimeOffset.Parse("2026-11-01T00:00:00Z"))),
+            bundle = JsonSerializer.Deserialize<JsonElement>(new AutomationBundleCodec(new()).Encode(imported, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), default, null)),
             roots = imported.Roots.Select(value => new { value.Id, value.Path }), attachments = Array.Empty<object>()
         }, JsonSerializerOptions.Web);
 }

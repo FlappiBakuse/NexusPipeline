@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Win32;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -22,7 +22,7 @@ public sealed class InstallerTransitionTests
         var product = fixture.Product;
         var application = ApplicationTree.Capture(fixture.Scanner, product.Application, default);
         var runtime = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
-        var metadata = InstallerMetadataInventory.Capture(product.Application, product.Paths);
+        var metadata = InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation");
         using var gate = InstallerRuntimeGate.Acquire(product.Application);
         var frame = Begin(fixture);
         Assert.Equal(fixture.Identity, frame.OwnedSource!.Identity);
@@ -30,8 +30,8 @@ public sealed class InstallerTransitionTests
         Assert.Equal(product.Target.Bytes.ToArray(), frame.TargetManifest);
         Assert.True(application.Entries.SequenceEqual(frame.OwnedSource.Application.Entries));
         Assert.True(runtime.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
-        Assert.True(InstallerMetadataInventory.Equal(metadata, InstallerMetadataInventory.Capture(product.Application, product.Paths)));
-        var store = new InstallerCheckpointStore(product.Paths, "test");
+        Assert.True(InstallerMetadataInventory.Equal(metadata, InstallerMetadataInventory.Capture(product.Application, product.Paths, "installation")));
+        var store = new InstallerCheckpointStore(product.Paths, "test", "installation");
         Assert.True(InstallerSourceBinding.Equal(frame.OwnedSource, store.ReadPending(product.Application).OwnedSource));
         Assert.True(InstallerSourceBinding.Equal(frame.OwnedSource, Begin(fixture).OwnedSource));
         frame.OwnedSource.Metadata.Files[0] = frame.OwnedSource.Metadata.Files[0] with { Sha256 = new('a', 64) };
@@ -113,7 +113,7 @@ public sealed class InstallerTransitionTests
         using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: false);
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         _ = Begin(fixture);
-        var store = new InstallerCheckpointStore(fixture.Product.Paths, "test");
+        var store = new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation");
         var planned = store.Plan(fixture.Product.Application, fixture.Product.Transaction, store.Capture(fixture.Product.Application));
         var changed = InstallerCheckpointCodec.Seal(planned with { OwnedSource = null });
         var path = Path.Combine(fixture.Product.Checkpoint, "planned.protected"); File.WriteAllBytes(path, changed);
@@ -127,14 +127,14 @@ public sealed class InstallerTransitionTests
     public void CancelsUnwrittenTransition(bool initialized)
     {
         using var fixture = new InstallerOwnedTests.OwnedFixture(initialized);
-        var metadata = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths);
+        var metadata = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation");
         var application = ApplicationTree.Capture(fixture.Scanner, fixture.Product.Application, default);
         var runtime = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         _ = Begin(fixture);
         fixture.Product.Owner.CancelTransition(fixture.Product.Application, fixture.Product.Transaction, Work(fixture));
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.True(InstallerMetadataInventory.Equal(metadata, InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(metadata, InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation")));
         Assert.True(application.Entries.SequenceEqual(ApplicationTree.Capture(fixture.Scanner, fixture.Product.Application, default).Entries));
         Assert.True(runtime.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
         Assert.Equal(fixture.Identity, new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(fixture.Product.Application));

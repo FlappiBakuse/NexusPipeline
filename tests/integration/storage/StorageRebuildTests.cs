@@ -1,3 +1,6 @@
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -10,15 +13,15 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -39,7 +42,7 @@ public sealed class StorageRebuildTests
         SecretFieldStatus current;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
-            var store = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, lease));
+            var store = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, lease), null);
             current = await store.ApplyAsync(Guid.NewGuid(), currentKey, 0, SecretDisposition.Set, value, default);
             await store.ApplyAsync(Guid.NewGuid(), clearedKey, 0, SecretDisposition.Set, value, default);
             await store.ApplyAsync(Guid.NewGuid(), clearedKey, 1, SecretDisposition.Clear, null, default);
@@ -65,7 +68,7 @@ public sealed class StorageRebuildTests
         Assert.True(state.Recovery.RequiresConfirmation);
         Assert.Equal(bytes, File.ReadAllBytes(live));
         Assert.Equal(bytes, File.ReadAllBytes(unknown));
-        var recovered = new SecretFieldStore(instance, state);
+        var recovered = new SecretFieldStore(instance, state, null);
         var (content, id, revision) = await recovered.ReadVersionedAsync(currentKey, default);
         using var material = Assert.IsType<SecretValue>(content);
         material.Use(chars => Assert.True(chars.SequenceEqual("credential rebuild fixture")));
@@ -99,17 +102,17 @@ public sealed class StorageRebuildTests
         {
             var database = RuntimeStorage.Initialize(instance, lease);
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(instance.RuntimeRoot, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
-            var service = new NotificationCatalogService(instance, database, lease, new(new(index, TimeProvider.System)), index, new());
+                new(Path.Combine(instance.RuntimeRoot, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
+            var service = new NotificationCatalogService(instance, database, lease, new(new(index, TimeProvider.System)), index, new(), null);
             Assert.False(database.CheckpointPassive().Busy);
             File.Copy(layout.Database, backup);
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, task, 0, input,
                 [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url),
-                 new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, oldSecret)]);
+                 new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, oldSecret)], default);
             before = File.ReadAllBytes(document);
             beforeIdentity = PhysicalObjectIdentity.Read(document);
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 1, task, 1, input with { Name = "confirmed" },
-                [new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Clear, null)]);
+                [new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Clear, null)], default);
             using var connection = database.Open();
             publication = Guid.Parse((string)DatabaseConnections.Scalar(connection,
                 "SELECT publication_id FROM notification_config_publication WHERE singleton=1;"));
@@ -120,7 +123,7 @@ public sealed class StorageRebuildTests
         if (fault.StartsWith("old-database", StringComparison.Ordinal)) File.Move(backup, layout.Database);
         if (fault == "corrupt") File.WriteAllBytes(layout.Database, "corrupt notification state"u8.ToArray());
         if (fault == "old-database-with-marker")
-            File.WriteAllBytes(marker, RuntimeConfigStore.Encode(new
+            File.WriteAllBytes(marker, RuntimeDocumentFile.Encode(new
             {
                 revision = Guid.NewGuid(), publicationId = publication, notificationPublication = true,
                 targets = new[] { new { fileName = NotificationConfigDocument.FileName, before = ConfigFingerprint.Hash(before),
@@ -129,18 +132,18 @@ public sealed class StorageRebuildTests
 
         using var reopen = InstanceLease.Acquire(instance, new());
         var state = RuntimeStorage.Initialize(instance, reopen);
-        using var config = new RuntimeConfigStore(instance, watch: false);
-        Assert.Empty(config.Read().Diagnostics);
+        using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+        Assert.Empty(config.Read(true).Diagnostics);
         Assert.False(File.Exists(marker));
         Assert.Equal(after, File.ReadAllBytes(document));
         var saved = NotificationConfigDocument.Read(instance);
         Assert.Equal("confirmed", Assert.Single(saved.Tasks).Name);
-        var statuses = new SecretFieldStore(instance, state).ReadNotificationStates(task);
+        var statuses = new SecretFieldStore(instance, state, null).ReadNotificationStates(task, null, null);
         var active = statuses[NotificationSecretField.WebhookUrl];
         Assert.True(active.IsReadable);
         Assert.Equal(saved.SecretId(task, NotificationSecretField.WebhookUrl), active.SecretId);
         using var reader = state.Open();
-        var payload = SecretFieldStore.ReadPayload(reader, null, active.SecretId!.Value);
+        var payload = SecretFieldStore.ReadPayload(reader, null, active.SecretId!.Value, false);
         using var material = new SecretPayloadFiles(instance, new()).Read(payload,
             SecretFieldKey.NotificationTask(instance.InstanceId, task, NotificationSecretField.WebhookUrl));
         material.Use(chars => Assert.True(chars.SequenceEqual("https://notification-fixture.invalid/restored")));
@@ -166,12 +169,12 @@ public sealed class StorageRebuildTests
         File.WriteAllBytes(good, """{"fixture":true}"""u8.ToArray());
         File.WriteAllBytes(bad, "["u8.ToArray());
         var registered = new[] { Entry("bad-fixture"), Entry("good-fixture") };
-        var digest = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(registered, RuntimeConfigStore.Json));
+        var digest = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(registered, RuntimeDocumentFile.Json));
         var seal = WindowsDataProtection.Transform(digest,
-            Encoding.UTF8.GetBytes($"nexus.extensions.registry/1/{instance.InstanceId:D}"), protect: true);
+            Encoding.UTF8.GetBytes($"nexus.extensions.registry/1/{instance.InstanceId:D}"), protect: true, maximumOutputBytes: 1048576);
         if (corruptRegistry) seal[0] ^= 1;
         var registry = Path.Combine(root, "extensions", "registry.json");
-        var registryBytes = RuntimeConfigStore.Encode(new { version = 1, format = "nexus.extensions.installations",
+        var registryBytes = RuntimeDocumentFile.Encode(new { version = 1, format = "nexus.extensions.installations",
             instanceId = instance.InstanceId, installed = registered, seal });
         File.WriteAllBytes(registry, registryBytes);
         RemoveDatabase(layout);
@@ -223,7 +226,7 @@ public sealed class StorageRebuildTests
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", edit), edit, DateTimeOffset.UtcNow);
         catalog = source.Definitions.Read();
         script = catalog.Scripts.Single(item => item.Id == source.ScriptId);
-        var importer = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources);
+        var importer = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, null, null);
         var expected = new Dictionary<ConfigurationAddress, string>();
         foreach (var binding in catalog.Bindings.Where(item => item.Id == source.BindingA || item.Id == source.BindingB))
         {
@@ -235,7 +238,7 @@ public sealed class StorageRebuildTests
             }
             var request = new ConfigurationImportRequest(Guid.NewGuid(), binding.Id, binding.Revision, script.Revision,
                 names.Select(id => new ConfigurationImportResource(id, 0)).ToImmutableArray());
-            Assert.Equal(2, importer.Import("fixture", request, DateTimeOffset.UtcNow).Items.Length);
+            Assert.Equal(2, importer.Import("fixture", request, DateTimeOffset.UtcNow, default, false, null, null).Items.Length);
         }
         var renamed = catalog.Users.Single(item => item.Id == source.UserA) with { Name = "Renamed account" };
         var rename = new AutomationChanges(catalog.Revision, [], [script with { Name = "Renamed script" }], [renamed], [], [], [], []);
@@ -271,12 +274,12 @@ public sealed class StorageRebuildTests
         using var lease = InstanceLease.Acquire(instance, new());
         var database = RuntimeStorage.Initialize(instance, lease);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var preparation = new ConfigurationRunPreparation(instance, database, new(), lease, resources);
         using var owner = Assert.IsType<ResourceOperationLease>(resources.TryAcquire(fixture.Owner,
             preparation.Claims(execution, fixture.StepId, fixture.Request)).Lease);
-        using var prepared = preparation.Prepare(owner, fixture.Owner, execution, fixture.StepId, fixture.Request);
+        using var prepared = preparation.Prepare(owner, fixture.Owner, execution, fixture.StepId, fixture.Request, default);
         var candidate = prepared.Use(items => Assert.Single(items).Plan.Candidate.Snapshot);
         using var combined = JsonDocument.Parse(fixture.Read(candidate));
         Assert.Equal(17, combined.RootElement.GetProperty("count").GetInt32());
@@ -299,7 +302,7 @@ public sealed class StorageRebuildTests
         SecretFieldStatus brokenStatus;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
-            var store = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, lease));
+            var store = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, lease), null);
             _ = await store.ApplyAsync(Guid.NewGuid(), healthyKey, 0, SecretDisposition.Set, healthyVal, default);
             brokenStatus = await store.ApplyAsync(Guid.NewGuid(), brokenKey, 0, SecretDisposition.Set, brokenVal, default);
         }
@@ -313,7 +316,7 @@ public sealed class StorageRebuildTests
         {
             var state = RuntimeStorage.Initialize(instance, lease);
             Assert.Contains(state.StorageDiagnostics, d => d.Code == "secret_binding_payload_unverified");
-            var store = new SecretFieldStore(instance, state);
+            var store = new SecretFieldStore(instance, state, null);
             var (healthyContent, _, healthyRev) = await store.ReadVersionedAsync(healthyKey, default);
             using var hMat = Assert.IsType<SecretValue>(healthyContent);
             hMat.Use(chars => Assert.True(chars.SequenceEqual("healthy-secret-value")));
@@ -330,7 +333,7 @@ public sealed class StorageRebuildTests
         {
             var state = RuntimeStorage.Initialize(instance, lease);
             Assert.Empty(state.StorageDiagnostics);
-            var store = new SecretFieldStore(instance, state);
+            var store = new SecretFieldStore(instance, state, null);
             var (repairedContent, _, repairedRev) = await store.ReadVersionedAsync(brokenKey, default);
             using var rMat = Assert.IsType<SecretValue>(repairedContent);
             rMat.Use(chars => Assert.True(chars.SequenceEqual("broken-secret-value")));
@@ -387,17 +390,17 @@ public sealed class StorageRebuildTests
             NexusPipeline.Core.Execution.EngineOutcome.Unknown, NexusPipeline.Core.Execution.BusinessOutcome.Unverified,
             NexusPipeline.Core.Execution.LifecycleOutcome.Cancelled, NexusPipeline.Core.Execution.RecoveryOutcome.Restored,
             "execution_cancel_requested");
-        var record = new NexusPipeline.Core.Records.CompletedRunRecord(Guid.NewGuid(), Guid.NewGuid(), now, 1000, facts);
+        var record = new NexusPipeline.Core.Records.CompletedRunRecord(Guid.NewGuid(), Guid.NewGuid(), now, 1000, facts, global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
         state.Write((connection, transaction) =>
         {
             RunRecordStore.PublishInside(connection, transaction, record);
             return 0;
-        });
+        }, false);
 
         var registration = new ExecutionNotificationRegistration(instance, state, new(), lease,
-            new NexusPipeline.Platform.Storage.Execution.ExecutionRunFinality(instance, state, new()));
+            new NexusPipeline.Platform.Execution.ExecutionRunFinality(instance, state, new()));
         Assert.False(registration.HasPending());
-        Assert.Equal(0, registration.ReconcilePending());
+        Assert.Equal(0, registration.ReconcilePending(64, default));
     }
 
     private static void RequireGates(JsonElement storage)

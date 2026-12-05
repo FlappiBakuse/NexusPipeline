@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Win32;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -66,7 +66,7 @@ public sealed class InstallerRecoveryTests
             replaced.SizeBytes, replaced.Sha256));
         if (movedOriginal)
             PhysicalObjectMove.MoveVerified(new(fixture.Backup.BackupPath(original), fixture.Prepared.BackupIdentity, original.Identity,
-                fixture.Backup.SourcePath(fixture.Metadata.Application, original), original.ParentIdentity, FileObjectKind.File));
+                fixture.Backup.SourcePath(fixture.Metadata.Application, original), original.ParentIdentity, FileObjectKind.File), null);
         using (var key = Registry.CurrentUser.OpenSubKey(fixture.Metadata.Paths.UninstallRegistryKey, writable: true))
             key!.DeleteValue("DisplayName");
         fixture.Recovery.RestoreCurrentMetadata(fixture.Metadata.Application, fixture.Transaction);

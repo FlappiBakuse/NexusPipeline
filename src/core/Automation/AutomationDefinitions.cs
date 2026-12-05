@@ -79,3 +79,58 @@ public sealed record AutomationChanges(long ExpectedCatalogRevision, ImmutableAr
 public sealed class AutomationConflictException() : Exception("automation_revision_conflict");
 public sealed class AutomationDefinitionException(string code) : Exception(code);
 
+public sealed record AutomationGeneralOverride(bool SyncEnabled, bool IsEnabled, int RunDays, int MaximumSuccessfulRunsPerDay);
+public sealed record AutomationNotificationOverride(bool SyncEnabled, bool NotifyEnabled, ImmutableArray<Guid> NotificationTaskIds);
+public sealed record AutomationAdvancedOverride(bool SyncEnabled, AutomationHook? PreHook, AutomationHook? PostHook,
+    bool PreOnceAfterSuccess, bool PostFinalOnly);
+public sealed record AutomationBindingOverrides
+{
+    public AutomationGeneralOverride General { get; init; } = new(false, true, -1, -1);
+    public AutomationNotificationOverride Notification { get; init; } = new(false, true, []);
+    public AutomationAdvancedOverride Advanced { get; init; } = new(false, null, null, false, false);
+}
+public sealed record AutomationQueueDependency(Guid ScriptId, ImmutableArray<Guid> RequiredScriptIds);
+
+public static class AutomationBindingPolicy
+{
+    public static AutomationBinding Resolve(AutomationUser user, AutomationBinding raw) => Resolve(user.BindingOverrides, raw);
+
+    public static AutomationBinding Resolve(AutomationBindingOverrides overrides, AutomationBinding raw)
+    {
+        var result = raw with { };
+        if (overrides.General.SyncEnabled)
+            result = result with { IsEnabled = overrides.General.IsEnabled, RunDays = overrides.General.RunDays,
+                MaximumSuccessfulRunsPerDay = overrides.General.MaximumSuccessfulRunsPerDay };
+        if (overrides.Notification.SyncEnabled)
+            result = result with { NotifyEnabled = overrides.Notification.NotifyEnabled,
+                NotificationTaskIds = overrides.Notification.NotificationTaskIds };
+        if (overrides.Advanced.SyncEnabled)
+            result = result with { PreHook = overrides.Advanced.PreHook, PostHook = overrides.Advanced.PostHook,
+                PreOnceAfterSuccess = overrides.Advanced.PreOnceAfterSuccess, PostFinalOnly = overrides.Advanced.PostFinalOnly };
+        return result;
+    }
+
+    public static bool ValidRunDays(int value) => value is >= -1 and <= 36500;
+    public static bool ValidDailyLimit(int value) => value == -1 || value is >= 1 and <= 9999;
+}
+
+public sealed record BindingScriptSource(string CandidateId, Guid RootId, AutomationPath Executable,
+    ImmutableArray<string> Arguments, ImmutableArray<AutomationPath> ConfigurationPaths, ImmutableArray<AutomationPath> LogPaths)
+{
+    public ImmutableArray<AutomationAdapterResource> AdapterResources { get; init; } = [];
+
+    public static AutomationScript Resolve(AutomationScript script, AutomationBinding binding)
+    {
+        if (binding.Source is not { } source) return script;
+        var declarations = source.AdapterResources.IsEmpty ? script.AdapterResources : source.AdapterResources;
+        if (binding.ScriptId != script.Id || script.Kind != AutomationKind.Specialized || source.RootId != script.RootId ||
+            source.ConfigurationPaths.Length != declarations.Length ||
+            source.ConfigurationPaths.Concat(source.LogPaths).Append(source.Executable).Any(path =>
+                path.RootId != script.RootId || !AutomationCatalogPolicy.RelativePath(path.RelativePath)))
+            throw new AutomationDefinitionException("automation_binding_source_invalid");
+        var resolved = script with { Executable = source.Executable, Arguments = source.Arguments,
+            ConfigurationPaths = source.ConfigurationPaths, LogPaths = source.LogPaths, AdapterResources = declarations };
+        AutomationAdapterPolicy.Validate(resolved);
+        return resolved;
+    }
+}

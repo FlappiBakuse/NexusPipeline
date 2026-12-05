@@ -2,7 +2,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, type Ref, computed, watch } 
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import type { InterfaceCategory } from '../control/interface';
 import type { AppStore } from '../app/store';
-import { interfaceSettings } from '../app/interface-settings';
+import { interfaceSettings } from '../app/settings-writes';
 
 type Card = UiElement<'nexus-collapsible-card'>;
 type View = { choose(id: InterfaceCategory): void; toggleCard(id: InterfaceCategory): void; isExpanded(id: InterfaceCategory): boolean; pinned: InterfaceCategory[] };

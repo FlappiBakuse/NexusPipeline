@@ -7,8 +7,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -24,7 +24,7 @@ public sealed class EditorControlTests
         using var fixture = new ExecutionAdmissionFixture(specialized: specialized, saved: !specialized); var source = fixture.Source;
         await using var installed = specialized ? await InstalledEditorPackage.CreateAsync(fixture) : null;
         using var controller = new ConfigurationEditController(source.Instance, source.Database, new(), source.Lease,
-            fixture.Resources, fixture.Index, activator: installed?.Activator);
+            fixture.Resources, fixture.Index, activator: installed?.Activator, observer: null);
         var service = new NativeEditorService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, controller);
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var catalog = source.Definitions.Read();
@@ -177,7 +177,7 @@ public sealed class EditorControlTests
         var request = fixture.Request with { SourceRequestDigest = digest };
         var pid = await fixture.BeginAsync(request: request);
         using var process = Process.GetProcessById(pid); Assert.False(process.HasExited);
-        Assert.NotNull(fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest));
+        Assert.NotNull(fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest, null));
         using var sql = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder
             { DataSource = PhysicalPathPolicy.NativePath(fixture.Base.Database.DatabasePath), Pooling = false }.ToString());
         sql.Open(); using var command = sql.CreateCommand();
@@ -186,8 +186,8 @@ public sealed class EditorControlTests
         command.Parameters.AddWithValue("$digest", new string('b', 64)); command.ExecuteNonQuery();
         try
         {
-            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", new string('b', 64)));
-            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest));
+            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", new string('b', 64), null));
+            Assert.Throws<OperationConflictException>(() => fixture.Controller.ReadAcceptedSource(fixture.SessionId, "fixture", digest, null));
             Assert.False(process.HasExited);
         }
         finally { command.Parameters["$digest"].Value = digest; command.ExecuteNonQuery(); }

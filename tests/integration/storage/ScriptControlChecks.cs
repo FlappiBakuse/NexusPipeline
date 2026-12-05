@@ -14,8 +14,8 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Mcp;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -28,16 +28,16 @@ internal static class ScriptControlChecks
     {
         var catalog = project.Catalog;
         var compilation = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
-            catalog.Contracts, provider.Roots, provider.Activator);
+            catalog.Contracts, provider.Roots, provider.Activator, null);
         var cases = new ProjectUseCases(compilation, previews, catalog.Contracts, scripts);
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ProjectControl(authority, cases).Map(app);
         var frontends = new ExtensionFrontendControl(authority, provider.Activator); frontends.Map(app);
-        using var drafts = new NexusPipeline.Platform.Storage.Configuration.BindingDrafts(catalog.Instance, catalog.Database, catalog.Contracts);
+        using var drafts = new NexusPipeline.Platform.Configuration.BindingDrafts(catalog.Instance, catalog.Database, catalog.Contracts, null);
         new ProjectFrontendControl(catalog.Instance.InstanceId, authority, frontends, cases, catalog.Contracts, drafts).Map(app);
         await app.StartAsync();
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false })

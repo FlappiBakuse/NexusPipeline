@@ -3,9 +3,9 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using NexusPipeline.Platform.Storage;
 using Microsoft.Win32.SafeHandles;
+using System.Text;
 
 namespace NexusPipeline.Platform.Processes;
 
@@ -73,13 +73,13 @@ public sealed class OwnedWorkerJob : IDisposable
     }
 
     internal ProcessStartObserver ObserveProcessIdentities(Action<ProcessIdentity> observe,
-        Action<int, long>? reserveIdentity = null)
+        Action<int, long>? reserveIdentity)
     {
         ArgumentNullException.ThrowIfNull(observe);
         if (_observer is not null || GetAccounting().TotalProcesses != 0)
             throw new InvalidOperationException("Process observation must be attached once before the first process is assigned");
         _reserveObservedIdentity = reserveIdentity;
-        return ObserveProcessHandles((pid, process) => observe(ObserveIdentity(process, pid)));
+        return ObserveProcessHandles((pid, process) => observe(ObserveIdentity(process, pid, null)));
     }
 
     private ProcessStartObserver ObserveProcessHandles(Action<int, SafeKernelHandle> observe)
@@ -115,20 +115,20 @@ public sealed class OwnedWorkerJob : IDisposable
     }
 
     public OwnedWorkerIdentity Start(string executable, IReadOnlyList<string> arguments, string workingDirectory,
-        Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output = null)
-        => StartCore(executable, arguments, workingDirectory, instanceId, attemptId, persistBeforeExecution, output, CommandLineSyntax.ArgumentVector);
+        Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output)
+        => StartCore(executable, arguments, workingDirectory, instanceId, attemptId, persistBeforeExecution, output, CommandLineSyntax.ArgumentVector, null, false);
 
     internal OwnedWorkerIdentity StartDesktop(string executable, IReadOnlyList<string> arguments, string workingDirectory,
-        Guid instanceId, Guid launchId, Action<OwnedWorkerIdentity>? beforeStart = null, ProcessIdentityLease? imageProtection = null)
+        Guid instanceId, Guid launchId, Action<OwnedWorkerIdentity>? beforeStart, ProcessIdentityLease? imageProtection)
     {
         using var environment = MaintenanceStartupEnvironment.Freeze(MaintenanceStartupRole.DesktopRoot);
         return _targetLifetime.UseOwned(() => StartOwnedCore(executable, arguments, workingDirectory, instanceId,
-            launchId, beforeStart ?? (_ => { }), null, CommandLineSyntax.ArgumentVector, frozenEnvironment: environment, imageProtection: imageProtection));
+            launchId, beforeStart ?? (_ => { }), null, CommandLineSyntax.ArgumentVector, frozenEnvironment: environment, imageProtection: imageProtection, actualParent: null, actualPreview: null, newConsole: false));
     }
 
     internal OwnedWorkerIdentity StartFrozen(string executable, IReadOnlyList<string> arguments, string workingDirectory,
         Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output, CommandLineSyntax syntax,
-        ProcessIdentityLease? imageProtection = null, bool newConsole = false)
+        ProcessIdentityLease? imageProtection, bool newConsole)
         => StartCore(executable, arguments, workingDirectory, instanceId, attemptId, persistBeforeExecution, output, syntax, imageProtection, newConsole);
 
     internal OwnedWorkerIdentity StartNested(OwnedWorkerJob actualParent, string executable, IReadOnlyList<string> arguments,
@@ -139,24 +139,24 @@ public sealed class OwnedWorkerJob : IDisposable
         if (ReferenceEquals(actualParent, this)) throw new IOException("worker_nested_owner_invalid");
         return actualParent._targetLifetime.UseOwned(() => _targetLifetime.UseOwned(() =>
             StartOwnedCore(executable, arguments, workingDirectory, instanceId, attemptId, persistBeforeExecution,
-                output, CommandLineSyntax.ArgumentVector, actualParent)));
+                output, CommandLineSyntax.ArgumentVector, actualParent, null, null, null, false)));
     }
 
     internal OwnedWorkerIdentity StartPreview(OwnedPreviewJob domain, string executable, IReadOnlyList<string> arguments,
         string workingDirectory, Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput output)
         => domain.UseStart(() => _targetLifetime.UseOwned(() => StartOwnedCore(executable, arguments, workingDirectory,
-            instanceId, attemptId, persistBeforeExecution, output, CommandLineSyntax.ArgumentVector, actualPreview: domain)));
+            instanceId, attemptId, persistBeforeExecution, output, CommandLineSyntax.ArgumentVector, actualPreview: domain, actualParent: null, frozenEnvironment: null, imageProtection: null, newConsole: false)));
 
     private OwnedWorkerIdentity StartCore(string executable, IReadOnlyList<string> arguments, string workingDirectory,
         Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output, CommandLineSyntax syntax,
-        ProcessIdentityLease? imageProtection = null, bool newConsole = false)
+        ProcessIdentityLease? imageProtection, bool newConsole)
         => _targetLifetime.UseOwned(() => StartOwnedCore(executable, arguments, workingDirectory,
-            instanceId, attemptId, persistBeforeExecution, output, syntax, imageProtection: imageProtection, newConsole: newConsole));
+            instanceId, attemptId, persistBeforeExecution, output, syntax, imageProtection: imageProtection, newConsole: newConsole, actualParent: null, actualPreview: null, frozenEnvironment: null));
 
     private OwnedWorkerIdentity StartOwnedCore(string executable, IReadOnlyList<string> arguments, string workingDirectory,
         Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output,
-        CommandLineSyntax syntax, OwnedWorkerJob? actualParent = null, OwnedPreviewJob? actualPreview = null,
-        MaintenanceStartupEnvironment? frozenEnvironment = null, ProcessIdentityLease? imageProtection = null, bool newConsole = false)
+        CommandLineSyntax syntax, OwnedWorkerJob? actualParent, OwnedPreviewJob? actualPreview,
+        MaintenanceStartupEnvironment? frozenEnvironment, ProcessIdentityLease? imageProtection, bool newConsole)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         ArgumentNullException.ThrowIfNull(persistBeforeExecution);
@@ -169,7 +169,6 @@ public sealed class OwnedWorkerJob : IDisposable
         PhysicalPathPolicy.NormalizeWithoutLinks(image);
         PhysicalPathPolicy.NormalizeWithoutLinks(directory);
         if (_kernelIdentityOnly && imageProtection is not null) throw new InvalidOperationException("worker_image_proof_conflict");
-        var imageHash = _kernelIdentityOnly ? string.Empty : imageProtection?.Sha256 ?? HashFile(image);
         var commandLine = WindowsCommandLine.Build(image, arguments, syntax);
         if (commandLine.Length >= 32767)
             throw new ArgumentException("Worker command line is too long");
@@ -180,7 +179,7 @@ public sealed class OwnedWorkerJob : IDisposable
         const uint createSuspended = 0x4, createNewConsole = 0x10, createNoWindow = 0x08000000, createUnicodeEnvironment = 0x400;
         var flags = createSuspended | (newConsole ? createNewConsole : createNoWindow) | (frozenEnvironment is null ? 0u : createUnicodeEnvironment);
         if (!(output is null ? JobNative.CreateProcessW(nativeImage, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags,
-                frozenEnvironment?.Pointer ?? IntPtr.Zero, directory, ref startup, out created) : output.Create(nativeImage, commandLine, directory, out created)))
+                frozenEnvironment?.Pointer ?? IntPtr.Zero, directory, ref startup, out created) : output.Create(nativeImage, commandLine, directory, out created, null, 0)))
             throw NativeFailure();
         using var thread = new SafeKernelHandle(created.Thread);
         var process = new SafeKernelHandle(created.Process);
@@ -192,7 +191,7 @@ public sealed class OwnedWorkerJob : IDisposable
                 // Root-first assignment keeps the helper and its descendants in the existing writer's recovery family.
                 if (!JobNative.AssignProcessToJobObject(actualParent._job, process)) throw NativeFailure();
                 actualParent.RetainObservedProcess(checked((int)created.ProcessId), process);
-                _ = actualParent.ObserveIdentity(process, checked((int)created.ProcessId));
+                _ = actualParent.ObserveIdentity(process, checked((int)created.ProcessId), null);
             }
             actualPreview?.AssignSuspended(process);
             if (!JobNative.AssignProcessToJobObject(_job, process))
@@ -201,7 +200,7 @@ public sealed class OwnedWorkerJob : IDisposable
             // Failed registration still leaves an owned suspended process whose original handle is needed for stop proof.
             lock (_handleGate) { _processHandles.Add(process); retained = true; }
             var identity = ReadIdentity(process, checked((int)created.ProcessId), instanceId, attemptId, imageProtection);
-            if (!string.Equals(identity.ImagePath, image, StringComparison.OrdinalIgnoreCase) || identity.ImageSha256 != imageHash)
+            if (!string.Equals(identity.ImagePath, image, StringComparison.OrdinalIgnoreCase) || imageProtection is not null && identity.ImageSha256 != imageProtection.Sha256)
                 throw new IOException("Started worker image identity differs from its frozen input");
             persistBeforeExecution(identity);
             if (JobNative.ResumeThread(thread) != 1)
@@ -217,7 +216,7 @@ public sealed class OwnedWorkerJob : IDisposable
         }
     }
 
-    public async Task<int?> AwaitRootAsync(OwnedWorkerIdentity identity, TimeSpan timeout, CancellationToken cancellationToken = default)
+    public async Task<int?> AwaitRootAsync(OwnedWorkerIdentity identity, TimeSpan timeout, CancellationToken cancellationToken)
     {
         RootProcessWait signal;
         lock (_handleGate)
@@ -457,7 +456,7 @@ public sealed class OwnedWorkerJob : IDisposable
         var living = System.Collections.Immutable.ImmutableArray.CreateBuilder<ProcessIdentity>();
         foreach (var item in handles)
         {
-            var identity = ObserveIdentity(item.Handle, item.Pid); all.Add(identity);
+            var identity = ObserveIdentity(item.Handle, item.Pid, null); all.Add(identity);
             var wait = JobNative.WaitForSingleObject(item.Handle, 0);
             if (wait == 0) continue;
             if (wait != 258 || !ContainsTargetHandle(item.Handle)) throw new IOException("execution_target_inventory_incomplete");
@@ -475,7 +474,7 @@ public sealed class OwnedWorkerJob : IDisposable
 
     internal bool HasTargetLifetimeChange => _targetLifetime.HasChange;
 
-    internal OwnedTargetHandoff HandoffTarget(NexusPipeline.Platform.Storage.Execution.PreparedRetentionIntent intent) =>
+    internal OwnedTargetHandoff HandoffTarget(NexusPipeline.Platform.Execution.PreparedRetentionIntent intent) =>
         _targetLifetime.Handoff(intent);
 
     internal T UseTargetHandoff<T>(OwnedTargetHandoff handoff, Func<T> callback) =>
@@ -488,7 +487,7 @@ public sealed class OwnedWorkerJob : IDisposable
         reserve(pid, created);
     }
 
-    private ProcessIdentity ObserveIdentity(SafeKernelHandle process, int pid, ProcessIdentityLease? imageProtection = null)
+    private ProcessIdentity ObserveIdentity(SafeKernelHandle process, int pid, ProcessIdentityLease? imageProtection)
     {
         if (!JobNative.GetProcessTimes(process, out var created, out _, out _, out _)) throw NativeFailure();
         var pinned = imageProtection?.Read(process, pid);
@@ -521,11 +520,43 @@ public sealed class OwnedWorkerJob : IDisposable
             identity.UserSid, identity.IsElevated, instanceId, attemptId);
     }
 
-    private static string HashFile(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexStringLower(SHA256.HashData(stream));
-    }
-
     private static Win32Exception NativeFailure() => new(Marshal.GetLastPInvokeError());
 }
+
+internal static class WindowsCommandLine
+{
+    internal static StringBuilder Build(string executable, IReadOnlyList<string> arguments, CommandLineSyntax syntax)
+    {
+        if (!Enum.IsDefined(syntax)) throw new ArgumentException("worker_command_line_syntax_invalid");
+        if (syntax == CommandLineSyntax.ArgumentVector)
+            return new(string.Join(" ", new[] { executable }.Concat(arguments).Select(Quote)));
+        var expected = Path.GetFullPath(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+        if (!StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(executable), expected) || arguments.Count != 5 ||
+            arguments[0] != "/d" || arguments[1] != "/s" || arguments[2] != "/v:off" || arguments[3] != "/c" ||
+            arguments[4].Length < 4 || !arguments[4].StartsWith("\"\"", StringComparison.Ordinal) || !arguments[4].EndsWith("\"\"", StringComparison.Ordinal) ||
+            arguments[4].Any(char.IsControl) || arguments[4].Contains('%'))
+            throw new ArgumentException("worker_command_interpreter_unbound");
+        // /s consumes the outer quotes itself; CRT escaping would change the script command.
+        var line = new StringBuilder(Quote(executable)).Append(" /d /s /v:off /c ").Append(arguments[4]);
+        if (line.Length > 8191) throw new ArgumentException("worker_command_interpreter_limit");
+        return line;
+    }
+
+    internal static string Quote(string value)
+    {
+        if (value.IndexOf('\0') >= 0) throw new ArgumentException("Process arguments cannot contain NUL");
+        var output = new StringBuilder("\"");
+        var slashes = 0;
+        foreach (var character in value)
+        {
+            if (character == '\\') { slashes++; continue; }
+            output.Append('\\', character == '"' ? slashes * 2 + 1 : slashes);
+            output.Append(character);
+            slashes = 0;
+        }
+        output.Append('\\', slashes * 2);
+        return output.Append('"').ToString();
+    }
+}
+
+internal enum CommandLineSyntax { ArgumentVector, CommandInterpreter }

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -5,8 +6,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -54,9 +55,9 @@ public sealed class HooksRecoveryTests
         var backupBytes = File.ReadAllBytes(backup); var backupIdentity = PhysicalObjectIdentity.Read(backup);
         var installed = File.ReadAllBytes(source.Configuration); var installedIdentity = PhysicalObjectIdentity.Read(source.Configuration);
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new()), lease);
+            new JournalStartupAdmission(instance, new(), null, null, null), lease);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         Assert.Equal(installed, File.ReadAllBytes(source.Configuration));
         Assert.Equal(installedIdentity, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(backupBytes, File.ReadAllBytes(backup)); Assert.Equal(backupIdentity, PhysicalObjectIdentity.Read(backup));
@@ -104,9 +105,9 @@ public sealed class HooksRecoveryTests
 
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), parent);
@@ -120,7 +121,7 @@ public sealed class HooksRecoveryTests
         var closureStore = new JobClosureStore(instance, database, new());
         foreach (var job in state.Jobs)
         {
-            var closure = Assert.IsType<FrozenJobClosure>(closureStore.ReadForExecutionEvidence(parent, job.WriterId, job.JobName, job.SessionId));
+            var closure = Assert.IsType<FrozenJobClosure>(closureStore.ReadForExecutionEvidence(parent, job.WriterId, job.JobName, job.SessionId, null));
             Assert.True(closure.WasExecuted); Assert.NotNull(closure.Root);
             Assert.Equal(job.ClosedElapsedMilliseconds, closure.RunElapsedMilliseconds);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));

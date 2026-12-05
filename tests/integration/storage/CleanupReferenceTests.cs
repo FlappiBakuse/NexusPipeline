@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.InteropServices;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -20,7 +21,7 @@ public sealed class CleanupReferenceTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "cleanup-reference-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        _ = NexusStateDatabase.CreateFresh(instance);
+        _ = NexusStateDatabase.CreateFresh(instance, null);
         using var lease = InstanceLease.Acquire(instance, contracts);
         var database = NexusStateDatabase.OpenCurrent(instance, lease);
         var blobs = new RuntimePayloadStore(instance, contracts);
@@ -44,24 +45,24 @@ public sealed class CleanupReferenceTests(ITestOutputHelper output)
         for (var owner = 0; owner < 160; owner++)
         {
             var operation = Guid.NewGuid();
-            using var state = new RunStateCodec(instance, contracts, blobs).Freeze(new(instance.InstanceId,
+            using var state = new RunStateCodec(instance, blobs).Freeze(new(instance.InstanceId,
                 Guid.NewGuid(), operation, source, 2, false, []));
             var plan = new FrozenConfigurationExchange(instance.InstanceId, operation, Guid.NewGuid(), JournalKind.ConfigExchange,
                 target, PhysicalObjectIdentity.Read(root), before, sourceTree) { RunState = state.Reference };
-            using var prepared = new ConfigurationPlanCodec(instance, contracts, blobs).Freeze(plan);
+            using var prepared = new ConfigurationPlanCodec(instance, blobs).Freeze(plan);
             var registered = new RegisteredJournal(plan.JournalId, operation, plan.Kind, JournalPhase.Prepared, 1,
                 prepared.Reference.RelativePath, prepared.Reference.Sha256, ["configuration:reference-fixture"]);
             _ = registry.AcceptPrepared(new(operation, "cleanup-reference", prepared.Reference.Sha256, "configuration.exchange"),
-                registered, [], DateTimeOffset.UtcNow);
-            registry.Advance(registered with { Phase = JournalPhase.Committed, Revision = 2 }, 1, new(true, false, false, false));
+                registered, [], DateTimeOffset.UtcNow, null);
+            registry.Advance(registered with { Phase = JournalPhase.Committed, Revision = 2 }, 1, new(true, false, false, false), false);
         }
         var index = new RecoveryIndex();
-        var ready = new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, contracts), database), index).VerifyAndPublish();
+        var ready = new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, contracts), database), index, null).VerifyAndPublish();
         Assert.True(ready.IsReady); Assert.Empty(ready.Isolations);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var content = blobs.PersistContent(new byte[] { 9, 8, 7, 6 }, default);
-        var cleanup = new CleanupPlanCodec(instance, contracts, blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
-        var accepted = new FileCleanupAcceptance(instance, contracts, database).Accept(
+        var cleanup = new CleanupPlanCodec(instance, contracts, blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [content]);
+        var accepted = new FileCleanupAcceptance(instance, contracts, database, null, null).Accept(
             new(cleanup.OperationId, "cleanup-reference", content.Sha256, "file.cleanup"), cleanup, DateTimeOffset.UtcNow);
         using var held = resources.TryAcquire(cleanup.OperationId, FileCleanupItems.Claims(cleanup)).Lease;
         Assert.NotNull(held);

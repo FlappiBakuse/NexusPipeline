@@ -1,4 +1,5 @@
 import type { DraftSettlement, EditorDraftScope } from '@nexuspipeline/extension-sdk';
+import type { AppStore, ConfigurationStore } from './store';
 
 // Plugin scopes opt in with a field-by-field snapshot. The restored value is available on their first retain.
 const trayKey = 'tray:ordinary';
@@ -7,7 +8,7 @@ const privateField = /^(?:__proto__|constructor|prototype|toJSON)$|cookie|token|
 type TraySlot = { capture?: () => unknown; restored?: unknown };
 export type TrayEditorEntry = { kind: string; id: string; path: string[]; value: unknown };
 
-function copyOrdinary(value: unknown, depth = 0): unknown {
+function copyOrdinary(value: unknown, depth: number): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
       typeof value === 'number' && Number.isFinite(value)) return value;
   if (!value || typeof value !== 'object' || depth >= 64) throw new Error('invalid_ordinary_draft');
@@ -75,7 +76,7 @@ class DraftScope implements EditorDraftScope {
     if (path.length >= 2) {
       const slot = this.values.get(trayKey) as TraySlot | undefined;
       const value = slot?.capture ? slot.capture() : slot?.restored;
-      if (value !== undefined) record(path, copyOrdinary(value));
+      if (value !== undefined) record(path, copyOrdinary(value, 0));
     }
     for (const [key, child] of this.children) {
       if (path.length || extensionScope.test(key)) child.collectTray([...path, key], record);
@@ -161,7 +162,7 @@ export class EditorDraftStore {
   private readonly targets = new Map<string, DraftScope>();
   constructor(private readonly report: (error: unknown) => void) {}
 
-  target(instance: string, kind: string, id = ''): DraftScope {
+  target(instance: string, kind: string, id: string): DraftScope {
     this.signal.throwIfAborted();
     const key = JSON.stringify([instance, kind, id]);
     let scope = this.targets.get(key);
@@ -200,7 +201,7 @@ export class EditorDraftStore {
     for (const { kind, id, path, value } of entries) {
       if (typeof kind !== 'string' || typeof id !== 'string' || !Array.isArray(path) || path.length < 2 ||
           !path.every(key => typeof key === 'string' && key.length > 0) || !extensionScope.test(path[0]!)) continue;
-      const restored = copyOrdinary(value);
+      const restored = copyOrdinary(value, 0);
       const scope = path.reduce((scope, key) => scope.child(key), this.target(instance, kind, id));
       scope.retain(trayKey, () => ({ restored }));
     }
@@ -211,4 +212,54 @@ export class EditorDraftStore {
     for (const scope of this.targets.values()) scope.settle('disposed');
     this.targets.clear();
   }
+}
+
+export function copyDraft<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+const ordinaryDraft = /^(?:automation\/(?:page\/)?[0-9a-f-]{36}\/(?:scripts|users|queues)(?:\/(?:scripts|users|queues)\/[0-9a-f-]{36}(?:\/schedules)?)?|(?:script-paths|script-source)\/[0-9a-f-]{36}|(?:hook-paths|account-bindings)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/u;
+const notificationDraft = /^notification\/(?:page\/[0-9a-f-]{36}|editor\/[0-9a-f-]{36}\/(?:[0-9a-f-]{36}|new\/(?:smtp|feishu|wecom|slack|discord|generic)))$/u;
+const maximumBytes = 4 * 1024 * 1024;
+
+function canTransfer(key: string): boolean { return ordinaryDraft.test(key) || notificationDraft.test(key); }
+
+export function saveTrayDraft(store: AppStore): string | undefined {
+  const instance = store.state.capabilities?.instanceId;
+  if (!instance || store.client.pendingWrites || !store.editors.canReclaim()) return;
+  const entries = [...store.drafts].filter(([key]) => canTransfer(key));
+  if (entries.some(([key, value]) => notificationDraft.test(key) && (value.pending || value.busy) ||
+      key.startsWith('automation/page/') && (value.pending || value.saving))) return;
+  let value: string;
+  try {
+    value = JSON.stringify({ instance, route: location.hash, entries,
+      dirty: [...store.dirty].filter(canTransfer), editors: store.editors.trayEntries(instance) });
+  } catch (error) {
+    store.report?.(error);
+    return;
+  }
+  if (new TextEncoder().encode(value).length > maximumBytes) return;
+  store.client.setExitBlocked(true);
+  return value;
+}
+
+export function restoreTrayDraft(store: AppStore, instance: string, encoded: string): void {
+  if (new TextEncoder().encode(encoded).length > maximumBytes) return;
+  const draft = JSON.parse(encoded) as { instance: string; route: string; entries: [string, Record<string, unknown>][];
+    dirty: string[]; editors: TrayEditorEntry[] };
+  if (draft.instance !== instance) return;
+  store.editors.restoreTray(instance, draft.editors);
+  for (const [key, value] of draft.entries) if (canTransfer(key)) store.drafts.set(key, value);
+  for (const key of draft.dirty) if (canTransfer(key)) store.dirty.add(key);
+  if (draft.route.startsWith('#/')) history.replaceState(null, '', draft.route);
+}
+
+export function hasCredentialDraft(store: AppStore): boolean {
+  return store.editors.hasCredentialDraft() || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    'input[type=password], input[data-sensitive], textarea[data-sensitive], [data-secret-field] input, [data-secret-field] textarea'
+  )].some(input => input.value !== '');
+}
+
+export function configurationDrafts(store: ConfigurationStore, bindingId: string) {
+  return store.editors.target(store.state.capabilities?.instanceId || '', 'bindings', bindingId).child('configuration');
 }

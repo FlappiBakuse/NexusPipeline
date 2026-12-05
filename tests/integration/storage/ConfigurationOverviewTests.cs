@@ -4,8 +4,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -21,7 +21,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         var catalog = fixture.Definitions.Read();
         var binding = catalog.Bindings.Single(item => item.Id == fixture.BindingA);
         var script = catalog.Scripts.Single(item => item.Id == fixture.ScriptId);
-        var overview = new ConfigurationOverviewReader(fixture.Instance, fixture.Database, fixture.Lease, new ContractReader());
+        var overview = new ConfigurationOverviewReader(fixture.Instance, fixture.Database, fixture.Lease, new ContractReader(), null);
 
         var (beforeSave, missingQueries) = ObserveRevisionReads("generic-missing", () => overview.Read(binding.Id), output);
         var unsaved = Assert.Single(beforeSave.Resources);
@@ -29,9 +29,9 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         Assert.False(unsaved.IsSaved);
         Assert.Equal(FileObjectKind.Missing, unsaved.Shape);
 
-        var importer = new ConfigurationImportService(fixture.Instance, fixture.Database, new(), fixture.Lease, fixture.Resources);
+        var importer = new ConfigurationImportService(fixture.Instance, fixture.Database, new(), fixture.Lease, fixture.Resources, null, null);
         importer.Import("configuration-overview", new(Guid.NewGuid(), beforeSave.BindingId,
-            beforeSave.BindingRevision, beforeSave.ScriptRevision, [new(unsaved.ResourceId, unsaved.Revision)]), DateTimeOffset.UtcNow);
+            beforeSave.BindingRevision, beforeSave.ScriptRevision, [new(unsaved.ResourceId, unsaved.Revision)]), DateTimeOffset.UtcNow, default, false, null, null);
 
         var (afterSave, savedQueries) = ObserveRevisionReads("generic-saved", () => overview.Read(binding.Id), output);
         var saved = Assert.Single(afterSave.Resources);
@@ -64,7 +64,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
             {
                 _ = ConfigurationRevisionRows.Binding(fixture.Database, transaction, address.BindingId);
                 Assert.NotNull(ConfigurationRevisionRows.Current(connection, transaction, address,
-                    new(new RuntimePayloadStore(fixture.Instance, new()))));
+                    new(new RuntimePayloadStore(fixture.Instance, new())), null));
             }
             finally { SQLitePCL.raw.sqlite3_trace(connection.Handle!, (SQLitePCL.strdelegate_trace?)null, null); }
             Assert.Equal(4, statements.Count);
@@ -85,7 +85,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
                 address.BindingId.ToString("D"), address.ResourceId);
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
-        });
+        }, false);
         Assert.Equal("configuration_reference_closure_invalid", Assert.Throws<IOException>(() => overview.Read(binding.Id)).Message);
         Assert.Equal(3, missingQueries);
         Assert.Equal(4, savedQueries);
@@ -117,7 +117,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         var change = new ConfigurationRevisionChange(new(binding.Id, declaration.ResourceId), 0, binding.Revision,
             AdapterConfigurationPolicy.Contract(script, declaration), captured, ConfigurationUpdateKind.Manual);
         var revisions = new ConfigurationRevisionStore(fixture.Instance, fixture.Database, new ContractReader());
-        var overview = new ConfigurationOverviewReader(fixture.Instance, fixture.Database, fixture.Lease, new ContractReader());
+        var overview = new ConfigurationOverviewReader(fixture.Instance, fixture.Database, fixture.Lease, new ContractReader(), null);
         var (before, missingQueries) = ObserveRevisionReads("adapter-missing", () => overview.Read(binding.Id), output);
         Assert.False(Assert.Single(before.Resources).IsSaved);
         revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "configuration-overview", change), change, DateTimeOffset.UtcNow);
@@ -150,7 +150,7 @@ public sealed class ConfigurationOverviewTests(ITestOutputHelper output)
         try
         {
             Console.SetError(capture);
-            using var profile = StartupProfile.Begin("configuration-overview-read-test");
+            using var profile = StartupProfile.Begin("configuration-overview-read-test", null);
             result = read();
         }
         finally { Console.SetError(previous); }

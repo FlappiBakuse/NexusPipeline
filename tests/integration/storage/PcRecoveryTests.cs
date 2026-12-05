@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -5,8 +6,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -26,9 +27,9 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
         Assert.Equal(JournalPhase.Quarantined, state.Journal.Phase); Assert.Null(new AttemptReceiptStore(database).Read(fixture.Attempt));
         RequireIsolated(index, state);
@@ -38,7 +39,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         Assert.True(installed.RootElement.GetProperty("fixture").GetBoolean());
         Assert.Empty(PcStageCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
         Assert.All(state.Jobs, job => Assert.Null(new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId)));
+            .ReadForExecutionEvidence(fixture.Parent, job.WriterId, job.JobName, job.SessionId, null)));
     }
 
     [Fact(DisplayName = "Owner Exit After Actual Retention Intent Stops The Game And Recovers Its Original Complete Family")]
@@ -50,7 +51,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         await fixture.KillOwnerAsync(); await fixture.RequireStoppedAsync();
         var state = Recover(fixture, "recoveredStopped", BusinessOutcome.Succeeded);
         var target = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        var recovery = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new())
+        var recovery = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null)
             .Read<TargetRecoveryDocument>(target.Evidence!);
         Assert.NotNull(recovery.Intent);
         Assert.Empty(recovery.Observation.LivingFamily);
@@ -84,7 +85,7 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         try
         {
             Console.SetError(text);
-            using var profile = StartupProfile.Begin("pc-retained-image");
+            using var profile = StartupProfile.Begin("pc-retained-image", null);
             var changed = frozen + ".foreign";
             Assert.Throws<IOException>(() =>
                 PreparedRecoveryObservation.CapturePc(binding.JobName, binding.SessionId, creator, root, changed).Dispose());
@@ -118,9 +119,9 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
         Assert.Equal(JournalPhase.Quarantined, state.Journal.Phase);
         Assert.Equal("retentionPrepared", Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
@@ -140,9 +141,9 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
         Assert.Equal(JournalPhase.Quarantined, state.Journal.Phase); Assert.Equal(state.Latest.Revision, state.Journal.Revision);
         Assert.Equal(TargetExecutionOutcome.OwnedReady,
@@ -164,9 +165,9 @@ public sealed class PcRecoveryTests(ITestOutputHelper output)
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);

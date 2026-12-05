@@ -5,6 +5,7 @@ using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 
 namespace NexusPipeline.Host.Desktop;
 
@@ -33,10 +34,10 @@ internal static class DesktopConsole
 internal static class DesktopStartup
 {
     [SupportedOSPlatform("windows")]
-    public static async Task<int> RunAsync(string runtimeRoot, int? requestedPort, int? nativeClientProcessId = null,
-        InstanceLease? startupLease = null, NexusPipeline.Platform.Processes.MaintenanceStartupOrigin? maintenanceOrigin = null,
-        bool launchDesktop = false, UpdateWindowIntent? resumeWindow = null, (string Directory, ExtensionStoreChannel Channel)? installationBundle = null,
-        bool showStartupProgress = false)
+    public static async Task<int> RunAsync(string runtimeRoot, int? requestedPort, int? nativeClientProcessId,
+        InstanceLease? startupLease, NexusPipeline.Platform.Processes.MaintenanceStartupOrigin? maintenanceOrigin,
+        bool launchDesktop, UpdateWindowIntent? resumeWindow, (string Directory, ExtensionStoreChannel Channel)? installationBundle,
+        bool showStartupProgress)
     {
         var instance = startupLease?.Instance ?? new InstanceRoot(new()).OpenOrCreate(runtimeRoot);
         var desktopRequested = launchDesktop || resumeWindow is { Mode: not UpdateWindowMode.Headless };
@@ -84,4 +85,39 @@ internal static class DesktopStartup
         finally { progress?.Dispose(); }
     }
 
+}
+
+internal sealed class HostDiagnosticWriter(RuntimeDiagnosticLog log, TextWriter original) : TextWriter
+{
+    public override Encoding Encoding => original.Encoding;
+
+    internal static HostDiagnosticWriter Install(RuntimeInstance instance)
+    {
+        var writer = new HostDiagnosticWriter(new(instance, maintenance: false), Console.Error);
+        Console.SetError(writer);
+        return writer;
+    }
+
+    public override void Write(char value) => Write(value.ToString());
+    public override void Write(string? value) => Write(value.AsSpan());
+
+    public override void Write(ReadOnlySpan<char> buffer)
+    {
+        log.Append(buffer, newLine: false);
+        original.Write(buffer);
+    }
+
+    public override void WriteLine(string? value)
+    {
+        log.Append(value.AsSpan(), newLine: true);
+        original.WriteLine(value);
+    }
+
+    public override void Flush() => original.Flush();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) Console.SetError(original);
+        base.Dispose(disposing);
+    }
 }

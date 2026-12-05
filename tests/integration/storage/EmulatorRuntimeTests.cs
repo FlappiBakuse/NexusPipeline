@@ -9,13 +9,14 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Emulation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Emulation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Processes;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -76,7 +77,7 @@ public sealed class EmulatorRuntimeTests
         fixture.Device(node => node["bootPolls"] = 3);
         _ = fixture.Start(); var receipt = await fixture.Runtime.RunAsync();
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
-        var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new());
+        var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null);
         var registrations = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
         var launch = Assert.Single(registrations, value => value.Action == ExecutionAndroidAction.LaunchDevice);
         var intent = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
@@ -89,7 +90,7 @@ public sealed class EmulatorRuntimeTests
         Assert.Equal(AndroidResponseCompletion.NaturalRootExitAndEofBeforeStop, native.Completion);
         var capture = Assert.Single(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
         Assert.NotNull(capture.Result);
-        new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new())
+        new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null)
             .RequireStopped(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256, launch.Binding.StepId);
     }
 
@@ -97,7 +98,7 @@ public sealed class EmulatorRuntimeTests
     public async Task RetainsOwnedVm()
     {
         using var fixture = new EmulatorRuntimeFixture(close: false, mainWait: true);
-        fixture.Start(); var running = fixture.Runtime.Consumer.RunNextAsync();
+        fixture.Start(); var running = fixture.Runtime.Consumer.RunNextAsync(default);
         try
         {
             await fixture.Runtime.MainReadyAsync();
@@ -105,7 +106,7 @@ public sealed class EmulatorRuntimeTests
             File.WriteAllText(fixture.Runtime.Marker + ".main.release", "release");
             var receipt = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(90)));
             Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
-            var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new());
+            var state = fixture.State; var reader = new AndroidControlEvidence(fixture.Runtime.Source.Instance, fixture.Runtime.Source.Database, new(), null);
             var launch = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256), value => value.Action == ExecutionAndroidAction.LaunchDevice);
             var result = reader.Read<AndroidCollectedDocument>(Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Artifact);
             var collection = reader.Collection(state, launch, result.Commands.Single(value => value.Binding == launch.Binding).Collection, true);
@@ -123,9 +124,9 @@ public sealed class EmulatorRuntimeTests
         var source = fixture.Runtime.Source; var catalog = source.Definitions.Read(); var script = catalog.Scripts.Single(value => value.Id == source.ScriptId);
         var changes = new NexusPipeline.Core.Automation.AutomationChanges(catalog.Revision, [],
             [script with { Limits = script.Limits with { TotalTimeoutSeconds = 0 } }], [], [], [], [], []);
-        source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), "emulator-fixture", changes), changes, DateTimeOffset.UtcNow);
+        source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), "emulator-fixture", changes), changes, DateTimeOffset.UtcNow);
         fixture.Start(); File.WriteAllText(Path.Combine(fixture.Runtime.Directory, "fixture-enumeration-delay"), fixture.Runtime.Nonce);
-        var running = fixture.Runtime.Consumer.RunNextAsync();
+        var running = fixture.Runtime.Consumer.RunNextAsync(default);
         var marker = Path.Combine(fixture.Runtime.Directory, "fixture-enumeration-wait.json");
         try
         {
@@ -205,7 +206,7 @@ public sealed class EmulatorRuntimeTests
         using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source; var script = source.Definitions.Read().Scripts.Single(value => value.Id == source.ScriptId);
         var captured = fixture.Emulators.Capture(script, source.Definitions.Read().Roots);
-        fixture.Emulators.RequireRuntime(new() { Driver = "genericAdb", Tool = ExecutionHookImages.Capture(fixture.Adb, true),
+        fixture.Emulators.RequireRuntime(new() { Driver = "genericAdb", Tool = ExecutionHookImages.Capture(fixture.Adb, true, null),
             Endpoint = fixture.Selected.Endpoint, Package = AndroidRuntimeFixture.Package, StartArguments = [], Emulator = captured.Target }, source.ScriptId);
         Directory.Move(fixture.VmDirectory, fixture.VmDirectory + "-retired"); Directory.CreateDirectory(fixture.VmDirectory);
         Assert.Throws<IOException>(() => fixture.Emulators.RequireCurrent(captured.Target, script));

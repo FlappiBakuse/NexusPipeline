@@ -39,13 +39,13 @@ export async function recordWindowContract(check: (condition: unknown, name: str
   const capacity = new HistoryPageCache();
   let capacityReads = 0;
   const countReads = (cursor: RecordPage['next']) => { capacityReads++; return read(cursor); };
-  await capacity.read(9, countReads, scope.signal, true);
-  await capacity.read(2, countReads, scope.signal, false);
-  await capacity.read(1, countReads, scope.signal, false);
+  await capacity.read(9, countReads, scope.signal, true, '');
+  await capacity.read(2, countReads, scope.signal, false, '');
+  await capacity.read(1, countReads, scope.signal, false, '');
   check(capacityReads === 10, 'history retains exactly eight recent pages including mutable-copy hits');
-  await capacity.read(40, countReads, scope.signal, true);
+  await capacity.read(40, countReads, scope.signal, true, '');
   capacityReads = 0;
-  await capacity.read(10, countReads, scope.signal, false);
+  await capacity.read(10, countReads, scope.signal, false, '');
   check(capacityReads === 10, 'history bounds its cursor window to 32 entries and keeps the first page available');
 
   let largeReads = 0;
@@ -53,36 +53,36 @@ export async function recordWindowContract(check: (condition: unknown, name: str
     largeReads++;
     return { items: [{ runId: 'x'.repeat(131072) }] };
   };
-  await capacity.read(1, readLarge, scope.signal, true);
-  await capacity.read(1, readLarge, scope.signal, false);
+  await capacity.read(1, readLarge, scope.signal, true, '');
+  await capacity.read(1, readLarge, scope.signal, false, '');
   check(largeReads === 2, 'pages over the serialized size limit are fetched again');
-  let page = await window.read(67, read, scope.signal, true);
+  let page = await window.read(67, read, scope.signal, true, '');
   check(page.number === 67 && page.data.items.length === 50 && page.data.items[0]!.runId === id(3300),
     'history seek follows stable cursors and returns only its requested row window');
-  page = await window.read(3, read, scope.signal, false);
+  page = await window.read(3, read, scope.signal, false, '');
   check(page.number === 3 && page.data.items[0]!.runId === id(100),
     'history returns the requested earlier page after traversing a long history');
   let release!: (page: RecordPage) => void;
   const cancelled = new AbortController();
-  const pending = window.read(80, () => new Promise(resolve => { release = resolve; }), cancelled.signal, false);
+  const pending = window.read(80, () => new Promise(resolve => { release = resolve; }), cancelled.signal, false, '');
   cancelled.abort(); release({ items: [], next: { endedAt: '2026-10-24T00:00:00Z', runId: id(4000) } });
   let aborted = false;
   try { await pending; } catch (error) { aborted = error instanceof DOMException && error.name === 'AbortError'; }
   check(aborted, 'cancelled history reads do not accept a late page result');
-  const refreshed = await window.read(68, read, scope.signal, false);
+  const refreshed = await window.read(68, read, scope.signal, false, '');
   check(refreshed.data.items[0]?.runId === id(3350), 'cancelled history reads never publish a cached page');
   let invalid = false;
   try {
-    await new HistoryPageCache().read(3, async () => ({items:[], next:{endedAt:'2026-10-24T00:00:00Z',runId:id(0)}}), scope.signal, true);
+    await new HistoryPageCache().read(3, async () => ({items:[], next:{endedAt:'2026-10-24T00:00:00Z',runId:id(0)}}), scope.signal, true, '');
   } catch (error) { invalid = error instanceof TypeError; }
   check(invalid, 'non-advancing history cursors fail instead of looping forever');
-  page = await window.read(100, async cursor => ({ items: [{runId:cursor?.runId || id(0)}] }), scope.signal, true);
+  page = await window.read(100, async cursor => ({ items: [{runId:cursor?.runId || id(0)}] }), scope.signal, true, '');
   check(page.number === 1 && !page.data.next, 'a shorter refreshed history stops at the actual cursor end without inventing pages');
   let groupRequests = 0;
   const groups = await new HistoryPageCache().read(1, async () => {
     groupRequests++;
     return { items: [] };
-  }, scope.signal, true);
+  }, scope.signal, true, '');
   check(groupRequests === 1 && groups.data.items.length === 0 && !groups.data.next,
     'an empty server-filtered group page needs no scan of unmatched account history');
 }

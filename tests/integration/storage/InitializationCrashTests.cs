@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.Versioning;
@@ -5,9 +6,9 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -49,11 +50,11 @@ public sealed class InitializationCrashTests
         while (!File.Exists(marker)) await Task.Delay(50, deadline.Token);
         var instance = source.Catalog.Instance; var database = source.Catalog.Database;
         Guid journal;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true)) journal = StartSourceRows.Read(connection, transaction, operation).JournalId;
         var state = AttemptWriterState.Read(instance, database, new(), journal);
         var binding = StepResultCodec.Binding(state.Latest.Root, state.Steps.Single());
-        var root = new StepEvidenceReader(instance, database, new()).Context(binding).Root;
+        var root = new StepEvidenceReader(instance, database, new()).Context(binding, "process").Root;
         Assert.NotNull(root); Assert.Null(state.Total.Steps[0].Target);
         await host.KillOwnerAsync();
         while (WriterStopEvidence.ObserveProcess(root) == WriterState.Running) await Task.Delay(20, deadline.Token);
@@ -65,7 +66,7 @@ public sealed class InitializationCrashTests
         for (var repetition = 0; repetition < 2; repetition++)
         {
             var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance, Path.Combine(host.Root, "crash-diagnostics"),
-                new JournalStartupAdmission(instance, new())));
+                new JournalStartupAdmission(instance, new(), null, null, null), null));
             Assert.Equal("startup_journal_writer_stop_unconfirmed", error.Message);
             Assert.Equal(frozen.Latest.Root.GetRawText(), AttemptWriterState.Read(instance, database, new(), journal).Latest.Root.GetRawText());
             Assert.Equal(installed, File.ReadAllBytes(source.ConfigurationFile!));

@@ -20,7 +20,7 @@ public sealed class WriterStopTests
         using var job = new OwnedWorkerJob(boundary);
         using var output = new OwnedProcessOutput();
         var observed = new ConcurrentDictionary<ProcessIdentity, byte>();
-        using var observer = job.ObserveProcessIdentities(identity => observed.TryAdd(identity, 0));
+        using var observer = job.ObserveProcessIdentities(identity => observed.TryAdd(identity, 0), null);
         var root = job.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
             ["process-output", "child-wait", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
         var stdout = Drain(output.StandardOutput); var stderr = Drain(output.StandardError);

@@ -20,7 +20,7 @@ internal sealed class NativeFrontendControl(ControlAuthentication authority, Fro
         app.MapPost("/control/v1/desktop/frontend/bind", async (HttpContext context) =>
         {
             var caller = authority.Require(context, ControlCapability.Desktop);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             var value = body.Root;
             ControlRequestBody.RequireMembers(value, "format", "version", "instanceId", "nativeClientId", "sessionId", "correlationId", "frontendClientId");
             if (value.EnumerateObject().Count() != 7 || value.GetProperty("format").ValueKind != System.Text.Json.JsonValueKind.String ||
@@ -39,7 +39,7 @@ internal sealed class NativeFrontendControl(ControlAuthentication authority, Fro
         app.MapPost("/control/v1/desktop/frontend/retire", async (HttpContext context) =>
         {
             _ = authority.Require(context, ControlCapability.Desktop);
-            using var body = await ControlRequestBody.ReadAsync(context); var value = body.Root;
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152); var value = body.Root;
             ControlRequestBody.RequireMembers(value, "format", "version", "instanceId", "nativeClientId", "sessionId", "correlationId", "frontendClientId");
             if (value.EnumerateObject().Count() != 7 || value.GetProperty("format").ValueKind != System.Text.Json.JsonValueKind.String ||
                 value.GetProperty("format").GetString() != "nexus.desktop.frontend" || value.GetProperty("version").ValueKind != System.Text.Json.JsonValueKind.Number || !value.GetProperty("version").TryGetInt32(out var version) || version != 1 ||
@@ -76,8 +76,8 @@ internal sealed class DesktopControl : IAsyncDisposable
     public string VerificationKeyBase64 => _signer.VerificationKeyBase64;
 
     public DesktopControl(NativeClientBinding binding, Guid instanceId, ContractReader contracts, HostLifecycle lifecycle,
-        DesktopExitWatch exit, DesktopResponseSigner? signer = null, DesktopPresence? presence = null, NativeClientSessions? nativeClients = null,
-        Action<NexusPipeline.Core.Settings.DesktopMode>? publishMode = null, CancellationToken applicationStopping = default)
+        DesktopExitWatch exit, DesktopResponseSigner? signer, DesktopPresence? presence, NativeClientSessions? nativeClients,
+        Action<NexusPipeline.Core.Settings.DesktopMode>? publishMode, CancellationToken applicationStopping)
     {
         _binding = binding;
         _session = new(instanceId, Guid.NewGuid());
@@ -104,7 +104,7 @@ internal sealed class DesktopControl : IAsyncDisposable
     }
     internal CancellationToken NativeLifetime => _nativeEnding.Token;
     internal Task NativeExit => _nativeExited.Task;
-    internal IResult SignedFrontend(object payload) => Signed(payload);
+    internal IResult SignedFrontend(object payload) => Signed(payload, 200);
 
     private async Task WatchNativeAsync()
     {
@@ -120,7 +120,7 @@ internal sealed class DesktopControl : IAsyncDisposable
         finally { EndNativeLifetime(failure); }
     }
 
-    private void EndNativeLifetime(Exception? failure = null)
+    private void EndNativeLifetime(Exception? failure)
     {
         var identity = _session.Identity;
         var cleanup = new CleanupFailures();
@@ -129,11 +129,11 @@ internal sealed class DesktopControl : IAsyncDisposable
         if (failure is not null)
         {
             cleanup.Preserve(failure);
-            ControlErrors.RecordLifetime("desktop-native-watch", identity.SessionId, failure, identity.InstanceId);
+            ControlErrors.RecordLifetime("desktop-native-watch", identity.SessionId, failure, identity.InstanceId, default);
             return;
         }
-        try { cleanup.Preserve(); }
-        catch (AggregateException error) { ControlErrors.RecordLifetime("desktop-native-cancel", identity.SessionId, error, identity.InstanceId); }
+        try { cleanup.Preserve(null); }
+        catch (AggregateException error) { ControlErrors.RecordLifetime("desktop-native-cancel", identity.SessionId, error, identity.InstanceId, default); }
     }
 
     public void Map(WebApplication app)
@@ -150,7 +150,7 @@ internal sealed class DesktopControl : IAsyncDisposable
                 format = "nexus.desktop.session", version = 1, instanceId = identity.InstanceId,
                 clientId = identity.ClientId, sessionId = identity.SessionId, correlationId,
                 capabilities = new[] { "file.select", "folder.select", "external.open", "close.request" }
-            });
+            }, 200);
         });
         app.MapPost("/control/v1/desktop/authorize", (Delegate)AuthorizeAsync);
         app.MapPost("/control/v1/desktop/mode", (Delegate)PublishModeAsync);
@@ -182,7 +182,7 @@ internal sealed class DesktopControl : IAsyncDisposable
                 _maintenancePermitSent = true;
                 return Signed(new { format = "nexus.desktop.channel", version = 1, instanceId = identity.InstanceId,
                     clientId = identity.ClientId, sessionId, correlationId, type = "close.permit", isApproved = true,
-                    permitId = permit.PermitId, expiresAt = permit.ExpiresAt });
+                    permitId = permit.PermitId, expiresAt = permit.ExpiresAt }, 200);
             }
         });
     }
@@ -214,7 +214,7 @@ internal sealed class DesktopControl : IAsyncDisposable
             return true;
         });
         return Signed(new { format = "nexus.desktop.mode", version = 1, instanceId = identity.InstanceId,
-            clientId = identity.ClientId, sessionId = identity.SessionId, correlationId, mode });
+            clientId = identity.ClientId, sessionId = identity.SessionId, correlationId, mode }, 200);
     }
 
     internal void PrepareMaintenanceExit(PreparedDesktopExit prepared)
@@ -274,7 +274,7 @@ internal sealed class DesktopControl : IAsyncDisposable
                 format = "nexus.desktop.channel", version = 1, instanceId = identity.InstanceId,
                 clientId = identity.ClientId, sessionId = identity.SessionId, correlationId,
                 type = "reply", isApproved = true
-            });
+            }, 200);
         }
         catch (JsonException) { return Results.StatusCode(400); }
     }
@@ -287,10 +287,12 @@ internal sealed class DesktopControl : IAsyncDisposable
         try
         {
             drain.Token.ThrowIfCancellationRequested();
+            var workReleased = _lifecycle.ObserveWorkRelease();
             var decision = _lifecycle.RequestClose(identity.SessionId, correlationId);
             while (decision.ReasonCode == "accepted_writes_pending")
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), drain.Token);
+                await workReleased.WaitAsync(drain.Token);
+                workReleased = _lifecycle.ObserveWorkRelease();
                 decision = _lifecycle.ContinueClose(identity.SessionId, correlationId);
             }
             if (decision.Permit is not { } permit) return CloseRejected(identity, correlationId, decision.ReasonCode);
@@ -299,7 +301,7 @@ internal sealed class DesktopControl : IAsyncDisposable
                 format = "nexus.desktop.channel", version = 1, instanceId = identity.InstanceId, clientId = identity.ClientId,
                 sessionId = identity.SessionId, correlationId, type = "close.permit", isApproved = true,
                 permitId = permit.PermitId, expiresAt = permit.ExpiresAt
-            });
+            }, 200);
             drain.Token.ThrowIfCancellationRequested();
             _exit.Begin(permit);
             granted = true;
@@ -330,13 +332,13 @@ internal sealed class DesktopControl : IAsyncDisposable
             _binding.Matches(new IPEndPoint(remote, connection.RemotePort), new IPEndPoint(local, connection.LocalPort));
     }
 
-    private IResult Signed(object payload, int statusCode = StatusCodes.Status200OK) =>
+    private IResult Signed(object payload, int statusCode) =>
         Results.Json(_signer.Sign(JsonSerializer.SerializeToUtf8Bytes(payload)), statusCode: statusCode);
     public async ValueTask DisposeAsync()
     {
         try
         {
-            EndNativeLifetime();
+            EndNativeLifetime(null);
             await _nativeWatch.ConfigureAwait(false); await _exit.DisposeAsync();
         }
         finally

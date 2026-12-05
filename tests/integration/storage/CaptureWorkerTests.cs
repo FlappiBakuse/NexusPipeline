@@ -7,7 +7,7 @@ using Windows.Storage.Streams;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +21,7 @@ public sealed class CaptureWorkerTests
         using var output = new WindowCaptureWorker.BoundedFrameBuffer();
         var row = new byte[640 * 4];
         for (var index = 0; index < row.Length; index += 4) { row[index] = 255; row[index + 3] = 255; }
-        PngScanlineEncoder.Write(output, 640, 480, (_, destination) => row.CopyTo(destination, 0));
+        PngScanlineEncoder.Write(output, 640, 480, (_, destination) => row.CopyTo(destination, 0), false);
         Assert.InRange(output.Length, 57, 8_388_608);
         var pixels = await DecodePng(output.ToArray(), 640, 480);
         Assert.Equal(0xff0000ffu, Pixel(pixels, 640, 0, 0));
@@ -208,8 +208,8 @@ public sealed class CaptureWorkerTests
         internal async Task<CaptureResult> Capture(WindowCaptureRequest request, TimeSpan timeout, bool completeInput = true)
         {
             var helper = Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!;
-            var image = ExecutionHookImages.Capture(helper, runtime: true); var held = new List<IDisposable>();
-            using var job = new OwnedWorkerJob(); job.ObserveProcessIdentities(_ => { });
+            var image = ExecutionHookImages.Capture(helper, runtime: true, inputs: null); var held = new List<IDisposable>();
+            using var job = new OwnedWorkerJob(); job.ObserveProcessIdentities(_ => { }, null);
             using var output = new OwnedProcessOutput(redirectInput: true);
             var path = Path.Combine(Root, "capture.bin");
             Task reading = Task.CompletedTask, errors = Task.CompletedTask;
@@ -225,7 +225,7 @@ public sealed class CaptureWorkerTests
                 errors = Drain(output.StandardError, Path.Combine(Root, "capture-stderr.bin"), 65536);
                 await output.StandardInput.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, WindowCaptureWorker.Options));
                 if (completeInput) output.CompleteInput();
-                code = await job.AwaitRootAsync(native, timeout);
+                code = await job.AwaitRootAsync(native, timeout, default);
                 timedOut = code is null;
             }
             finally

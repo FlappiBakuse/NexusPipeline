@@ -31,7 +31,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
     contents.on('render-process-gone', (_event, { reason, exitCode }) => {
       if (closing) return;
       diagnostic('renderer-exited', { surface, reason, exitCode });
-      void finish('failed');
+      void finish('failed', Object.create(null));
     });
     contents.on('unresponsive', () => { if (!closing) diagnostic('renderer-unresponsive', { surface }); });
   }
@@ -61,7 +61,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
       popup.once('closed', () => windows.delete(popup));
       configure(popup.webContents);
     });
-    const observer = watchResponses(contents, policy, passive, pending, () => closing, () => { if (!closing) void finish('failed'); });
+    const observer = watchResponses(contents, policy, passive, pending, () => closing, () => { if (!closing) void finish('failed', Object.create(null)); });
     observers.add(observer); return observer.ready;
   }
   function closeTarget(target, event, close, error) {
@@ -106,7 +106,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
     }
     for (const key of Object.keys(passive)) delete passive[key];
   }
-  async function finish(status, values = Object.create(null)) {
+  async function finish(status, values) {
     if (settled) return;
     if (cleanup) return cleanup;
     if (!closing) {
@@ -177,7 +177,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
     const { enabled } = getState();
     if (!Object.hasOwn(enabled, action) || typeof action !== 'string') throw new Error('login_shell_action_denied');
     if (!enabled[action]) return;
-    if (action === 'cancel') { void finish('canceled'); return; }
+    if (action === 'cancel') { void finish('canceled', Object.create(null)); return; }
     if (action === 'complete') { void sample(); return; }
     if (action === 'reload') {
       diagnostic('refresh');
@@ -212,7 +212,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
       show: false, autoHideMenuBar: true, ...(parent && !parent.isDestroyed() ? { parent } : {}), webPreferences: shellPreferences });
     windows.add(root); root.setMenu(null);
     root.once('closed', () => windows.delete(root));
-    root.on('close', event => { if (!closing) { event.preventDefault(); void finish('canceled'); } });
+    root.on('close', event => { if (!closing) { event.preventDefault(); void finish('canceled', Object.create(null)); } });
     watchRenderer(root.webContents, 'shell');
     const view = new WebContentsView({ webPreferences: preferences });
     primary = view.webContents;
@@ -244,7 +244,7 @@ function createLoginWindow(offer, parent, onCleaned, validateCandidate, theme) {
     diagnostic('cdp-attached'); ready = true;
     root.show(); loadOfficial();
   })();
-  void started.catch(error => { diagnostic('startup-failed', describeFailure(error)); return finish('failed'); });
-  return Object.freeze({ cancel: () => finish('canceled'), retry: () => closing ? finish(canceled ? 'canceled' : 'failed') : Promise.resolve(), started });
+  void started.catch(error => { diagnostic('startup-failed', describeFailure(error)); return finish('failed', Object.create(null)); });
+  return Object.freeze({ cancel: () => finish('canceled', Object.create(null)), retry: () => closing ? finish(canceled ? 'canceled' : 'failed', Object.create(null)) : Promise.resolve(), started });
 }
 module.exports = { createLoginWindow };

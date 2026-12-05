@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -22,9 +23,9 @@ public sealed class RunBindingTests
         using var prepared = Codec(fixture).Freeze(fixture.Attempt.Plan);
         var reopened = Codec(fixture).Read(prepared.Reference);
         Assert.Equal(prepared.Plan.Export(), reopened.Export());
-        var child = new ConfigurationPlanCodec(fixture.Attempt.Instance, new(), fixture.Attempt.Source.Blobs).Read(fixture.ChildReference);
+        var child = new ConfigurationPlanCodec(fixture.Attempt.Instance, fixture.Attempt.Source.Blobs).Read(fixture.ChildReference);
         Assert.NotNull(child.RunState);
-        var state = new RunStateCodec(fixture.Attempt.Instance, new(), fixture.Attempt.Source.Blobs).Read(child.RunState!);
+        var state = new RunStateCodec(fixture.Attempt.Instance, fixture.Attempt.Source.Blobs).Read(child.RunState!);
         Assert.Equal(fixture.State.Source.Address, state.Source.Address);
         Assert.Equal(fixture.Attempt.Source.Plan.Steps[0].UserId, state.Source.UserId.ToString("D"));
         var blobs = fixture.Attempt.Source.Blobs;
@@ -83,7 +84,7 @@ public sealed class RunBindingTests
         var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.Contains(journals, item => item.JournalId == fixture.Attempt.JournalId && item.Kind == JournalKind.RunAttempt);
         Assert.DoesNotContain(journals, item => item.JournalId == fixture.Child.JournalId);
-        var candidates = new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [source]);
+        var candidates = new CleanupPlanCodec(instance, new(), blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [source]);
         var candidate = Assert.Single(candidates.Items);
         blobs.Verify(source);
         Assert.Equal(fixture.OriginalTarget, Fingerprints(fixture.Attempt.Configuration.TargetPath));
@@ -110,7 +111,7 @@ public sealed class RunBindingTests
                 new(new ConfigurationMapTasks(selector), [authorized]), fault is "selected-ids" or "undeclared-task" ? [] : ["one"])];
         }
         var operation = attempt.Configuration.OperationId;
-        var captured = new ConfigurationTaskTransformation(blobs).Capture(operation, source, rules);
+        var captured = new ConfigurationTaskTransformation(blobs).Capture(operation, source, rules, default);
         var state = new FrozenRunState(attempt.Instance.InstanceId, Guid.Parse(attempt.Plan.OperationId), operation, source, 1, true, captured);
         state = fault switch
         {
@@ -122,11 +123,11 @@ public sealed class RunBindingTests
             _ => state
         };
         BlobReference childReference; FrozenConfigurationExchange child;
-        using (var frozenState = new RunStateCodec(attempt.Instance, new(), blobs).Freeze(state))
+        using (var frozenState = new RunStateCodec(attempt.Instance, blobs).Freeze(state))
         {
-            var selected = new ConfigurationTaskTransformation(blobs).Select(operation, state.Source, state.Tasks);
+            var selected = new ConfigurationTaskTransformation(blobs).Select(operation, state.Source, state.Tasks, default, null);
             child = attempt.Configuration with { RunState = frozenState.Reference, Candidate = Archive(selected) };
-            using var prepared = new ConfigurationPlanCodec(attempt.Instance, new(), blobs).Freeze(child);
+            using var prepared = new ConfigurationPlanCodec(attempt.Instance, blobs).Freeze(child);
             childReference = prepared.Reference;
         }
         attempt = attempt with { Plan = attempt.Plan with { ConfigurationPlans = [new() { StepId = step.StepId,

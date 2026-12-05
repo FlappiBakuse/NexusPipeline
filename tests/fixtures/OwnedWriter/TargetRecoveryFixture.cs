@@ -11,14 +11,14 @@ internal static class TargetRecoveryFixture
         if (args is not [var mode, var report, var marker] || mode is not ("owned" or "retained" or "empty")) return 2;
         using var job = new OwnedWorkerJob();
         var family = new ConcurrentDictionary<(int, DateTime), ProcessIdentity>();
-        var observer = job.ObserveProcessIdentities(identity => family[(identity.ProcessId, identity.CreatedAtUtc)] = identity);
+        var observer = job.ObserveProcessIdentities(identity => family[(identity.ProcessId, identity.CreatedAtUtc)] = identity, null);
         ProcessIdentity? root = null;
         if (mode != "empty")
         {
             var target = Environment.GetEnvironmentVariable("NEXUS_TARGET_GAME_FIXTURE_EXE") ?? throw new IOException("target_native_fixture_game_missing");
             var started = job.Start(target, [marker, "target-native-recovery"], Path.GetDirectoryName(report)!,
                 Guid.NewGuid(), Guid.NewGuid(), identity =>
-                    root = new(identity.ProcessId, identity.CreatedAtUtc, identity.ImagePath, identity.ImageSha256, identity.UserSid, identity.IsElevated));
+                    root = new(identity.ProcessId, identity.CreatedAtUtc, identity.ImagePath, identity.ImageSha256, identity.UserSid, identity.IsElevated), null);
             var timeout = Stopwatch.StartNew();
             while (!File.Exists(marker))
             { if (timeout.Elapsed > TimeSpan.FromSeconds(10)) throw new IOException("target_native_fixture_root_not_ready"); await Task.Delay(10); }

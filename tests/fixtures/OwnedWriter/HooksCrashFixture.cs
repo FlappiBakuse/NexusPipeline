@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -5,8 +6,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
@@ -25,11 +26,11 @@ internal static class HooksCrashFixture
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
-                new JournalStartupAdmission(instance, new()));
+                new JournalStartupAdmission(instance, new(), null, null, null), null);
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"))).Recover(lease);
+                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
-            var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7));
+            var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7), null, null, null, null);
             var operation = value.GetProperty("operationId").GetGuid(); var subject = value.GetProperty("subject").GetString()!;
             service.Start(operation, subject, new(new BindingTarget(value.GetProperty("bindingId").GetGuid()),
                 value.GetProperty("catalogRevision").GetInt64(), value.GetProperty("settingsRevision").GetInt64()), DateTimeOffset.UtcNow);
@@ -48,7 +49,7 @@ internal static class HooksCrashFixture
                 Thread.Sleep(Timeout.Infinite);
             }
             var session = new AttemptRuntimeSession(instance, database, new(), lease, resources, index, accepted,
-                hookResultFlushed: point == "hook-result-ahead" ? Report : null);
+                hookResultFlushed: point == "hook-result-ahead" ? Report : null, targetObserver: null, liveMedia: null, adapters: null, progress: null, configurationFactory: null);
             session.PrepareConfigurationGroups(); var stepId = session.StepIds.Single(); session.PrepareNextStep(stepId);
             session.EnterEffect(stepId);
             if (await session.ExecuteStepAsync(stepId, CancellationToken.None) is not null) throw new IOException("fixture_hook_stopped_early");

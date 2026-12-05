@@ -7,12 +7,12 @@ public sealed class FileEffectOutbox(NexusStateDatabase database)
 {
     public IReadOnlyList<FileEffect> Read(Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
-        return FileEffectRows.Read(connection, journalId);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        return FileEffectRows.Read(connection, journalId, null);
     }
 
     public void Record(Guid journalId, string stepId, FileEffectState expectedState, FileEffectState nextState, string receiptDigest,
-        NoEffectEvidence? noEffect = null)
+        NoEffectEvidence? noEffect)
     {
         RequireTransition(expectedState, nextState, receiptDigest, noEffect);
         database.Write((connection, transaction) =>
@@ -24,7 +24,7 @@ public sealed class FileEffectOutbox(NexusStateDatabase database)
 
     internal static void RecordInside(SqliteConnection connection, SqliteTransaction transaction,
         Guid journalId, string stepId, FileEffectState expectedState, FileEffectState nextState, string receiptDigest,
-        NoEffectEvidence? noEffect = null)
+        NoEffectEvidence? noEffect)
     {
         RequireTransition(expectedState, nextState, receiptDigest, noEffect);
         if (nextState is FileEffectState.Started or FileEffectState.NotExecuted)

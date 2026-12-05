@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { accountSummaries } from '../../apps/web/src/control/account-summary';
+import { accountSummaries } from '../../apps/web/src/control/automation';
 import { ownerCases } from './account-owner';
 export async function run(): Promise<string[]> {
   const response = { catalogRevision: 1, progressRevision: 0, observedAt: '2026-10-31T00:00:00Z',

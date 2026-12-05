@@ -3,12 +3,12 @@ using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -78,7 +78,7 @@ public sealed class RetryBettergiTests
         await fixture.InstallAsync();
         var accepted = fixture.Service.Start(Guid.NewGuid(), "bettergi-restart",
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(fixture.Original, File.ReadAllBytes(fixture.Configuration));
         var attempts = File.ReadAllLines(fixture.Log + ".attempts");
@@ -93,7 +93,7 @@ public sealed class RetryBettergiTests
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.All(observed.Observations.Where(item => item.TaskId is "bettergi:mail" or "bettergi:resin"),
             item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
         ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());

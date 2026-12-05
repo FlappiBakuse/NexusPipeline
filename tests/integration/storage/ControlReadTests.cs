@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -15,11 +16,12 @@ using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -329,11 +331,11 @@ internal sealed class ControlHttpFixture : IAsyncDisposable
             ?? throw new InvalidOperationException("NEXUS_TEST_HOST_EXE is required"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(runtime);
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         using (var lease = InstanceLease.Acquire(instance, contracts))
         {
             var roots = new PayloadApplyRoots(Path.GetDirectoryName(hostExecutable)!, Path.Combine(runtime, "extensions"));
-            var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
+            var index = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             await prepare(instance, database, contracts, lease, index, resources);
             if (new HostSettingsStore(database).Read().Values.Service.AllowRemoteAccess &&

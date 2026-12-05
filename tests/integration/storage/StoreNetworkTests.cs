@@ -3,9 +3,9 @@ using System.Text;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Secrets;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
 using Xunit;
@@ -95,7 +95,7 @@ public sealed class StoreNetworkTests
     {
         var value = new HostSettingsStore(fixture.Database).Read().Values;
         return new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources,
-            new(value.Desktop.Mode, value.Service, value.Updates.PluginSource));
+            new(value.Desktop.Mode, value.Service, value.Updates.PluginSource, default), null);
     }
     private static SecretFieldService Secrets(ExtensionCatalogFixture fixture) =>
         new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, fixture.Contracts);

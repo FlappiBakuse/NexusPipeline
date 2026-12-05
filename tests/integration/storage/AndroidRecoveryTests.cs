@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,9 +27,9 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
@@ -59,9 +60,9 @@ public sealed class AndroidRecoveryTests
         var source = fixture.Source;
         var instance = new InstanceRoot(new()).OpenExisting(source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(source.Root, "restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
@@ -75,9 +76,9 @@ public sealed class AndroidRecoveryTests
         Assert.Equal(fixture.OriginalIdentity, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.False(index.IsBlocked(state.Journal.ResourceKeys.ToHashSet(StringComparer.Ordinal), out _));
         var collected = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        Assert.NotEmpty(new AndroidResultEvidence(instance, database, new()).RequireCollected(state, collected, true));
+        Assert.NotEmpty(new AndroidResultEvidence(instance, database, new(), null).RequireCollected(state, collected, true));
         var blobs = new RuntimePayloadStore(instance, new());
-        var reader = new AndroidControlEvidence(instance, database, new());
+        var reader = new AndroidControlEvidence(instance, database, new(), null);
         var document = reader.Read<AndroidCollectedDocument>(collected.Artifact);
         var command = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[0];
         var commandClosure = reader.Collection(state, command, document.Commands[0].Collection, false);

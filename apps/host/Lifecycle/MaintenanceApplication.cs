@@ -2,8 +2,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Runtime.Versioning;
 
@@ -31,7 +31,7 @@ internal static class RestoredHostStart
         {
             root = successor.Start(entry, next.ToArguments("maintenance-start"), Path.GetPathRoot(entry)!,
                 instance.InstanceId, options.HandoffId,
-                actual => parent.Actor.RegisterRestoredSuspended(inputs, database, lease, successor, actual), role: MaintenanceStartupRole.HostRoot);
+                actual => parent.Actor.RegisterRestoredSuspended(inputs, database, lease, successor, actual), role: MaintenanceStartupRole.HostRoot, output: null);
             lease.Dispose();
             var identity = new ProcessIdentity(root.ProcessId, root.CreatedAtUtc, root.ImagePath, root.ImageSha256, root.UserSid, root.IsElevated);
             var reply = await startup.ReceivePreparedAsync(successor, identity, parent.Actor, preparation.Token, inputs);
@@ -66,7 +66,7 @@ internal static class MaintenanceApplication
             var contracts = new ContractReader(); var verifier = new UpdateFeedVerifier(contracts, trust.Policy);
             var instance = new InstanceRoot(contracts).OpenExisting(options.RuntimeRoot);
             observedInstance = instance; operationId = options.OperationId;
-            MaintenanceDiagnostic.Record(instance, operationId, "helper", "opened");
+            MaintenanceDiagnostic.Record(instance, operationId, "helper", "opened", null, null, default);
             var roots = new PayloadApplyRoots(options.InstalledRoot, Path.Combine(instance.RuntimeRoot, "extensions"));
             var observed = NexusStateDatabase.ObserveMaintenancePeer(instance);
             failureExit = 11;
@@ -75,12 +75,12 @@ internal static class MaintenanceApplication
             using var bootstrapDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             failureExit = 12;
             using var parent = await HelperBootstrapConnection.ConnectAsync(initial, options.PipeName, options.JobName, bootstrapDeadline.Token);
-            MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-bound");
+            MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-bound", null, null, default);
             try
             {
                 failureExit = 13;
                 await parent.AwaitParentAsync(bootstrapDeadline.Token);
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-stopped");
+                MaintenanceDiagnostic.Record(instance, operationId, "helper", "parent-stopped", null, null, default);
                 lease = InstanceLease.Acquire(instance, contracts);
                 var binding = MaintenanceHelperFrames.Binding(initial.Inputs);
                 failureExit = 14;
@@ -89,20 +89,20 @@ internal static class MaintenanceApplication
                     new MaintenanceDatabaseAdmission(instance, contracts, roots, trust, binding, JournalPhase.Prepared,
                         parent.Actor.RequireNativeBound,
                         (connection, transaction) => parent.Actor.RequireRegisteredInside(connection, transaction, binding.JournalId)), lease);
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "database-admitted");
+                MaintenanceDiagnostic.Record(instance, operationId, "helper", "database-admitted", null, null, default);
                 using var payload = MaintenanceBootstrapPayload.OpenExisting(instance, database, contracts, roots, verifier,
                     options.OperationId, options.HandoffId, effectDeadline.Token);
                 var effects = MaintenanceEffectSession.Prepare(payload.Inputs, parent.Actor, lease);
                 failureExit = 15;
-                try { _ = effects.Apply(effectDeadline.Token); }
+                try { _ = effects.Apply(effectDeadline.Token, null); }
                 catch (MaintenanceApplyException failure)
                 {
                     var restored = new MaintenancePayloadRestoration(instance, database, contracts, roots, lease,
-                        new(database), verifier).RecoverFailedApply(failure.Failure);
+                        new(database), verifier, null).RecoverFailedApply(failure.Failure);
                     if (restored != JournalRecoveryResult.Completed) throw;
                     return await RestoredHostStart.RunAsync(instance, database, contracts, roots, verifier, lease, parent, options, binding);
                 }
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", "payload-applied");
+                MaintenanceDiagnostic.Record(instance, operationId, "helper", "payload-applied", null, null, default);
                 failureExit = 16;
                 var startupLease = lease;
                 lease = null;
@@ -110,14 +110,14 @@ internal static class MaintenanceApplication
             }
             catch (Exception error)
             {
-                MaintenanceDiagnostic.Record(instance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error);
+                MaintenanceDiagnostic.Record(instance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error, null, default);
                 throw;
             }
         }
         catch (Exception error) when (error is IOException or ArgumentException or System.Text.Json.JsonException or
             System.ComponentModel.Win32Exception or UnauthorizedAccessException or OperationCanceledException or InvalidOperationException)
         {
-            MaintenanceDiagnostic.Record(observedInstance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error);
+            MaintenanceDiagnostic.Record(observedInstance, operationId, "helper", failureExit.ToString(System.Globalization.CultureInfo.InvariantCulture), error, null, default);
             Console.Error.WriteLine("maintenance_handoff_rejected");
             return failureExit;
         }
@@ -142,16 +142,16 @@ internal static class MaintenanceApplication
                 root = candidate.Start(entry, next.ToArguments("maintenance-start"), Path.GetPathRoot(entry)!,
                     inputs.Instance.InstanceId, options.HandoffId,
                     actual => parent.Actor.RegisterCandidateSuspended(inputs, heldLease, candidate, actual),
-                    role: MaintenanceStartupRole.HostRoot);
+                    role: MaintenanceStartupRole.HostRoot, output: null);
                 activeLease.Dispose(); activeLease = null;
-                var reply = await startup.ReceivePreparedAsync(candidate, Identity(root), parent.Actor, deadline.Token);
-                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-prepared");
+                var reply = await startup.ReceivePreparedAsync(candidate, Identity(root), parent.Actor, deadline.Token, null);
+                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-prepared", null, null, default);
                 using var verification = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 using var receipt = new StartupReceiptStore(inputs.Instance, inputs.Database, inputs.Contracts,
                     new(inputs.Plan.TargetPath, Path.Combine(inputs.Instance.RuntimeRoot, "extensions")), verifier)
                     .ReadPrepared(startup.Challenge, reply, Identity(root), candidate.Name, verification.Token);
                 await startup.ReleasePreparedAsync(candidate, reply, receipt, inputs.Database, verification.Token);
-                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-released");
+                MaintenanceDiagnostic.Record(inputs.Instance, options.OperationId, "helper", "candidate-released", null, null, default);
                 return 0;
             }
             catch
@@ -162,7 +162,7 @@ internal static class MaintenanceApplication
                 var failure = effects.FailStoppedStartup(activeLease, candidate, root);
                 var roots = new PayloadApplyRoots(inputs.Plan.TargetPath, Path.Combine(inputs.Instance.RuntimeRoot, "extensions"));
                 var restored = new MaintenancePayloadRestoration(inputs.Instance, inputs.Database, inputs.Contracts, roots,
-                    activeLease, new(inputs.Database), verifier).RecoverFailedApply(failure);
+                    activeLease, new(inputs.Database), verifier, null).RecoverFailedApply(failure);
                 if (restored != JournalRecoveryResult.Completed) throw;
                 return await RestoredHostStart.RunAsync(inputs.Instance, inputs.Database, inputs.Contracts, roots,
                     verifier, activeLease, parent, options, MaintenanceHelperFrames.Binding(inputs));

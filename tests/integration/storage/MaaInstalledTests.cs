@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
@@ -5,10 +6,10 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -34,7 +35,7 @@ public sealed class MaaInstalledTests
             {
                 var next = await new InstalledActivationService(owner.Instance, owner.Database, owner.Lease,
                     owner.Contracts, fixture.Roots, owner.Resources, owner.Index, owner.Store, fixture.Activator)
-                    .ActivateAsync("maa-framework", default);
+                    .ActivateAsync("maa-framework", default, null);
                 Assert.NotEqual(activation, next.ActivationId);
             }
             var published = Assert.Single(fixture.Activator.ReadPublishedScopes());
@@ -49,7 +50,7 @@ public sealed class MaaInstalledTests
             RequireUnmapped();
             using var mutation = owner.Resources.TryAcquire(Guid.NewGuid(), [new("extension:maa-framework", ResourceClaimMode.Mutation)]).Lease;
             Assert.NotNull(mutation);
-            using (var stop = await fixture.Activator.ReserveForApplyAsync(mutation, "maa-framework", default))
+            using (var stop = await fixture.Activator.ReserveForApplyAsync(mutation, "maa-framework", default, false))
                 stop.RequireNativeUnmapped();
             Assert.Empty(fixture.Activator.ReadPublishedScopes());
             Assert.Equal("execution_extension_provider_unavailable", Assert.Throws<IOException>(() => providers.Acquire("maa-framework")).Message);
@@ -68,15 +69,15 @@ public sealed class MaaInstalledTests
         {
             new("extension:maa-framework", ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference)
-        }.Concat(PhysicalResourceAdmission.Read(fixture.Target)).Concat(PhysicalResourceAdmission.Read(
-            ExtensionWorkspacePath.For(fixture.Target, operation))));
+        }.Concat(PhysicalResourceAdmission.Read(fixture.Target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
+            ExtensionWorkspacePath.For(fixture.Target, operation), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
         using var root = owner.Resources.TryAcquire(operation, claims).Lease;
         Assert.NotNull(root);
         var installed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots).ReadCurrent("maa-framework")!;
         using var prepared = PreparedExtensionPayload.Prepare(owner.Instance, owner.Database, owner.Lease, owner.Resources,
             owner.Index, root, PayloadAction.Remove, "maa-framework", installed.Metadata.Revision,
-            new HostSettingsStore(owner.Database).Read().Revision, null, fixture.Roots, owner.Contracts, "local", default);
-        _ = new PayloadApplyAcceptance(owner.Instance, owner.Contracts, owner.Database, fixture.Roots).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
+            new HostSettingsStore(owner.Database).Read().Revision, null, fixture.Roots, owner.Contracts, "local", default, false, null, null);
+        _ = new PayloadApplyAcceptance(owner.Instance, owner.Contracts, owner.Database, fixture.Roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
         _ = await fixture.Session().ApplyAsync(prepared, default);
         var removed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots).ReadCurrent("maa-framework");
         Assert.NotNull(removed); Assert.False(removed.Metadata.IsInstalled);

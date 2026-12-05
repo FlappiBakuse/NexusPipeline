@@ -3,7 +3,7 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 
 namespace NexusPipeline.Maintenance;
 

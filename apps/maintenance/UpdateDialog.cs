@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 
 namespace NexusPipeline.Maintenance;
 
@@ -12,7 +12,7 @@ internal sealed class UpdateDialog : IDisposable
     private readonly bool _chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
     private readonly CancellationTokenSource _lifetime = new();
     private readonly UpdateDialogNative.Notify _notify;
-    private UpdateWindowStatus _status = new(Assembly.GetExecutingAssembly().GetName().Version!.ToString(3), null, UpdateWindowPhase.Idle);
+    private UpdateWindowStatus _status = new(Assembly.GetExecutingAssembly().GetName().Version!.ToString(3), null, UpdateWindowPhase.Idle, 0L, 0L, null);
     private UpdateWindowStatus? _rendered;
     private UpdateWindowClient? _client;
     private Task _flight = Task.CompletedTask;

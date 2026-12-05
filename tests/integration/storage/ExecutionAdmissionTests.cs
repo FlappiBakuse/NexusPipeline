@@ -7,9 +7,9 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -110,7 +110,7 @@ public sealed class ExecutionAdmissionTests
             var catalog = source.Definitions.Read();
             var changes = new NexusPipeline.Core.Automation.AutomationChanges(catalog.Revision, [], [],
                 [catalog.Users.Single(user => user.Id == source.UserB) with { Name = "Edited after admission" }], [], [], [], []);
-            source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
+            source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
             Assert.Equal(original, owned.Prepared.Total.Plan.Export());
         }
         File.Delete(source.Image);
@@ -146,7 +146,7 @@ public sealed class ExecutionAdmissionTests
         var parent = Assert.Single(new OperationRecoveryStore(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
         Assert.Equal(JournalPhase.Committed, parent.Phase);
         var attempt = new AttemptPlanCodec(source.Instance, new(), new(source.Instance, new())).Read(
-            NexusPipeline.Platform.Storage.Execution.AttemptPreparedBinding.Reference(source.Instance, parent)).ReadWire();
+            NexusPipeline.Platform.Execution.AttemptPreparedBinding.Reference(source.Instance, parent)).ReadWire();
         var facts = new AttemptReceiptStore(source.Database).Read(Guid.Parse(attempt.AttemptId))!.Facts;
         Assert.Equal(EngineOutcome.NotStarted, facts.Engine); Assert.Equal(BusinessOutcome.Unverified, facts.Business);
         Assert.Equal(LifecycleOutcome.Blocked, facts.Lifecycle); Assert.Equal(RecoveryOutcome.NotRequired, facts.Recovery);
@@ -233,10 +233,10 @@ public sealed class ExecutionAdmissionTests
         finally { observer.Release.Set(); }
         var accepted = await first.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(accepted.Acceptance.IsNew);
-        var attempt = AttemptPreparedBinding.ReadPlan(source.Instance, new(), registry.ReadJournal(accepted.JournalId));
+        var attempt = AttemptPreparedBinding.ReadPlan(source.Instance, new(), registry.ReadJournal(accepted.JournalId), null);
         var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
-            fixture.Resources, fixture.Index, fixture.Inbox);
-        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+            fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
+        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(30)));
         Assert.Equal(firstId, receipt.OperationId);
         Assert.Equal(accepted.JournalId, receipt.JournalId);
         Assert.Equal(Guid.Parse(attempt.AttemptId), receipt.Facts.AttemptId);
@@ -247,7 +247,7 @@ public sealed class ExecutionAdmissionTests
         var completed = Assert.Single(registry.ReadSnapshot().Journals, item => item.Kind == JournalKind.RunAttempt);
         Assert.Equal(firstId, completed.OperationId);
         Assert.Equal(JournalPhase.Committed, completed.Phase);
-        Assert.Null(await consumer.RunNextAsync());
+        Assert.Null(await consumer.RunNextAsync(default));
     }
 
     private static bool HasFrozenAttempt(PlanBuilderFixture source, Guid operationId)
@@ -275,7 +275,7 @@ public sealed class ExecutionAdmissionTests
         Assert.Throws<IOException>(() => service.Start(operation, Subject, request, PlanBuilderFixture.CreatedAt));
         var parent = Assert.Single(new OperationRecoveryStore(source.Database).ReadSnapshot().Journals, item => item.OperationId == operation);
         Assert.Equal(JournalPhase.Quarantined, parent.Phase); Assert.NotEmpty(fixture.Index.Current.Isolations); Assert.Equal(0, fixture.Inbox.PendingCount);
-        var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), parent);
+        var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), parent, null);
         Assert.Null(new AttemptReceiptStore(source.Database).Read(Guid.Parse(plan.AttemptId)));
         Assert.True(Directory.Exists(Path.Combine(source.Instance.RuntimeRoot, plan.OutputDirectory)));
         var replay = service.Start(operation, Subject, request, PlanBuilderFixture.CreatedAt);
@@ -289,9 +289,9 @@ public sealed class ExecutionAdmissionTests
     {
         using var first = new ExecutionAdmissionFixture(); using var second = new ExecutionAdmissionFixture();
         Assert.Throws<IOException>(() => new ExecutionAdmissionService(second.Source.Instance, second.Source.Database, new(), second.Source.Lease,
-            second.Resources, second.Index, first.Inbox, new(5, 6, 7)));
+            second.Resources, second.Index, first.Inbox, new(5, 6, 7), null, null, null, null));
         Assert.Throws<IOException>(() => new ExecutionAdmissionService(first.Source.Instance, first.Source.Database, new(), first.Source.Lease,
-            first.Resources, second.Index, first.Inbox, new(5, 6, 7)));
+            first.Resources, second.Index, first.Inbox, new(5, 6, 7), null, null, null, null));
         Assert.Equal(0, first.Inbox.PendingCount); Assert.Equal(0, second.Inbox.PendingCount);
     }
 

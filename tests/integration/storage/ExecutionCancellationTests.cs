@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -5,8 +6,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -46,14 +47,14 @@ public sealed class ExecutionCancellationTests
         using var fixture = new StepWriterFixture(); var source = fixture.Base.Source;
         Store(fixture).Cancel(Identity(fixture), fixture.JournalId, PlanBuilderFixture.CreatedAt);
         Assert.Throws<IOException>(() => fixture.Scope.RequirePrepared()); Assert.Throws<IOException>(() => fixture.Scope.EnterApplying());
-        Assert.Throws<IOException>(() => fixture.Writer.Start());
+        Assert.Throws<IOException>(() => fixture.Writer.Start(null));
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)); fixture.AssertClosed(stopped, executed: false);
         Assert.Empty(stopped.Closure.Family); Assert.Null(stopped.Closure.Root); Assert.False(File.Exists(fixture.Marker + ".output-ready"));
         var session = new PreparedRecoverySession(source.Instance, fixture.JournalId, new(), source.Database, () =>
         {
-            var actual = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(fixture.JournalId);
+            var actual = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(fixture.JournalId, null);
             return new(source.Instance.InstanceId, fixture.JournalId, actual.IsComplete, actual.State);
-        });
+        }, null);
         session.SealEffectEntry(); var before = source.Snapshot();
         Assert.Throws<IOException>(() => session.CommitNoEffects()); AssertSame(before, fixture);
         Assert.Null(new AttemptReceiptStore(source.Database).Read(Guid.Parse(fixture.Scope.VerifyReadOnly().Attempt.AttemptId)));
@@ -76,7 +77,7 @@ public sealed class ExecutionCancellationTests
         var before = source.Snapshot();
         Assert.Equal("execution_dispatch_closed", Assert.Throws<IOException>(() =>
             new JobClosureStore(source.Instance, source.Database, new()).RequireAttemptStart(cached, Assert.Single(cached.Steps))).Message);
-        Assert.Throws<IOException>(() => fixture.Writer.Start()); AssertSame(before, fixture);
+        Assert.Throws<IOException>(() => fixture.Writer.Start(null)); AssertSame(before, fixture);
         var result = Store(fixture).Cancel(identity, fixture.JournalId, DateTimeOffset.UtcNow);
         Assert.False(result.Acceptance.IsNew); Assert.Equal("completed", result.Acceptance.Status);
         var completed = fixture.Scope.VerifyReadOnly(); Assert.Equal(cached.Journal.Revision + 1, completed.Journal.Revision);
@@ -117,8 +118,8 @@ public sealed class ExecutionCancellationTests
         Assert.Equal(0U, extra.GetAccounting().TotalProcesses); var before = source.Snapshot();
         Assert.Equal("execution_dispatch_closed", Assert.Throws<IOException>(() => source.Database.Write((connection, transaction) =>
         {
-            JournalWriterStore.RegisterAttemptJobInside(connection, transaction, cached.Journal, requested); return true;
-        })).Message);
+            JournalWriterStore.RegisterAttemptJobInside(connection, transaction, cached.Journal, requested, null, null); return true;
+        }, false)).Message);
         Assert.Equal("execution_dispatch_closed", Assert.Throws<IOException>(() =>
             new JournalEffectGate(source.Database).Enter(cached.Journal, cached.Gate.Revision)).Message);
         Assert.Throws<IOException>(() => Store(fixture).Cancel(Identity(fixture), fixture.JournalId, PlanBuilderFixture.CreatedAt));
@@ -273,7 +274,7 @@ public sealed class ExecutionCancellationTests
             "kind" => "operation_kind='unrecognized.cancel'", _ => "initial_journal_id=NULL" };
         fixture.Base.Execute("UPDATE main.operations SET " + assignment + " WHERE operation_id='" + identity.OperationId.ToString("D") + "';");
         var before = fixture.Base.Source.Snapshot();
-        Assert.Throws<IOException>(() => ExecutionCancellationStore.VerifyInventory(source.Instance, source.Database, new()));
+        Assert.Throws<IOException>(() => ExecutionCancellationStore.VerifyInventory(source.Instance, source.Database, new(), 128));
         Assert.Throws<IOException>(() => fixture.Scope.RequireStart());
         Assert.Throws<IOException>(() => new JobClosureStore(source.Instance, source.Database, new()).RequireAttemptStart(cached, Assert.Single(cached.Steps)));
         Assert.False(File.Exists(fixture.Marker));
@@ -296,8 +297,8 @@ public sealed class ExecutionCancellationTests
     private static void VerifyReadOnly(StepWriterFixture fixture)
     {
         var source = fixture.Base.Source;
-        new StartupJournalRecovery(source.Instance, new(), source.Database, new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")))
-            .InspectBindings(new OperationRecoveryStore(source.Database).ReadSnapshot());
+        new StartupJournalRecovery(source.Instance, new(), source.Database, new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")), null)
+            .InspectBindings(new OperationRecoveryStore(source.Database).ReadSnapshot(), true, false);
     }
 
     private static void AssertSame((string[] Rows, string[] Files) before, StepWriterFixture fixture)

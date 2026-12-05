@@ -6,7 +6,7 @@ namespace NexusPipeline.Core.Extensions;
 public sealed record AdapterResourceSelection(string ResourceId, long ExpectedRevision, string RelativePath);
 public sealed record AdapterSelection(Guid OperationId, Guid BindingId, long ExpectedBindingRevision,
     string ExtensionId, long ExpectedInstalledRevision, ImmutableArray<AdapterResourceSelection> Resources,
-    ImmutableArray<ConfigurationPatchRequest> ConfigurationIntents = default);
+    ImmutableArray<ConfigurationPatchRequest> ConfigurationIntents);
 public sealed record AdapterResourceStamp(string ResourceId, long Revision, string RelativePath, string Sha256);
 public sealed record AdapterSourceStamp(Guid BindingId, long BindingRevision, long ScriptRevision,
     string ExtensionId, long InstalledRevision, string ManifestSha256, ImmutableArray<AdapterResourceStamp> Resources)
@@ -15,7 +15,7 @@ public sealed record AdapterSourceStamp(Guid BindingId, long BindingRevision, lo
 }
 public enum AdapterWorkflowRole { Business, Technical, Cleanup }
 public sealed record AdapterTask(string TaskId, string Title, bool IsSelected, bool IsEnabled,
-    ImmutableArray<string> Dependencies, bool IsRetrySafe, AdapterWorkflowRole WorkflowRole = AdapterWorkflowRole.Business)
+    ImmutableArray<string> Dependencies, bool IsRetrySafe, AdapterWorkflowRole WorkflowRole)
 {
     public ImmutableDictionary<string, string> TitleLocales { get; init; } = ImmutableDictionary<string, string>.Empty;
     public AdapterTaskProjection? Projection { get; init; }
@@ -33,7 +33,7 @@ public sealed record AdapterDiagnostic(string Code, string ResourceId, AdapterDi
 public enum AdapterObservationState { Succeeded, Partial, Failed, Unknown }
 public enum AdapterCompletion { Completed, Satisfied, Inapplicable, NotExecuted }
 public sealed record AdapterTaskObservation(string TaskId, AdapterObservationState State, string ReasonCode,
-    AdapterCompletion? CompletionKind = null)
+    AdapterCompletion? CompletionKind)
 {
     public int? CompletedRepetitions { get; init; }
 }
@@ -58,12 +58,12 @@ public sealed record FrozenAdapterRetry(FrozenAdapterAttempt Attempt, string Ide
 
 public interface ITaskAdapterPort
 {
-    ValueTask<AdapterDiscovery> DiscoverAsync(string serverSubject, AdapterSelection selection, CancellationToken cancellationToken, Action? requireCaller = null);
-    ValueTask<AdapterConfigurationProposal> ProposeConfigurationAsync(string serverSubject, AdapterSelection selection, CancellationToken cancellationToken, Action? requireCaller = null);
+    ValueTask<AdapterDiscovery> DiscoverAsync(string serverSubject, AdapterSelection selection, CancellationToken cancellationToken, Action? requireCaller);
+    ValueTask<AdapterConfigurationProposal> ProposeConfigurationAsync(string serverSubject, AdapterSelection selection, CancellationToken cancellationToken, Action? requireCaller);
     ValueTask<AdapterRepairPreview> PreviewRepairAsync(string serverSubject, AdapterSelection selection,
-        int candidateIndex, string expectedProposalDigest, CancellationToken cancellationToken, Action? requireCaller = null);
+        int candidateIndex, string expectedProposalDigest, CancellationToken cancellationToken, Action? requireCaller);
     ValueTask<ConfigurationSaveResult> ApplyRepairAsync(string serverSubject, AdapterSelection selection,
-        int candidateIndex, string expectedProposalDigest, DateTimeOffset acceptedAt, CancellationToken cancellationToken, Action? requireCaller = null);
+        int candidateIndex, string expectedProposalDigest, DateTimeOffset acceptedAt, CancellationToken cancellationToken, Action? requireCaller);
     ValueTask<ImmutableArray<AdapterTaskObservation>> ObserveAsync(FrozenAdapterAttempt attempt, CancellationToken cancellationToken);
     ValueTask<ImmutableArray<string>> SelectRetryAsync(FrozenAdapterRetry retry, CancellationToken cancellationToken);
 }

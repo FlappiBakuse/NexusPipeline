@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
@@ -5,8 +6,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,7 +24,7 @@ public sealed class PlanAnchorTests
         var contracts = fixture.Package.Catalog.Contracts;
         var codec = new PayloadPlanCodec(instance, contracts, fixture.Package.Blobs, fixture.Roots);
         var original = codec.Read(accepted.Plan);
-        var source = new PayloadSourceCodec(instance, contracts).ReadMetadata(original.ExtensionSource!);
+        var source = new PayloadSourceCodec(instance, contracts).ReadMetadata(original.ExtensionSource!, null);
         var database = fixture.Package.Catalog.Database;
         var registry = new OperationRecoveryStore(database);
         var outbox = new FileEffectOutbox(database);
@@ -32,7 +32,7 @@ public sealed class PlanAnchorTests
         string[] ReadHistoryFiles() => Directory.EnumerateFiles(directory).Order(StringComparer.Ordinal)
             .Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
         byte[] ReadCursor() => BoundedJson.Serialize(new { Journal = registry.ReadJournal(accepted.JournalId),
-            Gate = new JournalEffectGate(database).Read(accepted.JournalId), Effects = outbox.Read(accepted.JournalId) });
+            Gate = new JournalEffectGate(database).Read(accepted.JournalId), Effects = outbox.Read(accepted.JournalId) }, null);
         string[]? injectedHistory = null;
         byte[]? injectedCursor = null;
         var observer = new Observer((point, journalId, _, phase) =>
@@ -78,7 +78,7 @@ public sealed class PlanAnchorTests
                         ["sizeBytes"] = reboundArtifact.SizeBytes,
                         ["sha256"] = reboundArtifact.Sha256
                     };
-                newest = BoundedJson.Serialize(json);
+                newest = BoundedJson.Serialize(json, null);
                 File.WriteAllBytes(Path.Combine(instance.RuntimeRoot, "journals", journalId.ToString("D"),
                     document.Revision.ToString("D10", global::System.Globalization.CultureInfo.InvariantCulture) + ".json"), newest);
             }
@@ -94,7 +94,7 @@ public sealed class PlanAnchorTests
                 command.CommandText = "UPDATE main.file_effects SET intent_digest=$digest,receipt_digest=$receipt WHERE journal_id=$journal;";
                 command.Parameters.AddWithValue("$receipt", receipt); Assert.Equal(1, command.ExecuteNonQuery());
                 return true;
-            });
+            }, false);
             var rebound = new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadJournal(journalId);
             var coherent = journals.ReadAllRevisions(journalId);
             Assert.Equal(frozen.Reference.Sha256, Assert.Single(
@@ -106,7 +106,7 @@ public sealed class PlanAnchorTests
                     ExtensionApplyRequest.FromSource(source).Identity(fixture.Package.OperationId, "local"));
                 JournalEffectGate.Require(connection, transaction, journalId, EffectGateState.Entered, true);
                 return true;
-            });
+            }, false);
             var effect = Assert.Single(new FileEffectOutbox(fixture.Package.Catalog.Database).Read(journalId));
             Assert.Equal(FileEffectState.Started, effect.State);
             Assert.Equal(frozen.Reference.Sha256, effect.IntentDigest);
@@ -114,10 +114,10 @@ public sealed class PlanAnchorTests
             injectedHistory = ReadHistoryFiles();
             injectedCursor = ReadCursor();
         });
-        var inventory = new ExtensionActivator(contracts, fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources);
+        var inventory = new ExtensionActivator(contracts, fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources, null);
         using var scope = await inventory.ReserveForApplyAsync(fixture.Package.OperationId, "fixture-plugin", default);
         var failure = Assert.Throws<IOException>(() => new ExtensionPhysicalJournal(instance,
-            fixture.Package.Catalog.Database, contracts, fixture.Roots, observer).Apply(fixture.Prepared!, scope, default));
+            fixture.Package.Catalog.Database, contracts, fixture.Roots, observer, null).Apply(fixture.Prepared!, scope, default));
         Assert.NotNull(injectedHistory);
         Assert.NotNull(injectedCursor);
         Assert.Equal("extension_payload_plan_reference_changed", failure.Message);

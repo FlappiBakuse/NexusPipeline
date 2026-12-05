@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -31,13 +32,13 @@ public sealed class RetirementHistoryTests
         {
             _ = fixture.Base.Service.Start(Guid.NewGuid(), ExecutionHooksFixture.Subject,
                 source.Request(new BindingTarget(source.BindingA)), DateTimeOffset.UtcNow);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             records.OnCommitted(receipt);
-            var query = new LogCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var query = new LogCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var original = logs.ReadPage(query).Items;
             Assert.NotEmpty(original);
             var page = Assert.IsType<ContentRetirementPage>(
-                retirement.RetireLogsPage(Guid.NewGuid(), "retirement-history", query.RunId));
+                retirement.RetireLogsPage(Guid.NewGuid(), "retirement-history", query.RunId, "", 128));
             var journal = registry.ReadJournal(page.CleanupJournalId);
             using var lease = fixture.Base.Resources.TryAcquire(page.OperationId,
                 journal.ResourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray()).Lease;

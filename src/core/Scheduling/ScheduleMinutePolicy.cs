@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Automation;
+using NexusPipeline.Core.Notifications;
 
 namespace NexusPipeline.Core.Scheduling;
 
@@ -76,7 +77,7 @@ public static class ScheduleMinutePolicy
         return new DateTimeOffset(local, offset).ToUniversalTime();
     }
     public static ScheduleMinuteScan Scan(Guid instanceId, AutomationCatalog catalog, ScheduleMinuteWatermark watermark, DateTimeOffset now,
-        Action<ScheduleDiagnostic>? report = null)
+        Action<ScheduleDiagnostic>? report)
     {
         ArgumentNullException.ThrowIfNull(catalog); ArgumentNullException.ThrowIfNull(watermark);
         AutomationCatalogPolicy.Validate(catalog);
@@ -183,5 +184,64 @@ public static class ScheduleMinutePolicy
     {
         if (value.Offset != TimeSpan.Zero || value < DateTimeOffset.UnixEpoch)
             throw new ArgumentException("schedule_clock_invalid");
+    }
+}
+
+public sealed record WorkTaskPlan(Guid TaskId, long Revision, bool IsEnabled, string TimeZoneId,
+    ImmutableArray<int> Weekdays, int LocalMinute, int TimeoutSeconds, ImmutableArray<Guid> NotificationTaskIds, Guid? OwnerTaskId);
+public sealed record ScheduledWorkPlans(long Revision, ImmutableArray<WorkTaskPlan> Tasks);
+
+public interface IWorkPlanSource : IScheduledWorkSource
+{
+    ValueTask<ScheduledWorkPlans> ReadPlansAsync(CancellationToken cancellation);
+    ValueTask<ScheduledBusinessResult> ExecutePlannedAsync(PlannedScheduledInvocation invocation, CancellationToken cancellation);
+}
+
+public static class WorkPlanPolicy
+{
+    public static void Validate(ScheduledWorkPlans plans)
+    {
+        ArgumentNullException.ThrowIfNull(plans);
+        if (plans.Revision is < 0 or > 9007199254740991 || plans.Tasks.IsDefault || plans.Tasks.Length > 4096 ||
+            plans.Tasks.Any(task => task is null) || plans.Tasks.Select(task => task.TaskId).Distinct().Count() != plans.Tasks.Length)
+            throw new ArgumentException("scheduled_work_plans_invalid");
+        foreach (var task in plans.Tasks)
+        {
+            if (task.TaskId == Guid.Empty || task.OwnerTaskId == Guid.Empty || task.Revision is < 1 or > 9007199254740991 || plans.Revision < task.Revision ||
+                task.TimeZoneId is null || task.TimeZoneId.Length is < 1 or > 128 || task.TimeZoneId.Contains('\0') ||
+                task.Weekdays.IsDefaultOrEmpty || task.Weekdays.Length > 7 || task.Weekdays.Any(day => day is < 0 or > 6) ||
+                task.Weekdays.Distinct().Count() != task.Weekdays.Length || task.LocalMinute is < 0 or > 1439 ||
+                task.TimeoutSeconds is < 1 or > 604800) throw new ArgumentException("scheduled_work_plan_invalid");
+            _ = TimeZoneInfo.FindSystemTimeZoneById(task.TimeZoneId);
+            NotificationRoutingPolicy.RequireSelection(task.NotificationTaskIds);
+        }
+    }
+}
+
+public static class WorkNextPolicy
+{
+    public static DateTimeOffset? Find(WorkTaskPlan task, DateTimeOffset afterUtc, Func<DateOnly, int, bool> wasAccepted)
+    {
+        ArgumentNullException.ThrowIfNull(wasAccepted);
+        WorkPlanPolicy.Validate(new(task.Revision, [task]));
+        if (afterUtc.Offset != TimeSpan.Zero || afterUtc <= DateTimeOffset.UnixEpoch) throw new ArgumentException("work_clock_invalid");
+        if (!task.IsEnabled) return null;
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(task.TimeZoneId);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(afterUtc, zone).DateTime);
+        DateTimeOffset? next = null;
+        for (var offset = 0; offset <= 7; offset++)
+        {
+            var date = today.AddDays(offset);
+            if (!task.Weekdays.Contains((int)date.DayOfWeek) || wasAccepted(date, task.LocalMinute)) continue;
+            var local = date.ToDateTime(new TimeOnly(task.LocalMinute / 60, task.LocalMinute % 60));
+            if (zone.IsInvalidTime(local)) continue;
+            var offsets = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local) : [zone.GetUtcOffset(local)];
+            foreach (var utcOffset in offsets)
+            {
+                var candidate = new DateTimeOffset(local, utcOffset).ToUniversalTime();
+                if (candidate > afterUtc && (next is null || candidate < next)) next = candidate;
+            }
+        }
+        return next;
     }
 }

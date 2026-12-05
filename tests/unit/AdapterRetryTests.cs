@@ -56,7 +56,7 @@ public sealed class AdapterRetryTests
         var previous = Observations().SetItem(2, new("completed", state, "prior_fact", completion));
         var selection = AdapterRetryPolicy.Select(tasks, previous, ["failed"]);
         var current = previous.SetItem(1, new("failed", AdapterObservationState.Succeeded, "actual_retry", AdapterCompletion.Completed))
-            .SetItem(2, new("completed", AdapterObservationState.Failed, "unexecuted_claim"));
+            .SetItem(2, new("completed", AdapterObservationState.Failed, "unexecuted_claim", default));
         var merged = AdapterRetryPolicy.Merge(tasks, previous, selection, current);
         Assert.Equal(previous[2], merged[2]);
         Assert.Equal(previous[3], merged[3]);
@@ -72,7 +72,7 @@ public sealed class AdapterRetryTests
         var tasks = Tasks();
         var previous = Observations().Reverse().ToImmutableArray();
         var selection = AdapterRetryPolicy.Select(tasks, previous, ["failed"]);
-        var retry = new AdapterTaskObservation("failed", AdapterObservationState.Succeeded, "actual_retry");
+        var retry = new AdapterTaskObservation("failed", AdapterObservationState.Succeeded, "actual_retry", default);
         var current = Observations().SetItem(1, retry);
         var merged = AdapterRetryPolicy.Merge(tasks, previous, selection, current);
         Assert.Equal(previous.Select(item => item.TaskId), merged.Select(item => item.TaskId));
@@ -100,8 +100,8 @@ public sealed class AdapterRetryTests
     public void RetainsRestartPrerequisites()
     {
         var tasks = Tasks().Add(new("cleanup", "cleanup", true, true, [], true, AdapterWorkflowRole.Cleanup));
-        var previous = Observations().SetItem(0, new("gate", AdapterObservationState.Succeeded, "prior_login"))
-            .Add(new("cleanup", AdapterObservationState.Unknown, "cleanup_unobserved"));
+        var previous = Observations().SetItem(0, new("gate", AdapterObservationState.Succeeded, "prior_login", default))
+            .Add(new("cleanup", AdapterObservationState.Unknown, "cleanup_unobserved", default));
         var selection = AdapterRetryPolicy.Select(tasks, previous, ["failed"]);
         Assert.Equal(new[] { "gate", "failed" }, selection.SelectedIds);
         Assert.Equal(new[] { "failed" }, selection.Targets);
@@ -125,12 +125,12 @@ public sealed class AdapterRetryTests
     {
         ImmutableArray<AdapterTask> tasks =
         [new("login", "Login", true, true, [], false, AdapterWorkflowRole.Technical),
-         new("daily", "Daily", true, true, ["login"], true) { NativeResumeScope = ["login", "daily", "child", "completed"] },
-         new("child", "Child", true, true, ["daily"], false), new("completed", "Completed", true, true, [], false),
-         new("disabled", "Disabled", false, false, [], false)];
+         new("daily", "Daily", true, true, ["login"], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business) { NativeResumeScope = ["login", "daily", "child", "completed"] },
+         new("child", "Child", true, true, ["daily"], false, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business), new("completed", "Completed", true, true, [], false, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business),
+         new("disabled", "Disabled", false, false, [], false, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business)];
         ImmutableArray<AdapterTaskObservation> previous =
-        [new("login", AdapterObservationState.Succeeded, "prior_login"), new("daily", AdapterObservationState.Failed, "parent_failed"),
-         new("child", AdapterObservationState.Unknown, "child_unknown"), new("completed", AdapterObservationState.Succeeded, "prior_completed")];
+        [new("login", AdapterObservationState.Succeeded, "prior_login", default), new("daily", AdapterObservationState.Failed, "parent_failed", default),
+         new("child", AdapterObservationState.Unknown, "child_unknown", default), new("completed", AdapterObservationState.Succeeded, "prior_completed", default)];
         ImmutableArray<string> proposed = ["daily"];
         var owner = tasks[1];
         switch (fault)
@@ -189,9 +189,9 @@ public sealed class AdapterRetryTests
     private static AdapterTask Task(string id, ImmutableArray<string> dependencies, AdapterWorkflowRole role = AdapterWorkflowRole.Business) =>
         new(id, id, true, true, dependencies, true, role) { Projection = new("main", "config.yaml", new([new ConfigurationProperty(id)])) };
     private static ImmutableArray<AdapterTaskObservation> Observations() =>
-    [new("gate", AdapterObservationState.Failed, "explicit"), new("failed", AdapterObservationState.Failed, "explicit"),
+    [new("gate", AdapterObservationState.Failed, "explicit", default), new("failed", AdapterObservationState.Failed, "explicit", default),
         new("completed", AdapterObservationState.Succeeded, "completed", AdapterCompletion.Completed),
-        new("technical", AdapterObservationState.Unknown, "technical_unknown")];
+        new("technical", AdapterObservationState.Unknown, "technical_unknown", default)];
 }
 
 public sealed class AdapterRepetitionTests
@@ -203,8 +203,8 @@ public sealed class AdapterRepetitionTests
         var selection = AdapterRetryPolicy.Select(tasks, previous, ["finite", "pending"]);
         Assert.Equal(new[] { "login", "finite", "pending" }, selection.SelectedIds);
         Assert.Equal(new AdapterRepetitionOffset("finite", 1), Assert.Single(AdapterRepetitionPolicy.Offsets(tasks, previous, selection)));
-        var current = previous.SetItem(0, new("login", AdapterObservationState.Succeeded, "login_replayed"))
-            .SetItem(1, new("done", AdapterObservationState.Unknown, "not_selected"))
+        var current = previous.SetItem(0, new("login", AdapterObservationState.Succeeded, "login_replayed", default))
+            .SetItem(1, new("done", AdapterObservationState.Unknown, "not_selected", default))
             .SetItem(2, new("finite", AdapterObservationState.Succeeded, "remaining_completed", AdapterCompletion.Completed) { CompletedRepetitions = 3 })
             .SetItem(3, new("pending", AdapterObservationState.Succeeded, "completed", AdapterCompletion.Completed));
         var merged = AdapterRetryPolicy.Merge(tasks, previous, selection, current);
@@ -241,7 +241,7 @@ public sealed class AdapterRepetitionTests
     {
         var tasks = Tasks(); var previous = Previous();
         var selected = AdapterRetryPolicy.Select(tasks, previous, ["finite"]);
-        var current = previous.SetItem(2, new("finite", AdapterObservationState.Unknown, "output_incomplete"));
+        var current = previous.SetItem(2, new("finite", AdapterObservationState.Unknown, "output_incomplete", default));
         var merged = AdapterRetryPolicy.Merge(tasks, previous, selected, current);
         Assert.Equal(1, merged[2].CompletedRepetitions);
         Assert.Throws<ArgumentException>(() => AdapterRetryPolicy.Select(tasks, merged, ["finite"]));
@@ -262,10 +262,10 @@ public sealed class AdapterRepetitionTests
     private static ImmutableArray<AdapterTask> Tasks() =>
     [Task("login") with { WorkflowRole = AdapterWorkflowRole.Technical }, Task("done"),
         Task("finite") with { RepetitionLimit = 3, Dependencies = ["login"], RetryPrerequisites = ["login"] }, Task("pending")];
-    private static AdapterTask Task(string id) => new(id, id, true, true, [], true)
+    private static AdapterTask Task(string id) => new(id, id, true, true, [], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business)
     { ExecutionTaskId = "execution-" + id, Projection = new("main", "", new([new ConfigurationProperty(id)])) };
     private static ImmutableArray<AdapterTaskObservation> Previous() =>
-    [new("login", AdapterObservationState.Succeeded, "login_completed"), new("done", AdapterObservationState.Succeeded, "prior_completed"),
-        new("finite", AdapterObservationState.Failed, "second_failed") { CompletedRepetitions = 1 },
+    [new("login", AdapterObservationState.Succeeded, "login_completed", default), new("done", AdapterObservationState.Succeeded, "prior_completed", default),
+        new("finite", AdapterObservationState.Failed, "second_failed", default) { CompletedRepetitions = 1 },
         new("pending", AdapterObservationState.Unknown, "queue_stopped", AdapterCompletion.NotExecuted)];
 }

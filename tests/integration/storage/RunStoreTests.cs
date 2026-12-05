@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -5,8 +6,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -95,7 +96,7 @@ public sealed class RunStoreTests
         var sessionId = Guid.NewGuid(); var store = Store(fixture);
         store.Begin(Identity(sessionId, parent, prepared), Guid.Parse(parent.JournalId), fixture.StepId, prepared, DateTimeOffset.UtcNow);
         using var alternate = fault == "plans" ? fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId,
-            fixture.Request with { AutoSyncEnabled = false, SyncInitially = false, SyncAtFinish = false }) : null;
+            fixture.Request with { AutoSyncEnabled = false, SyncInitially = false, SyncAtFinish = false }, default) : null;
         var input = alternate ?? prepared;
         var parentId = fault == "parent" ? Guid.NewGuid() : Guid.Parse(parent.JournalId);
         var step = fault == "step" ? "other-step" : fixture.StepId;
@@ -126,7 +127,7 @@ public sealed class RunStoreTests
         }
         else if (fault != "missing") fixture.Accept(parent);
         using var alternate = fault == "changed-child" ? fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId,
-            fixture.Request with { AutoSyncEnabled = false, SyncInitially = false, SyncAtFinish = false }) : null;
+            fixture.Request with { AutoSyncEnabled = false, SyncInitially = false, SyncAtFinish = false }, default) : null;
         if (fault == "partial-children")
         {
             var invalid = fixture.Source.Blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(parent with { ConfigurationPlans = parent.ConfigurationPlans.Take(1).ToArray() }));
@@ -233,7 +234,7 @@ public sealed class RunStoreTests
     }
 
     private static PreparedConfigurationRun Prepare(ConfigurationRunFixture fixture, NexusPipeline.Core.Maintenance.ResourceOperationLease root) =>
-        fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request);
+        fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default);
     private static ConfigurationRunStore Store(ConfigurationRunFixture fixture) => new(fixture.Source.Instance, fixture.Source.Database, new());
     private static OperationIdentity Identity(Guid session, RunAttemptPlan parent, PreparedConfigurationRun prepared) =>
         ConfigurationRunStore.BeginIdentity(session, ConfigurationRunFixture.Subject, Guid.Parse(parent.JournalId), parent.ConfigurationPlans[0].StepId, prepared);

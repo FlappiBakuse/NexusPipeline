@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -82,7 +82,7 @@ public sealed class GenericConfigurationTests
         var saved = GenericConfigurationPolicy.RequireSaved(binding, script, script.ConfigurationPaths[0], new(fixture.Instance, fixture.Database, new()));
         Save(fixture, binding, script.ConfigurationPaths[0], saved.Revision, saved.Tree);
         var before = fixture.Snapshot();
-        Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() => fixture.Builder.Freeze(draft)).Message);
+        Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() => fixture.Builder.Freeze(draft, null)).Message);
         AssertUnchanged(fixture, before);
     }
 

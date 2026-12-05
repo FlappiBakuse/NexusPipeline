@@ -1,13 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,7 +25,7 @@ public sealed class ExecutionRestorationTests
         var source = fixture.Source;
         var original = PhysicalObjectIdentity.Read(source.Configuration);
         var bytes = File.ReadAllBytes(source.Configuration);
-        var pending = fixture.Consumer.RunNextAsync();
+        var pending = fixture.Consumer.RunNextAsync(default);
         await fixture.Ready(".output-ready");
         File.WriteAllText(source.Configuration, "{\"fixture\":false}\n");
         fixture.Cancel();
@@ -72,7 +73,7 @@ public sealed class ExecutionRestorationTests
         using var fixture = new ExecutionRuntimeFixture(configuration: true, mode: "wait", restorationObserver: fault);
         var source = fixture.Source;
         configuration = source.Configuration;
-        var pending = fixture.Consumer.RunNextAsync();
+        var pending = fixture.Consumer.RunNextAsync(default);
         await fixture.Ready(".output-ready");
         File.WriteAllText(configuration, candidate);
         fixture.Cancel();
@@ -112,7 +113,7 @@ public sealed class ExecutionRestorationTests
             while (!File.Exists(fixture.Marker + ".output-ready")) await Task.Delay(10, timeout.Token);
         var observed = fixture.State;
         var admittedJobs = fixture.Base.Count("journal_writer_jobs");
-        var cancel = new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease);
+        var cancel = new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease, null);
         var identity = ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionSequentialFixture.Subject, fixture.ParentId,
             observed.Journal.OperationId, Guid.Parse(observed.Attempt.RunId), Guid.Parse(observed.Attempt.AttemptId));
         Assert.True(cancel.Cancel(identity, fixture.ParentId, DateTimeOffset.UtcNow).Acceptance.IsNew);
@@ -120,11 +121,11 @@ public sealed class ExecutionRestorationTests
         var recovery = new EnteredAttemptRecovery(new EnteredRecoverySession(source.Instance, source.Database, new(), source.Lease,
             fixture.ParentId, () =>
             {
-                var actual = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(fixture.ParentId);
+                var actual = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
                 return new(source.Instance.InstanceId, fixture.ParentId, actual.IsComplete, actual.State);
             }));
 
-        Assert.Equal(JournalRecoveryResult.Restored, recovery.Recover());
+        Assert.Equal(JournalRecoveryResult.Restored, recovery.Recover(false));
         var adjacent = Assert.Single(Directory.EnumerateDirectories(Path.GetDirectoryName(source.Configuration)!, ".nexus-*"));
         Assert.True(await cleanup.SweepAsync(default));
         Assert.False(Directory.Exists(adjacent));
@@ -132,7 +133,7 @@ public sealed class ExecutionRestorationTests
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal("execution_cancel_requested", receipt.Facts.ReasonCode);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
-        Assert.Equal(JournalRecoveryResult.AlreadyCompleted, recovery.Recover());
+        Assert.Equal(JournalRecoveryResult.AlreadyCompleted, recovery.Recover(false));
         Assert.False(cancel.Cancel(identity, fixture.ParentId, DateTimeOffset.UtcNow).Acceptance.IsNew);
         Assert.Equal(admittedJobs, fixture.Base.Count("journal_writer_jobs"));
         Assert.Single(fixture.State.Jobs);

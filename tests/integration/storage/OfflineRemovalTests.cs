@@ -1,12 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -22,11 +24,11 @@ public sealed class OfflineRemovalTests
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
-            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(fixture.Instance, database, lease, new(),
-            fixture.Roots, resources, index, new());
+            fixture.Roots, resources, index, new(), null);
         var target = Path.Combine(fixture.Roots.ExtensionPayloadRoot, "fixture-plugin");
         var moved = Path.Combine(fixture.Package.Root, "temporarily-removed");
         using (resources.TryAcquire(Guid.NewGuid(), [new("extension:fixture-plugin", ResourceClaimMode.Reference)]).Lease!)
@@ -61,11 +63,11 @@ public sealed class OfflineRemovalTests
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
-            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(fixture.Instance, database, lease, new(),
-            fixture.Roots, resources, index, new());
+            fixture.Roots, resources, index, new(), null);
         await runtime.StartAsync(default);
         var original = Assert.Single(runtime.ReadStates()); Assert.True(original.IsInstalled); Assert.Null(original.ActivationId);
         Assert.Equal("extension_release_trust_unprovisioned", original.UnavailableReason);

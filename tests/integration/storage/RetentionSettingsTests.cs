@@ -3,13 +3,14 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Records;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -24,14 +25,14 @@ public sealed class RetentionSettingsTests
         using var fixture = new NotificationReceiptFixture();
         await fixture.Execute(taskCount: taskCount);
         var source = fixture.Source;
-        Assert.Equal(1, fixture.Delivery.MaterializePending());
+        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
         var queue = new NotificationRuntimeQueue(source.Instance, source.Database, new());
         var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
         var snapshots = new List<NotificationDeliverySnapshot>();
         Guid? after = null;
         while (true)
         {
-            var page = queue.Read("queued", after);
+            var page = queue.Read("queued", after, null);
             if (page.Count == 0) break;
             snapshots.AddRange(page.Select(item => evidence.Read(item.Reference)));
             after = page[^1].Operation;
@@ -40,7 +41,7 @@ public sealed class RetentionSettingsTests
         Assert.Single(snapshots.Select(item => item.Document.Registration).Distinct());
 
         NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = DatabaseConnections.BeginRead(connection))
             network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
         var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
@@ -57,7 +58,7 @@ public sealed class RetentionSettingsTests
             sending.Publish(snapshots[index], claims[index], new(NotificationTransportOutcome.Unknown, null));
         var published = fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId);
         Assert.Equal(taskCount, published.Unknown);
-        Assert.Empty(queue.Read("queued"));
+        Assert.Empty(queue.Read("queued", default, null));
     }
 
     [Fact(DisplayName = "Unknown Delivery Keeps Its Own Run While Unrelated Expired History Still Retires")]
@@ -65,11 +66,11 @@ public sealed class RetentionSettingsTests
     {
         using var fixture = new NotificationReceiptFixture(); await fixture.Execute();
         var source = fixture.Source;
-        Assert.Equal(1, fixture.Delivery.MaterializePending());
-        var reference = Assert.Single(new NotificationRuntimeQueue(source.Instance, source.Database, new()).Read("queued")).Reference;
+        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
+        var reference = Assert.Single(new NotificationRuntimeQueue(source.Instance, source.Database, new()).Read("queued", default, null)).Reference;
         var delivery = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(reference);
         NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
         var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
@@ -86,19 +87,19 @@ public sealed class RetentionSettingsTests
         var projection = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
         var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection);
+            fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection, null, null);
         _ = fixture.Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject,
             source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
-        var unrelated = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync());
+        var unrelated = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         var saved = source.Settings.Read();
         var retentionChange = new HostSettingsChange(saved.Revision, saved.Values with { HistoryRetentionDays = 1 });
         source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retention-fixture", retentionChange), retentionChange, DateTimeOffset.UtcNow);
         var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
         var retention = new RecordHistoryRetention(source.Database, service, new Clock { Now = DateTimeOffset.UtcNow.AddDays(2) });
-        var history = new AttemptHistoryReader(source.Database);
-        for (var index = 0; index < 12 && history.ReadPage(new(unrelated.Facts.RunId)).Items.Count != 0; index++) retention.Tick();
-        Assert.Empty(history.ReadPage(new(unrelated.Facts.RunId)).Items);
-        Assert.Equal(fixture.Receipt.Facts.RunId, Assert.Single(new RunRecordStore(source.Database).ReadPage(new()).Items).FinalAttempt.RunId);
+        var history = new AttemptHistoryReader(source.Database, null);
+        for (var index = 0; index < 12 && history.ReadPage(new(unrelated.Facts.RunId, 0, 50)).Items.Count != 0; index++) retention.Tick();
+        Assert.Empty(history.ReadPage(new(unrelated.Facts.RunId, 0, 50)).Items);
+        Assert.Equal(fixture.Receipt.Facts.RunId, Assert.Single(new RunRecordStore(source.Database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items).FinalAttempt.RunId);
         Assert.Equal(1, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Unknown);
         Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
@@ -121,10 +122,10 @@ public sealed class RetentionSettingsTests
         var after = source.Snapshot();
         Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
         Assert.Equal(sequence, source.Database.CommitSequence);
-        Assert.NotNull(await fixture.Hooks.Consumer.RunNextAsync());
+        Assert.NotNull(await fixture.Hooks.Consumer.RunNextAsync(default));
         var records = new RunRecordStore(source.Database);
-        for (var index = 0; index < 12 && records.ReadPage(new()).Items.Count != 0; index++) retention.Tick();
-        Assert.Null(retention.FailureCode); Assert.Empty(records.ReadPage(new()).Items);
+        for (var index = 0; index < 12 && records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.Count != 0; index++) retention.Tick();
+        Assert.Null(retention.FailureCode); Assert.Empty(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
         Assert.Equal(1, fixture.Hooks.Base.Count("run_records"));
     }
@@ -136,13 +137,13 @@ public sealed class RetentionSettingsTests
         var clock = new Clock { Now = DateTimeOffset.UtcNow.AddDays(2) };
         var retention = new RecordHistoryRetention(source.Database, fixture.Retirement, clock);
         var records = new RunRecordStore(source.Database);
-        retention.Tick(); Assert.Single(records.ReadPage(new()).Items);
+        retention.Tick(); Assert.Single(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         Assert.Equal(0, fixture.Hooks.Base.Count("record_content_retirements"));
         var before = source.Settings.Read(); var change = new HostSettingsChange(before.Revision, before.Values with { HistoryRetentionDays = 1 });
         source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retention-fixture", change), change, DateTimeOffset.UtcNow);
-        for (var index = 0; index < 12 && records.ReadPage(new()).Items.Count != 0; index++) retention.Tick();
-        Assert.Null(retention.FailureCode); Assert.Empty(records.ReadPage(new()).Items);
-        Assert.Empty(new AttemptHistoryReader(source.Database).ReadPage(new(fixture.Receipt.Facts.RunId)).Items);
+        for (var index = 0; index < 12 && records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.Count != 0; index++) retention.Tick();
+        Assert.Null(retention.FailureCode); Assert.Empty(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
+        Assert.Empty(new AttemptHistoryReader(source.Database, null).ReadPage(new(fixture.Receipt.Facts.RunId, 0, 50)).Items);
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
         Assert.Equal(1, fixture.Hooks.Base.Count("run_records"));
         Assert.All(fixture.Items, item => Assert.Equal(RecordContentAvailability.Retired, item.ContentAvailability));
@@ -161,7 +162,7 @@ public sealed class RetentionSettingsTests
         Assert.Null(retention.FailureCode);
         var after = source.Snapshot();
         Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
-        Assert.Single(new RunRecordStore(source.Database).ReadPage(new()).Items);
+        Assert.Single(new RunRecordStore(source.Database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         Assert.Equal(0, fixture.Base.Count("record_content_retirements"));
     }
 

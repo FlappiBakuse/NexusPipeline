@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import type { AppStore } from '../app/store';
 import { registerMessages } from '../app/locale';
-import { openStorageResource, type StorageResource } from '../control/runtime-storage';
+import { openStorageResource, type StorageResource } from '../control/models';
 
 registerMessages({
   local_resource_missing: 'The requested file or folder is missing',

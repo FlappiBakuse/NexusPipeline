@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { registerMessages, t } from '../app/locale';
-import { scriptLogRoleLabels, type ScriptLogRole, type ScriptLogSelection } from './script-log-roles';
+import { scriptLogRoleLabels, type ScriptLogRole, type ScriptLogSelection } from '../control/live-log-tail';
 
 defineProps<{ title: string; roles: readonly ScriptLogRole[]; selected: ScriptLogSelection; live?: boolean }>();
 const emit = defineEmits<{ select: [role: ScriptLogSelection]; scroll: [] }>();

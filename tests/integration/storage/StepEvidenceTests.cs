@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Composition;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Sqlite = NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -19,13 +20,13 @@ public sealed class StepEvidenceTests
     {
         using var fixture = new StepWriterFixture("tail", judgement: new(AutomationJudgementLanguage.Keywords, ["ready"], [], null));
         var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying();
         using var reads = source.Lease.BindAttemptReads(source.Database).Start(source.Instance, source.Database, new(), fixture.JournalId)!;
-        collector.Start(); await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)); await collector.ObserveExitAsync();
+        collector.Start(); await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default); await collector.ObserveExitAsync();
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
-        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease).RecordCollected(fixture.JournalId, proof);
+        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null).RecordCollected(fixture.JournalId, proof);
         var expected = proof.Use(binding, value => value);
         Assert.Equal(expected, new StepEvidenceReader(source.Instance, source.Database, new()).Read(binding, expected.Artifact, true));
         _ = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.JournalId);
@@ -43,7 +44,7 @@ public sealed class StepEvidenceTests
                 locks.Add(file); file.Lock(0, file.Length);
             }
             Assert.Throws<IOException>(() => new OperationStateStore(source.Instance, new()).Read(fixture.JournalId));
-            var context = new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding);
+            var context = new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding, "process");
             Assert.Equal(state.Total.RunId, context.Total.RunId);
             Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).AcceptedClose(binding));
             Assert.Equal(expected, new StepEvidenceReader(source.Instance, source.Database, new()).Read(binding, expected.Artifact, true));
@@ -62,7 +63,7 @@ public sealed class StepEvidenceTests
         Assert.Equal(BusinessOutcome.Succeeded, owner.Replay(binding, evidence.RawOutput!, raw,
             new(AutomationJudgementLanguage.Keywords, ["ready"], [], null)).Business);
         var path = Path.Combine(source.Instance.RuntimeRoot, raw.Parts[0].Content.RelativePath);
-        using (var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(source.Database.DatabasePath))
+        using (var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(source.Database.DatabasePath, false, true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "UPDATE main.journal_writer_job_roots SET image_sha256=$digest WHERE journal_id=$journal;";
@@ -90,13 +91,13 @@ public sealed class StepEvidenceTests
     {
         using var fixture = new StepWriterFixture("tail", judgement: new(AutomationJudgementLanguage.Keywords, keywords ? ["ready"] : [], [], null));
         var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); collector.Start();
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         await collector.ObserveExitAsync();
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         terminal.RecordCollected(fixture.JournalId, proof);
         var result = proof.Use(binding, value => value);
         Assert.Equal(EngineOutcome.Failed, result.Engine);
@@ -136,9 +137,9 @@ public sealed class StepEvidenceTests
     public async Task RejectsCancelledSuccess()
     {
         using var fixture = new StepWriterFixture(); var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); collector.Start(); await Ready(fixture);
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         terminal.FreezeDispatch(fixture.JournalId, true);
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10)); terminal.RecordCollected(fixture.JournalId, proof);
@@ -153,10 +154,10 @@ public sealed class StepEvidenceTests
     public async Task CollectsEmptyOutput()
     {
         using var fixture = new StepWriterFixture(); var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
-        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease).RecordCollected(fixture.JournalId, proof);
+        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null).RecordCollected(fixture.JournalId, proof);
         var result = proof.Use(binding, value => value); Assert.Equal(EngineOutcome.NotStarted, result.Engine);
         var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, binding, result.Artifact);
@@ -172,14 +173,14 @@ public sealed class StepEvidenceTests
     {
         using var fixture = new StepWriterFixture("tail", judgement: new(AutomationJudgementLanguage.Keywords, [], [], null));
         var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); collector.Start();
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         if (recordObservation) await collector.ObserveExitAsync();
         _ = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         terminal.FreezeDispatch(fixture.JournalId, true);
-        var proof = new StepEvidenceFactory(source.Instance, source.Database, new(), source.Lease).CreateInterruptedCollected(binding);
+        var proof = new StepEvidenceFactory(source.Instance, source.Database, new(), source.Lease).CreateInterruptedCollected(binding, null, null);
         terminal.RecordCollected(fixture.JournalId, proof);
         var result = proof.Use(binding, value => value);
         Assert.Equal(recordObservation ? EngineOutcome.Failed : EngineOutcome.Unknown, result.Engine);
@@ -194,9 +195,9 @@ public sealed class StepEvidenceTests
     {
         using var fixture = new StepWriterFixture("quiet", judgement: new(AutomationJudgementLanguage.Keywords, ["done"], [], null));
         var source = fixture.Base.Source; var binding = Binding(fixture);
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); collector.Start();
-        Assert.Equal(0, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         await collector.ObserveExitAsync();
         var proof = await collector.CollectAsync(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
         var result = proof.Use(binding, value => value);
@@ -205,7 +206,7 @@ public sealed class StepEvidenceTests
         var document = StepEvidenceCodec.Read(new(source.Instance, new()), binding, result.Artifact);
         Assert.Equal(0, document.ExitCode); Assert.True(document.RawOutput is not null);
         Assert.Equal(result, new StepEvidenceReader(source.Instance, source.Database, new()).Read(binding, result.Artifact, true));
-        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease).FreezeDispatch(fixture.JournalId, true);
+        new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null).FreezeDispatch(fixture.JournalId, true);
         Assert.Throws<IOException>(() => new StepEvidenceReader(source.Instance, source.Database, new()).Read(binding, result.Artifact, true));
     }
 
@@ -225,7 +226,7 @@ public sealed class StepEvidenceTests
     private static string Text(RawOutputManifest raw, RuntimePayloadStore blobs, NexusPipeline.Platform.Processes.ProcessOutputSource source)
     {
         using var bytes = new MemoryStream();
-        foreach (var part in raw.Parts.Where(part => part.Source == source)) bytes.Write(RunLogFile.Read(blobs.Instance, part.Content));
+        foreach (var part in raw.Parts.Where(part => part.Source == source)) bytes.Write(RunLogFile.Read(blobs.Instance, part.Content, default));
         return Encoding.UTF8.GetString(bytes.ToArray());
     }
 }

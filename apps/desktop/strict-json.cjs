@@ -1,5 +1,7 @@
 'use strict';
-function strictJson(text, { maximumBytes = 32768, maximumDepth = 64 } = {}) {
+function strictJson(text, limits) {
+  const { maximumBytes = 32768, maximumDepth = 64 } = limits;
+
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > maximumBytes) throw new Error('desktop_json_limit');
   const parsed = JSON.parse(text);
   let cursor = 0;

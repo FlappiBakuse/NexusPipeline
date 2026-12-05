@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
@@ -5,9 +6,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -24,7 +25,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         var observed = await fixture.ObserveAsync();
         fixture.Catalog.Lease.BindDatabase(fixture.Catalog.Database);
         var path = fixture.Catalog.Database.DatabasePath;
-        using (var seedWriter = DatabaseConnections.Open(path))
+        using (var seedWriter = DatabaseConnections.Open(path, false, true))
         using (var transaction = seedWriter.BeginTransaction(deferred: false))
         {
             using var seed = DatabaseConnections.Command(seedWriter, transaction, """
@@ -50,7 +51,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         SQLitePCL.strdelegate_trace trace = (_, sql) =>
             acceptedOnMeasuredConnection |= sql.StartsWith("INSERT INTO main.manual_work_runs ", StringComparison.Ordinal);
         SQLitePCL.sqlite3 writerHandle;
-        using (var writer = DatabaseConnections.Open(path))
+        using (var writer = DatabaseConnections.Open(path, false, true))
         {
             writerHandle = writer.Handle!;
             SQLitePCL.raw.sqlite3_progress_handler(writerHandle, 100, _ => { batches++; return 0; }, null);
@@ -67,7 +68,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         using (measured)
             Assert.NotNull(fixture.Store.Complete(measured, null, "fixture_completed").Result);
 
-        using (var external = DatabaseConnections.Open(path, allowPooling: false))
+        using (var external = DatabaseConnections.Open(path, allowPooling: false, readOnly: false))
         using (var delete = DatabaseConnections.Command(external, null,
             "DELETE FROM main.manual_work_result WHERE operation_id BETWEEN $0 AND $1;",
             "9c8483bc-98b1-41cb-abd5-000000000001", "9c8483bc-98b1-41cb-abd5-000000004095"))
@@ -78,7 +79,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         {
             Assert.Equal("manual_work_capacity", Assert.Throws<IOException>(() => Accept(rejected)).Message);
             Assert.Null(fixture.Store.Lookup(rejected, "fixture:caller", "fixture", "tasks", fixture.TaskId, 7));
-            using (var writer = DatabaseConnections.Open(path))
+            using (var writer = DatabaseConnections.Open(path, false, true))
             using (var transaction = writer.BeginTransaction(deferred: false))
             {
                 using var delete = DatabaseConnections.Command(writer, transaction,
@@ -118,7 +119,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.NotNull(pending.Begin);
         Assert.Null(pending.Result);
 
-        using (var connection = DatabaseConnections.Open(database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, false, true))
         using (var transaction = connection.BeginTransaction())
         {
             using var digest = DatabaseConnections.Command(connection, transaction,
@@ -209,7 +210,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.False(fixture.Store.ReconcilePriorOwners());
         var before = File.ReadAllBytes(fixture.Catalog.Database.DatabasePath);
         Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Catalog.Instance,
-            Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "live-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new()))).Message);
+            Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "live-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new(), null, null, null), null)).Message);
         Assert.Equal(before, File.ReadAllBytes(fixture.Catalog.Database.DatabasePath));
         if (begin)
         {
@@ -224,7 +225,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
         Assert.True(fixture.Store.ReconcilePriorOwners());
         ManualWorkInventory.Visit(fixture.Catalog.Instance, fixture.Catalog.Database, new(), saved => Assert.Equal(result.ResultReference, saved.ResultReference));
         _ = NexusStateDatabase.OpenExisting(fixture.Catalog.Instance, Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "completed-inspection"),
-            new JournalStartupAdmission(fixture.Catalog.Instance, new()));
+            new JournalStartupAdmission(fixture.Catalog.Instance, new(), null, null, null), null);
         Assert.Equal(0, fixture.Source.Calls);
     }
 
@@ -256,7 +257,7 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
     public async Task QuiescesBeforeAcceptance()
     {
         using var fixture = new Fixture(); var observed = await fixture.ObserveAsync(); var operation = Guid.NewGuid();
-        using var hold = await observed.Entry.QuiesceAsync([fixture.TaskId]); var started = DateTimeOffset.UtcNow;
+        using var hold = await observed.Entry.QuiesceAsync([fixture.TaskId], default); var started = DateTimeOffset.UtcNow;
         Assert.Equal("work_task_quiescing", Assert.Throws<InvalidOperationException>(() => fixture.Store.Accept(observed, operation,
             "fixture:caller", Guid.NewGuid(), started, fixture.Budget(started), () => { })).Message);
         Assert.Null(fixture.Store.Lookup(operation, "fixture:caller", "fixture", "tasks", fixture.TaskId, 7));
@@ -282,16 +283,16 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
             update.Parameters.AddWithValue("$path", replacement.RelativePath); update.Parameters.AddWithValue("$size", replacement.SizeBytes);
             update.Parameters.AddWithValue("$sha", replacement.Sha256); update.Parameters.AddWithValue("$id", operation.ToString("D"));
             return update.ExecuteNonQuery();
-        });
+        }, false);
         var before = File.ReadAllBytes(fixture.Catalog.Database.DatabasePath);
         Assert.Throws<OperationConflictException>(() => fixture.Store.Lookup(operation, "fixture:caller", "fixture", "tasks", fixture.TaskId, 7));
         Assert.Throws<OperationConflictException>(() => NexusStateDatabase.OpenExisting(fixture.Catalog.Instance,
-            Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "rebound-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new())));
+            Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "rebound-inspection"), new JournalStartupAdmission(fixture.Catalog.Instance, new(), null, null, null), null));
         var catalog = fixture.Catalog;
         var execution = new ExecutionAdmissionService(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources,
-            catalog.Index, new(), new(5, 6, 7));
+            catalog.Index, new(), new(5, 6, 7), null, null, null, null);
         Assert.Throws<OperationConflictException>(() => new PersistentScheduleService(catalog.Instance, catalog.Database, catalog.Lease,
-            catalog.Resources, catalog.Lifecycle, catalog.Index, execution));
+            catalog.Resources, catalog.Lifecycle, catalog.Index, execution, null, null, null));
         Assert.Equal(before, File.ReadAllBytes(fixture.Catalog.Database.DatabasePath));
         Assert.Equal(0, fixture.Source.Calls);
     }
@@ -310,8 +311,8 @@ public sealed class ManualStoreTests(ITestOutputHelper output)
             _registration = Registry.Register(activation, "tasks", Source);
             Store = new(Catalog.Instance, Catalog.Database, Catalog.Lease, Catalog.Resources, new(), TimeProvider.System);
         }
-        internal async Task<ObservedManualTask> ObserveAsync() => (await Registry.RequireManualEntry("fixture", "tasks").ReadManualAsync(TaskId))!;
-        internal ExecutionTimeBudget Budget(DateTimeOffset started) => new(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1), started.AddMinutes(1));
+        internal async Task<ObservedManualTask> ObserveAsync() => (await Registry.RequireManualEntry("fixture", "tasks").ReadManualAsync(TaskId, default))!;
+        internal ExecutionTimeBudget Budget(DateTimeOffset started) => new(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(1), started.AddMinutes(1), default);
         public void Dispose() { _registration.Dispose(); Catalog.Dispose(); }
     }
     private sealed class Policy : IScheduledInvocationAuthorization

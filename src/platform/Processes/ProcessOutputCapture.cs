@@ -26,10 +26,10 @@ public sealed class ProcessOutputCapture
     public ChannelReader<ProcessOutputLine> Lines => _lines.Reader;
     public Task<ProcessOutputDrain> Completion { get; }
 
-    public ProcessOutputCapture(OwnedProcessOutput output, int capacity = 128, int maximumLineCharacters = 4096)
+    public ProcessOutputCapture(OwnedProcessOutput output, int capacity, int maximumLineCharacters)
         : this(output, null, capacity, maximumLineCharacters) { }
 
-    internal ProcessOutputCapture(OwnedProcessOutput output, IOutputByteSink? bytes, int capacity = 128, int maximumLineCharacters = 4096)
+    internal ProcessOutputCapture(OwnedProcessOutput output, IOutputByteSink? bytes, int capacity, int maximumLineCharacters)
     {
         ArgumentNullException.ThrowIfNull(output);
         if (capacity is < 1 or > 1024 || maximumLineCharacters is < 16 or > 65536 ||
@@ -98,11 +98,9 @@ public sealed class ProcessOutputCapture
                     {
                         var character = characters[index];
                         if (character == '\n') { FinishLine(source, line, overflow); line.Clear(); overflow = false; }
-                        else if (!overflow)
-                        {
-                            if (line.Length == _maximumLineCharacters) { overflow = true; line.Clear(); Fail("process_output_line_exceeded"); }
-                            else line.Append(character);
-                        }
+                        else if (!overflow && line.Length == _maximumLineCharacters)
+                        { overflow = true; line.Clear(); Fail("process_output_line_exceeded"); }
+                        else if (!overflow) line.Append(character);
                     }
                     if (!completed && used == 0 && produced == 0) throw new IOException("process_output_decoder_stalled");
                 } while (!completed);
@@ -134,4 +132,10 @@ public sealed class ProcessOutputCapture
         }
     }
     private ProcessOutputDrain Snapshot(bool timedOut) => new(_stdoutEof, _stderrEof, _discarded, _failure, timedOut);
+}
+
+internal interface IOutputByteSink
+{
+    bool TryWrite(ProcessOutputSource source, ReadOnlySpan<byte> bytes);
+    void Complete(ProcessOutputSource source, bool reachedEof);
 }

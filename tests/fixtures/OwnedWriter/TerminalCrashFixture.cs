@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -7,9 +8,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
@@ -27,11 +28,11 @@ internal static class TerminalCrashFixture
             if (point is not ("stopped-observed" or "applied" or "terminal-ahead" or "unclosed")) throw new IOException("fixture_terminal_point_invalid");
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"), new JournalStartupAdmission(instance, new()));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"))).Recover(lease);
+                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
-            var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7));
+            var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7), null, null, null, null);
             ExecutionTarget target = value.TryGetProperty("queueId", out var queue) ? new QueueTarget(queue.GetGuid()) :
                 new BindingTarget(value.GetProperty("bindingId").GetGuid());
             var request = new ExecutionSelectionRequest(target,
@@ -40,10 +41,10 @@ internal static class TerminalCrashFixture
             service.Start(operation, subject, request, DateTimeOffset.Parse("2026-10-21T00:00:00Z"));
             using var accepted = inbox.Take(operation) ?? throw new IOException("fixture_terminal_admission_missing");
             var journalId = accepted.Receipt.JournalId; var stepId = accepted.Prepared.Total.Plan.ReadWire().Steps.First().StepId;
-            var scope = new StepWriterScope(instance, database, new(), lease, journalId, stepId);
-            using var writer = new ConfigurationWriterProcess(instance, lease, scope);
+            var scope = new StepWriterScope(instance, database, new(), lease, journalId, stepId, "process", default, null);
+            using var writer = new ConfigurationWriterProcess(instance, lease, scope, null, false);
             var state = scope.VerifyReadOnly(); var binding = StepResultCodec.Binding(state.Latest.Root, state.Steps.Single());
-            using var collector = new StepEvidenceCollector(instance, database, new(), lease, binding, writer);
+            using var collector = new StepEvidenceCollector(instance, database, new(), lease, binding, writer, null, null, null, null, null, null);
             scope.EnterApplying(); var root = collector.Start();
             if (point == "unclosed")
             {
@@ -51,9 +52,9 @@ internal static class TerminalCrashFixture
                     ownerProcessId = Environment.ProcessId });
                 await Task.Delay(Timeout.InfiniteTimeSpan); return 0;
             }
-            if (await writer.AwaitRootAsync(TimeSpan.FromSeconds(10)) != 37) throw new IOException("fixture_terminal_exit_unexpected");
+            if (await writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default) != 37) throw new IOException("fixture_terminal_exit_unexpected");
             await collector.ObserveExitAsync();
-            var terminal = new AttemptTerminalStore(instance, database, new(), lease);
+            var terminal = new AttemptTerminalStore(instance, database, new(), lease, null);
             if (point == "stopped-observed") terminal.FreezeDispatch(journalId, interrupted: true);
             var stopped = await writer.StopAsync(TimeSpan.FromSeconds(10));
             var collected = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
@@ -68,7 +69,7 @@ internal static class TerminalCrashFixture
                 Execute(database, "CREATE TRIGGER main.fixture_terminal_failure BEFORE INSERT ON attempt_receipts BEGIN SELECT RAISE(ABORT,'fixture_terminal_failure'); END;");
                 try
                 {
-                    terminal.Commit(journalId, LifecycleOutcome.Completed, "execution_completed");
+                    terminal.Commit(journalId, LifecycleOutcome.Completed, "execution_completed", null, null);
                     throw new IOException("fixture_terminal_failure_not_observed");
                 }
                 catch (SqliteException) { }

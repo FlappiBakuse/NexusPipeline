@@ -4,9 +4,9 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -23,11 +23,11 @@ public sealed class InstalledBettergiTests
         await fixture.InstallAsync();
         var source = fixture.Source;
         using var selected = new ResolvedAdapterSelection(source.Instance, source.Database, source.Lease,
-            fixture.Execution.Resources, new(), fixture.Installation.Roots, fixture.Selection());
+            fixture.Execution.Resources, new(), fixture.Installation.Roots, fixture.Selection(), null, null, null);
         var resource = Assert.Single(selected.Resources);
         Assert.Equal("", resource.RelativePath);
         Assert.Equal(sameRoot ? "settings.json" : null, resource.SourcePath);
-        var discovered = await fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject, fixture.Selection(), default);
+        var discovered = await fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject, fixture.Selection(), default, null);
         Assert.Equal("bettergi:mail", Assert.Single(discovered.Tasks).TaskId);
         Assert.Equal(1, resource.Revision);
         fixture.Inputs.VerifyUnchanged();
@@ -38,14 +38,14 @@ public sealed class InstalledBettergiTests
     {
         await using var fixture = new InstalledBettergiFixture(); await fixture.InstallAsync();
         var selection = fixture.Selection();
-        var discovery = await fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject, selection, default);
+        var discovery = await fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject, selection, default, null);
         var task = Assert.Single(discovery.Tasks); Assert.Equal("bettergi:mail", task.TaskId); Assert.True(task.IsRetrySafe);
-        var proposal = await fixture.Adapters.ProposeConfigurationAsync(InstalledBettergiFixture.Subject, selection with { OperationId = Guid.NewGuid() }, default);
+        var proposal = await fixture.Adapters.ProposeConfigurationAsync(InstalledBettergiFixture.Subject, selection with { OperationId = Guid.NewGuid() }, default, null);
         Assert.Single(proposal.Patches);
         Assert.Equal(1, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.ObserveAsync(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "step", new string('a', 64)), default).AsTask());
         var accepted = fixture.Start(Guid.NewGuid());
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Failed, receipt.Facts.Business);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
@@ -55,7 +55,7 @@ public sealed class InstalledBettergiTests
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, evidence.Binding, evidence.Latest.Artifact);
         Assert.NotNull(document.TaskAdapter);
-        var observed = AdapterObservationCodec.Read(blobs, evidence.Binding, document.RawOutput!, step, document.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, evidence.Binding, document.RawOutput!, step, document.TaskAdapter!, 0, null);
         Assert.Equal(AdapterObservationState.Failed, Assert.Single(observed.Observations).State);
         Assert.Equal("bettergi:mail", Assert.Single(observed.ProposedRetry));
         var report = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new())
@@ -75,14 +75,14 @@ public sealed class InstalledBettergiTests
     {
         await using var fixture = new InstalledBettergiFixture(mode: "bettergi-mail-succeeded"); await fixture.InstallAsync();
         var accepted = fixture.Start(Guid.NewGuid());
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var document = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter!, 0, null);
         Assert.Equal(AdapterObservationState.Succeeded, Assert.Single(observed.Observations).State); Assert.Empty(observed.ProposedRetry);
         _ = new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Read(result.Binding, result.Latest.Artifact, true);
         fixture.Inputs.VerifyUnchanged();
@@ -94,9 +94,9 @@ public sealed class InstalledBettergiTests
         await using var fixture = new InstalledBettergiFixture(); await fixture.InstallAsync();
         var selection = fixture.Selection();
         await Assert.ThrowsAsync<IOException>(() => fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject,
-            selection with { Resources = [selection.Resources[0] with { RelativePath = "caller.json" }] }, default).AsTask());
+            selection with { Resources = [selection.Resources[0] with { RelativePath = "caller.json" }] }, default, null).AsTask());
         await Assert.ThrowsAsync<IOException>(() => fixture.Adapters.DiscoverAsync(InstalledBettergiFixture.Subject,
-            selection with { ExpectedInstalledRevision = selection.ExpectedInstalledRevision + 1 }, default).AsTask());
+            selection with { ExpectedInstalledRevision = selection.ExpectedInstalledRevision + 1 }, default, null).AsTask());
         var operation = Guid.NewGuid(); _ = fixture.Start(operation);
         using var accepted = fixture.Execution.Take(operation);
         var runtime = fixture.Installation.Activator.RequirePublishedRuntime("bettergi");
@@ -112,10 +112,10 @@ public sealed class InstalledBettergiTests
             Assert.Single(wire.Steps).StepId, accepted.Prepared.Total.Reference.Sha256);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.ObserveAsync(attempt, default).AsTask());
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Adapters.SelectRetryAsync(new(attempt, wire.RetryPolicy.IdempotencyKey,
-            [new("bettergi:mail", AdapterObservationState.Failed, "caller")]), default).AsTask());
+            [new("bettergi:mail", AdapterObservationState.Failed, "caller", default)]), default).AsTask());
         using var session = new AttemptRuntimeSession(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
-            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters);
-        var receipt = await new ExecutionAttemptCoordinator().RunAsync(session);
+            fixture.Execution.Resources, fixture.Execution.Index, accepted, adapters: fixture.Adapters, targetObserver: null, liveMedia: null, progress: null, configurationFactory: null, hookResultFlushed: null);
+        var receipt = await new ExecutionAttemptCoordinator().RunAsync(session, default);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery); Assert.False(accepted.Root.IsActive);
         fixture.Inputs.VerifyUnchanged();
     }
@@ -126,24 +126,24 @@ public sealed class InstalledBettergiTests
     {
         await using var fixture = new InstalledBettergiFixture(protectRepair); await fixture.InstallAsync();
         var selection = fixture.Selection();
-        var proposal = await fixture.Adapters.ProposeConfigurationAsync(InstalledBettergiFixture.Subject, selection, default);
+        var proposal = await fixture.Adapters.ProposeConfigurationAsync(InstalledBettergiFixture.Subject, selection, default, null);
         await Assert.ThrowsAsync<IOException>(() => fixture.Adapters.PreviewRepairAsync(InstalledBettergiFixture.Subject,
-            selection, 0, new string('a', 64), default).AsTask());
+            selection, 0, new string('a', 64), default, null).AsTask());
         if (protectRepair)
         {
             await Assert.ThrowsAsync<ConfigurationException>(() => fixture.Adapters.ApplyRepairAsync(InstalledBettergiFixture.Subject,
-                selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default).AsTask());
+                selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default, null).AsTask());
             Assert.Equal(1, new ConfigurationRevisionStore(fixture.Source.Instance, fixture.Source.Database, new()).Read(fixture.Address)!.Revision);
             return;
         }
         var preview = await fixture.Adapters.PreviewRepairAsync(InstalledBettergiFixture.Subject,
-            selection, 0, proposal.ProposalDigest, default);
+            selection, 0, proposal.ProposalDigest, default, null);
         Assert.True(preview.HasChanges); Assert.Equal(proposal.ProposalDigest, preview.ProposalDigest);
         var applied = await fixture.Adapters.ApplyRepairAsync(InstalledBettergiFixture.Subject,
-            selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default);
+            selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default, null);
         Assert.True(applied.IsNew); Assert.Equal(2, applied.Saved.Revision);
         var replay = await fixture.Adapters.ApplyRepairAsync(InstalledBettergiFixture.Subject,
-            selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default);
+            selection, 0, proposal.ProposalDigest, DateTimeOffset.UtcNow, default, null);
         Assert.False(replay.IsNew); Assert.Equal(applied.OperationId, replay.OperationId); Assert.Equal(2, replay.Saved.Revision);
         fixture.Inputs.VerifyUnchanged();
     }
@@ -158,13 +158,13 @@ public sealed class InstalledBettergiTests
         var before = File.ReadAllBytes(configuration);
         Assert.Equal("""{"TaskEnabledList":{"mail":true},"TaskDefinitions":{"mail":"领取邮件"},"CompletionAction":"Exit"}"""u8.ToArray(), before);
         var accepted = fixture.Start(Guid.NewGuid());
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var tasks = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
+        var tasks = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.Equal(AdapterObservationState.Unknown, Assert.Single(tasks.Observations).State); Assert.Empty(tasks.ProposedRetry);
         Assert.True(fixture.Execution.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
         Assert.Equal(before, File.ReadAllBytes(configuration));

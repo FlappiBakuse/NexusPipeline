@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Platform.Storage.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -9,16 +8,15 @@ internal static class DatabaseConnections
     private sealed class ConnectionState
     {
         internal bool Initialized;
-        internal RuntimeConfigStore? Config;
     }
 
     private static readonly ConditionalWeakTable<SQLitePCL.sqlite3, ConnectionState> States = new();
 
-    internal static SqliteConnection Open(string path, bool readOnly = false, bool allowPooling = true)
+    internal static SqliteConnection Open(string path, bool readOnly, bool allowPooling)
     {
         using var timing = StartupProfile.Measure("database.open");
         var protectedPath = readOnly ? DatabaseReadScope.ProtectedPath(path) : null;
-        var shared = allowPooling ? DatabaseConnectionPool.Borrow(path, readOnly: readOnly) : null;
+        var shared = allowPooling ? DatabaseConnectionPool.Borrow(path, readOnly: readOnly, connection: true) : null;
         SqliteConnection? connection = null;
         try
         {
@@ -57,7 +55,7 @@ internal static class DatabaseConnections
         catch { transaction.Dispose(); throw; }
     }
 
-    internal static void Configure(SqliteConnection connection, bool readOnly, int cacheBudgetKiB = 8192)
+    internal static void Configure(SqliteConnection connection, bool readOnly, int cacheBudgetKiB)
     {
         var state = States.GetValue(connection.Handle!, _ => new());
         if (state.Initialized) return;
@@ -73,18 +71,9 @@ internal static class DatabaseConnections
         state.Initialized = true;
     }
 
-    internal static RuntimeConfigStore Configuration(SqliteConnection connection, SqliteTransaction? transaction)
-    {
-        if (connection.Handle is not { } handle || !States.TryGetValue(handle, out var state))
+    internal static SQLitePCL.sqlite3 RequireHandle(SqliteConnection connection) =>
+        connection.Handle is { } handle && States.TryGetValue(handle, out _) ? handle :
             throw new IOException("config_database_unbound");
-        if (state.Config is { } config) return config;
-        var path = PhysicalPathPolicy.NormalizeSyntax(SQLitePCL.raw.sqlite3_db_filename(handle, "main").utf8_to_string()
-            ?? throw new IOException("config_database_unbound"));
-        var root = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(path)!)!;
-        using var command = Command(connection, transaction, "SELECT instance_id FROM state_identity WHERE singleton=1;");
-        var id = Guid.Parse(command.ExecuteScalar() as string ?? throw new IOException("config_database_unbound"));
-        return state.Config = new(new(id, root, default), watch: false);
-    }
 
     internal static bool IsBound(SqliteConnection connection, string path)
     {
@@ -108,6 +97,7 @@ internal static class DatabaseConnections
 
     internal static void SetDurability(SqliteConnection connection, bool durable)
     {
+        // lint-allow: PERF_NO_SQLITE_UNSAFE_PRAGMA - durable critical transaction gate restored in finally
         using var command = Command(connection, null, durable ? "PRAGMA synchronous=FULL;" : "PRAGMA synchronous=NORMAL;");
         command.ExecuteNonQuery();
     }

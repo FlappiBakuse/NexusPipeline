@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -8,9 +9,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Media;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
@@ -30,14 +31,14 @@ internal static class TargetCrashFixture
             var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "owner-diagnostics"),
-                new JournalStartupAdmission(instance, new()));
+                new JournalStartupAdmission(instance, new(), null, null, null), null);
             var payloadRoots = new PayloadApplyRoots(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"));
-            var index = new StartupJournalRecovery(instance, new(), database, payloadRoots).Recover(lease);
+            var index = new StartupJournalRecovery(instance, new(), database, payloadRoots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System)); var inbox = new ExecutionAdmissionInbox();
             var capture = point == "LivePreviewOpen" || point.StartsWith("Capture", StringComparison.Ordinal) ||
                 value.TryGetProperty("capture", out var captureValue) && captureValue.ValueKind == JsonValueKind.True;
             var service = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, inbox, new(5, 6, 7),
-                judgementRuntime: capture ? new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null) : null);
+                judgementRuntime: capture ? new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null) : null, observer: null, payloadRoots: null, providers: null);
             var operation = value.GetProperty("operationId").GetGuid();
             var request = new ExecutionSelectionRequest(new BindingTarget(value.GetProperty("bindingId").GetGuid()),
                 value.GetProperty("catalogRevision").GetInt64(), value.GetProperty("settingsRevision").GetInt64());
@@ -46,7 +47,7 @@ internal static class TargetCrashFixture
                 var tool = mumuTool.GetString()!; OwnedFixtureEvidence.RequirePath(tool);
                 using var discovery = PreparedMuMuDiscovery.Prepare(instance, new(), lease, resources, tool,
                     value.GetProperty("mumuEndpoint").GetString()!);
-                await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+                await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
                 service.StartWithDiscoveries(operation, value.GetProperty("subject").GetString()!, request,
                     DateTimeOffset.UtcNow, new Dictionary<Guid, PreparedMuMuDiscovery> {
                         [value.GetProperty("mumuScriptId").GetGuid()] = discovery });
@@ -55,7 +56,7 @@ internal static class TargetCrashFixture
             var accepted = inbox.Take(operation) ?? throw new IOException("fixture_target_admission_missing");
             var observer = new Barrier(instance, database, point, report);
             var liveMedia = point == "LivePreviewOpen" ? new ExecutionLiveMedia(instance.InstanceId) : null;
-            var session = new AttemptRuntimeSession(instance, database, new(), lease, resources, index, accepted, observer, liveMedia);
+            var session = new AttemptRuntimeSession(instance, database, new(), lease, resources, index, accepted, observer, liveMedia, null, null, null, null);
             session.PrepareConfigurationGroups(); var stepId = session.StepIds.Single(); session.PrepareNextStep(stepId);
             var parent = accepted.Receipt.JournalId;
             session.EnterEffect(stepId);
@@ -73,7 +74,7 @@ internal static class TargetCrashFixture
                     try
                     {
                         await using var preview = liveMedia.OpenPreview(accepted.Identity.SubjectId, context, "crash-live-fixture", "window");
-                        _ = await preview.CaptureAsync();
+                        _ = await preview.CaptureAsync(default);
                         break;
                     }
                     catch (UnauthorizedAccessException) when (clock.Elapsed < TimeSpan.FromSeconds(15)) { await Task.Delay(20); }

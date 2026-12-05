@@ -7,6 +7,7 @@ using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -25,7 +26,7 @@ internal static class CatalogCapacityData
     internal static CompletedRunRecord Record(int number) => new(Automations[number % 20], Users[number / 20 % 50],
         Ended(number), number % 60000, new(RunId(number), Id(2, number), 1,
             Business(number) == BusinessOutcome.Failed ? EngineOutcome.Failed : EngineOutcome.Succeeded,
-            Business(number), LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "controlled_storage_record"));
+            Business(number), LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "controlled_storage_record"), global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
 
     internal static void WriteRecords(RunRecordStore store)
     {
@@ -48,7 +49,7 @@ internal static class CatalogCapacityData
             {
                 for (var index = 0; index < row.Length; index++)
                 { state ^= state << 13; state ^= state >> 17; state ^= state << 5; row[index] = (byte)state; }
-            });
+            }, false);
             Assert.InRange(png.Length, 57L, 65536L);
             png.Position = 0; var sha = Convert.ToHexStringLower(SHA256.HashData(png)); png.Position = 0;
             var reference = new BlobReference($"blobs/content/{sha}.bin", png.Length, sha);
@@ -63,13 +64,13 @@ internal static class CatalogCapacityData
     internal static IReadOnlyList<(string Name, RecordQuery Query)> Queries()
     {
         var from = Anchor.AddDays(6); var until = Anchor.AddDays(23);
-        return [("all", new(200)), ("date", new(200, EndedFromInclusive: from, EndedUntilExclusive: until)),
-            ("automation", new(137, AutomationId: Automations[3], EndedFromInclusive: from, EndedUntilExclusive: until)),
-            ("user", new(113, UserId: Users[17], EndedFromInclusive: from, EndedUntilExclusive: until)),
-            ("business", new(199, Business: BusinessOutcome.Failed, EndedFromInclusive: from, EndedUntilExclusive: until)),
-            ("combined", new(73, Automations[3], Users[17], BusinessOutcome.Failed, EndedFromInclusive: from, EndedUntilExclusive: until)),
-            ("fromOnly", new(200, EndedFromInclusive: Anchor.AddDays(30))),
-            ("untilOnly", new(200, EndedUntilExclusive: Anchor.AddDays(1)))];
+        return [("all", new(200, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)), ("date", new(200, EndedFromInclusive: from, EndedUntilExclusive: until, AutomationId: default, UserId: default, Business: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("automation", new(137, AutomationId: Automations[3], EndedFromInclusive: from, EndedUntilExclusive: until, UserId: default, Business: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("user", new(113, UserId: Users[17], EndedFromInclusive: from, EndedUntilExclusive: until, AutomationId: default, Business: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("business", new(199, Business: BusinessOutcome.Failed, EndedFromInclusive: from, EndedUntilExclusive: until, AutomationId: default, UserId: default, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("combined", new(73, Automations[3], Users[17], BusinessOutcome.Failed, EndedFromInclusive: from, EndedUntilExclusive: until, After: null, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("fromOnly", new(200, EndedFromInclusive: Anchor.AddDays(30), AutomationId: default, UserId: default, Business: default, After: null, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)),
+            ("untilOnly", new(200, EndedUntilExclusive: Anchor.AddDays(1), AutomationId: default, UserId: default, Business: default, After: null, EndedFromInclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All))];
     }
 
     internal static int Scan(RunRecordStore store, RecordQuery query)

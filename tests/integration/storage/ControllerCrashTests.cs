@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -5,8 +6,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -72,8 +73,8 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
             VerifyWriterRefusal(fixture, sessionId, point, request, initial, originals, stopped);
             return;
         }
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "restart-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
+        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var recovered = index.Current;
         var store = new ConfigurationEditStore(fixture.Instance, database, new());
@@ -118,7 +119,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
         if (point is ConfigurationEditBoundary.OutputSealed or ConfigurationEditBoundary.Restored or ConfigurationEditBoundary.Completed)
         {
             var lifecycle = new HostLifecycle(repeated, TimeProvider.System);
-            using var controller = new ConfigurationEditController(fixture.Instance, database, new(), lease, new(lifecycle), repeated);
+            using var controller = new ConfigurationEditController(fixture.Instance, database, new(), lease, new(lifecycle), repeated, null, null);
             var replay = await controller.BeginAsync(sessionId, "fixture", request, DateTimeOffset.UtcNow);
             Assert.False(replay.IsNew); Assert.Equal(sessionId, replay.SessionId);
             Assert.Equal(session.Resources.AsEnumerable(), replay.Resources.AsEnumerable());
@@ -158,11 +159,11 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
         for (var repetition = 0; repetition < 2; repetition++)
             Assert.Equal("startup_journal_writer_stop_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-                Path.Combine(fixture.Root, "refused-" + repetition), new JournalStartupAdmission(fixture.Instance, new()))).Message);
+                Path.Combine(fixture.Root, "refused-" + repetition), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         var inspection = DatabaseInspector.Inspect(fixture.Database.DatabasePath, fixture.Instance.InstanceId, Path.Combine(fixture.Root, "readonly-copy"));
         var snapshot = OperationRecoveryStore.ReadInspectedSnapshot(inspection);
-        using var connection = DatabaseConnections.Open(Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db"), readOnly: true);
+        using var connection = DatabaseConnections.Open(Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db"), readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var session = ConfigurationEditRows.Read(connection, transaction, sessionId, "fixture");
         Assert.NotNull(session);
@@ -181,7 +182,7 @@ public sealed class ControllerCrashTests(ITestOutputHelper output)
             var tree = new FileTreeScanner(SnapshotBudget.Default).Capture(backup, default);
             Assert.Equal(originals[target].Tree.Entries, tree.Entries); Assert.Equal(originals[target].Objects, PhysicalTreeIdentity.Capture(backup, tree));
             Assert.Equal(point == ConfigurationEditBoundary.WriterStarted ? EditedText(resource.Address.ResourceId) : "{\"saved\":true}", File.ReadAllText(target));
-            AssertRevision(ConfigurationRevisionRows.Current(connection, transaction, change.Address, codec)?.Revision, change, edited: false, blobs);
+            AssertRevision(ConfigurationRevisionRows.Current(connection, transaction, change.Address, codec, null)?.Revision, change, edited: false, blobs);
         }
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
         output.WriteLine(JsonSerializer.Serialize(new { point, stopped, admission = "REFUSED_WRITER_STOP_UNCONFIRMED", sourcePreserved = before,

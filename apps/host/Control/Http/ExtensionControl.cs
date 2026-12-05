@@ -3,7 +3,7 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Host.Control.Extensions;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using System.Runtime.Versioning;
 
 namespace NexusPipeline.Host.Control.Http;
@@ -16,7 +16,7 @@ internal sealed class ExtensionDetailsControl(ControlAuthentication authority, E
         app.MapGet("/control/v1/extensions/{extensionId}/icon", (HttpContext context, string extensionId) =>
         {
             var caller = authority.Require(context, ControlCapability.ExtensionsRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             var image = details.ReadIcon(extensionId);
             caller.Require(ControlCapability.ExtensionsRead);
             return image is { } value ? Results.Bytes(value.Bytes, value.ContentType) : Results.NoContent();
@@ -24,9 +24,9 @@ internal sealed class ExtensionDetailsControl(ControlAuthentication authority, E
         app.MapGet("/control/v1/extensions/{extensionId}/details", (HttpContext context, string extensionId) =>
         {
             authority.Require(context, ControlCapability.ExtensionsRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             var value = details.Read(extensionId);
-            return value is null ? ControlErrors.Result(404, "extension_not_installed") : Results.Json(value);
+            return value is null ? ControlErrors.Result(404, "extension_not_installed", default) : Results.Json(value);
         });
     }
 }
@@ -49,7 +49,7 @@ internal sealed class ExtensionControl(ControlAuthentication authority, Extensio
         {
             var request = authority.Require(context, ControlCapability.ExtensionsRead);
             var query = new ControlQueryValues(context.Request.Query, "generationId", "sequence", "sha256");
-            query.Validate();
+            query.Validate(256);
             var sequence = query.LongInteger("sequence", -1);
             if (sequence < 1) throw new ControlRequestException(400, "extension_catalog_identity_invalid");
             var identity = new ExtensionCatalogIdentity(Channel(channel),
@@ -71,7 +71,7 @@ internal sealed class ExtensionControl(ControlAuthentication authority, Extensio
         app.MapGet("/control/v1/extensions/operations", (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.OperationsRead);
-            var query = new ControlQueryValues(context.Request.Query, "offset", "limit"); query.Validate();
+            var query = new ControlQueryValues(context.Request.Query, "offset", "limit"); query.Validate(256);
             var offset = int.TryParse(query.Text("offset") ?? "0", out var parsedOffset) ? parsedOffset : -1;
             var limit = int.TryParse(query.Text("limit") ?? "20", out var parsedLimit) ? parsedLimit : -1;
             if (offset is < 0 or > 10000 || limit is < 1 or > 50)
@@ -81,14 +81,14 @@ internal sealed class ExtensionControl(ControlAuthentication authority, Extensio
         app.MapPost("/control/v1/extensions/apply", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ExtensionsWrite); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-extension-apply.schema.json");
             return Results.Json(await extensions.ApplyAsync(request, body.Root), NotificationUseCases.Json, statusCode: 202);
         });
         app.MapPost("/control/v1/extensions/reconcile", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ExtensionsWrite); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-extension-reconcile.schema.json");
             return Results.Json(await extensions.ReconcileAsync(request, body.Root), NotificationUseCases.Json);
         });

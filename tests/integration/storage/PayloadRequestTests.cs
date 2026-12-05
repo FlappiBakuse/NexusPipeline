@@ -1,12 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -61,8 +63,8 @@ public sealed class PayloadRequestTests
         var key = PhysicalResourceAdmission.EntryKey(parent, Path.GetFileName(workspace));
         Assert.Equal(ResourceClaimMode.Mutation, Assert.Single(source.Claims, claim => claim.ResourceKey == key).Mode);
         Assert.Null(fixture.Package.Catalog.Resources.TryAcquire(Guid.NewGuid(),
-            PhysicalResourceAdmission.Read(workspace, ResourceClaimMode.Reference)).Lease);
-        var codec = new NexusPipeline.Platform.Storage.Journals.PayloadPlanCodec(
+            PhysicalResourceAdmission.Read(workspace, ResourceClaimMode.Reference, true)).Lease);
+        var codec = new PayloadPlanCodec(
             fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts, fixture.Package.Blobs, fixture.Roots);
         var plan = codec.Read(original.Plan);
         var altered = source with { Claims = source.Claims.Where(claim => claim.ResourceKey != key).ToImmutableArray() };

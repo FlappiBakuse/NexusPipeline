@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, onUpdated, ref, watch, useAttrs } from 'vue';
 import { DateControl, TimeControl } from '../ui/date-time-controls';
-import { useFormLabel } from './form-label';
+import { useFormLabel } from './form-validation';
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{
   modelValue?: string;

@@ -18,7 +18,7 @@ public sealed class AdmissionCoordinator(ResourceLeaseManager resources, IExecut
     private IExecutionAdmissionReceipt StartCore(Guid operationId, string subject, ExecutionSelectionRequest request,
         DateTimeOffset createdAt, AcceptedExecutionRun? acceptedRun)
     {
-        request = ExecutionSelectionPolicy.FreezeRequest(request);
+        request = ExecutionSelectionPolicy.FreezeRequest(request, null);
         acceptedRun?.RequireContinuation(operationId, subject, request);
         var identity = port.Identity(operationId, subject, request);
         var replay = port.Lookup(identity);

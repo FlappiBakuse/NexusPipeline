@@ -53,7 +53,7 @@ internal sealed class DesktopLaunch : IDisposable
         _disposed = true;
         _stop.Cancel();
         try { _launch.GetAwaiter().GetResult(); }
-        // Construction or Start owns startup failures; cleanup must still release the suspended launch and its handles.
+        // lint-allow: LLM_NO_SILENT_CATCH - construction or Start owns launch failures and Dispose still releases the launch handles
         catch (Exception) { }
         finally { _release.Dispose(); _stop.Dispose(); }
     }
@@ -119,18 +119,9 @@ internal sealed class OwnedDesktop : IDisposable
 
     internal async Task AwaitFamilyAsync(CancellationToken cancellation)
     {
-        while (await _job.AwaitRootAsync(_root, TimeSpan.FromMilliseconds(100), cancellation) is null) { }
-        while (true)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var accounting = _job.GetAccounting();
-            if (accounting.ActiveProcesses == 0)
-            {
-                _ = _job.RequireStoppedFamily();
-                return;
-            }
-            await Task.Delay(50, cancellation);
-        }
+        await _job.AwaitRootAsync(_root, Timeout.InfiniteTimeSpan, cancellation);
+        await _job.AwaitEmptyFamilyAsync(cancellation);
+        _ = _job.RequireStoppedFamily();
     }
 
     public void Dispose()

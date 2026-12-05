@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { t } from '../app/locale';
 import type { SecretField } from './notification-types';
 

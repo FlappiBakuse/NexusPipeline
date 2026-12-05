@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Media;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -29,7 +29,7 @@ public sealed class LiveMediaTests
             Assert.Throws<UnauthorizedAccessException>(() => fixture.LiveMedia.OpenPreview(
                 PcStageFixture.Subject, context, "live-fixture", "window"));
             var original = File.ReadAllBytes(fixture.Source.Configuration);
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             try
             {
                 await fixture.AwaitMainAsync();
@@ -49,7 +49,7 @@ public sealed class LiveMediaTests
                 DateTimeOffset? captured = null;
                 for (var frame = 0; frame < 4; frame++)
                 {
-                    var image = await preview.CaptureAsync();
+                    var image = await preview.CaptureAsync(default);
                     Assert.True(image.Width > 0 && image.Height is > 0 and <= 360);
                     Assert.True(image.SizeBytes >= 33 && (captured is null || image.CapturedAt >= captured));
                     captured = image.CapturedAt;
@@ -57,7 +57,7 @@ public sealed class LiveMediaTests
                 await writes.RequireNoPngAsync();
                 Assert.False(running.IsCompleted);
                 await preview.DisposeAsync();
-                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync().AsTask());
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync(default).AsTask());
                 File.WriteAllText(fixture.HookMarker + ".main.release", "release");
                 var receipt = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(45)));
                 Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
@@ -77,17 +77,17 @@ public sealed class LiveMediaTests
     [Fact(DisplayName = "Preview Buffers Reject Excess And Truncated Input And Honor Cancellation")]
     public async Task RejectsInvalidPreviewInput()
     {
-        using var oversized = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid());
+        using var oversized = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid(), default, default);
         using var large = new MemoryStream(new byte[NexusPipeline.Platform.Media.CapturePngSpool.MaximumBytes + 1]);
         var limit = await Assert.ThrowsAsync<IOException>(() => oversized.ReadOutputAsync(large, default));
         Assert.Equal("capture_worker_frame_byte_limit", limit.Message);
 
-        using var truncated = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid());
+        using var truncated = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid(), default, default);
         using var shortInput = new MemoryStream(new byte[10]);
         await Assert.ThrowsAsync<EndOfStreamException>(() => truncated.ReadLengthAsync(shortInput, 57, default));
         Assert.Throws<IOException>(() => truncated.ReadLiveFrame());
 
-        using var canceled = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid());
+        using var canceled = new NexusPipeline.Platform.Media.CapturePngSpool(Guid.NewGuid(), default, default);
         using var stop = new CancellationTokenSource(); stop.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled.ReadOutputAsync(large, stop.Token));
     }
@@ -102,7 +102,7 @@ public sealed class LiveMediaTests
         NexusPipeline.Platform.Media.PngScanlineEncoder.Write(png, width, height, (_, row) =>
         {
             for (var x = 0; x < width; x++) { row[x * 4] = 37; row[x * 4 + 1] = 71; row[x * 4 + 2] = 149; row[x * 4 + 3] = 255; }
-        });
+        }, false);
         var original = png.ToArray();
         var capturedAt = new DateTimeOffset(2026, 10, 30, 0, 0, 0, TimeSpan.Zero);
         var frame = new PreviewImage(width, height, original, capturedAt);
@@ -110,7 +110,7 @@ public sealed class LiveMediaTests
         Assert.Equal(expectedWidth, preview.Width); Assert.Equal(expectedHeight, preview.Height);
         Assert.Equal(capturedAt, preview.CapturedAt); Assert.Equal(original, frame.Png.ToArray());
         using var actual = new MemoryStream(preview.Png.ToArray());
-        var info = NexusPipeline.Platform.Media.BoundedCapturePng.Verify(actual, allowRgba: false);
+        var info = NexusPipeline.Platform.Media.BoundedCapturePng.Verify(actual, allowRgba: false, allowAncillary: false);
         Assert.Equal(expectedWidth, info.Width); Assert.Equal(expectedHeight, info.Height);
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -125,8 +125,8 @@ public sealed class LiveMediaTests
         var first = new RunMediaContext(instance, Guid.NewGuid(), Guid.NewGuid());
         var other = new RunMediaContext(instance, Guid.NewGuid(), Guid.NewGuid());
         using var gate = new LivenessGate();
-        await using var step = media.Register("subject", first, gate.Require, NoCapture);
-        await using var otherStep = media.Register("subject", other, () => { }, NoCapture);
+        await using var step = media.Register("subject", first, gate.Require, NoCapture, null);
+        await using var otherStep = media.Register("subject", other, () => { }, NoCapture, null);
         var extension = new ExtensionActivation("live-authority-fixture");
         using var provider = media.Previews.Register(extension, "window", media);
         extension.Publish();
@@ -164,7 +164,7 @@ public sealed class LiveMediaTests
         var context = new RunMediaContext(instance, Guid.NewGuid(), Guid.NewGuid());
         var media = new ExecutionLiveMedia(instance);
         using var gate = new LivenessGate();
-        await using var step = media.Register("subject", context, gate.Require, NoCapture);
+        await using var step = media.Register("subject", context, gate.Require, NoCapture, null);
         var extension = new ExtensionActivation("live-revocation-fixture");
         using var provider = media.Previews.Register(extension, "window", media);
         extension.Publish();
@@ -177,7 +177,7 @@ public sealed class LiveMediaTests
             {
                 await using var unexpectedlyOpened = media.OpenPreview("subject", context, extension.ExtensionId, "window");
             }
-            else await preview!.CaptureAsync();
+            else await preview!.CaptureAsync(default);
         });
         var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task? close = null;
@@ -213,7 +213,7 @@ public sealed class LiveMediaTests
         var context = new RunMediaContext(instance, Guid.NewGuid(), Guid.NewGuid());
         var media = new ExecutionLiveMedia(instance);
         using var gate = new LivenessGate();
-        await using var step = media.Register("subject", context, gate.Require, NoCapture);
+        await using var step = media.Register("subject", context, gate.Require, NoCapture, null);
         var extension = new ExtensionActivation("live-sibling-fixture");
         using var provider = media.Previews.Register(extension, "window", media);
         extension.Publish();
@@ -248,7 +248,7 @@ public sealed class LiveMediaTests
         var media = new ExecutionLiveMedia(instance);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var image = new PreviewImage(1, 1, new byte[33]);
+        var image = new PreviewImage(1, 1, new byte[33], default);
         var calls = 0;
         await using var step = media.Register("subject", context, () => { }, async _ =>
         {
@@ -258,7 +258,7 @@ public sealed class LiveMediaTests
                 await release.Task.WaitAsync(FixtureTimeout);
             }
             return image;
-        });
+        }, null);
         var extension = new ExtensionActivation("live-frame-fixture");
         using var provider = media.Previews.Register(extension, "window", media);
         extension.Publish();

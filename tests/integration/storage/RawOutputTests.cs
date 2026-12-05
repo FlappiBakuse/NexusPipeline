@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -16,10 +16,10 @@ public sealed class RawOutputTests
         using var fixture = new StepWriterFixture("utf8-boundary");
         var state = fixture.Scope.VerifyReadOnly(); var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
         var source = fixture.Base.Source; var blobs = new RuntimePayloadStore(source.Instance, new());
-        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding);
-        var capture = new ProcessOutputCapture(fixture.Output, raw); var lines = Collect(capture);
+        using var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding, null, false, 67108864L, null, null, null, false);
+        var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
-        Assert.Equal(23, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(23, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         var drain = await capture.DrainAsync(TimeSpan.FromSeconds(10)); Assert.False(drain.DeadlineExceeded);
         fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), true);
         _ = await lines.WaitAsync(TimeSpan.FromSeconds(10));
@@ -32,7 +32,7 @@ public sealed class RawOutputTests
         {
             count++;
             if (line.Contains("🙂", StringComparison.Ordinal)) { Assert.Equal("a🙂b", line); emojiLines++; }
-        }));
+        }, false, null));
         Assert.Equal(65534, count); Assert.Equal(1, emojiLines);
         var path = Path.Combine(source.Instance.RuntimeRoot, manifest.Parts[0].Content.RelativePath);
         var before = File.ReadAllBytes(path);
@@ -50,9 +50,9 @@ public sealed class RawOutputTests
     {
         using var fixture = new StepWriterFixture(mode);
         using var raw = new RawSink(mode == "split" ? fixture.Marker : null);
-        var capture = new ProcessOutputCapture(fixture.Output, raw); var lines = Collect(capture);
+        var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         Assert.True((await capture.DrainAsync(TimeSpan.FromSeconds(10))).IsComplete);
         fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), true);
         var observed = await lines.WaitAsync(TimeSpan.FromSeconds(10));
@@ -68,9 +68,9 @@ public sealed class RawOutputTests
     public async Task DrainsInvalidBytes()
     {
         using var fixture = new StepWriterFixture("invalid"); using var raw = new RawSink();
-        var capture = new ProcessOutputCapture(fixture.Output, raw); var lines = Collect(capture);
+        var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
-        Assert.Equal(19, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(19, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         var drained = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.False(drained.IsComplete); Assert.Equal("process_output_encoding_invalid", drained.FailureCode);
         fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), true);
@@ -84,9 +84,9 @@ public sealed class RawOutputTests
     public async Task RejectsIncompleteSinks()
     {
         using var fixture = new StepWriterFixture("tail"); using var raw = new RawSink() { Reject = true };
-        var capture = new ProcessOutputCapture(fixture.Output, raw); var lines = Collect(capture);
+        var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         var drained = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.False(drained.IsComplete); Assert.Equal("process_output_raw_unavailable", drained.FailureCode);
         Assert.True(drained.StandardOutputEof); Assert.True(drained.StandardErrorEof);

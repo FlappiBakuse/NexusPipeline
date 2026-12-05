@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,14 +22,14 @@ internal sealed class RecordRetirementFixture : IDisposable
     internal RunRetentionService Retirement => new(Source.Instance, Source.Database, new(), Source.Lease, Hooks.Base.Resources, Hooks.Base.Index);
     internal ExecutionLogReader Logs => new(Source.Instance, Source.Database, new());
     internal LogCatalogReader Catalog => new(Source.Instance, Source.Database);
-    internal IReadOnlyList<LogCatalogItem> Items => Catalog.ReadPage(new(Receipt.Facts.RunId, Receipt.Facts.AttemptId)).Items;
+    internal IReadOnlyList<LogCatalogItem> Items => Catalog.ReadPage(new(Receipt.Facts.RunId, Receipt.Facts.AttemptId, -1, 50)).Items;
 
     internal static async Task<RecordRetirementFixture> CreateAsync(bool publishRecord = true)
     {
         var result = new RecordRetirementFixture();
         try
         {
-            result.Receipt = Assert.IsType<AttemptReceipt>(await result.Hooks.Consumer.RunNextAsync());
+            result.Receipt = Assert.IsType<AttemptReceipt>(await result.Hooks.Consumer.RunNextAsync(default));
             if (publishRecord)
                 new ExecutionRecordProjection(result.Source.Instance, result.Source.Database, new(), result.Source.Lease,
                     new(result.Source.Instance, result.Source.Database, new())).OnCommitted(result.Receipt);
@@ -40,7 +41,7 @@ internal sealed class RecordRetirementFixture : IDisposable
     internal FrozenFileCleanup Plan(ContentRetirementPage page)
     {
         var registered = new OperationRecoveryStore(Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == page.CleanupJournalId);
-        return new CleanupPlanCodec(Source.Instance, new(), new(Source.Instance, new()))
+        return new CleanupPlanCodec(Source.Instance, new(), new(Source.Instance, new()), null, null)
             .Read(new(registered.PlanPath, new FileInfo(Path.Combine(Source.Instance.RuntimeRoot, registered.PlanPath)).Length, registered.PlanDigest));
     }
 

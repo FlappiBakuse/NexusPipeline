@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -39,10 +39,10 @@ public sealed class AndroidOutputTests
             foreach (var raw in outputs.Values.Append(main))
             {
                 Assert.Equal(raw.ObservedBytes, raw.Parts.Sum(part => part.Content.SizeBytes) + raw.DiscardedBytes);
-                foreach (var part in raw.Parts) Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content).LongLength);
+                foreach (var part in raw.Parts) Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content, default).LongLength);
             }
             var commands = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
-            var commandReader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var commandReader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var result = fixture.Collected();
             long toolBytes = 0;
             foreach (var command in commands)
@@ -64,7 +64,7 @@ public sealed class AndroidOutputTests
                 fixture.Accepted.JournalId, step.StepId));
             foreach (var raw in outputs.Values.Append(main))
                 foreach (var part in raw.Parts)
-                    Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content).LongLength);
+                    Assert.Equal(part.Content.SizeBytes, RunLogFile.Read(blobs.Instance, part.Content, default).LongLength);
         });
     }
 }

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -6,10 +7,11 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -34,7 +36,7 @@ public sealed class RevertedRecoveryTests
         var initial = Binding(fixture, database);
         Assert.Null(initial.Commit); Assert.Equal(JournalPhase.Applying, initial.Registered.Phase);
         var original = initial.Plan.Before; var target = initial.Plan.TargetPath;
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
         var bound = Binding(fixture, database);
         Assert.Equal(JournalPhase.Committed, bound.Registered.Phase);
@@ -58,7 +60,7 @@ public sealed class RevertedRecoveryTests
         }
         for (var i = 0; i < before.Length; i++) Assert.Equal(before[i], bound.History[i].Export());
         var committed = bound.Latest.Export();
-        _ = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+        _ = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         Assert.Equal(committed, Binding(fixture, database).Latest.Export());
     }
 
@@ -70,11 +72,11 @@ public sealed class RevertedRecoveryTests
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = Open(fixture); var registry = new OperationRecoveryStore(database);
         var snapshot = registry.ReadSnapshot();
-        new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).InspectBindings(snapshot);
+        new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).InspectBindings(snapshot, true, false);
         var ownership = new JournalRecoveryOwnership(database);
         using (ownership.Begin(snapshot.Journals))
         {
-            var restore = new ExtensionPayloadRestoration(fixture.Instance, database, new(), fixture.Roots, lease, ownership);
+            var restore = new ExtensionPayloadRestoration(fixture.Instance, database, new(), fixture.Roots, lease, ownership, null);
             Sql(database, "CREATE TRIGGER main.fixture_reverted_failure BEFORE UPDATE OF phase ON operation_journals " +
                 "WHEN NEW.operation_kind='extensionApply' AND NEW.phase='reverted' BEGIN SELECT RAISE(ABORT,'fixture'); END;");
             try { Assert.Throws<SqliteException>(() => restore.Recover(fixture.JournalId)); }
@@ -89,7 +91,7 @@ public sealed class RevertedRecoveryTests
             Assert.Equal(physical, after.History.Single(item => item.Revision == pending.Latest.Revision).Export());
             Assert.Equal(tree, Fingerprint(after.Plan.TargetPath)); AssertInstalledRevision(database, 1);
         }
-        Assert.True(new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease).Current.IsReady);
+        Assert.True(new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease).Current.IsReady);
     }
 
     [Fact(DisplayName = "A New Unowned Workspace Entry Rejects Restoration Without Deleting Or Adopting Any Bytes")]
@@ -102,7 +104,7 @@ public sealed class RevertedRecoveryTests
         var path = Path.Combine(ExtensionWorkspacePath.For(bound.Plan), "unowned.bin");
         var bytes = new byte[] { 1, 4, 7 }; File.WriteAllBytes(path, bytes); var identity = PhysicalObjectIdentity.Read(path);
         var history = fixture.History();
-        Assert.Throws<IOException>(() => new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease));
+        Assert.Throws<IOException>(() => new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease));
         Assert.Equal(bytes, File.ReadAllBytes(path)); Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
         Assert.False(Directory.Exists(bound.Plan.TargetPath)); AssertInstalledRevision(database, 1);
         var after = fixture.History(); Assert.Equal(history.Length, after.Length);
@@ -120,7 +122,7 @@ public sealed class RevertedRecoveryTests
         var ownership = new JournalRecoveryOwnership(database);
         using (ownership.Begin(before.Journals))
         {
-            var restore = new ExtensionPayloadRestoration(fixture.Instance, database, new(), fixture.Roots, lease, ownership);
+            var restore = new ExtensionPayloadRestoration(fixture.Instance, database, new(), fixture.Roots, lease, ownership, null);
             Sql(database, "CREATE TRIGGER main.fixture_reverting_failure BEFORE UPDATE OF phase ON operation_journals " +
                 "WHEN NEW.operation_kind='extensionApply' AND NEW.phase='reverting' BEGIN SELECT RAISE(ABORT,'fixture'); END;");
             try { Assert.Throws<SqliteException>(() => restore.Recover(fixture.JournalId)); }
@@ -138,7 +140,7 @@ public sealed class RevertedRecoveryTests
     }
 
     private static NexusStateDatabase Open(InstallationCrashFixture fixture) => NexusStateDatabase.OpenExisting(
-        fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
+        fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
     private static BoundExtensionPayload Binding(InstallationCrashFixture fixture, NexusStateDatabase database) =>
         new ExtensionPayloadBinding(fixture.Instance, database, new(), fixture.Roots).Read(fixture.JournalId, fixture.Plan);
     private static void RequireStopped(InstallationCrashFixture fixture, OwnedCrashStop stopped)
@@ -149,7 +151,7 @@ public sealed class RevertedRecoveryTests
     }
     private static void AssertInstalledRevision(NexusStateDatabase database, long? expected)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var current = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin");
         Assert.Equal(expected, current?.Revision);
@@ -159,7 +161,7 @@ public sealed class RevertedRecoveryTests
             PhysicalObjectIdentity.Read(item) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(item)))));
     private static void Sql(NexusStateDatabase database, string statement)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = statement; command.ExecuteNonQuery();
     }
 }

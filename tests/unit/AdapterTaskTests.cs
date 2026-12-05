@@ -19,14 +19,14 @@ public sealed class AdapterTaskTests
     }
 
     private static readonly ImmutableArray<AdapterTask> Original =
-    [new("mail", "Mail", true, true, [], true), new("unsafe", "Purchase", true, true, ["mail"], false),
-        new("disabled", "Disabled", false, false, [], true)];
+    [new("mail", "Mail", true, true, [], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business), new("unsafe", "Purchase", true, true, ["mail"], false, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business),
+        new("disabled", "Disabled", false, false, [], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business)];
 
     [Fact(DisplayName = "Only Original Selected Enabled Safe Tasks With An Actual Failure Can Be Proposed")]
     public void ProposesSafeRetries()
     {
         ImmutableArray<AdapterTaskObservation> observations =
-        [new("mail", AdapterObservationState.Failed, "explicit"), new("unsafe", AdapterObservationState.Failed, "explicit")];
+        [new("mail", AdapterObservationState.Failed, "explicit", default), new("unsafe", AdapterObservationState.Failed, "explicit", default)];
         AdapterTaskPolicy.RequireOriginalResults(Original, observations, ["mail"]);
         Assert.Throws<ArgumentException>(() => AdapterTaskPolicy.RequireOriginalResults(Original, observations, ["unsafe"]));
         Assert.Throws<ArgumentException>(() => AdapterTaskPolicy.RequireOriginalResults(Original, observations, ["disabled"]));
@@ -38,9 +38,9 @@ public sealed class AdapterTaskTests
     public void RejectsForgedObservations()
     {
         ImmutableArray<AdapterTaskObservation> observations =
-        [new("mail", AdapterObservationState.Failed, "explicit"), new("unsafe", AdapterObservationState.Unknown, "unproven")];
+        [new("mail", AdapterObservationState.Failed, "explicit", default), new("unsafe", AdapterObservationState.Unknown, "unproven", default)];
         foreach (var changed in new[] { observations.RemoveAt(1), observations.Add(observations[0]),
-            observations.SetItem(1, new("other", AdapterObservationState.Unknown, "unproven")),
+            observations.SetItem(1, new("other", AdapterObservationState.Unknown, "unproven", default)),
             observations.SetItem(0, observations[0] with { State = (AdapterObservationState)999 }),
             observations.SetItem(0, observations[0] with { ReasonCode = "line\nbreak" }) })
             Assert.Throws<ArgumentException>(() => AdapterTaskPolicy.RequireOriginalResults(Original, changed, []));
@@ -53,7 +53,7 @@ public sealed class AdapterTaskTests
     public void RequiresBusinessRetry(AdapterWorkflowRole role, bool allowed)
     {
         ImmutableArray<AdapterTask> tasks = [new("target", "Target", true, true, [], true, role)];
-        ImmutableArray<AdapterTaskObservation> observations = [new("target", AdapterObservationState.Failed, "explicit")];
+        ImmutableArray<AdapterTaskObservation> observations = [new("target", AdapterObservationState.Failed, "explicit", default)];
         AdapterTaskPolicy.RequireOriginalResults(tasks, observations, []);
         if (allowed) AdapterTaskPolicy.RequireOriginalResults(tasks, observations, ["target"]);
         else Assert.Throws<ArgumentException>(() => AdapterTaskPolicy.RequireOriginalResults(tasks, observations, ["target"]));
@@ -76,9 +76,9 @@ public sealed class AdapterTaskTests
     public void CountsBusinessTasks(AdapterObservationState state, BusinessOutcome expected)
     {
         ImmutableArray<AdapterTask> tasks = [new("prepare", "Prepare", true, true, [], false, AdapterWorkflowRole.Technical),
-            new("mail", "Mail", true, true, ["prepare"], true), new("cleanup", "Cleanup", true, true, [], false, AdapterWorkflowRole.Cleanup)];
-        ImmutableArray<AdapterTaskObservation> observations = [new("prepare", AdapterObservationState.Unknown, "no_business_fact"),
-            new("mail", state, "actual_business_fact"), new("cleanup", AdapterObservationState.Unknown, "no_business_fact")];
+            new("mail", "Mail", true, true, ["prepare"], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business), new("cleanup", "Cleanup", true, true, [], false, AdapterWorkflowRole.Cleanup)];
+        ImmutableArray<AdapterTaskObservation> observations = [new("prepare", AdapterObservationState.Unknown, "no_business_fact", default),
+            new("mail", state, "actual_business_fact", default), new("cleanup", AdapterObservationState.Unknown, "no_business_fact", default)];
         Assert.Equal(expected, AdapterBusinessPolicy.Decide(tasks, observations).Outcome);
         Assert.Equal(BusinessOutcome.Unverified, AdapterBusinessPolicy.Decide(tasks.RemoveAt(1), observations.RemoveAt(1)).Outcome);
     }
@@ -112,8 +112,8 @@ public sealed class AdapterTaskTests
     {
         ImmutableArray<AdapterTask> tasks = [Original[0], Original[1]];
         ImmutableArray<AdapterTaskObservation> observations = [
-            new("mail", AdapterObservationState.Partial, "okww_parent_completed_child_failure_retry_forbidden"),
-            new("unsafe", AdapterObservationState.Failed, "child_failure")];
+            new("mail", AdapterObservationState.Partial, "okww_parent_completed_child_failure_retry_forbidden", default),
+            new("unsafe", AdapterObservationState.Failed, "child_failure", default)];
         Assert.Equal(BusinessOutcome.Partial, AdapterBusinessPolicy.DecideDaily(tasks, observations, EngineOutcome.Succeeded, true, false).Outcome);
         var independent = tasks.SetItem(1, tasks[1] with { Dependencies = [] });
         Assert.Equal(BusinessOutcome.Failed, AdapterBusinessPolicy.DecideDaily(independent, observations, EngineOutcome.Succeeded, true, false).Outcome);
@@ -130,7 +130,7 @@ public sealed class AdapterTaskTests
     public void ValidatesCompletionKinds(AdapterCompletion completion, AdapterObservationState state, bool valid)
     {
         ImmutableArray<AdapterTaskObservation> observations = [new("mail", state, "observed", completion),
-            new("unsafe", AdapterObservationState.Unknown, "unproven")];
+            new("unsafe", AdapterObservationState.Unknown, "unproven", default)];
         if (valid) AdapterTaskPolicy.RequireOriginalResults(Original, observations, []);
         else Assert.Throws<ArgumentException>(() => AdapterTaskPolicy.RequireOriginalResults(Original, observations, []));
     }
@@ -177,7 +177,7 @@ public sealed class TaskProjectionTests
     }
 
     private static ImmutableArray<AdapterTask> Tasks() =>
-    [new("parent", "Parent", true, true, [], false) { Projection = Projection("parent_enable") },
-        new("leaf", "Leaf", true, true, ["parent"], true) { Projection = Projection("leaf_enable"), RetryPrerequisites = ["parent"] }];
+    [new("parent", "Parent", true, true, [], false, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business) { Projection = Projection("parent_enable") },
+        new("leaf", "Leaf", true, true, ["parent"], true, global::NexusPipeline.Core.Extensions.AdapterWorkflowRole.Business) { Projection = Projection("leaf_enable"), RetryPrerequisites = ["parent"] }];
     private static AdapterTaskProjection Projection(string key) => new("main", "config.yaml", new([new ConfigurationProperty(key)]));
 }

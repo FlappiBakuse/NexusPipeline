@@ -1,4 +1,4 @@
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.StorageTests;
 
 internal static class AssetCrashFixture

@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -24,7 +25,7 @@ internal static class CompiledTaskChecks
         var session = store.Begin(identity, journal, step.StepId, prepared, DateTimeOffset.UtcNow);
         using var owner = catalog.Lease.BindAttemptReads(catalog.Database).Start(catalog.Instance, catalog.Database, new(), journal)!;
         Assert.NotNull(owner.ReadDefinitions());
-        var expected = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session);
+        var expected = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session, null);
         var state = Assert.Single(expected.Resources).State;
         var rules = state.Tasks.Select(item => item.Rule).ToImmutableArray();
         var blobs = new RuntimePayloadStore(catalog.Instance, new());
@@ -39,7 +40,7 @@ internal static class CompiledTaskChecks
         {
             Assert.Throws<IOException>(() => ExecutionAdapterBinding.RequireFrozenConfiguration(total, step, state.Source, blobs, new()));
             Assert.Throws<IOException>(() => ExecutionTaskProjection.RequireBoundRules(total, step, state.Source, rules, blobs, new()));
-            var actual = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session);
+            var actual = ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session, null);
             Assert.Equal(expected.Evidence.AttemptId, actual.Evidence.AttemptId);
             Assert.Equal(state.SnapshotReference, Assert.Single(actual.Resources).State.SnapshotReference);
             using (AttemptPlanReadScope.HoldAttempt(catalog.Instance, new(), catalog.Database, journal))
@@ -64,7 +65,7 @@ internal static class CompiledTaskChecks
                     [captured.Rule with { Access = captured.Rule.Access with { Protected = [new([new ConfigurationProperty("taskB")])] } }], blobs, new()));
             }
             owner.Dispose();
-            Assert.Throws<IOException>(() => ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session));
+            Assert.Throws<IOException>(() => ConfigurationRunBinding.Read(catalog.Instance, catalog.Database, new(), session, null));
         }
         finally { blocked.Unlock(0, blocked.Length); }
     }
@@ -108,7 +109,7 @@ internal static class CompiledTaskChecks
         {
             var exchange = Assert.Single(resources).Plan;
             var blobs = new RuntimePayloadStore(catalog.Instance, new());
-            var state = new RunStateCodec(catalog.Instance, new(), blobs).Read(exchange.RunState!);
+            var state = new RunStateCodec(catalog.Instance, blobs).Read(exchange.RunState!);
             var captured = Assert.Single(state.Tasks);
             var altered = (ConfigurationSelectorTasks)captured.Rule.Declaration.Source;
             altered = altered with { Targets = altered.Targets.SetItem(0, altered.Targets[0] with
@@ -130,7 +131,7 @@ internal static class CompiledTaskChecks
             Assert.True(candidate.RootElement.GetProperty("unlisted").GetBoolean());
             Assert.Equal(17, candidate.RootElement.GetProperty("counter").GetInt32());
             var subset = state.Tasks.SetItem(0, captured with { Rule = captured.Rule with { SelectedIds = ["fixture:taskA"] } });
-            var projected = new ConfigurationTaskTransformation(blobs).Select(state.ConfigurationOperationId, state.Source, subset);
+            var projected = new ConfigurationTaskTransformation(blobs).Select(state.ConfigurationOperationId, state.Source, subset, default, null);
             var projectedEntry = projected.Entries.Single(item => item.RelativePath == "local.json");
             using var projectedInput = blobs.OpenVerified(new($"blobs/content/{projectedEntry.Sha256}.bin", projectedEntry.SizeBytes, projectedEntry.Sha256!));
             using var projectedValue = JsonDocument.Parse(projectedInput);
@@ -138,7 +139,7 @@ internal static class CompiledTaskChecks
             Assert.True(projectedValue.RootElement.GetProperty("unlisted").GetBoolean());
             Assert.Equal(17, projectedValue.RootElement.GetProperty("counter").GetInt32());
             var restored = new ConfigurationTaskTransformation(blobs).Restore(state.ConfigurationOperationId, state.Source,
-                subset, projected);
+                subset, projected, default);
             Assert.Equal(state.Source.Tree.Entries, restored.Entries);
             return true;
         });

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
-import { confirmAction } from '../app/confirmation';
+import { confirmAction } from './plugin-operations';
 import { locale, t } from '../app/locale';
 import { usePluginBrowser, compatiblePlugin, pluginRowId, type PluginRow } from './plugin-catalog';
 import { localPluginsKey } from './local-plugins';
@@ -96,20 +96,20 @@ const tone = (row: PluginRow): string =>
 async function apply(row: PluginRow, action: 'install' | 'upgrade' | 'remove'): Promise<void> {
   if (locked.value || !canManage.value || (action !== 'remove' && (!row.candidate || !compatible(row))))
     return;
-  if (action === 'remove' && !(await confirmAction(t('卸载此插件？运行中的资源将由宿主协调。')))) return;
+  if (action === 'remove' && !(await confirmAction(t('卸载此插件？运行中的资源将由宿主协调。'), undefined, {}))) return;
   await owner.apply(
     action === 'remove' ? row.installed! : row.candidate!,
     action,
     row.installation,
     catalog.value
   );
-  if (props.visible && !session.pending) await browser.load();
+  if (props.visible && !session.pending) await browser.load(false);
 }
 async function enable(row: PluginRow): Promise<void> {
   if (locked.value || !row.installed) return;
   const directory = await owner.enable(row.installed);
   if (directory) await browser.adoptDirectory(directory);
-  else if (props.visible) await browser.load();
+  else if (props.visible) await browser.load(false);
 }
 async function enableLocal(row: PluginRow): Promise<void> {
   const item = row.local;
@@ -140,18 +140,18 @@ async function enableLocal(row: PluginRow): Promise<void> {
     confirming.value = false;
   }
   if (session.error === 'extension_local_candidate_changed' || (!session.pending && !session.error)) {
-    await scanLocal();
+    await scanLocal(false);
     if (!local.error.value) return;
   }
   await local.refresh();
-  if (props.visible && !session.pending) await browser.load();
+  if (props.visible && !session.pending) await browser.load(false);
 }
-async function inspect(retry = false): Promise<void> {
+async function inspect(retry: boolean): Promise<void> {
   const localOperation = session.pending?.kind === 'local';
   const directory = await (retry ? owner.retry() : owner.inspect());
   if (localOperation && !session.pending) await local.refresh();
   if (directory) await browser.adoptDirectory(directory);
-  else if (props.visible && !session.pending) await browser.load();
+  else if (props.visible && !session.pending) await browser.load(false);
 }
 const observation = usePendingObservation({
   key: () => {
@@ -159,7 +159,7 @@ const observation = usePendingObservation({
     return command?.local?.operationId || command?.apply?.operationId || command?.setting?.operationId || '';
   },
   visible: () => props.visible && !session.retryable, allowed: () => props.store.can('operations.read'),
-  busy: () => session.busy || upgrading.value, read: () => inspect(),
+  busy: () => session.busy || upgrading.value, read: () => inspect(false),
   event: () => props.store.state.events?.extensionGeneration
 });
 function activeButton(action: string): boolean {
@@ -183,7 +183,7 @@ async function updateAll(): Promise<void> {
 }
 const selectedHistory = computed(() => history.value.filter((item) => item.extensionId === selected.value?.extensionId));
 let localWork: Promise<void> | undefined;
-function scanLocal(onEntry = false): Promise<void> {
+function scanLocal(onEntry: boolean): Promise<void> {
   if (localWork) return localWork;
   if (!startupReady.value) return Promise.resolve();
   scanPending.value = true;
@@ -394,7 +394,7 @@ async function backToList(): Promise<void> {
             </button>
           </template>
           <button v-else type="button" :disabled="locked || local.busy.value"
-            :aria-busy="scanPending || local.busy.value" @click="scanLocal()">
+            :aria-busy="scanPending || local.busy.value" @click="scanLocal(false)">
             {{ t('扫描本地目录') }}
           </button>
         </div>

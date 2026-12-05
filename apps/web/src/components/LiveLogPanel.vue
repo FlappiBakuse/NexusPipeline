@@ -4,7 +4,7 @@ import type { LiveLogs, LogIdentity, LogWindow } from '../control/live-logs';
 import { LiveLogTail } from '../control/live-log-tail';
 import { t, registerMessages } from '../app/locale';
 import ScriptLogPanel from './ScriptLogPanel.vue';
-import { needsLogSeparator, scriptLogRoles, type ScriptLogSelection } from './script-log-roles';
+import { needsLogSeparator, scriptLogRoles, type ScriptLogSelection } from '../control/live-log-tail';
 
 const props = defineProps<{
   subscribe: LiveLogs['subscribe']; identity?: Omit<LogIdentity, 'role'>; roles: readonly string[]; visible: boolean;

@@ -1,11 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -21,7 +23,7 @@ public sealed class SettingsStoreTests
             Extensions = [new("uninstalled-extension", false), new("another-extension", true)] };
         var change = new HostSettingsChange(0, values);
         Assert.True(Save(fixture.Store, change).IsNew);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         AssertSame(HostSettingsPolicy.Next(new(0, HostSettings.Default), 0, values), new HostSettingsStore(reopened).Read());
     }
 
@@ -37,7 +39,7 @@ public sealed class SettingsStoreTests
         Save(fixture.Store, new(1, values with { HistoryRetentionDays = 30 }));
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-port"),
-            new JournalStartupAdmission(fixture.Instance, new()), lease);
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), lease);
         var store = new HostSettingsStore(reopened);
         AssertSame(accepted.Saved, store.Commit(identity, first, DateTimeOffset.UtcNow).Saved);
         Assert.Equal(2, store.Read().Revision);
@@ -47,7 +49,7 @@ public sealed class SettingsStoreTests
         Save(store, new(2, automatic));
         lease.Dispose();
         var current = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "automatic-reopen"),
-            new JournalStartupAdmission(fixture.Instance, new()));
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         AssertSame(new(3, automatic), new HostSettingsStore(current).Read());
     }
 
@@ -128,7 +130,7 @@ public sealed class SettingsStoreTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
         Assert.Contains(before, member => member.StartsWith("nexus.db:", StringComparison.Ordinal));
         void Open() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Instance, new()));
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         if (fault == "missing-current")
             Assert.Equal("settings_current_missing", Assert.Throws<IOException>(Open).Message);
         else
@@ -146,7 +148,7 @@ public sealed class SettingsStoreTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "settings-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         return new(root, instance, database, new(database));
     }
 

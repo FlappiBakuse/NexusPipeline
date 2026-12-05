@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -7,7 +8,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -127,12 +128,12 @@ public sealed class CleanupCrashTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "cleanup-crash-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var source = Path.Combine(root, "source.bin");
         File.WriteAllBytes(source, [0, 255, 1, 3, 12]);
         var blob = blobs.PersistContent(source, Assert.Single(new FileTreeScanner(SnapshotBudget.Default).Capture(source, default).Entries), default);
-        var codec = new CleanupPlanCodec(instance, contracts, blobs);
+        var codec = new CleanupPlanCodec(instance, contracts, blobs, null, null);
         var plan = codec.Capture(Guid.NewGuid(), Guid.NewGuid(), [blob]);
         var reference = codec.Persist(plan);
         var input = new JsonObject { ["runtimeRoot"] = instance.RuntimeRoot, ["plan"] = JsonSerializer.SerializeToNode(reference) };

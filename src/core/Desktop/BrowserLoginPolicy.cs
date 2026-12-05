@@ -189,11 +189,11 @@ public static class BrowserValueRules
             {
                 char[]? first = null;
                 foreach (var id in set)
-                    if (normalized.TryGetValue(id, out var value))
-                    {
-                        if (first is not null && !first.AsSpan().SequenceEqual(value)) return false;
-                        first = value;
-                    }
+                {
+                    if (!normalized.TryGetValue(id, out var value)) continue;
+                    if (first is not null && !first.AsSpan().SequenceEqual(value)) return false;
+                    first = value;
+                }
             }
             return policy.ReadySets.Any(set => set.All(normalized.ContainsKey));
         }

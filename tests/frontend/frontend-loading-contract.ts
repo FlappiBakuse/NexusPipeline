@@ -31,8 +31,8 @@ export async function frontendLoadingContract(check: (value: unknown, name: stri
       return Response.json({ entry: btoa(source), styles: [] });
     }
   }
-  const client = new Client();
-  const registry = new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key });
+  const client = new Client(location.origin, globalThis.fetch.bind(globalThis));
+  const registry = new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined);
   const failures: unknown[] = [];
   const loader = new FrontendLoader(client, new MediaPool(client), registry, error => failures.push(error));
   let ready!: () => void;

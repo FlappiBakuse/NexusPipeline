@@ -4,9 +4,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Lifecycle;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
@@ -30,7 +31,7 @@ public sealed class ManagedInstallationTests
         using var root = fixture.Package.Catalog.Resources.TryAcquire(Guid.NewGuid(),
             [new("extension:fixture-plugin", ResourceClaimMode.Mutation)]).Lease!;
         Assert.NotNull(root);
-        using var reservation = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default);
+        using var reservation = await fixture.Activator.ReserveForApplyAsync(root, "fixture-plugin", default, false);
         Assert.False(fixture.Activator.IsPublished("fixture-plugin", result.ActivationId.Value));
         using var cleaned = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(fixture.ActivationDirectory, "cleaned.json")));
         Assert.Equal(fixture.ActivationNonce, cleaned.RootElement.GetProperty("Nonce").GetString());
@@ -64,7 +65,7 @@ public sealed class ManagedInstallationTests
         Assert.Equal(JournalPhase.Committed, bound.Registered.Phase); Assert.Null(bound.Commit);
         Assert.Equal("committed", bound.Restoration[^1].Record.Stage);
         Assert.NotNull(bound.Restoration[0].Record.Failure);
-        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
         Assert.False(Directory.Exists(fixture.Target));

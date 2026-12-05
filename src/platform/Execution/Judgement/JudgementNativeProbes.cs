@@ -10,7 +10,7 @@ internal static class JudgementNativeProbes
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
-    internal static async Task<JudgementProbeReply> ObserveAsync(JudgementProbeRequest request, CancellationToken cancellation, HttpClient? httpClient = null)
+    internal static async Task<JudgementProbeReply> ObserveAsync(JudgementProbeRequest request, CancellationToken cancellation, HttpClient? httpClient)
     {
         cancellation.ThrowIfCancellationRequested();
         if (request.Method != "httpGet") return Observe(request, cancellation);

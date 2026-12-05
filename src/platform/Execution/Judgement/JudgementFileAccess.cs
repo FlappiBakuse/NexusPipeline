@@ -1,5 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
@@ -40,19 +39,19 @@ internal sealed class JudgementFileAccess
             var path = ResolveRead(requested);
             if (!Within(_scriptDirectory, path) && !_configurationTargets.Any(root => Within(root, path))) return null;
             using var parent = StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!);
-            using var directory = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!);
+            using var directory = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
             using var input = Open(directory, path, write: false);
             if (input.Length > MaximumFileBytes) return null;
             using var reader = new StreamReader(input, JudgementWorkerProtocol.Utf8, detectEncodingFromByteOrderMarks: true);
             var text = reader.ReadToEnd(); _cancellation.ThrowIfCancellationRequested(); return text;
         }
-        catch (Exception error) when (Unavailable(error)) { _diagnostics.Add("read", "read-only", error); return null; }
+        catch (Exception error) when (Unavailable(error)) { _diagnostics.Add("read", "read-only", error, default); return null; }
     }
 
-    internal bool WriteText(string relative, string text, Action? afterTruncate = null)
+    internal bool WriteText(string relative, string text, Action? afterTruncate)
     {
         if (!_enabled) return false;
-        byte[]? bytes = null; var held = new List<IDisposable>();
+        var held = new List<IDisposable>();
         var effect = "not-started"; var stage = "prepare-write";
         try
         {
@@ -80,7 +79,7 @@ internal sealed class JudgementFileAccess
             stage = "open-write"; effect = "partial-or-unknown";
             using var output = Open(directory, path, write: true);
             RequireWritable(path);
-            bytes = JudgementWorkerProtocol.Utf8.GetBytes(text); _cancellation.ThrowIfCancellationRequested();
+            var bytes = JudgementWorkerProtocol.Utf8.GetBytes(text); _cancellation.ThrowIfCancellationRequested();
             stage = "truncate"; output.SetLength(0);
             stage = "write";
             afterTruncate?.Invoke();
@@ -88,17 +87,16 @@ internal sealed class JudgementFileAccess
             {
                 _cancellation.ThrowIfCancellationRequested(); output.Write(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
             }
-            stage = "flush"; output.Flush(flushToDisk: true); effect = "completed"; return true;
+            stage = "flush"; output.Flush(); effect = "completed"; return true;
         }
-        catch (Exception error) when (Unavailable(error)) { _diagnostics.Add(stage, effect, error); return false; }
-        catch (OperationCanceledException error) when (effect != "not-started") { _diagnostics.Add(stage, effect, error); throw; }
+        catch (Exception error) when (Unavailable(error)) { _diagnostics.Add(stage, effect, error, default); return false; }
+        catch (OperationCanceledException error) when (effect != "not-started") { _diagnostics.Add(stage, effect, error, default); throw; }
         finally
         {
-            if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
             for (var index = held.Count - 1; index >= 0; index--)
             {
                 try { held[index].Dispose(); }
-                catch (Exception cleanup) when (Unavailable(cleanup)) { _diagnostics.Add("file-release", "cleanup", cleanup); }
+                catch (Exception cleanup) when (Unavailable(cleanup)) { _diagnostics.Add("file-release", "cleanup", cleanup, default); }
             }
         }
     }

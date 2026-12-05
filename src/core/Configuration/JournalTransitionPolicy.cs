@@ -13,7 +13,7 @@ public sealed record NoEffectEvidence(
 public static class JournalTransitionPolicy
 {
     public static bool CanMove(JournalKind kind, JournalPhase from, JournalPhase to,
-        NoEffectEvidence? noEffect = null, bool hasVerifiedRecoveryEvidence = false)
+        NoEffectEvidence? noEffect, bool hasVerifiedRecoveryEvidence)
         => Requirement(kind, from, to) switch
         {
             TransitionRequirement.None => true,
@@ -81,4 +81,15 @@ public static class JournalTransitionPolicy
         };
         return allowed ? TransitionRequirement.None : TransitionRequirement.Forbidden;
     }
+}
+
+public enum EffectGateState { Unentered, Entered, Sealed }
+public sealed record EffectGateSnapshot(Guid InstanceId, Guid JournalId, Guid OperationId, JournalKind Kind,
+    string PlanDigest, long Revision, EffectGateState State);
+
+public interface IJournalEffectGate
+{
+    EffectGateSnapshot Read(Guid journalId);
+    EffectGateSnapshot Enter(RegisteredJournal expected, long expectedGateRevision);
+    EffectGateSnapshot SealUnentered(RegisteredJournal expected, long expectedGateRevision);
 }

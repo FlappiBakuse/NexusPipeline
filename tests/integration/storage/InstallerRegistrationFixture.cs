@@ -5,7 +5,7 @@ using Microsoft.Win32;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.StorageTests;
 
@@ -53,7 +53,7 @@ internal sealed class InstallerRegistrationFixture : IDisposable
         File.WriteAllBytes(TargetPath, target);
     }
 
-    internal void Begin() => Owner.Begin(Application, Transaction, Target, Parent());
+    internal void Begin() => Owner.Begin(Application, Transaction, Target, Parent(), null);
 
     internal void InstallPayload()
     {

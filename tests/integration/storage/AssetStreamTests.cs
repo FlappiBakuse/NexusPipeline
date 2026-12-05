@@ -3,6 +3,7 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -18,7 +19,7 @@ public sealed class AssetStreamTests
         var records = new RunRecordStore(fixture.Database);
         var later = RecordStoreFixture.Record(3, Guid.NewGuid());
         records.AppendCompleted([later]);
-        Assert.Contains(later, records.ReadPage(new()).Items);
+        Assert.Contains(later, records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         var buffer = new byte[65536]; long read = 0;
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         while (true)
@@ -62,7 +63,7 @@ public sealed class AssetStreamTests
             store = new(fixture.Database, other.Blobs);
         }
         Assert.ThrowsAny<IOException>(() => { using var ignored = store.OpenVerified(request); });
-        Assert.Equal(fixture.Asset, Assert.Single(fixture.Store.ReadForRun(fixture.Asset.RunId).Items));
+        Assert.Equal(fixture.Asset, Assert.Single(fixture.Store.ReadForRun(fixture.Asset.RunId, null, 50).Items));
         if (fault == "tampered") Assert.Equal("unknown-content-preserve", File.ReadAllText(fixture.Path));
     }
 

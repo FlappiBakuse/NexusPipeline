@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -20,7 +20,7 @@ public sealed class PcBindingTests
         byte[] bytes = [1, 2, 3]; File.WriteAllBytes(path, bytes);
         var image = path;
         using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        using var proof = PcTargetReadiness.Capture(image, CancellationToken.None);
+        using var proof = PcTargetReadiness.Capture(image, CancellationToken.None, global::NexusPipeline.Platform.Processes.PcReadinessMode.Process);
         Assert.Equal(ExecutionTargetReadiness.NotReady, proof.State);
         proof.RequireExpected(image, PcReadinessMode.Process);
         locked.Dispose();
@@ -62,7 +62,7 @@ public sealed class PcBindingTests
             Assert.True(File.Exists(fixture.Marker + ".output-ready"));
             var frozen = fixture.Accepted.Prepared.Total.Plan.ReadWire().Steps.Single();
             var image = frozen.ExecutablePath;
-            using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None);
+            using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None, global::NexusPipeline.Platform.Processes.PcReadinessMode.Process);
             using var unrelated = new OwnedWorkerJob();
             Assert.Equal(ExecutionTargetReadiness.Ready, readiness.State);
             Assert.Throws<IOException>(() => readiness.UseOwned(unrelated, _ => true));
@@ -78,7 +78,7 @@ public sealed class PcBindingTests
         {
             var frozen = Assert.Single(fixture.Accepted.Prepared.Total.Plan.ReadWire().Steps);
             var image = frozen.ExecutablePath;
-            using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None);
+            using var readiness = PcTargetReadiness.Capture(image, CancellationToken.None, global::NexusPipeline.Platform.Processes.PcReadinessMode.Process);
             Assert.Equal(ExecutionTargetReadiness.Ready, readiness.State);
             fixture.Writer.UseTargetReadiness(readiness, members => { Assert.NotEmpty(members); return true; });
             fixture.AssertClosed(await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)), executed: true);

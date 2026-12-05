@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -25,7 +25,7 @@ public sealed class ExtensionDigestTests
         var operation = Guid.Parse("a1234567-89ab-4cde-8123-456789abcdef");
         var expected = request.Identity(operation, "digest-subject").RequestDigest;
         var input = Path.Combine(fixture.Package.Root, "digest-input.json");
-        File.WriteAllBytes(input, BoundedJson.Serialize(request));
+        File.WriteAllBytes(input, BoundedJson.Serialize(request, null));
         for (var index = 0; index < 4; index++)
         {
             var report = Path.Combine(fixture.Package.Root, $"digest-{index}.txt");

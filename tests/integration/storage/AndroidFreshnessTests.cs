@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -31,8 +31,8 @@ public sealed class AndroidFreshnessTests
                 Assert.Equal(original, reader.Observation(state.Total, registration, reference, verifyContent: false));
                 scope.Dispose();
                 Assert.Throws<ObjectDisposedException>(() => reader.Request(state.Total, registration));
-                Assert.Equal(registration.RequestDigest, new AndroidControlEvidence(source.Instance, source.Database, new())
-                    .Digest(new AndroidControlEvidence(source.Instance, source.Database, new()).Request(state.Total, registration)));
+                Assert.Equal(registration.RequestDigest, new AndroidControlEvidence(source.Instance, source.Database, new(), null)
+                    .Digest(new AndroidControlEvidence(source.Instance, source.Database, new(), null).Request(state.Total, registration)));
                 fixture.VerifyOriginal();
             }
             finally { scope.Dispose(); }

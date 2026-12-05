@@ -28,12 +28,12 @@ public sealed class MediaPreviewTests
             Assert.Throws<InvalidOperationException>(() => registry.Open(context, "fixture", "preview")));
         using var preview = registry.Open(context, "fixture", "preview");
         Assert.Equal(0, provider.Calls);
-        var first = await preview.CaptureAsync();
+        var first = await preview.CaptureAsync(default);
         Assert.Equal(Png, first.Png.ToArray());
         Assert.Equal(1, first.Width);
         Assert.True(provider.LastStream!.Disposed);
         var firstRequest = provider.LastRequest!;
-        await preview.CaptureAsync();
+        await preview.CaptureAsync(default);
         Assert.Equal(firstRequest.PreviewId, provider.LastRequest!.PreviewId);
         Assert.NotEqual(firstRequest.RequestId, provider.LastRequest.RequestId);
         Assert.True(provider.LastRequest.Sequence > firstRequest.Sequence);
@@ -53,9 +53,9 @@ public sealed class MediaPreviewTests
         var provider = new Provider { Block = true };
         var scope = await Activate(registry, provider);
         using var preview = registry.Open(Context(), "fixture", "preview");
-        var pending = preview.CaptureAsync().AsTask();
+        var pending = preview.CaptureAsync(default).AsTask();
         await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.CaptureAsync().AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.CaptureAsync(default).AsTask());
         if (ended == "preview") preview.Dispose();
         if (ended == "extension") await scope.DisposeAsync();
         if (ended == "run") authorization.Allowed = false;
@@ -65,7 +65,7 @@ public sealed class MediaPreviewTests
         else Assert.IsAssignableFrom<OperationCanceledException>(failure);
         Assert.True(provider.LastStream!.Disposed);
         await scope.DisposeAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.CaptureAsync().AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.CaptureAsync(default).AsTask());
     }
 
     [Fact(DisplayName = "Failed Media Activation Rolls Back And Retained Ports Cannot Register Late Providers")]
@@ -79,7 +79,7 @@ public sealed class MediaPreviewTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => retained!.RegisterAsync("late", new Provider(), default).AsTask());
         await using var next = await Activate(registry, new Provider());
         using var preview = registry.Open(Context(), "fixture", "preview");
-        Assert.Equal(Png, (await preview.CaptureAsync()).Png.ToArray());
+        Assert.Equal(Png, (await preview.CaptureAsync(default)).Png.ToArray());
     }
 
     [Fact(DisplayName = "Media Capability Is Checked Before Any Provider Can Be Registered")]
@@ -109,7 +109,7 @@ public sealed class MediaPreviewTests
         var provider = new Provider { Fault = fault };
         await using var scope = await Activate(registry, provider);
         using var preview = registry.Open(Context(), "fixture", "preview");
-        var error = await Record.ExceptionAsync(() => preview.CaptureAsync().AsTask());
+        var error = await Record.ExceptionAsync(() => preview.CaptureAsync(default).AsTask());
         switch (fault)
         {
             case "generation" or "budget":
@@ -133,7 +133,7 @@ public sealed class MediaPreviewTests
         }
         Assert.True(provider.LastStream!.Disposed);
         provider.Fault = null;
-        Assert.Equal(Png, (await preview.CaptureAsync()).Png.ToArray());
+        Assert.Equal(Png, (await preview.CaptureAsync(default)).Png.ToArray());
     }
 
     private static ValueTask<ExtensionScope> Activate(MediaPreviewRegistry registry, Provider provider, bool fails = false,

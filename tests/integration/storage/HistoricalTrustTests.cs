@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -79,7 +78,7 @@ public sealed class HistoricalTrustTests
         try
         {
             Assert.Throws<IOException>(() => { using var history = fixture.Catalog.Store.ProtectInstalledHistory(root, original, entry); });
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT sequence,catalog_sha FROM main.extension_catalog_heads WHERE channel='stable';";
             using var head = command.ExecuteReader();
@@ -112,7 +111,7 @@ public sealed class HistoricalTrustTests
 
     private static ExtensionCatalogSaved Saved(BoundPackageFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         return ExtensionCatalogRows.ReadHead(connection, transaction, ExtensionStoreChannel.Stable)!;
     }

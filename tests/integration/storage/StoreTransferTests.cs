@@ -102,7 +102,7 @@ public sealed class StoreTransferTests
         using var client = Client();
         using var response = await client.GetAsync(server.Address, HttpCompletionOption.ResponseHeadersRead);
         using var output = new MemoryStream();
-        await StoreResponseReader.Artifact(response, output, bytes.Length, Sha(bytes), default);
+        await StoreResponseReader.Artifact(response, output, bytes.Length, Sha(bytes), default, 268435456L, null);
         Assert.Equal(bytes, output.ToArray()); Assert.True(output.CanWrite);
     }
 
@@ -122,7 +122,7 @@ public sealed class StoreTransferTests
         using var response = await client.GetAsync(server.Address, HttpCompletionOption.ResponseHeadersRead);
         using var output = new MemoryStream();
         await Assert.ThrowsAnyAsync<IOException>(() => StoreResponseReader.Artifact(response, output, length,
-            fault == "digest" ? new string('0', 64) : Sha(bytes), default));
+            fault == "digest" ? new string('0', 64) : Sha(bytes), default, 268435456L, null));
         Assert.True(output.CanWrite);
     }
 
@@ -135,7 +135,7 @@ public sealed class StoreTransferTests
         await server.BodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         using var cancellation = new CancellationTokenSource();
         using var output = new MemoryStream();
-        var read = StoreResponseReader.Artifact(response, output, 32, new string('0', 64), cancellation.Token);
+        var read = StoreResponseReader.Artifact(response, output, 32, new string('0', 64), cancellation.Token, 268435456L, null);
         await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.True(output.CanWrite); Assert.Empty(output.ToArray());

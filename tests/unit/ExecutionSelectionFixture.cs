@@ -36,7 +36,7 @@ internal sealed class ExecutionSelectionFixture
     internal ExecutionSelection Select(ExecutionTarget target, AutomationCatalog? catalog = null, HostSettingsSnapshot? settings = null)
     {
         catalog ??= Catalog; settings ??= Settings;
-        return ExecutionSelectionPolicy.Select(catalog, settings, new(target, catalog.Revision, settings.Revision));
+        return ExecutionSelectionPolicy.Select(catalog, settings, new(target, catalog.Revision, settings.Revision), null);
     }
 
     internal AutomationCatalog Disabled() => Catalog with { Bindings = Catalog.Bindings.Select(binding => binding with { IsEnabled = false }).ToImmutableArray() };

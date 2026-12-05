@@ -9,14 +9,14 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -85,7 +85,7 @@ public sealed class CompiledProjectTests
         {
             File.WriteAllText(Path.Combine(provider.ActivationDirectory, "compiler-protected"), "enabled");
             using var secret = new SecretValue("PROTECTED_PIPE_FIXTURE_密码🔒");
-            _ = await new SecretFieldStore(project.Catalog.Instance, project.Catalog.Database).ApplyAsync(Guid.NewGuid(),
+            _ = await new SecretFieldStore(project.Catalog.Instance, project.Catalog.Database, null).ApplyAsync(Guid.NewGuid(),
                 new("fixture-plugin", project.Binding, "input-fixture"), 0, SecretDisposition.Set, secret, default);
         }
         var manifest = JsonNode.Parse(provider.Package.ManifestBytes)!.AsObject();
@@ -112,7 +112,7 @@ public sealed class CompiledProjectTests
                 catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
             var service = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
                 catalog.Contracts, provider.Roots, provider.Activator, protectedWorker ? new SecretDocumentService(catalog.Instance,
-                    catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts) : null);
+                    catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, null, null) : null);
             if (mode == "script") { await ScriptProjectChecks.VerifyAsync(project, provider); return; }
             if (mode == "preview-deadline") { await AssertPreviewDeadline(service, provider, project); return; }
             if (retainedProfile) { await AssertRetainedProfile(project, provider, service); return; }
@@ -127,7 +127,7 @@ public sealed class CompiledProjectTests
                     if (mode == "normal") AssertReadBudget(catalog, snapshot, live);
                     await AssertInstalledAdapter(provider, catalog, snapshot, live);
                     published = true; return snapshot.Document.Sha256;
-                }, default).AsTask();
+                }, default, null, null).AsTask();
             if (mode == "overlap") Assert.Equal("project_resource_configuration_overlap", (await Assert.ThrowsAsync<IOException>(() => running)).Message);
             else if (mode == "revoked") await Assert.ThrowsAsync<UnauthorizedAccessException>(() => running);
             else
@@ -158,7 +158,7 @@ public sealed class CompiledProjectTests
         var payload = RuntimePayloadStore.FilePath(instance, reference);
         var choice = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets" });
         _ = await compilation.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { },
-            DateTimeOffset.UtcNow, default);
+            DateTimeOffset.UtcNow, default, null, null);
         File.WriteAllText(project.ConfigurationFile!, "{\"currentUpstream\":true}");
         Assert.True(File.Exists(payload));
         File.Delete(payload);
@@ -170,19 +170,19 @@ public sealed class CompiledProjectTests
         {
             if (File.Exists(payload)) File.Delete(payload);
             var selection = new AdapterSelection(Guid.NewGuid(), project.Binding, 1, "maas", installed.Metadata.Revision,
-                [new("account", 1, "local.json")]);
-            var discovery = await adapters.DiscoverAsync("fixture", selection, default);
+                [new("account", 1, "local.json")], default);
+            var discovery = await adapters.DiscoverAsync("fixture", selection, default, null);
             Assert.Equal(digest, Assert.Single(discovery.Source.Resources).Sha256);
             Assert.NotNull(discovery.Source.CompilationFingerprint);
         }
         if (File.Exists(payload)) File.Delete(payload);
         var definitions = new AutomationDefinitionStore(catalog.Database).Read();
         var settings = new HostSettingsStore(catalog.Database).Read();
-        var selected = ExecutionSelectionPolicy.Select(definitions, settings, new(new BindingTarget(project.Binding), definitions.Revision, settings.Revision));
-        var captured = adapters.CaptureForPlan(Assert.Single(selected.Items));
+        var selected = ExecutionSelectionPolicy.Select(definitions, settings, new(new BindingTarget(project.Binding), definitions.Revision, settings.Revision), null);
+        var captured = adapters.CaptureForPlan(Assert.Single(selected.Items), null, false);
         var blobs = new RuntimePayloadStore(instance, new());
         var compiled = captured.Descriptor.Compiled!;
-        var snapshot = CompiledProjectCodec.Read(instance, blobs, new(compiled.RelativePath, compiled.SizeBytes, compiled.Sha256));
+        var snapshot = CompiledProjectCodec.Read(instance, blobs, new(compiled.RelativePath, compiled.SizeBytes, compiled.Sha256), true);
         var frozen = Assert.Single(snapshot.Value.ConfigurationFiles);
         using var input = blobs.OpenVerified(frozen.Content);
         using var actual = new MemoryStream();
@@ -203,15 +203,15 @@ public sealed class CompiledProjectTests
         Assert.Single(parsed.RootElement.GetProperty("SourceFiles").EnumerateArray());
         Assert.True(snapshot.Closure.Any(item => item.Sha256 == snapshot.Document.Sha256)); Assert.True(snapshot.Closure.Any(item => item.SizeBytes == 4));
         var blobs = new RuntimePayloadStore(catalog.Instance, catalog.Contracts);
-        var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document);
+        var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document, true);
         ProviderProjectChecks.Verify(blobs, restored);
         Assert.Equal(snapshot.Document, restored.Document); Assert.True(snapshot.Closure.SequenceEqual(restored.Closure));
         Assert.True(JsonElement.DeepEquals(snapshot.Value.ExecutionView, restored.Value.ExecutionView));
         var missing = snapshot.Value with { Contents = snapshot.Value.Contents.RemoveAt(snapshot.Value.Contents.Length - 1) };
         var incomplete = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(missing));
-        Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, incomplete));
+        Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, incomplete, true));
         var foreign = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(snapshot.Value with { InstanceId = Guid.NewGuid() }));
-        Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, foreign));
+        Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, foreign, true));
     }
 
     private static void AssertReadBudget(ExtensionCatalogFixture catalog, CompiledProjectSnapshot snapshot, Action check)
@@ -236,16 +236,16 @@ public sealed class CompiledProjectTests
         using var compiled = new CompiledAdapterInput(new(catalog.Instance, catalog.Contracts), snapshot, check);
         using var use = catalog.Resources.TryAcquire(Guid.NewGuid(),
             [new("extension:maas", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference)]).Lease!;
-        var identity = new TaskMessageIdentity("maas", use.OperationId, "discover", null, null);
+        var identity = new TaskMessageIdentity("maas", use.OperationId, "discover", null, null, null);
         var request = new TaskAdapter { Format = "nexus.task.adapter", Version = 1, Direction = "request", Phase = "discover",
             ExtensionId = "maas", OperationId = use.OperationId.ToString("D"), Resources = [], Compiled = compiled.Wire };
         var wire = JsonSerializer.SerializeToUtf8Bytes(request);
         var response = await provider.Activator.RequirePublishedRuntime("maas").InvokeAdapterAsync(use, check, (executor, current) =>
         {
             current(); Assert.Throws<UnauthorizedAccessException>(() => executor.Execute(wire, identity, default));
-            var result = executor.Execute(wire, identity, default, compiled);
+            var result = executor.Execute(wire, identity, default, compiled, null);
             var forged = request with { Compiled = request.Compiled! with { Fingerprint = new string('a', 64) } };
-            Assert.Throws<UnauthorizedAccessException>(() => executor.Execute(JsonSerializer.SerializeToUtf8Bytes(forged), identity, default, compiled));
+            Assert.Throws<UnauthorizedAccessException>(() => executor.Execute(JsonSerializer.SerializeToUtf8Bytes(forged), identity, default, compiled, null));
             return ValueTask.FromResult(result);
         });
         Assert.Empty(response.Tasks!);
@@ -255,12 +255,12 @@ public sealed class CompiledProjectTests
     private static async Task AssertSavedChoice(ProjectCompilationService service, ProjectSourceFixture project)
     {
         var operation = Guid.NewGuid(); var choice = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets" });
-        var saved = await service.SaveAsync(operation, "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default);
+        var saved = await service.SaveAsync(operation, "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, null, null);
         Assert.Equal(1, saved.Saved.Revision); Assert.Equal(ProjectChoiceStore.Address(project.Binding), saved.Saved.Address);
-        var replay = await service.SaveAsync(operation, "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default);
+        var replay = await service.SaveAsync(operation, "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, null, null);
         Assert.False(replay.IsNew); Assert.Equal(saved.Saved.Revision, replay.Saved.Revision);
         await Assert.ThrowsAsync<OperationConflictException>(() => service.SaveAsync(operation, "fixture", project.Binding, 1, 0, "maas",
-            JsonSerializer.SerializeToElement(new { mount = false }), () => { }, DateTimeOffset.UtcNow, default).AsTask());
+            JsonSerializer.SerializeToElement(new { mount = false }), () => { }, DateTimeOffset.UtcNow, default, null, null).AsTask());
         File.WriteAllText(project.ConfigurationFile!, "{\"account\":\"another-live-account\"}");
         var first = await service.UseSavedAsync(project.Binding, 1, "maas", () => { }, async (snapshot, current, live) =>
         {
@@ -268,22 +268,22 @@ public sealed class CompiledProjectTests
             Assert.Equal(1, snapshot.Value.Choice!.Source.ExpectedRevision);
             Assert.Contains(snapshot.Value.Choice.Source, snapshot.Value.ReadSet);
             Assert.Contains(snapshot.Value.Choice.Snapshot, snapshot.Closure);
-            var restored = CompiledProjectCodec.Read(project.Catalog.Instance, new(project.Catalog.Instance, new()), snapshot.Document);
+            var restored = CompiledProjectCodec.Read(project.Catalog.Instance, new(project.Catalog.Instance, new()), snapshot.Document, true);
             Assert.Equal(snapshot.Value.Choice, restored.Value.Choice);
             await Assert.ThrowsAsync<IOException>(() => service.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 1, "maas", choice,
-                () => { }, DateTimeOffset.UtcNow, default).AsTask());
+                () => { }, DateTimeOffset.UtcNow, default, null, null).AsTask());
             return snapshot.Document.Sha256;
-        }, default);
+        }, default, null);
         var second = await service.UseSavedAsync(project.Binding, 1, "maas", () => { }, (snapshot, current, _) =>
-        { current(); return ValueTask.FromResult(snapshot.Document.Sha256); }, default);
+        { current(); return ValueTask.FromResult(snapshot.Document.Sha256); }, default, null);
         Assert.Equal(first, second);
-        var next = await service.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 1, "maas", choice, () => { }, DateTimeOffset.UtcNow, default);
+        var next = await service.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 1, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, null, null);
         Assert.Equal(2, next.Saved.Revision);
         var revised = await service.UseSavedAsync(project.Binding, 1, "maas", () => { }, (snapshot, current, _) =>
-        { current(); Assert.Equal(2, snapshot.Value.Choice!.Source.ExpectedRevision); return ValueTask.FromResult(snapshot.Document.Sha256); }, default);
+        { current(); Assert.Equal(2, snapshot.Value.Choice!.Source.ExpectedRevision); return ValueTask.FromResult(snapshot.Document.Sha256); }, default, null);
         Assert.NotEqual(first, revised);
         await Assert.ThrowsAsync<IOException>(() => service.UseSavedAsync(project.Binding, 2, "maas", () => { },
-            (_, _, _) => ValueTask.FromResult(true), default).AsTask());
+            (_, _, _) => ValueTask.FromResult(true), default, null).AsTask());
     }
 
     private static async Task<TaskAdapterService> AssertAdapterService(InstallRuntimeFixture provider, ProjectSourceFixture project)
@@ -293,14 +293,14 @@ public sealed class CompiledProjectTests
         var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
             provider.Activator, new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
         var selection = new AdapterSelection(Guid.NewGuid(), project.Binding, 1, "maas", installed.Metadata.Revision,
-            [new("account", 1, "local.json")]);
-        var discovery = await adapters.DiscoverAsync("fixture", selection, default);
+            [new("account", 1, "local.json")], default);
+        var discovery = await adapters.DiscoverAsync("fixture", selection, default, null);
         Assert.Equal(project.HasTaskProjection ? 2 : 0, discovery.Tasks.Length); Assert.Equal(64, discovery.Source.CompilationFingerprint!.Length);
-        var proposal = await adapters.ProposeConfigurationAsync("fixture", selection, default);
+        var proposal = await adapters.ProposeConfigurationAsync("fixture", selection, default, null);
         Assert.Empty(proposal.Patches); Assert.Equal(discovery.Source.CompilationFingerprint, proposal.Source.CompilationFingerprint);
         var definitions = new AutomationDefinitionStore(catalog.Database).Read(); var settings = new HostSettingsStore(catalog.Database).Read();
-        var selected = ExecutionSelectionPolicy.Select(definitions, settings, new(new BindingTarget(project.Binding), definitions.Revision, settings.Revision));
-        var captured = adapters.CaptureForPlan(Assert.Single(selected.Items));
+        var selected = ExecutionSelectionPolicy.Select(definitions, settings, new(new BindingTarget(project.Binding), definitions.Revision, settings.Revision), null);
+        var captured = adapters.CaptureForPlan(Assert.Single(selected.Items), null, false);
         Assert.Equal("fixture-plugin", Assert.Single(captured.CompilerLocks).ExtensionId);
         Assert.Equal(captured.Discovery.Source.CompilationFingerprint, captured.Descriptor.Compiled!.Sha256);
         Assert.Contains(ProjectChoiceStore.ResourceId, captured.Descriptor.CompiledResources!);
@@ -318,7 +318,7 @@ public sealed class CompiledProjectTests
     {
         var catalog = project.Catalog; var inbox = new ExecutionAdmissionInbox();
         var service = new ExecutionAdmissionService(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources, catalog.Index,
-            inbox, new(5, 6, 7), payloadRoots: provider.Roots, providers: providers);
+            inbox, new(5, 6, 7), payloadRoots: provider.Roots, providers: providers, observer: null, judgementRuntime: null);
         service.ConfigureTaskAdapters(adapters);
         var definitions = new AutomationDefinitionStore(catalog.Database).Read(); var settings = new HostSettingsStore(catalog.Database).Read();
         var request = new ExecutionSelectionRequest(new BindingTarget(project.Binding), definitions.Revision, settings.Revision);
@@ -339,22 +339,22 @@ public sealed class CompiledProjectTests
         Assert.Contains("extension:fixture-plugin", plan.ResourceKeys);
         Assert.Contains(ConfigurationRevisionService.ResourceKey(ProjectChoiceStore.Address(project.Binding)), plan.ResourceKeys);
         var source = step.Adapter.Compiled!; var blobs = new RuntimePayloadStore(catalog.Instance, new());
-        var snapshot = CompiledProjectCodec.Read(catalog.Instance, blobs, new(source.RelativePath, source.SizeBytes, source.Sha256));
+        var snapshot = CompiledProjectCodec.Read(catalog.Instance, blobs, new(source.RelativePath, source.SizeBytes, source.Sha256), true);
         Assert.True(snapshot.Value.CanExecute); Assert.Equal(2, snapshot.Value.Choice!.Source.ExpectedRevision);
         var choice = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets" });
         await Assert.ThrowsAsync<IOException>(() => compilation.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 2, "maas", choice,
-            () => { }, DateTimeOffset.UtcNow, default).AsTask());
+            () => { }, DateTimeOffset.UtcNow, default, null, null).AsTask());
     }
 
     private static async Task AssertPreviewService(ProjectCompilationService compilation, InstallRuntimeFixture provider, ProjectSourceFixture project)
     {
         var catalog = project.Catalog;
         await using var previews = new ProjectPreviewService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
-            new(), provider.Roots, provider.Activator);
+            new(), provider.Roots, provider.Activator, null);
         using var writes = new PreviewWriteWatch(catalog.Instance.RuntimeRoot);
-        var discovery = await compilation.DiscoverAsync(project.Binding, 1, "maas", JsonSerializer.SerializeToElement(new { }), () => { }, default);
+        var discovery = await compilation.DiscoverAsync(project.Binding, 1, "maas", JsonSerializer.SerializeToElement(new { }), () => { }, default, null);
         Assert.True(discovery.GetProperty("Exists").GetBoolean());
-        var first = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default);
+        var first = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, default, default, null);
         Assert.Equal("index", first.RootIndex); Assert.True(first.CanExecute);
         var page = previews.Read("fixture", first.PreviewId, "index", () => { });
         Assert.Equal("{}", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(page.ContentBase64)));
@@ -365,29 +365,29 @@ public sealed class CompiledProjectTests
         Assert.Single(first.Assets);
         Assert.Throws<UnauthorizedAccessException>(() => previews.Read("fixture", first.PreviewId, "root", () => { }));
         Assert.Throws<UnauthorizedAccessException>(() => previews.Read("fixture", first.PreviewId, "index", () => throw new UnauthorizedAccessException("fixture_revoked")));
-        var second = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default);
+        var second = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, default, default, null);
         Assert.NotEqual(first.PreviewId, second.PreviewId);
         Assert.Throws<IOException>(() => previews.Read("fixture", first.PreviewId, "index", () => { }));
         Assert.Throws<UnauthorizedAccessException>(() => previews.Release("another-subject", second.PreviewId));
         Assert.True(previews.Release("fixture", second.PreviewId));
         Assert.False(previews.Release("fixture", second.PreviewId));
         using var owner = new CancellationTokenSource();
-        var owned = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, owner.Token);
+        var owned = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, owner.Token, default, null);
         owner.Cancel();
         Assert.Throws<IOException>(() => previews.Read("fixture", owned.PreviewId, "index", () => { }));
         Assert.False(previews.Release("fixture", owned.PreviewId));
         for (var index = 0; index < 12; index++)
         {
             project.Write("interface.json", System.Text.Encoding.UTF8.GetBytes($"{{\"task\":[],\"preview\":{index}}}"));
-            var preview = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default);
+            var preview = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, default, default, null);
             Assert.NotEmpty(previews.Read("fixture", preview.PreviewId, "index", () => { }).ContentBase64);
             Assert.True(previews.Release("fixture", preview.PreviewId));
         }
         await ProjectPreviewBudget.VerifyAsync(compilation, provider, project);
         await writes.RequireNoBlobsAsync();
-        var third = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default);
+        var third = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, default, default, null);
         var selection = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets" });
-        _ = await compilation.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 2, "maas", selection, () => { }, DateTimeOffset.UtcNow, default);
+        _ = await compilation.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 2, "maas", selection, () => { }, DateTimeOffset.UtcNow, default, null, null);
         Assert.Throws<NexusPipeline.Core.Configuration.ConfigurationException>(() => previews.Read("fixture", third.PreviewId, "index", () => { }));
         Assert.True(previews.Release("fixture", third.PreviewId)); Assert.False(previews.Release("fixture", third.PreviewId));
     }
@@ -400,7 +400,7 @@ public sealed class CompiledProjectTests
             new(), provider.Roots, provider.Activator, clock);
         Assert.Null(clock.NextDelay);
         var selection = JsonSerializer.SerializeToElement(new { });
-        var entry = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, selection: selection);
+        var entry = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, selection: selection, ownerLifetime: default, draft: null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var lease = TimeSpan.FromMinutes(2);
         while (clock.NextDelay != lease) await Task.Delay(10, deadline.Token);
@@ -414,7 +414,7 @@ public sealed class CompiledProjectTests
         Assert.Null(clock.NextDelay);
 
         using var owner = new CancellationTokenSource();
-        var owned = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, owner.Token, selection);
+        var owned = await previews.PrepareAsync(compilation, "fixture", project.Binding, 1, "maas", () => { }, default, owner.Token, selection, null);
         released = catalog.Resources.ObserveRelease();
         owner.Cancel();
         await released.WaitAsync(deadline.Token);
@@ -425,7 +425,7 @@ public sealed class CompiledProjectTests
     {
         var catalog = project.Catalog; var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var reference = captured.Descriptor.Compiled!;
-        var snapshot = CompiledProjectCodec.Read(catalog.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256));
+        var snapshot = CompiledProjectCodec.Read(catalog.Instance, blobs, new(reference.RelativePath, reference.SizeBytes, reference.Sha256), true);
         var item = selection.Items.Single(); var template = ExecutionPlanFixture.Create().Plan;
         var step = template.Steps[0] with { ScriptId = item.Script.Id.ToString("D"), UserId = item.User.Id.ToString("D"),
             BindingId = project.Binding.ToString("D"), ExtensionId = "maas", Adapter = captured.Descriptor };

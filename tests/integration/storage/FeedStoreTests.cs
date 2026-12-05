@@ -6,8 +6,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Tests.Fixtures;
 using Xunit;
 
@@ -40,10 +40,10 @@ public sealed class FeedStoreTests
             UpdateFeedFixture.FeedRoot, UpdateFeedFixture.StoreRoot, [UpdateFeedFixture.Artifacts], 1, 1);
         await using var updates = new HostUpdateService(owner.Instance, owner.Database, owner.Lease, owner.Resources, owner.Contracts,
             new PayloadApplyRoots(Path.GetDirectoryName(owner.Instance.RuntimeRoot)!, Path.Combine(owner.Instance.RuntimeRoot, "extensions")),
-            trust, () => throw new InvalidOperationException("Unexpected update download"));
+            trust, () => throw new InvalidOperationException("Unexpected update download"), null);
         var operation = new HostUpdateRequest(Guid.NewGuid(), "fixture", cached.Identity, "0.20.0", HostUpdateTiming.Now,
             new(UpdateWindowMode.Headless, false, "/"));
-        var rejected = await Assert.ThrowsAsync<IOException>(() => updates.PrepareAsync(operation, default));
+        var rejected = await Assert.ThrowsAsync<IOException>(() => updates.PrepareAsync(operation, default, null));
         Assert.Equal("update_feed_cache_unavailable", rejected.Message);
         Assert.Equal(1, owner.Count("operations"));
     }
@@ -66,7 +66,7 @@ public sealed class FeedStoreTests
         store.Accept(Guid.NewGuid(), "local", beta);
         Assert.Throws<InvalidOperationException>(() => store.Accept(Guid.NewGuid(), "local", first));
         Assert.Equal(catalog.Identity, owner.Store.ReadCached(ExtensionStoreChannel.Stable)!.Identity);
-        var reopened = NexusStateDatabase.OpenExisting(owner.Instance, Path.Combine(owner.Instance.RuntimeRoot, "update-reopen-diagnostic"));
+        var reopened = NexusStateDatabase.OpenExisting(owner.Instance, Path.Combine(owner.Instance.RuntimeRoot, "update-reopen-diagnostic"), null, null);
         var cold = new UpdateFeedStore(owner.Instance, reopened, owner.Lease, owner.Resources, owner.Contracts, verifier);
         Assert.Equal(next.Feed.Identity, cold.ReadCached(HostUpdateChannel.Stable)!.Feed.Identity);
         Assert.Equal(beta.Feed.Identity, cold.ReadCached(HostUpdateChannel.Prerelease)!.Feed.Identity);
@@ -97,7 +97,7 @@ public sealed class FeedStoreTests
     {
         using var input = new UpdateFeedFixture(); var signed = input.Signed(input.Document());
         var trust = new UpdateTrustPolicy(new Dictionary<string, byte[]> { ["fixture-only"] = input.Signer.ExportSubjectPublicKeyInfo() },
-            UpdateFeedFixture.FeedRoot, UpdateFeedFixture.StoreRoot, [UpdateFeedFixture.Artifacts], 1, 1, "0.18.0");
+            UpdateFeedFixture.FeedRoot, UpdateFeedFixture.StoreRoot, [UpdateFeedFixture.Artifacts], 1, 1, "0.18.0", "production");
         var handler = new MirrorHandler(signed.Feed, signed.Signature);
         var transport = new UpdateHttpTransport(trust, () => new HttpClient(handler, disposeHandler: false));
         var result = await transport.Feed(HostUpdateChannel.Stable, input.Verifier(), default, "https://mirror.example.test/metadata/update/1/");

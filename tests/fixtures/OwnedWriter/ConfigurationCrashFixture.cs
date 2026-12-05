@@ -6,8 +6,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Configuration;
 
 internal sealed class ConfigurationCrashFixture
 {
@@ -59,14 +60,14 @@ internal sealed class ConfigurationCrashFixture
             using var lease = InstanceLease.Acquire(instance, contracts);
             var blobs = new RuntimePayloadStore(instance, contracts);
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
-            var plan = new ConfigurationPlanCodec(instance, contracts, blobs).Read(reference);
+            var plan = new ConfigurationPlanCodec(instance, blobs).Read(reference);
             OwnedFixtureEvidence.RequirePath(plan.TargetPath);
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "diagnostics"));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "diagnostics"), null, null);
             if (mode is "accept-initial" or "recover-initial")
                 return await InitialCrashFixture.RunAsync(mode, input, instance, plan, database, report);
             var scanner = new FileTreeScanner(SnapshotBudget.Default);
             var fixture = new ConfigurationCrashFixture(faultPoint, report, instance, plan, new(instance, contracts), database,
-                new(scanner, new(scanner, blobs)), new(contracts));
+                new(scanner, new(scanner, blobs)), new());
             if (mode == "execute") await fixture.ExecuteAsync();
             else if (mode == "recover") fixture.Recover(input);
             else return 2;
@@ -115,7 +116,7 @@ internal sealed class ConfigurationCrashFixture
             OwnedFixtureEvidence.VerifyStopped(input, _instance.InstanceId, _plan.JournalId);
             return _stopped;
         }, new FixtureObserver(_faultPoint, _report));
-        var result = new ConfigurationRecovery(session).Recover();
+        var result = new ConfigurationRecovery(session).Recover(false);
         var status = result switch
         {
             ConfigurationRecoveryResult.NotExecuted => "notExecuted",
@@ -141,7 +142,7 @@ internal sealed class ConfigurationCrashFixture
         if (pending is not null)
         {
             var nextState = effect == "started" ? FileEffectState.Started : FileEffectState.Completed;
-            _outbox.Record(_plan.JournalId, step, pending.State, nextState, Convert.ToHexStringLower(SHA256.HashData(next.Export())));
+            _outbox.Record(_plan.JournalId, step, pending.State, nextState, Convert.ToHexStringLower(SHA256.HashData(next.Export())), null);
         }
         var registered = _registry.ReadSnapshot().Journals.Single(item => item.JournalId == _plan.JournalId);
         _registry.Advance(registered with { Revision = next.Revision, Phase = next.Phase }, previous, noEffect, recoveryVerified);

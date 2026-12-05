@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
 import { computed, ref } from 'vue';
 import type { ScheduleChangeDetail } from '@nexuspipeline/extension-sdk';
 import type { AutomationBundle } from '../control/wire.generated';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { t } from '../app/locale';
-import { useEditorNotifications } from './editor-notification-choices';
+import { useEditorNotifications } from './notification-types';
 import QueueTasks from './QueueTasks.vue';
 
 type Queue = AutomationBundle['queues'][number];

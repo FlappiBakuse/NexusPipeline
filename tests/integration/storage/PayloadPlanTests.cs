@@ -3,14 +3,14 @@ using System.IO.Compression;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
-using UpdatePackageRecipe = NexusPipeline.Platform.Storage.Maintenance.UpdateRecipe;
+using UpdatePackageRecipe = NexusPipeline.Platform.Maintenance.UpdateRecipe;
 
 namespace NexusPipeline.StorageTests;
 
@@ -31,8 +31,8 @@ public sealed class PayloadPlanTests
         var source = maintenance ? fixture.Plan.MaintenanceSource! : fixture.Plan.ExtensionSource!;
         var inputContracts = new ContractReader();
         var archive = maintenance
-            ? new UpdateSourceCodec(fixture.Instance, inputContracts).ReadMetadata(source).Archive
-            : new PayloadSourceCodec(fixture.Instance, inputContracts).ReadMetadata(source).Package?.Archive;
+            ? new UpdateSourceCodec(fixture.Instance, inputContracts).ReadMetadata(source, null).Archive
+            : new PayloadSourceCodec(fixture.Instance, inputContracts).ReadMetadata(source, null).Package?.Archive;
         using var prepared = fixture.Codec.Freeze(fixture.Plan);
         var reference = prepared.Reference;
         var planPath = Path.Combine(fixture.Instance.RuntimeRoot, reference.RelativePath);
@@ -161,8 +161,8 @@ public sealed class PayloadPlanTests
         using var fixture = PayloadTestFixture.Create(JournalKind.ExtensionApply, PayloadAction.Install);
         var prepared = fixture.Codec.Freeze(fixture.Plan);
         var reference = prepared.Reference;
-        var candidate = new NexusPipeline.Platform.Storage.Extensions.PayloadSourceCodec(fixture.Instance, new())
-            .ReadMetadata(prepared.Plan.ExtensionSource!).Package!.Archive;
+        var candidate = new NexusPipeline.Platform.Extensions.PayloadSourceCodec(fixture.Instance, new())
+            .ReadMetadata(prepared.Plan.ExtensionSource!, null).Package!.Archive;
         prepared.Dispose();
         prepared.Dispose();
         Assert.Throws<ObjectDisposedException>(() => prepared.Plan);

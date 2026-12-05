@@ -1,7 +1,7 @@
 using System.Text.Json;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

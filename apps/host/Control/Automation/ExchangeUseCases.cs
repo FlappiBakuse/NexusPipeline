@@ -5,7 +5,7 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 
 namespace NexusPipeline.Host.Control.Automation;
 

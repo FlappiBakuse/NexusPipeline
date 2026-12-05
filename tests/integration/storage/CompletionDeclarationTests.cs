@@ -5,7 +5,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -76,19 +76,19 @@ public sealed class CompletionDeclarationTests
             behavior is "create" or "change" ? AutomationCompletionAction.Restart : existing.CompletionAction };
         if (behavior == "create") value = value with { Id = Guid.NewGuid(), Revision = 0 };
         var changes = new AutomationChanges(catalog.Revision, [], [], [], [], [value], [], []);
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
         var useCases = new AutomationUseCases(service, new(new()));
         var caller = new AuthenticatedControlRequest(origin, "completion-caller", null, () => new(true, true));
         var before = fixture.Count("operations");
         if (allowed)
         {
-            _ = useCases.Change(caller, new(Guid.NewGuid(), changes));
+            _ = useCases.Change(caller, new(Guid.NewGuid(), changes), null, null);
             Assert.Equal(catalog.Revision + 1, source.Definitions.Read().Revision);
             Assert.Equal(value.CompletionAction, source.Definitions.Read().Queues.Single(queue => queue.Id == value.Id).CompletionAction);
         }
         else
         {
-            Assert.Throws<UnauthorizedAccessException>(() => useCases.Change(caller, new(Guid.NewGuid(), changes)));
+            Assert.Throws<UnauthorizedAccessException>(() => useCases.Change(caller, new(Guid.NewGuid(), changes), null, null));
             Assert.Equal(catalog.Revision, source.Definitions.Read().Revision);
             Assert.Equal(before, fixture.Count("operations"));
         }
@@ -105,11 +105,11 @@ public sealed class CompletionDeclarationTests
         var bundle = catalog with { Roots = [], Scripts = [], Users = [], Bindings = [], Schedules = [],
             Queues = [catalog.Queues.Single() with { Id = Guid.NewGuid(), ScriptIds = [], CompletionAction = AutomationCompletionAction.Hibernate }] };
         var codec = new AutomationBundleCodec(new());
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
-        var imports = new AutomationImportService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var imports = new AutomationImportService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
         var useCases = new ExchangeUseCases(service, imports, codec);
         var command = JsonSerializer.SerializeToElement(new { operationId = Guid.NewGuid(), expectedRevision = catalog.Revision,
-            bundle = JsonSerializer.Deserialize<JsonElement>(codec.Encode(bundle, DateTimeOffset.UtcNow)),
+            bundle = JsonSerializer.Deserialize<JsonElement>(codec.Encode(bundle, DateTimeOffset.UtcNow, default, null)),
             roots = Array.Empty<object>(), attachments = Array.Empty<object>() }, JsonSerializerOptions.Web);
         var caller = new AuthenticatedControlRequest(origin, "completion-import", null, () => new(true, true));
         var before = fixture.Count("operations");

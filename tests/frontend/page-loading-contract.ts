@@ -132,15 +132,15 @@ async function pluginRevisionRefresh(fixture: HTMLElement, check: (value: unknow
   } });
   app.mount(holder);
   try {
-    await browser.load();
+    await browser.load(false);
     browser.view.value = 'store';
     await nextTick();
     check(browser.selected.value?.update, 'the repository shows the available update for the cached installed revision');
     installed.installedRevision = 2;
-    await browser.load();
+    await browser.load(false);
     check(!browser.selected.value?.update && installedReads.join(',') === '1,2',
       'the repository refreshes changed installed details and clears the completed update');
-    await browser.load();
+    await browser.load(false);
     check(installedReads.join(',') === '1,2', 'the repository keeps the fresh detail and leaves unopened packages lazy');
   } finally { app.unmount(); store.dispose(); holder.remove(); }
 }

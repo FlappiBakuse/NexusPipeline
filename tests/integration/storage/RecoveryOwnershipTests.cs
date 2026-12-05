@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -12,11 +13,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
 using static NexusPipeline.StorageTests.InitialRecoveryTests;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -87,11 +89,11 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         database.Write((connection, transaction) =>
         {
             proof.RequireInside(connection, transaction, journal.JournalId);
-            JournalWriterStore.Insert(connection, transaction, journal.JournalId, JournalWriterStore.CurrentWriter with { WriterId = Guid.NewGuid() });
+            JournalWriterRegistration.Insert(connection, transaction, journal.JournalId, JournalWriterRegistration.CurrentWriter with { WriterId = Guid.NewGuid() });
             Assert.Equal("maintenance_recovery_writer_stop_unconfirmed", Assert.Throws<IOException>(() =>
                 proof.RequireInside(connection, transaction, journal.JournalId)).Message);
             return true;
-        });
+        }, false);
         Assert.Equal((2, 0), (proofReads, broadProofReads));
 
         async Task<InstanceLease> AcquireStoppedInstance()
@@ -109,7 +111,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
 
         SQLitePCL.sqlite3 Trace(DatabaseDomain domains, List<string> statements)
         {
-            using var reader = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+            using var reader = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
             SQLitePCL.strdelegate_trace capture = (_, sql) => statements.Add(sql);
             var handle = reader.Handle!;
             SQLitePCL.raw.sqlite3_trace(handle, capture, null);
@@ -146,7 +148,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         using var host = new OwnedWorkerJob();
         var identity = host.Start(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!,
             ["serve", "--runtime-root", fixture.Instance.RuntimeRoot, "--port", port.ToString()], fixture.Root,
-            fixture.Instance.InstanceId, Guid.NewGuid(), _ => { });
+            fixture.Instance.InstanceId, Guid.NewGuid(), _ => { }, null);
         using var process = Process.GetProcessById(identity.ProcessId);
         using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(250) };
         var served = false;
@@ -170,14 +172,14 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.Equal(0u, host.GetAccounting().ActiveProcesses);
         var database = fixture.Open();
         var registered = AssertRegistration(new(database), accepted, JournalPhase.Committed);
-        new OperationStateRecoveryEvidence(fixture.Instance, journals).VerifyAll([registered]);
+        new OperationStateRecoveryEvidence(fixture.Instance, journals, null).VerifyAll([registered]);
         AssertEffectsClosed(effects, new FileEffectOutbox(database).Read(registered.JournalId));
         Assert.Equal(original, PhysicalObjectIdentity.Read(fixture.Target));
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(fixture.Target));
         var history = journals.ReadAllRevisions(registered.JournalId).Select(item => item.Export()).ToArray();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var roots = fixture.PayloadRoots;
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, roots).Recover(lease);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
         Assert.Empty(index.Current.Isolations);
         Assert.Equal(history, journals.ReadAllRevisions(registered.JournalId).Select(item => item.Export()));
@@ -269,7 +271,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         var lease = InstanceLease.Acquire(fixture.Instance, new());
         lease.Dispose();
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots);
+        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots, null);
         Assert.Equal("runtime_exclusive_lease_required", Assert.Throws<IOException>(() => recovery.Recover(lease)).Message);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
     }
@@ -298,7 +300,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.All(accepted.Journals, item => Assert.Equal(new WriterStopObservation(true, WriterState.Stopped), writerStore.Observe(item.JournalId)));
         var before = SiteFingerprints(fixture.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
-        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots);
+        var recovery = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots, null);
         var index = recovery.Recover(lease);
         Assert.True(index.Current.IsReady);
         Assert.Empty(index.Current.Isolations);
@@ -314,7 +316,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery);
         var journals = new OperationStateStore(fixture.Instance, new());
-        new OperationStateRecoveryEvidence(fixture.Instance, journals).VerifyAll(bound);
+        new OperationStateRecoveryEvidence(fixture.Instance, journals, null).VerifyAll(bound);
         var histories = bound.ToDictionary(item => item.JournalId, item => journals.ReadAllRevisions(item.JournalId).Select(revision => revision.Export()).ToArray());
         var repeated = recovery.Recover(lease);
         Assert.True(repeated.Current.IsReady); Assert.Empty(repeated.Current.Isolations);
@@ -344,7 +346,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
         using var observation = new DatabaseObservation(database);
         var beforeRecovery = Fingerprints(fixture.Instance.RuntimeRoot);
         Assert.Equal("unsupported_or_invalid_contract", Assert.Throws<JsonException>(() =>
-            new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots).Recover(lease)).Message);
+            new StartupJournalRecovery(fixture.Instance, new(), database, fixture.PayloadRoots, null).Recover(lease)).Message);
         Assert.Equal(beforeRecovery, Fingerprints(fixture.Instance.RuntimeRoot));
         foreach (var item in accepted.Journals)
             Assert.Equal(item.Revision, AssertRegistration(registry, item, JournalPhase.Prepared).Revision);
@@ -420,7 +422,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
 
         internal NexusStateDatabase Open(bool admission = false) => NexusStateDatabase.OpenExisting(Instance,
             Path.Combine(Instance.RuntimeRoot, "diagnostics", "inspection"),
-            admission ? new JournalStartupAdmission(Instance, new(), PayloadRoots) : null);
+            admission ? new JournalStartupAdmission(Instance, new(), PayloadRoots, null, null) : null, null);
 
         internal static async Task<Fixture> Create(string mode)
         {
@@ -430,7 +432,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
             try
             {
                 var identity = fixture._owner.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
-                    ["startup-journal", fixture.Root, mode, report], fixture.Root, Guid.NewGuid(), Guid.NewGuid(), _ => { });
+                    ["startup-journal", fixture.Root, mode, report], fixture.Root, Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
                 fixture._rootProcess = Process.GetProcessById(identity.ProcessId);
                 fixture.Report = await OwnedCrashProcess.ReadReportAsync(report);
                 Assert.Equal("faultReady", fixture.Report.GetProperty("status").GetString());
@@ -455,7 +457,7 @@ public sealed class RecoveryOwnershipTests(ITestOutputHelper output)
             using var owner = new OwnedWorkerJob();
             var report = Path.Combine(Root, "recovery-owner.json");
             var identity = owner.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
-                ["startup-recovery-owner", Instance.RuntimeRoot, report], Root, Instance.InstanceId, Guid.NewGuid(), _ => { });
+                ["startup-recovery-owner", Instance.RuntimeRoot, report], Root, Instance.InstanceId, Guid.NewGuid(), _ => { }, null);
             using var process = Process.GetProcessById(identity.ProcessId);
             var ready = await OwnedCrashProcess.ReadReportAsync(report);
             Assert.Equal("faultReady", ready.GetProperty("status").GetString());

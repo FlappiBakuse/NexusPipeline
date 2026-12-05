@@ -5,7 +5,7 @@ import { locale } from '../../apps/web/src/app/locale';
 import type { ActiveStep } from '../../apps/web/src/control/execution';
 import theme from '../../apps/web/src/styles/theme.css?inline';
 import uiTheme from '../../apps/web/src/ui/theme.css?inline';
-import { prepareAppExit } from '../../apps/web/src/app/exit-preparation';
+import { prepareAppExit } from '../../apps/web/src/app/desktop-exit-state';
 import { bindingEditorFixture, draftFixture, exitDecision, settle } from './configuration-draft-fixture';
 import { showsDetailsMotion } from './disclosure-motion';
 

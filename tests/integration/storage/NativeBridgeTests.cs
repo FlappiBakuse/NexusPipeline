@@ -25,11 +25,11 @@ public sealed class NativeBridgeTests
     public async Task CapturesNativeBridge()
     {
         using var catalog = new ExtensionCatalogFixture(); using var clients = new NativeClientSessions(catalog.Instance.InstanceId);
-        await using var captures = new BrowserLoginSessions();
-        using var listener = new ControlListener(IPAddress.Loopback, 0, null);
+        await using var captures = new BrowserLoginSessions(null);
+        using var listener = new ControlListener(IPAddress.Loopback, 0, null, null);
         var origin = $"http://127.0.0.1:{listener.Port}";
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures),
+            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures, CreateHttpClient: null, Desktop: null),
             managedManifestEdit: manifest =>
             {
                 manifest["permissions"]!["desktopAccess"] = new JsonArray("interactive-login");
@@ -45,8 +45,8 @@ public sealed class NativeBridgeTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, listener.Port));
         await using var app = builder.Build();
         await using var desktop = new DesktopControl(binding, catalog.Instance.InstanceId, new(), catalog.Lifecycle,
-            new DesktopExitWatch(binding, catalog.Lifecycle, app.Lifetime), nativeClients: clients);
-        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+            new DesktopExitWatch(binding, catalog.Lifecycle, app.Lifetime, null), nativeClients: clients, signer: null, presence: null, publishMode: null, applicationStopping: default);
+        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         var frontend = new ExtensionFrontendControl(authority, fixture.Activator); frontend.Map(app);
         desktop.Map(app); new NativeFrontendControl(authority, frontend.Clients, desktop, clients).Map(app);

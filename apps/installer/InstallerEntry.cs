@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.Installer;
 
@@ -23,7 +23,7 @@ internal static class InstallerEntry
                 {
                     Console.WriteLine(JsonSerializer.Serialize(source, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
                     return 0;
-                });
+                }, false);
             }
             if (args is ["installer-state", "guard-name", "--root", var guardedRoot])
             {
@@ -59,7 +59,7 @@ internal static class InstallerEntry
                 "--manifest-file", var manifestPath] &&
                 Guid.TryParseExact(transactionText, "D", out var transaction))
             {
-                Registration(workerPath).Begin(destinationRoot, transaction, Target(manifestPath, digest), Parent());
+                Registration(workerPath).Begin(destinationRoot, transaction, Target(manifestPath, digest), Parent(), null);
                 return 0;
             }
             if (args is ["installer-state", "begin", "--root", var restoredRoot, "--transaction", var restoredText, "--manifest", var restoredDigest,
@@ -82,7 +82,8 @@ internal static class InstallerEntry
                 var owner = Registration(workerPath);
                 if (args[1] == "register")
                 {
-                    var installed = owner.Register(targetRoot, targetTransaction);
+                    const string? initialExtensionSelection = null;
+                    var installed = owner.Register(targetRoot, targetTransaction, initialExtensionSelection);
                     Console.WriteLine(JsonSerializer.Serialize(new { format = "nexus.installer.registration", version = 1,
                         installationId = installed.InstallationId, runtimeId = installed.RuntimeId, productVersion = installed.ProductVersion }));
                 }
@@ -109,7 +110,7 @@ internal static class InstallerEntry
             {
                 Console.Error.WriteLine(JsonSerializer.Serialize(new { code = "installer_entry_rejected", reason,
                     origin = origin is null ? null : origin.DeclaringType!.Name + "." + origin.Name, error.HResult,
-                    causes = ExecutionFailureTrace.Describe(error) }));
+                    causes = ExecutionFailureTrace.Describe(error, false) }));
             }
             catch (Exception loggingFailure) when (loggingFailure is IOException or ObjectDisposedException) { }
             return 1;
@@ -169,7 +170,7 @@ internal static class InstallerEntry
     {
         var paths = InstallerPaths.Current();
         var destination = InstallationDestination.Inspect(root, paths);
-        var metadata = InstallerMetadataInventory.Capture(destination.Root, paths);
+        var metadata = InstallerMetadataInventory.Capture(destination.Root, paths, "installation");
         if (destination.Kind == InstallationDestinationKind.New && metadata.Uninstall.Exists)
             throw new IOException("installer_unanchored_native_registration");
         if (action == "check-new" && destination.Kind != InstallationDestinationKind.New ||
@@ -179,7 +180,7 @@ internal static class InstallerEntry
             return 10;
         }
         if (action == "check-install" && destination.Kind == InstallationDestinationKind.Retained)
-            new InstallerRetainedRuntime(paths).RequireDestination(destination);
+            new InstallerRetainedRuntime(paths).RequireDestination(destination, false);
         var kind = destination.Kind switch
         {
             InstallationDestinationKind.New => "new", InstallationDestinationKind.Owned => "owned",
@@ -212,7 +213,7 @@ internal static class InstallerEntry
         return ProcessIdentityReader.Read(parent.Processes[0].Ppid);
     }
 
-    private static InstallerUninstallation Uninstallation() => new(InstallerPaths.Current(), Profile);
+    private static InstallerUninstallation Uninstallation() => new(InstallerPaths.Current(), Profile, null);
 
 #if NEXUS_TEST_HOST
     private const string Profile = "test";

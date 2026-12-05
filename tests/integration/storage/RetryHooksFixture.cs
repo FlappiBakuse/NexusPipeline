@@ -2,8 +2,8 @@ using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -12,7 +12,7 @@ internal sealed class RetryHooksFixture : IAsyncDisposable
 {
     internal ProviderRuntimeFixture Provider { get; }
     internal string Marker => Provider.Marker + ".hooks";
-    internal ExecutionRetryService Retries => new(Provider.Source.Instance, Provider.Source.Database, new(), Provider.Source.Lease, Provider.Service);
+    internal ExecutionRetryService Retries => new(Provider.Source.Instance, Provider.Source.Database, new(), Provider.Source.Lease, Provider.Service, null, null, null, null);
 
     private RetryHooksFixture(ProviderRuntimeFixture provider) => Provider = provider;
 

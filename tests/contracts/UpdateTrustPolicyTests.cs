@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.ContractTests;
@@ -18,7 +18,7 @@ public sealed class UpdateTrustPolicyTests
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         UpdateTrustPolicy Create() => new(new Dictionary<string, byte[]> { ["test"] = key.ExportSubjectPublicKeyInfo() },
             new("https://updates.example.test/feed/"), new("https://store.example.test/catalog/"),
-            [new("https://assets.example.test/releases/")], 1, 1, readerVersion);
+            [new("https://assets.example.test/releases/")], 1, 1, readerVersion, "production");
 
         if (valid)
             Assert.Equal(readerVersion, Create().ReaderVersion);

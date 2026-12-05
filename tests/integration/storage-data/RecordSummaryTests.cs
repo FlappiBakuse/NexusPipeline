@@ -5,6 +5,7 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -26,8 +27,8 @@ public sealed class RecordSummaryTests(ITestOutputHelper output)
             store.AppendCompleted(Enumerable.Range(start, Math.Min(batchSize, count - start))
                 .Select(Saved).ToArray());
 
-        var reader = new RecordSummaryReader(database);
-        var query = new RecordSummaryQuery(from, from.AddDays(30), 0);
+        var reader = new RecordSummaryReader(database, null);
+        var query = new RecordSummaryQuery(from, from.AddDays(30), 0, default, default, default, default);
         var first = reader.Read(query);
         Assert.Equal(count, first.Totals.Runs);
         Assert.Equal(count, first.Totals.Succeeded);
@@ -48,7 +49,7 @@ public sealed class RecordSummaryTests(ITestOutputHelper output)
         Assert.Equal(first.Users, reader.ReadUsers(query).Users);
         Assert.Equal(second.Users, reader.ReadUsers(query with { AfterUserId = first.NextUserId }).Users);
         foreach (var index in new[] { 0, count / 2, count - 1 })
-            Assert.Equal(Saved(index), reader.Read(Saved(index).FinalAttempt.RunId));
+            Assert.Equal(Saved(index), reader.Read(Saved(index).FinalAttempt.RunId, default));
 
         output.WriteLine($"SYNTHETIC_HISTORY_100K runtime={database.RuntimeRoot} database={database.DatabasePath} " +
             $"firstRunId={Saved(0).FinalAttempt.RunId:D} middleRunId={Saved(count / 2).FinalAttempt.RunId:D} " +
@@ -94,40 +95,40 @@ public sealed class RecordSummaryTests(ITestOutputHelper output)
         store.AppendCompleted(records);
         Retire(database, records[^1].FinalAttempt.RunId);
 
-        var reader = new RecordSummaryReader(database);
+        var reader = new RecordSummaryReader(database, null);
         var from = Utc(2026, 3, 1);
         var until = Utc(2026, 3, 3);
-        var summary = reader.Read(new RecordSummaryQuery(from, until, 120));
+        var summary = reader.Read(new RecordSummaryQuery(from, until, 120, default, default, default, default));
 
         Assert.Equal(new RecordTotals(4, 1, 1, 1, 1, 1, 125, 2, 1), summary.Totals);
-        var daySummary = reader.ReadDays(new(from, until, 120));
+        var daySummary = reader.ReadDays(new(from, until, 120, default, default, default, default));
         Assert.Equal(summary.Totals, daySummary.Totals);
         Assert.Equal(summary.Days, daySummary.Days);
-        Assert.Equal(summary.Users, reader.ReadUsers(new(from, until, 120)).Users);
-        var empty = reader.ReadDays(new(until, until.AddDays(1), -840));
+        Assert.Equal(summary.Users, reader.ReadUsers(new(from, until, 120, default, default, default, default)).Users);
+        var empty = reader.ReadDays(new(until, until.AddDays(1), -840, default, default, default, default));
         Assert.Empty(empty.Days);
         Assert.Equal(new RecordTotals(0, 0, 0, 0, 0, 0, 0, 0, 0), empty.Totals);
         Assert.Collection(summary.Days,
             day => { Assert.Equal("2026-03-02", day.Date); Assert.Equal(3, day.Totals.Runs); },
             day => { Assert.Equal("2026-03-01", day.Date); Assert.Equal(1, day.Totals.Runs); });
-        Assert.Equal(records[0], reader.Read(records[0].FinalAttempt.RunId));
-        Assert.Null(reader.Read(records[^1].FinalAttempt.RunId));
+        Assert.Equal(records[0], reader.Read(records[0].FinalAttempt.RunId, default));
+        Assert.Null(reader.Read(records[^1].FinalAttempt.RunId, default));
 
-        Assert.Equal(4, reader.Read(new RecordSummaryQuery(from, from.AddDays(366), 0)).Totals.Runs);
-        Assert.Throws<ArgumentException>(() => reader.Read(new RecordSummaryQuery(from, from.AddDays(366).AddTicks(1), 0)));
+        Assert.Equal(4, reader.Read(new RecordSummaryQuery(from, from.AddDays(366), 0, default, default, default, default)).Totals.Runs);
+        Assert.Throws<ArgumentException>(() => reader.Read(new RecordSummaryQuery(from, from.AddDays(366).AddTicks(1), 0, default, default, default, default)));
         var cancelled = RecordStoreFixture.Record(705, automation) with { EndedAt = from.AddHours(1),
             FinalAttempt = RecordStoreFixture.Record(705, automation).FinalAttempt with { Lifecycle = LifecycleOutcome.Cancelled } };
         store.AppendCompleted([cancelled]);
-        var filtered = reader.Read(new RecordSummaryQuery(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled));
+        var filtered = reader.Read(new RecordSummaryQuery(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled, UserId: default, Business: default, AfterUserId: default));
         Assert.Equal(1, filtered.Totals.Runs);
         Assert.Equal(1, filtered.Totals.Succeeded);
         Assert.Equal(1, Assert.Single(filtered.Days).Totals.Runs);
         Assert.Equal(1, Assert.Single(filtered.Users).Totals.Runs);
-        Assert.Equal(filtered.Totals, reader.ReadDays(new(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled)).Totals);
-        Assert.Equal(filtered.Users, reader.ReadUsers(new(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled)).Users);
+        Assert.Equal(filtered.Totals, reader.ReadDays(new(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled, UserId: default, Business: default, AfterUserId: default)).Totals);
+        Assert.Equal(filtered.Users, reader.ReadUsers(new(from, until, 0, Lifecycle: LifecycleOutcome.Cancelled, UserId: default, Business: default, AfterUserId: default)).Users);
         Assert.Equal(0, reader.Read(new RecordSummaryQuery(from, until, 0, Business: BusinessOutcome.Failed,
-            Lifecycle: LifecycleOutcome.Cancelled)).Totals.Runs);
-        Assert.Throws<ArgumentException>(() => reader.Read(new RecordSummaryQuery(from, until, 0, Lifecycle: LifecycleOutcome.Running)));
+            Lifecycle: LifecycleOutcome.Cancelled, UserId: default, AfterUserId: default)).Totals.Runs);
+        Assert.Throws<ArgumentException>(() => reader.Read(new RecordSummaryQuery(from, until, 0, Lifecycle: LifecycleOutcome.Running, UserId: default, Business: default, AfterUserId: default)));
     }
 
     private static DateTimeOffset Utc(int year, int month, int day, int hour = 0, int minute = 0) =>

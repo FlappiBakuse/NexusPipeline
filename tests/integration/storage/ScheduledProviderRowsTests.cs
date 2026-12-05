@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -16,7 +16,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
     {
         using var fixture = new ScheduleNativeFixture();
         var path = fixture.Source.Database.DatabasePath;
-        using var writer = DatabaseConnections.Open(path, allowPooling: false);
+        using var writer = DatabaseConnections.Open(path, allowPooling: false, readOnly: false);
         using (var setup = writer.BeginTransaction(deferred: false))
         {
             ScheduleCapacityHistory.Seed(writer, setup);
@@ -33,7 +33,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
             transaction.Commit();
         }
 
-        using (var other = DatabaseConnections.Open(path, allowPooling: false))
+        using (var other = DatabaseConnections.Open(path, allowPooling: false, readOnly: false))
         using (var delete = DatabaseConnections.Command(other, null,
             "DELETE FROM main.operations WHERE operation_id BETWEEN $0 AND $1;",
             "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004095"))
@@ -79,7 +79,7 @@ public sealed class ScheduledProviderRowsTests(ITestOutputHelper output)
         var evidence = new ScheduledProviderEvidence(source.Instance, new());
         var id = pending.Source.Document.OperationId.ToString("D");
 
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, false, true))
         using (var transaction = connection.BeginTransaction())
         {
             using var digest = DatabaseConnections.Command(connection, transaction,

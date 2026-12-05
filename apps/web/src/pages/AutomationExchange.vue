@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
 import { computed, ref, watch } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { arrayValue, integerValue, objectValue, stringValue } from '../control/client';
 import type { AutomationBundle, ControlAutomationImport } from '../control/wire.generated';
 import { t } from '../app/locale';

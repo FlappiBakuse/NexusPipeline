@@ -20,7 +20,8 @@ function describeFailure(error) {
   return { type, reason: reasons.has(error?.message) ? error.message : codes.has(code) ? code : 'unclassified' };
 }
 
-function recordDiagnostic(kind, stage, details = {}) {
+function recordDiagnostic(kind, stage, details) {
+  // lint-allow: LLM_NO_SILENT_CATCH - Diagnostics are best-effort when stderr is unavailable during desktop shutdown.
   try { console.error(JSON.stringify({ kind, stage, ...details })); } catch { }
 }
 

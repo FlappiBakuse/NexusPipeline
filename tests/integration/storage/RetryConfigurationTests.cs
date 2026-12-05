@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -49,7 +50,7 @@ public sealed class RetryConfigurationTests
         Assert.Equal(prior.Plan.Candidate.Snapshot.Entries, next.Plan.Candidate.Snapshot.Entries);
         Assert.Equal(prior.Plan.Before.Snapshot.Entries, next.Plan.Before.Snapshot.Entries);
         Assert.False(next.State.SyncInitially); Assert.True(next.State.SyncAtFinish);
-        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(EngineOutcome.Succeeded, second.Facts.Engine); Assert.Equal(RecoveryOutcome.Restored, second.Facts.Recovery);
         Assert.Equal(3, revisions.Read(fixture.Address!)!.Revision);
         Assert.Equal(first, new AttemptReceiptStore(fixture.Source.Database).Read(first.Facts.AttemptId));
@@ -100,7 +101,7 @@ public sealed class RetryConfigurationTests
         Assert.Equal(scene, File.ReadAllBytes(fixture.Source.Configuration));
         fixture.Base.Execute("DROP TRIGGER main.reject_retry_source;");
         Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
-        Assert.Equal(2, Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()).Facts.Ordinal);
+        Assert.Equal(2, Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default)).Facts.Ordinal);
     }
 
     [Fact(DisplayName = "An Accepted Configuration Retry Replays After A Later Save And Missing Live Files Without Reading A New Candidate")]
@@ -110,7 +111,7 @@ public sealed class RetryConfigurationTests
         var first = await fixture.RunInterruptedAsync(); var retries = Retry(fixture);
         var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         var accepted = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
-        _ = await fixture.Consumer.RunNextAsync();
+        _ = await fixture.Consumer.RunNextAsync(default);
         SaveExternal(fixture, "{\"fixture\":true,\"external\":true,\"count\":999}");
         pending.Dispose(); File.Delete(fixture.Source.Configuration);
         var operations = fixture.Base.Count("operations");
@@ -129,7 +130,7 @@ public sealed class RetryConfigurationTests
         var first = await fixture.RunInterruptedAsync(); var retries = Retry(fixture);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         var accepted = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
-        _ = await fixture.Consumer.RunNextAsync();
+        _ = await fixture.Consumer.RunNextAsync(default);
         fixture.Base.Execute(damage == "previous-publication"
             ? "UPDATE main.configuration_run_resources SET current_revision=1 WHERE session_id IN (SELECT session_id FROM main.configuration_run_sessions WHERE parent_journal_id='" + first.JournalId.ToString("D") + "');"
             : "UPDATE main.configuration_run_resources SET expected_revision=1 WHERE session_id IN (SELECT session_id FROM main.configuration_run_sessions WHERE parent_journal_id='" + accepted.JournalId.ToString("D") + "');");
@@ -137,7 +138,7 @@ public sealed class RetryConfigurationTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration);
         Assert.Contains(before, member => member.StartsWith("configuration.db:", StringComparison.Ordinal));
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
-            Path.Combine(fixture.Source.Root, "retry-configuration-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new())));
+            Path.Combine(fixture.Source.Root, "retry-configuration-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new(), null, null, null), null));
         Assert.Equal(damage == "previous-publication" ? "configuration_run_resource_cursor_unbound" : "configuration_run_baseline_unbound", error.Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
     }
@@ -145,14 +146,14 @@ public sealed class RetryConfigurationTests
     private static Task<ProviderRuntimeFixture> Create(string mode) =>
         ProviderRuntimeFixture.CreateAsync(mode, configuration: true, retrySafe: true, retryApproved: true, maximumAttempts: 2);
     private static ExecutionRetryService Retry(ProviderRuntimeFixture fixture) =>
-        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
 
     private static (FrozenConfigurationExchange Plan, FrozenRunState State) Child(ProviderRuntimeFixture fixture, Guid journal)
     {
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), journal);
         var reference = AttemptPlanCodec.Reference(Assert.Single(state.Attempt.ConfigurationPlans).Plan);
-        var plan = new ConfigurationPlanCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new())).ReadStructure(reference);
-        return (plan, new RunStateCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new())).ReadStructure(plan.RunState!));
+        var plan = new ConfigurationPlanCodec(fixture.Source.Instance, new(fixture.Source.Instance, new())).ReadStructure(reference);
+        return (plan, new RunStateCodec(fixture.Source.Instance, new(fixture.Source.Instance, new())).ReadStructure(plan.RunState!));
     }
 
     private static ConfigurationRevision SaveExternal(ProviderRuntimeFixture fixture, string content)

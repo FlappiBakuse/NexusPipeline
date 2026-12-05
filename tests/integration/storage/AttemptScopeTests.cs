@@ -1,8 +1,11 @@
+using NexusPipeline.Platform.Composition;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Runtime.Versioning;
+using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -11,13 +14,34 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class AttemptScopeTests
 {
+    [Theory]
+    [InlineData("\"succeeded\"", "\"succeeded\"", true)]
+    [InlineData("0", "\"succeeded\"", false)]
+    [InlineData("\"Succeeded\"", "\"succeeded\"", false)]
+    [InlineData("\"succeeded\"", "0", false)]
+    [InlineData("\"succeeded\"", "\"Succeeded\"", false)]
+    public void StepResultRequiresCanonicalEnums(string engine, string business, bool valid)
+    {
+        var binding = new StepEvidenceBinding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), "fixture", "fixture-job", Guid.NewGuid(), 0, new string('b', 64));
+        var digest = new string('a', 64);
+        var item = new StepResultIntent(StepResultCodec.Format, 1, binding, "collected",
+            new BlobReference($"blobs/plans/{digest}.json", 1, digest), EngineOutcome.Succeeded, BusinessOutcome.Succeeded, 1, "fixture");
+        var participant = StepResultCodec.Participant(item, "fixture-script");
+        participant["identity"]!["engine"] = JsonNode.Parse(engine);
+        participant["identity"]!["business"] = JsonNode.Parse(business);
+        var input = JsonSerializer.SerializeToElement(participant);
+        if (valid) Assert.True(StepResultCodec.IsParticipant(input));
+        else Assert.Throws<JsonException>(() => StepResultCodec.IsParticipant(input));
+    }
+
     [Fact(DisplayName = "An Attempt Evicts Excess Blob Reads And Reuses A Later Small Working Set Without Keeping Released Evidence")]
     public void RecoversReadBudget()
     {
         using var fixture = new StepWriterFixture();
         var source = fixture.Base.Source;
         var blobs = new NexusPipeline.Platform.Storage.RuntimePayloadStore(source.Instance, new());
-        var original = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId);
+        var original = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId, null);
         var overflow = Enumerable.Range(0, 260).Select(index => blobs.PersistContent(BitConverter.GetBytes(index), default)).ToArray();
         using (var active = source.Lease.BindAttemptReads(source.Database).Start(source.Instance, source.Database, new(), fixture.JournalId)!)
         {
@@ -26,9 +50,9 @@ public sealed class AttemptScopeTests
                 foreach (var reference in overflow) using (blobs.OpenVerified(reference)) { }
                 return original;
             });
-            _ = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId);
-            var first = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId);
-            var next = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId);
+            _ = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId, null);
+            var first = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId, null);
+            var next = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, fixture.JournalId, null);
             Assert.Same(first, next);
             var path = Path.Combine(source.Instance.RuntimeRoot, overflow[0].RelativePath);
             var bytes = File.ReadAllBytes(path);
@@ -46,11 +70,11 @@ public sealed class AttemptScopeTests
     public async Task SharesTerminalPlan(bool completion)
     {
         using var fixture = new ExecutionRuntimeFixture(configuration: true);
-        var receipt = Assert.IsType<NexusPipeline.Core.Execution.AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<NexusPipeline.Core.Execution.AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         var source = fixture.Source;
         var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
         var registered = new OperationRecoveryStore(source.Database).ReadJournal(receipt.JournalId);
-        var graph = AttemptPreparedBinding.ReadPlanGraph(source.Instance, new(), registered);
+        var graph = AttemptPreparedBinding.ReadPlanGraph(source.Instance, new(), registered, null);
         var path = Path.Combine(source.Instance.RuntimeRoot, graph.Plan.ExecutionPlan.RelativePath);
         var original = File.ReadAllBytes(path);
         using (var active = source.Lease.BindAttemptReads(source.Database)
@@ -98,7 +122,7 @@ public sealed class AttemptScopeTests
             using var command = DatabaseConnections.Command(connection, transaction,
                 "UPDATE main.operation_journals SET revision=$0 WHERE journal_id=$1;", revision, receipt.JournalId.ToString("D"));
             return command.ExecuteNonQuery();
-        });
+        }, false);
     }
 
     [Fact(DisplayName = "Active Writer Reads Reuse Immutable Jobs From Their Protected Attempt")]
@@ -127,9 +151,9 @@ public sealed class AttemptScopeTests
         var before = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.JournalId);
         var document = JsonNode.Parse(before.Latest.Export())!.AsObject();
         document["revision"] = before.Latest.Revision + 1; document["phase"] = "applying";
-        var appended = active.Journals.Append(fixture.JournalId, before.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document));
+        var appended = active.Journals.Append(fixture.JournalId, before.Latest.Revision, JsonSerializer.SerializeToUtf8Bytes(document), null, false);
         Assert.False(active.ParsedHistory.TryRead<StepWriterState>(appended.Root, before.Total, out _));
-        ExecutionAttemptProjection.Synchronize(source.Instance, source.Database, new(), before);
+        ExecutionAttemptProjection.Synchronize(source.Instance, source.Database, new(), before, false, null, null, null);
         Assert.True(active.ParsedHistory.TryRead<StepWriterState>(appended.Root, before.Total, out var jobs));
         Assert.Equal(appended.Revision, new OperationRecoveryStore(source.Database).ReadJournal(fixture.JournalId).Revision);
         var current = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.JournalId);
@@ -142,7 +166,7 @@ public sealed class AttemptScopeTests
         var fixture = new PcStageFixture(hooks: false);
         await fixture.ExecuteAsync(async () =>
         {
-            await fixture.Consumer.RunNextAsync(); var state = fixture.State;
+            await fixture.Consumer.RunNextAsync(default); var state = fixture.State;
             var root = state.Latest.Root; var total = state.Total;
             using var memo = new AttemptReadMemo(total);
             using var scope = new AttemptReadScope(state.RequireValidatedRead().History, total, memo);

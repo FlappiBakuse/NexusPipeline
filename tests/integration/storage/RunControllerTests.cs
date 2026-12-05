@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Execution;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -6,8 +7,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -59,8 +60,8 @@ public sealed class RunControllerTests
         var target = resource.Target.TargetPath;
         var directory = Path.Combine(new RuntimeLayout(source.Instance).Backups, "active_" + runId.ToString("N")[..8], "files");
         var original = Path.Combine(directory, resource.JournalId.ToString("N"));
-        var before = ConfigurationFileTree.Capture(original);
-        var active = ConfigurationFileTree.Capture(target);
+        var before = ConfigurationFileTree.Capture(original, default, null, false);
+        var active = ConfigurationFileTree.Capture(target, default, null, false);
         Assert.NotEmpty(before);
         Assert.Equal(Raw, File.ReadAllText(Path.Combine(target, "tasks.json")));
         var state = fixture.Base.Lease.OpenState();
@@ -69,8 +70,8 @@ public sealed class RunControllerTests
         {
             var backups = new ActiveRunBackups(source.Instance, source.Database, fixture.Base.Lease);
             Assert.Equal("configuration_backup_incomplete", Assert.Throws<IOException>(() => backups.Verify(resource.JournalId, target)).Message);
-            Assert.Equal(before, ConfigurationFileTree.Capture(original));
-            Assert.Equal(active, ConfigurationFileTree.Capture(target));
+            Assert.Equal(before, ConfigurationFileTree.Capture(original, default, null, false));
+            Assert.Equal(active, ConfigurationFileTree.Capture(target, default, null, false));
         }
         finally { SetComplete(complete: true); }
 
@@ -123,8 +124,8 @@ public sealed class RunControllerTests
         try
         {
             Console.SetError(captured);
-            using var profile = StartupProfile.Begin("configuration-claim-test");
-            ConfigurationRecoveryHolds.Publish(fixture.Base.Source.Database, fixture.Base.Index);
+            using var profile = StartupProfile.Begin("configuration-claim-test", null);
+            ConfigurationRecoveryHolds.Publish(fixture.Base.Source.Database, fixture.Base.Index, null);
         }
         finally { Console.SetError(writer); }
         using var report = JsonDocument.Parse(captured.ToString().Split('\n').Single(line =>
@@ -163,7 +164,7 @@ public sealed class RunControllerTests
     public async Task PreservesInitialDetection(bool waitForInitial)
     {
         await using var fixture = new ControllerFixture(updateAtFinish: false);
-        var catalog = new NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore(fixture.Base.Source.Database).Read();
+        var catalog = new NexusPipeline.Platform.Automation.AutomationDefinitionStore(fixture.Base.Source.Database).Read();
         Assert.False(Assert.Single(catalog.Scripts).UpdateConfigurationAtFinish);
         Assert.True(fixture.Prepared.Request.SyncInitially); Assert.False(fixture.Prepared.Request.SyncAtFinish);
         await fixture.StartAsync();
@@ -219,7 +220,7 @@ public sealed class RunControllerTests
         Assert.Empty(fixture.Base.Index.Current.ResourceHolds);
         Assert.Equal(2, fixture.Base.Count("journal_writer_job_roots"));
         Assert.Equal(2, fixture.Base.Count("journal_writer_job_closures"));
-        Assert.Throws<IOException>(() => fixture.Controller.Start());
+        Assert.Throws<IOException>(() => fixture.Controller.Start(null));
     }
 
     [Fact(DisplayName = "A Generic Run With Auto Sync Disabled Keeps Both Snapshots After Real Fifteen Second Execution And Finish")]
@@ -300,7 +301,7 @@ public sealed class RunControllerTests
     {
         await using var fixture = new ControllerFixture();
         fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_root BEFORE INSERT ON journal_writer_job_roots BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
-        try { Assert.Throws<SqliteException>(() => fixture.Controller.Start()); }
+        try { Assert.Throws<SqliteException>(() => fixture.Controller.Start(null)); }
         finally { fixture.Base.Execute("DROP TRIGGER main.fixture_fail_root;"); }
         var running = fixture.Controller.Read();
         Assert.True(running.EnteredRunning); Assert.Equal(ConfigurationRunPhase.Running, running.Phase);
@@ -353,7 +354,7 @@ public sealed class RunControllerTests
                 : $"BEFORE UPDATE ON configuration_run_sessions WHEN NEW.session_id='{session.SessionId:D}' AND OLD.phase=0 AND NEW.phase=1";
             var triggerName = (boundary == "second-install" ? "main" : "configuration") + ".fixture_fail_run_start";
             fixture.Base.Execute($"CREATE TRIGGER {triggerName} {trigger} BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
-            try { Assert.Throws<SqliteException>(() => fixture.Controller.Start()); }
+            try { Assert.Throws<SqliteException>(() => fixture.Controller.Start(null)); }
             finally { fixture.Base.Execute("DROP TRIGGER " + triggerName + ";"); }
             var journals = new OperationStateStore(fixture.Base.Source.Instance, new());
             var registered = new OperationRecoveryStore(fixture.Base.Source.Database).ReadSnapshot().Journals;
@@ -423,7 +424,7 @@ public sealed class RunControllerTests
             Base = new(additional: true, nativeWriter: true, updateAtFinish: updateAtFinish);
             var request = Base.Request with { AutoSyncEnabled = autoSync, SyncInitially = autoSync, SyncAtFinish = autoSync && updateAtFinish };
             Root = Base.Acquire(request);
-            Prepared = Base.Preparation.Prepare(Root, Base.Owner, Base.Execution.Plan, Base.StepId, request);
+            Prepared = Base.Preparation.Prepare(Root, Base.Owner, Base.Execution.Plan, Base.StepId, request, default);
             var parent = Base.Parent(Prepared); Base.Accept(parent);
             var session = Guid.NewGuid(); var parentId = Guid.Parse(parent.JournalId);
             new ConfigurationRunStore(Base.Source.Instance, Base.Source.Database, new()).Begin(
@@ -434,7 +435,7 @@ public sealed class RunControllerTests
 
         internal async Task StartAsync()
         {
-            var identity = Controller.Start();
+            var identity = Controller.Start(null);
             var report = await OwnedCrashProcess.ReadReportAsync(Base.NativeReport);
             Assert.Equal(identity.ProcessId, report.GetProperty("processId").GetInt32());
         }

@@ -203,9 +203,9 @@ public sealed class PackageAuthorityTests
         Assert.Equal((ushort)0, SafeZipFixture.U16(original, 8));
         Assert.Equal(0x4ddb0c25U, SafeZipFixture.U32(original, SafeZipFixture.Central(original) + 16));
         using var mutable = new MemoryStream(original, writable: true);
-        using var archive = ExtensionPackageArchive.Open(mutable);
+        using var archive = ExtensionPackageArchive.Open(mutable, default);
         mutable.Position = SafeZipFixture.Data(original); mutable.Write("buckeroo"u8);
-        Assert.Equal("extension_package_content_invalid", Assert.Throws<IOException>(() => archive.ReadManifest()).Message);
+        Assert.Equal("extension_package_content_invalid", Assert.Throws<IOException>(() => archive.ReadManifest(default)).Message);
         Assert.Equal("buckeroo", Encoding.ASCII.GetString(original, SafeZipFixture.Data(original), 8));
     }
 }

@@ -13,14 +13,14 @@ public sealed class DesktopPresenceTests
     {
         var presence = new DesktopPresence();
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend",
-            portDependencies: new(null, null, null, null, null, null, Desktop: presence));
+            portDependencies: new(null, null, null, null, null, null, Desktop: presence, CreateHttpClient: null, NativeClients: null, BrowserLogins: null));
         var frontend = await FrontendInstalledTests.OpenAsync(fixture);
         try
         {
             async Task<JsonElement> Read(bool local)
             {
                 var result = await frontend.InvokeAsync("desktop-session", null, "browser", local,
-                    "{}"u8.ToArray(), () => { }, default);
+                    "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
                 using var value = JsonDocument.Parse(result.Content);
                 return value.RootElement.Clone();
             }

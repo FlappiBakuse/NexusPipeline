@@ -1,6 +1,6 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -14,7 +14,7 @@ internal static class OperationStateRows
     }
 
     internal static JournalDocument? Read(SqliteConnection connection, SqliteTransaction transaction,
-        Guid instanceId, Guid id, long? revision = null)
+        Guid instanceId, Guid id, long? revision)
     {
         using var command = revision is { } exact
             ? DatabaseConnections.Command(connection, transaction,
@@ -28,7 +28,7 @@ internal static class OperationStateRows
     }
 
     internal static IReadOnlyList<JournalDocument> ReadTransitions(SqliteConnection connection, SqliteTransaction transaction,
-        Guid instanceId, Guid id, long after = 0)
+        Guid instanceId, Guid id, long after)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
             "SELECT revision, document_json FROM operation_state_versions WHERE journal_id=$0 AND revision>$1 ORDER BY revision;",

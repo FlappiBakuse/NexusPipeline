@@ -1,5 +1,5 @@
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -82,7 +82,7 @@ public sealed class BearerReuseTests
         await fixture.Service.ApplyAsync(operation, key, 0, SecretDisposition.Set, material, default);
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, fixture.Service);
         var proof = Assert.IsType<VerifiedControlBearer>(verifier.Verify(token));
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = fault == "payload"

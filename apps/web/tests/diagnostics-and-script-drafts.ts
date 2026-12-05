@@ -2,7 +2,7 @@ import { createApp, h, nextTick, shallowRef } from 'vue';
 import { createStore } from '../src/app/store';
 import { ControlClient } from '../src/control/client';
 import type { AutomationBundle, ControlAutomationChange } from '../src/control/wire.generated';
-import type { StorageStatus } from '../src/control/runtime-storage';
+import type { StorageStatus } from '../src/control/models';
 import SettingsDiagnostics from '../src/pages/SettingsDiagnostics.vue';
 import ScriptFields from '../src/pages/ScriptFields.vue';
 import { AutomationCommands, AutomationEditor, AutomationSave, automationSession } from '../src/pages/automation-editor';

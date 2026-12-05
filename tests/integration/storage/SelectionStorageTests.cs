@@ -3,9 +3,9 @@ using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Settings;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -18,10 +18,10 @@ public sealed class SelectionStorageTests
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var tasks = new NotificationCatalogService(source.Instance, source.Database, source.Lease,
-            fixture.Resources, fixture.Index, new());
+            fixture.Resources, fixture.Index, new(), null);
         var taskId = Guid.NewGuid();
         _ = await tasks.SaveAsync(Guid.NewGuid(), "local:notification-selection", 0, taskId, 0,
-            new("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), []);
+            new("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), [], default);
         var before = source.Definitions.Read(); var binding = before.Bindings.Single(item => item.Id == source.BindingA);
         var queue = before.Queues.Single(item => item.Id == source.QueueId);
         var account = before.Users.Single(item => item.Id == binding.UserId);
@@ -47,7 +47,7 @@ public sealed class SelectionStorageTests
         var codec = new AutomationBundleCodec(new());
         void VerifyExport(AutomationCatalog view)
         {
-            using var wire = JsonDocument.Parse(codec.Encode(view, DateTimeOffset.UtcNow));
+            using var wire = JsonDocument.Parse(codec.Encode(view, DateTimeOffset.UtcNow, default, null));
             var packedBinding = Assert.Single(wire.RootElement.GetProperty("bindings").EnumerateArray(),
                 item => item.GetProperty("id").GetGuid() == binding.Id);
             var packedQueue = Assert.Single(wire.RootElement.GetProperty("queues").EnumerateArray());
@@ -58,7 +58,7 @@ public sealed class SelectionStorageTests
             Assert.Empty(packedQueue.GetProperty("notificationTaskIds").EnumerateArray());
         }
         VerifyExport(saved);
-        _ = await tasks.DeleteAsync(Guid.NewGuid(), "local:notification-selection", 1, taskId, 1);
+        _ = await tasks.DeleteAsync(Guid.NewGuid(), "local:notification-selection", 1, taskId, 1, default);
         saved = source.Definitions.Read(); binding = saved.Bindings.Single(item => item.Id == binding.Id);
         changes = Empty(saved.Revision) with { Bindings = [binding with { Priority = binding.Priority + 1 }] };
         _ = source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "local:notification-selection", changes),
@@ -106,7 +106,7 @@ public sealed class SelectionStorageTests
         var queue = before.Queues.Single();
         var path = Path.Combine(new RuntimeLayout(source.Instance).Config, NotificationConfigDocument.FileName);
         var config = NotificationConfigDocument.Read(source.Instance);
-        File.WriteAllBytes(path, RuntimeConfigStore.Encode(config with
+        File.WriteAllBytes(path, RuntimeDocumentFile.Encode(config with
         {
             Routes = [new(NotificationRouteOwner.Queue, queue.Id, Enabled: true, SyncEnabled: null, TaskIds: [])]
         }));

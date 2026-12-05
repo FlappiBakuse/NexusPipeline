@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { ControlHostSettingsValues } from '../control/wire.generated';
 import type { InterfaceValues } from '../control/interface';

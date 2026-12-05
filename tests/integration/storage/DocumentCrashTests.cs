@@ -1,12 +1,15 @@
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
@@ -33,20 +36,20 @@ public sealed class DocumentCrashTests
 
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup"), new JournalStartupAdmission(instance, new(), roots));
-        var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
-        var service = new SecretDocumentService(instance, database, lease, new(new(index, TimeProvider.System)), index, new());
+        var service = new SecretDocumentService(instance, database, lease, new(new(index, TimeProvider.System)), index, new(), null, null);
         var receipt = service.ReadCommit(operation, "fixture-plugin", "fixture:editor");
         Assert.Equal(committed, receipt is not null);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         var document = ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "tasks", database.ExtensionAssets)!;
         Assert.Equal(committed ? 2 : 1, document.Revision);
         Assert.Equal(committed ? "{\"formatVersion\":1,\"name\":\"after\"}" : "{\"formatVersion\":1,\"name\":\"before\"}",
             System.Text.Encoding.UTF8.GetString(document.Json.Span));
         using var journals = DatabaseConnections.Command(connection, null, "SELECT count(*) FROM main.operation_journals WHERE operation_kind='secretPrepare';");
         Assert.Equal(0L, journals.ExecuteScalar());
-        var fields = new SecretFieldStore(instance, database);
+        var fields = new SecretFieldStore(instance, database, null);
         foreach (var field in new[] { "cn", "os", "skland", "skport", "kuro", "tajiduo" })
         {
             var key = new SecretFieldKey("fixture-plugin", subject, field);

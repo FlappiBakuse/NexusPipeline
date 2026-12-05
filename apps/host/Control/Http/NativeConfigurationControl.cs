@@ -9,7 +9,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -31,7 +31,7 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
         app.MapPost("/control/v1/configuration/editor/begin", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-native-editor.schema.json");
             var root = body.Root;
             var selection = new GenericEditorSelection(ControlRequestBody.Uuid(root.GetProperty("sessionId")),

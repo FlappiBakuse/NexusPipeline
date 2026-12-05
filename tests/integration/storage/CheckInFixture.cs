@@ -5,10 +5,10 @@ using System.Text.Json;
 using NexusPipeline.Core.Desktop;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Notifications;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -37,21 +37,21 @@ internal sealed class CheckInFixture : IAsyncDisposable
         bool includeHttpPort = true)
     {
         Catalog = Execution.CreateCatalog(); var source = Execution.Source;
-        Schedules = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Lifecycle, Execution.Index, Execution.Service, clock);
+        Schedules = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Lifecycle, Execution.Index, Execution.Service, clock, null, null);
         Secrets = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new());
         Notifications = new(source.Instance, source.Database, new(), source.Lease, Execution.Resources, Execution.Index, Secrets);
-        Notifications.InitializeStartup(); Notifications.BindSchedules(Schedules);
+        Notifications.InitializeStartup(null); Notifications.BindSchedules(Schedules);
         if (native)
         {
-            Clients = new(Catalog.Instance.InstanceId); Logins = new();
+            Clients = new(Catalog.Instance.InstanceId); Logins = new(null);
             Native = new(Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
-            Clients.Bind(_clientId, Native, () => { }, _client.Token, () => { }, _client.Token); Logins.Poll(Native);
+            Clients.Bind(_clientId, Native, () => { }, _client.Token, () => { }, _client.Token, null); Logins.Poll(Native);
         }
         _http = http;
         Installed = new(catalog: Catalog, portDependencies: new(Schedules, Secrets,
             new SecretAccessPolicy(source.Instance, source.Database, source.Lease, Execution.Resources), null, null, null,
             includeHttpPort ? () => new HttpClient(_http, disposeHandler: false) : null,
-            NativeClients: Clients, BrowserLogins: Logins), originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes,
+            NativeClients: Clients, BrowserLogins: Logins, Desktop: null), originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes,
             packageArchive: inputs.Archive);
     }
 
@@ -69,7 +69,7 @@ internal sealed class CheckInFixture : IAsyncDisposable
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation); deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var result = await Frontend.InvokeAsync(operation, read ? null : Guid.NewGuid(), "fixture:checkin-editor", false,
-            JsonSerializer.SerializeToUtf8Bytes(payload), () => { }, deadline.Token, clientId: _clientId, clientLifetime: _client.Token);
+            JsonSerializer.SerializeToUtf8Bytes(payload), () => { }, deadline.Token, clientId: _clientId, clientLifetime: _client.Token, contentType: "application/json", fileName: null);
         using var document = JsonDocument.Parse(result.Content);
         Assert.True(document.RootElement.GetProperty("ok").GetBoolean(), document.RootElement.ToString());
         return document.RootElement.GetProperty("value").Clone();
@@ -78,13 +78,13 @@ internal sealed class CheckInFixture : IAsyncDisposable
     internal async Task<Guid> SaveNotification(Uri address)
     {
         var id = Guid.NewGuid(); var source = Execution.Source;
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new());
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new(), null);
         using var url = new SecretValue(address.AbsoluteUri);
         var revision = catalog.Read().Revision;
         _ = await catalog.SaveAsync(Guid.NewGuid(), "local:checkin-notification", revision, id, 0,
             new("checkin " + id.ToString("N"), "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
                 WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" }),
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
         return id;
     }
 

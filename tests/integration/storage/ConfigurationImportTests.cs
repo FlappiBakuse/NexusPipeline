@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
@@ -9,9 +10,9 @@ using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Mcp;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,7 +25,7 @@ public sealed class ConfigurationImportTests
     public async Task AppliesControlPermissions()
     {
         using var fixture = new Fixture(false);
-        var imports = new ImportUseCases(fixture.Service(), new());
+        var imports = new ImportUseCases(fixture.Service(), new(), null);
         var tools = new McpConfigurationTools(new ConfigurationValueUseCases(new(fixture.Base.Instance, fixture.Base.Database, new(),
             fixture.Lease, fixture.Resources)), imports);
         var parameters = System.Text.Json.JsonSerializer.SerializeToElement(new { name = "configuration_import", arguments = new
@@ -56,7 +57,7 @@ public sealed class ConfigurationImportTests
             Assert.Throws<IOException>(() => File.WriteAllText(fixture.First, "changed"));
             Assert.Throws<IOException>(() => File.WriteAllText(fixture.Second, "changed"));
         });
-        var result = fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow);
+        var result = fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.True(result.IsNew);
         Assert.Equal(before, fixture.Fingerprint());
         AssertImported(fixture, result);
@@ -70,19 +71,19 @@ public sealed class ConfigurationImportTests
     {
         using var fixture = new Fixture(specialized);
         var service = fixture.Service();
-        var saved = service.Import("fixture", fixture.Request, DateTimeOffset.UtcNow);
+        var saved = service.Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.True(saved.IsNew);
         File.Delete(fixture.First); File.Delete(fixture.Second);
         var definitions = new AutomationDefinitionStore(fixture.Base.Database); var catalog = definitions.Read();
         var binding = catalog.Bindings.Single(item => item.Id == fixture.Request.BindingId);
         var change = new AutomationChanges(catalog.Revision, [], [], [], [binding with { Priority = 10 }], [], [], []);
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
-        var replay = service.Import("fixture", fixture.Request, DateTimeOffset.UtcNow);
+        var replay = service.Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.False(replay.IsNew);
         AssertImported(fixture, replay);
-        Assert.Throws<OperationConflictException>(() => service.Import("foreign", fixture.Request, DateTimeOffset.UtcNow));
-        Assert.Throws<OperationConflictException>(() => service.Import("fixture", fixture.Request with { ExpectedScriptRevision = 3 }, DateTimeOffset.UtcNow));
-        Assert.Throws<ConfigurationException>(() => service.Import("fixture", fixture.Request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow));
+        Assert.Throws<OperationConflictException>(() => service.Import("foreign", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null));
+        Assert.Throws<OperationConflictException>(() => service.Import("fixture", fixture.Request with { ExpectedScriptRevision = 3 }, DateTimeOffset.UtcNow, default, false, null, null));
+        Assert.Throws<ConfigurationException>(() => service.Import("fixture", fixture.Request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow, default, false, null, null));
         AssertImported(fixture);
     }
 
@@ -107,11 +108,11 @@ public sealed class ConfigurationImportTests
         var before = fixture.Fingerprint();
         using var held = reason == "logical" ? fixture.Resources.TryAcquire(Guid.NewGuid(),
             [new("automation:definitions", ResourceClaimMode.Mutation)]).Lease : reason == "physical" ?
-            fixture.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(fixture.First)).Lease : null;
+            fixture.Resources.TryAcquire(Guid.NewGuid(), PhysicalResourceAdmission.Read(fixture.First, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Lease : null;
         if (reason is "logical" or "physical") Assert.NotNull(held);
         var cancellation = reason == "cancelled" ? new CancellationToken(true) : default;
-        if (reason == "cancelled") Assert.Throws<OperationCanceledException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, cancellation));
-        else Assert.Throws<ConfigurationException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow));
+        if (reason == "cancelled") Assert.Throws<OperationCanceledException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, cancellation, false, null, null));
+        else Assert.Throws<ConfigurationException>(() => fixture.Service().Import("fixture", request, DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Equal(before, fixture.Fingerprint()); AssertNoImport(fixture);
     }
 
@@ -122,14 +123,14 @@ public sealed class ConfigurationImportTests
         var observer = new Observer((point, index) =>
         { if (point == BatchPersistencePoint.ItemPublished && index == 0) throw new IOException("injected_import_failure"); });
         Assert.Equal("injected_import_failure", Assert.Throws<IOException>(() =>
-            fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow)).Message);
+            fixture.Service(observer).Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null)).Message);
         AssertNoImport(fixture);
         Assert.Equal(before, fixture.Fingerprint());
-        var saved = fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow);
+        var saved = fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.True(saved.IsNew);
         AssertImported(fixture, saved);
         Assert.Throws<ConfigurationException>(() => fixture.Service().Import("fixture",
-            fixture.Request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow));
+            fixture.Request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow, default, false, null, null));
     }
 
     [Theory]
@@ -148,7 +149,7 @@ public sealed class ConfigurationImportTests
         try
         {
             if (broken) { File.Delete(original); Directory.Delete(outside); }
-            var error = Assert.Throws<IOException>(() => fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow));
+            var error = Assert.Throws<IOException>(() => fixture.Service().Import("fixture", fixture.Request, DateTimeOffset.UtcNow, default, false, null, null));
             Assert.Equal("filesystem_reparse_point_rejected", error.Message);
             if (!broken) Assert.Equal(Fixture.SecondContent, File.ReadAllText(original));
             AssertNoImport(fixture);
@@ -235,11 +236,11 @@ public sealed class ConfigurationImportTests
                 paths.Select(GenericConfigurationPolicy.ResourceId)).Select(id => new ConfigurationImportResource(id, 0)).ToImmutableArray());
             Lease = InstanceLease.Acquire(Base.Instance, new());
             var recovery = new StartupJournalRecovery(Base.Instance, new(), Base.Database,
-                new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+                new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
             Resources = new(new(recovery, TimeProvider.System));
         }
         internal ConfigurationImportService Service(IBatchPersistenceObserver? observer = null) =>
-            new(Base.Instance, Base.Database, new(), Lease, Resources, observer);
+            new(Base.Instance, Base.Database, new(), Lease, Resources, observer, null);
         internal string[] Fingerprint() => new[] { First, Second }.Select(path => File.Exists(path) ?
             File.ReadAllText(path) + PhysicalObjectIdentity.Read(path).ToString() : "missing").ToArray();
         public void Dispose() => Lease.Dispose();

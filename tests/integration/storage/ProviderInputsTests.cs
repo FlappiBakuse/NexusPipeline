@@ -4,8 +4,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -20,7 +20,7 @@ public sealed class ProviderInputsTests
         using var packageFixture = new ProviderPackageFixture();
         MakeSpecialized(source);
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
-        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry).RegisterAsync(default); scope.Publish();
+        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry, null).RegisterAsync(default); scope.Publish();
         var builder = Builder(source, registry); var before = source.Snapshot(); var packageBefore = packageFixture.Fingerprint();
         using var draft = builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
         var plan = Assert.IsType<FrozenExecutionPlan>(draft.ReadPlan()).ReadWire(); var step = Assert.Single(plan.Steps);
@@ -39,11 +39,11 @@ public sealed class ProviderInputsTests
         using var source = new PlanBuilderFixture(otherExtensionId: "provider-fixture"); MakeSpecialized(source);
         using var packageFixture = new ProviderPackageFixture();
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
-        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry).RegisterAsync(default); scope.Publish();
+        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry, null).RegisterAsync(default); scope.Publish();
         var builder = Builder(source, registry);
         using var draft = builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
         Assert.NotNull(draft.ReadPlan()); await scope.DisposeAsync(); var before = source.Snapshot();
-        Assert.Throws<IOException>(() => builder.Freeze(draft));
+        Assert.Throws<IOException>(() => builder.Freeze(draft, null));
         Assert.Equal(before.Rows, source.Snapshot().Rows); Assert.Equal(before.Files, source.Snapshot().Files);
     }
 
@@ -55,17 +55,17 @@ public sealed class ProviderInputsTests
         using var source = new PlanBuilderFixture(otherExtensionId: "provider-fixture"); MakeSpecialized(source);
         using var packageFixture = new ProviderPackageFixture();
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
-        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry).RegisterAsync(default); scope.Publish();
+        await new ExecutionRegistrationPort(scope, packageFixture.Verify(), registry, null).RegisterAsync(default); scope.Publish();
         var builder = Builder(source, registry);
         using var draft = builder.Prepare(source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
         BlobReference reference;
-        using (var prepared = builder.Freeze(draft)) reference = prepared.Reference;
+        using (var prepared = builder.Freeze(draft, null)) reference = prepared.Reference;
         await scope.DisposeAsync();
         if (deleteImage) File.Delete(packageFixture.Worker); else File.AppendAllText(packageFixture.Worker, "changed");
         var historical = new ExecutionPlanCodec(source.Instance, new(), new(source.Instance, new())).Read(reference).ReadWire();
         Assert.Equal(packageFixture.Worker, Assert.Single(historical.Steps).Provider!.Worker.Path);
         var before = source.Snapshot();
-        Assert.Throws<IOException>(() => builder.Freeze(draft));
+        Assert.Throws<IOException>(() => builder.Freeze(draft, null));
         Assert.Equal(before.Rows, source.Snapshot().Rows); Assert.Equal(before.Files, source.Snapshot().Files);
     }
 
@@ -96,7 +96,7 @@ public sealed class ProviderInputsTests
             changes, PlanBuilderFixture.CreatedAt);
         var registry = new ExecutionProviderRegistry();
         await using var scope = new ExtensionScope("provider-fixture");
-        await new ExecutionRegistrationPort(scope, package.Verify(), registry).RegisterAsync(default);
+        await new ExecutionRegistrationPort(scope, package.Verify(), registry, null).RegisterAsync(default);
         scope.Publish();
         var builder = Builder(source, registry);
         var before = source.Snapshot();
@@ -109,7 +109,7 @@ public sealed class ProviderInputsTests
         Assert.Single(previewProviders.Select(provider => provider.Manifest).Distinct());
         Assert.Equal(before.Rows, source.Snapshot().Rows);
         Assert.Equal(before.Files, source.Snapshot().Files);
-        using var saved = builder.Freeze(draft);
+        using var saved = builder.Freeze(draft, null);
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
         var blobs = new RuntimePayloadStore(source.Instance, contracts);
         var codec = new ExecutionPlanCodec(source.Instance, contracts, blobs);

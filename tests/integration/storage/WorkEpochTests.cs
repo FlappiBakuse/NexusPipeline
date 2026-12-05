@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -20,19 +20,19 @@ public sealed class WorkEpochTests
         using var execution = new ExecutionAdmissionFixture(); using var catalog = execution.CreateCatalog();
         var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new());
         using var installed = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(schedules, secrets, new Policy(), null, null, null), managedManifestEdit: manifest =>
+            portDependencies: new(schedules, secrets, new Policy(), null, null, null, null, null, null, null), managedManifestEdit: manifest =>
             {
                 manifest["capabilities"]!.AsArray().Add("schedule.register");
                 manifest["permissions"]!["secretAccess"] = new JsonArray("own-extension");
             });
         var first = Guid.NewGuid(); var second = Guid.NewGuid();
-        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new());
+        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new(), null, null);
         using (var material = new SecretValue("synthetic-shared-credential"))
             _ = await documents.WriteAsync(Guid.NewGuid(), "fixture:seed", "fixture-plugin", "tasks", 0, "{}"u8.ToArray(),
-                [new(first, "credential", 0, SecretDisposition.Set, material), new(second, "credential", 0, SecretDisposition.Set, material)], () => { }, default);
+                [new(first, "credential", 0, SecretDisposition.Set, material), new(second, "credential", 0, SecretDisposition.Set, material)], () => { }, default, null, null);
         File.WriteAllBytes(Path.Combine(installed.ActivationDirectory, "manual-task.json"),
             JsonSerializer.SerializeToUtf8Bytes(new { TaskId = first, Revision = 7, Hold = false, Effects = "epoch-a" }));
         var frontend = await FrontendInstalledTests.OpenAsync(installed);
@@ -60,8 +60,8 @@ public sealed class WorkEpochTests
             Assert.True(saved.RootElement.GetProperty("submitDenied").GetBoolean());
             Assert.Equal("Confirmed", saved.RootElement.GetProperty("after").GetString());
             await Completed(repeat);
-            WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new());
-            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
+            WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new(), true, null);
+            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM main.work_effect_claims;"; Assert.Equal(3L, command.ExecuteScalar());
             command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"; Assert.Equal(2L, command.ExecuteScalar());
@@ -79,7 +79,7 @@ public sealed class WorkEpochTests
                 JsonSerializer.SerializeToUtf8Bytes(new { TaskId = task, Revision = 7, Hold = false, Effects = mode }));
             var operation = Guid.NewGuid();
             _ = await frontend.InvokeAsync("manual-run", operation, "fixture:editor", false,
-                JsonSerializer.SerializeToUtf8Bytes(new { taskId = task, revision = 7 }), () => { }, default, clientId: Guid.NewGuid());
+                JsonSerializer.SerializeToUtf8Bytes(new { taskId = task, revision = 7 }), () => { }, default, clientId: Guid.NewGuid(), contentType: "application/json", fileName: null, clientLifetime: default);
             return operation;
         }
         async Task<JsonDocument> Report(Guid task)

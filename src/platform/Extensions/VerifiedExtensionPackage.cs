@@ -7,7 +7,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Core.Configuration;
 
 namespace NexusPipeline.Platform.Extensions;
 
@@ -221,7 +221,7 @@ internal sealed class VerifiedExtensionPackage : IDisposable
         }
     }
 
-    internal static void RequireContents(ExtensionManifest manifest, ExtensionPackageArchive archive, CancellationToken cancellation = default)
+    internal static void RequireContents(ExtensionManifest manifest, ExtensionPackageArchive archive, CancellationToken cancellation)
     {
         if (manifest.Localization is { } localization)
         {
@@ -263,4 +263,33 @@ internal sealed class VerifiedExtensionPackage : IDisposable
     }
 
     private static IOException Invalid() => new("extension_package_catalog_unbound");
+}
+
+internal sealed record ExtensionPackageFile(string RelativePath, long SizeBytes, string Sha256, uint Crc32);
+
+internal sealed class ExtensionPackageArchive : IDisposable
+{
+    internal const int MaximumFiles = 1024;
+    internal const long MaximumPackageBytes = PayloadArchive.MaximumPackageBytes;
+    private readonly PayloadArchive _archive;
+    internal ImmutableArray<ExtensionPackageFile> Files { get; }
+    internal ImmutableArray<string> Directories => _archive.Directories;
+
+    private ExtensionPackageArchive(PayloadArchive archive)
+    {
+        _archive = archive;
+        Files = archive.Files.Select(file => new ExtensionPackageFile(file.RelativePath, file.SizeBytes, file.Sha256, file.Crc32)).ToImmutableArray();
+    }
+
+    internal static ExtensionPackageArchive Open(Stream input, CancellationToken cancellation) =>
+        new(PayloadArchive.Open(input, new(MaximumFiles, MaximumPackageBytes), Invalid, PayloadArchiveKind.Extension, cancellation, null));
+    internal static ExtensionPackageArchive OpenFrozen(Stream input, FileTreeSnapshot snapshot, CancellationToken cancellation) =>
+        new(PayloadArchive.Open(input, new(MaximumFiles, MaximumPackageBytes), Invalid, PayloadArchiveKind.Extension, cancellation, snapshot.Entries));
+    internal byte[] ReadManifest(CancellationToken cancellation) => _archive.ReadManifest(cancellation);
+    internal byte[]? ReadDocument(string name, CancellationToken cancellation) =>
+        _archive.ReadDocument(name, 512 * 1024, cancellation);
+    internal ArchivedFileTree CaptureCandidate(RuntimePayloadStore blobs, CancellationToken cancellation) => _archive.CaptureCandidate(null, cancellation);
+    internal void CopyFile(string name, Stream destination, CancellationToken cancellation) => _archive.CopyFile(name, destination, cancellation);
+    public void Dispose() => _archive.Dispose();
+    private static IOException Invalid() => new("extension_package_content_invalid");
 }

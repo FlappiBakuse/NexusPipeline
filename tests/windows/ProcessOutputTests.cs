@@ -21,7 +21,7 @@ public sealed class ProcessOutputTests
         var handle = unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt64().ToString(CultureInfo.InvariantCulture);
         var identity = job.Start(fixture, ["process-output", "probe", handle], directory,
             Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         unrelated.DisposeLocalCopyOfClientHandle();
         using var unrelatedReader = new StreamReader(unrelated);
         Assert.Equal("", await unrelatedReader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(10)));
@@ -46,14 +46,14 @@ public sealed class ProcessOutputTests
             Assert.False(File.Exists(marker));
             Assert.False(readOut.IsCompleted); Assert.False(readError.IsCompleted);
         }, output);
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(15)));
+        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(15), default));
         var prefix = mode == "bulk" ? new string('x', 1048576) : "ready\n";
         var errorPrefix = mode == "bulk" ? new string('y', 1048576) : "error\n";
         Assert.Equal(prefix + "中文尾行", await readOut.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(errorPrefix + "错误尾行", await readError.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(1)));
-        await Assert.ThrowsAsync<IOException>(() => job.AwaitRootAsync(identity with { AttemptId = Guid.NewGuid() }, TimeSpan.FromSeconds(1)));
+        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(1), default));
+        await Assert.ThrowsAsync<IOException>(() => job.AwaitRootAsync(identity with { AttemptId = Guid.NewGuid() }, TimeSpan.FromSeconds(1), default));
     }
 
     [Fact(DisplayName = "A Registration Failure Closes The Real Pipes Without Resuming The Unregistered Writer")]
@@ -85,12 +85,12 @@ public sealed class ProcessOutputTests
         var readiness = Stopwatch.StartNew();
         while (!File.Exists(marker + ".output-ready") && readiness.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(10);
         Assert.True(File.Exists(marker + ".output-ready"));
-        Assert.Null(await job.AwaitRootAsync(identity, TimeSpan.FromMilliseconds(100)));
+        Assert.Null(await job.AwaitRootAsync(identity, TimeSpan.FromMilliseconds(100), default));
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), cancellation.Token));
         Assert.Contains(identity.ProcessId, job.ActiveProcessIds()); Assert.False(readOut.IsCompleted);
         Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(1, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(1), default));
         Assert.Equal("ready\n", await readOut.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal("", await readError.WaitAsync(TimeSpan.FromSeconds(10)));
     }

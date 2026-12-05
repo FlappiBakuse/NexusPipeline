@@ -1,7 +1,7 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using Sqlite = NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -48,7 +48,7 @@ public sealed class BearerPublicationTests
         else if (changed == "request") request.Dispose();
         if (changed == "credential")
         {
-            using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath);
+            using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE main.secret_fields SET revision=revision+1 WHERE owner_kind='host' AND field='control-bearer';";
             Assert.Equal(1, command.ExecuteNonQuery());
@@ -117,14 +117,14 @@ public sealed class BearerPublicationTests
             writerEntered.Set();
             if (!authorize.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
             proof.RequireCurrent(); return 1;
-        }));
+        }, false));
         Task<int>? queued = null;
         try
         {
             Assert.True(writerEntered.Wait(TimeSpan.FromSeconds(10)));
             queued = Task.Run(() => fixture.Lease.PublishExecution(() =>
             {
-                queueEntered.Set(); return fixture.Database.Write((_, _) => 2);
+                queueEntered.Set(); return fixture.Database.Write((_, _) => 2, false);
             }));
             Assert.True(queueEntered.Wait(TimeSpan.FromSeconds(10))); authorize.Set();
             Assert.Same(writer, await Task.WhenAny(writer, Task.Delay(1000)));

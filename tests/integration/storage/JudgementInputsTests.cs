@@ -6,8 +6,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -23,7 +23,7 @@ public sealed class JudgementInputsTests
         var identity = new JudgementWorkerIdentity(primary, Guid.NewGuid());
         JudgementInputDraft draft;
         using (var parsed = JsonDocument.Parse("{\"generation\":4095,\"isFinal\":false,\"log\":\"saved 雪\\n\",\"files\":[\"variable\"],\"locale\":\"zh-CN\",\"screenshots\":[]}"))
-            draft = new(identity, parsed.RootElement);
+            draft = new(identity, parsed.RootElement, default);
         var first = new JudgementInvocation(primary.AttemptId, 1, false, identity.OwnerId);
         foreach (var call in new[] { first, first with { Generation = 4095 }, first with { Generation = 4095, IsFinal = true } })
         {

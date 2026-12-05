@@ -4,6 +4,7 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Records;
 
 internal static class HistoryUiFixture
 {
@@ -20,13 +21,13 @@ internal static class HistoryUiFixture
         var roots = new InstanceRoot(contracts);
         var instance = reuse ? roots.OpenExisting(Path.Combine(root, "runtime")) : roots.OpenOrCreate(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = reuse ? NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics")) : NexusStateDatabase.CreateFresh(instance);
+        var database = reuse ? NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "diagnostics"), null, null) : NexusStateDatabase.CreateFresh(instance, null);
         var records = new RunRecordStore(database);
         var elapsed = Stopwatch.StartNew();
         const int count = HistoryReadSeed.Count;
         if (!reuse) HistoryReadSeed.Populate(records);
         var verified = Verify(records, count);
-        var summary = new RecordSummaryReader(database).Read(new RecordSummaryQuery(From, From.AddDays(1), 0));
+        var summary = new RecordSummaryReader(database, null).Read(new RecordSummaryQuery(From, From.AddDays(1), 0, default, default, default, default));
         if (summary.Totals.Runs != count || summary.Users.Count != 200 || summary.NextUserId is null)
             throw new IOException("History UI fixture totals differ");
         var size = HistoryReadSeed.MeasureDatabase(database);
@@ -51,7 +52,7 @@ internal static class HistoryUiFixture
         var count = 0;
         do
         {
-            var page = records.ReadPage(new(200, After: cursor));
+            var page = records.ReadPage(new(200, After: cursor, AutomationId: default, UserId: default, Business: default, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All));
             foreach (var record in page.Items)
             {
                 if (count >= expected || record != Record(count))

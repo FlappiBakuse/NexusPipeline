@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -37,7 +37,7 @@ public sealed class InstallerSnapshotTests
                     new { role = "manager", identity = WireIdentity(manager) }, new { role = "uninstall", identity = WireIdentity(uninstall) } }
             }
         });
-        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         var bytes = InstallerSnapshotCodec.Encode(snapshot);
         using var expectedWire = JsonDocument.Parse(expected);
         using var encoded = JsonDocument.Parse(bytes);
@@ -73,7 +73,7 @@ public sealed class InstallerSnapshotTests
     public void PreservesUnknownSnapshot(string fault)
     {
         using var fixture = new InstallerMetadataFixture();
-        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         var value = JsonNode.Parse(InstallerSnapshotCodec.Encode(before))!;
         switch (fault)
         {
@@ -93,14 +93,14 @@ public sealed class InstallerSnapshotTests
         if (fault is "extra" or "missing" or "numeric-string") Assert.IsType<JsonException>(error);
         else Assert.IsType<IOException>(error);
         Assert.Equal(original, bytes);
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation")));
     }
 
     [Fact(DisplayName = "Installer Snapshot Root Binding Refuses Reuse For Another Installation")]
     public void BindsSnapshotRoot()
     {
         using var fixture = new InstallerMetadataFixture();
-        var bytes = InstallerSnapshotCodec.Encode(InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths));
+        var bytes = InstallerSnapshotCodec.Encode(InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation"));
         Assert.Throws<IOException>(() => InstallerSnapshotCodec.Decode(bytes, Path.Combine(fixture.Root, "other")));
     }
 
@@ -111,7 +111,7 @@ public sealed class InstallerSnapshotTests
         var text = new string('中', 15000);
         using (var key = Registry.CurrentUser.CreateSubKey(fixture.Paths.RegistryKey))
             key.SetValue("Text", text, RegistryValueKind.String);
-        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         var bytes = InstallerSnapshotCodec.Encode(snapshot);
         Assert.InRange(bytes.Length, 1, 131_072);
         using var wire = JsonDocument.Parse(bytes);
@@ -133,10 +133,10 @@ public sealed class InstallerSnapshotTests
         using var fixture = new InstallerMetadataFixture(seed: false);
         Directory.CreateDirectory(fixture.Application);
         if (existing) Directory.CreateDirectory(fixture.Paths.DesktopRoot);
-        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         if (existing) Directory.Move(fixture.Paths.DesktopRoot, Path.Combine(fixture.Root, "retained-desktop"));
         Directory.CreateDirectory(fixture.Paths.DesktopRoot);
-        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         Assert.Empty(before.Files); Assert.Empty(after.Files);
         Assert.False(InstallerMetadataInventory.Equal(before, after));
     }

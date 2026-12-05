@@ -5,8 +5,8 @@ using System.Text.Json;
 namespace NexusPipeline.Host.Control.Cli;
 
 internal sealed record ControlCliRequest(Uri Address, HttpMethod Method, string Path, string? Input,
-    string? BearerFile, Guid? OperationId, long BinaryMaximumBytes = 0, bool RequiresBody = true,
-    string InputMediaType = "application/json", IReadOnlyDictionary<string, string>? FixedHeaders = null)
+    string? BearerFile, Guid? OperationId, long BinaryMaximumBytes, bool RequiresBody,
+    string InputMediaType, IReadOnlyDictionary<string, string>? FixedHeaders)
 {
     internal static ControlCliRequest Parse(string[] args)
     {

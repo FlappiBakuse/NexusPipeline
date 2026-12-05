@@ -5,9 +5,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Emulation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Emulation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -52,7 +52,7 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
         var port = runtime.GetProperty("port").GetInt32();
         Device(node => { node["online"] = false; node["endpoint"] = "127.0.0.1:" + port; node["port"] = port; });
         var shared = Path.Combine(source.Root, "shared-emulator-data"); Directory.CreateDirectory(shared);
-        Emulators = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Installed.Roots, Installed.Activator, () => [], shared);
+        Emulators = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Installed.Roots, Installed.Activator, () => [], shared, null);
         var catalog = source.Definitions.Read();
         var found = Emulators.DiscoverAsync(source.ScriptId, catalog.Revision, [_rootId], () => { }, default).AsTask().GetAwaiter().GetResult();
         Assert.True(found.Targets.Any(target => target.Endpoint == "127.0.0.1:" + port), JsonSerializer.Serialize(found));
@@ -65,7 +65,7 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "emulator-fixture", changes), changes, DateTimeOffset.UtcNow);
         Admission = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Runtime.Base.Index,
             Runtime.Base.Inbox, new(60, 6, 7), payloadRoots: Installed.Roots,
-            judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null));
+            judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null), observer: null, providers: null);
         Admission.ConfigureEmulators(Emulators);
     }
 
@@ -81,7 +81,7 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Runtime.Source.Instance, Runtime.Source.Database, new(), Runtime.Source.Lease).Cancel(
+        new ExecutionCancellationStore(Runtime.Source.Instance, Runtime.Source.Database, new(), Runtime.Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), "emulator-fixture", Accepted!.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }

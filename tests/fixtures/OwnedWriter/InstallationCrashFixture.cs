@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
@@ -5,11 +6,11 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 internal static class InstallationCrashFixture
 {
@@ -40,8 +41,8 @@ internal static class InstallationCrashFixture
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(input.HostRoot, input.PayloadParent);
             var database = NexusStateDatabase.OpenExisting(instance,
-                Path.Combine(Path.GetDirectoryName(inputPath)!, "child-inspection"), new JournalStartupAdmission(instance, contracts, roots));
-            var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
+                Path.Combine(Path.GetDirectoryName(inputPath)!, "child-inspection"), new JournalStartupAdmission(instance, contracts, roots, null, null), null);
+            var index = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
             var lifecycle = new HostLifecycle(index, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
             var verifier = new ExtensionCatalogVerifier(contracts, new StoreTrustPolicy(
@@ -69,7 +70,7 @@ internal static class InstallationCrashFixture
                     _ = catalog.Accept(Guid.NewGuid(), "local", verifier.Verify(input.NextPointer!,
                         input.NextCatalog!, input.NextSignature!, ExtensionStoreChannel.Stable));
                 new RecoveryCoordinator(new OperationRecoveryStore(database),
-                    new AdmissionPublicationEvidence(instance, database, contracts, roots), index).VerifyAndPublish();
+                    new AdmissionPublicationEvidence(instance, database, contracts, roots, default), index, null).VerifyAndPublish();
                 ConfigurationRecoveryHolds.Publish(database, index, roots);
                 _ = await Apply(input.OperationId, followup, input.NextArchive, true);
             }
@@ -95,8 +96,8 @@ internal static class InstallationCrashFixture
                     new("extension:" + input.ExtensionId, ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
                     new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host",
                         action == PayloadAction.Install ? ResourceClaimMode.Mutation : ResourceClaimMode.Reference)
-                }.Concat(PhysicalResourceAdmission.Read(target))
-                    .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operationId))));
+                }.Concat(PhysicalResourceAdmission.Read(target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true))
+                    .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
                 using var root = resources.TryAcquire(operationId, claims).Lease ?? throw new IOException("fixture_install_blocked");
                 using var package = action == PayloadAction.Remove ? null : VerifiedExtensionPackage.Prepare(catalog,
                     ExtensionStoreChannel.Stable, operationId, root, input.ExtensionId, archive!, contracts, default);
@@ -104,8 +105,8 @@ internal static class InstallationCrashFixture
                 using var prepared = PreparedExtensionPayload.Prepare(instance, database, lease, resources, index, root,
                     action, input.ExtensionId, action == PayloadAction.Install ? 0 : 1,
                     new HostSettingsStore(database).Read().Revision, candidate, roots, contracts, "local:installation-owner", default,
-                    input.ExternalRemoval && action == PayloadAction.Remove);
-                var accepted = new PayloadApplyAcceptance(instance, contracts, database, roots).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
+                    input.ExternalRemoval && action == PayloadAction.Remove, null, null);
+                var accepted = new PayloadApplyAcceptance(instance, contracts, database, roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
                 if (monitored)
                     OwnedFixtureEvidence.WriteReport(input.AcceptedReport, new
                     { status = "accepted", instance, accepted.JournalId, accepted.Plan, target,
@@ -135,7 +136,7 @@ internal static class InstallationCrashFixture
             if (input.Point == "physical")
             {
                 if (point == PayloadPersistencePoint.SqlProjectionCommitted && phase == JournalPhase.Applying)
-                    match = new ExtensionPayloadBinding(instance, database, contracts, roots).Read(journalId)
+                    match = new ExtensionPayloadBinding(instance, database, contracts, roots).Read(journalId, null)
                         .Physical[^1].Record.Stage == input.PhysicalStage;
                 if (point == PayloadPersistencePoint.PhysicalTreeMoved && input.PhysicalStage == "candidate-moved" && Directory.Exists(target))
                     match = true;
@@ -143,7 +144,7 @@ internal static class InstallationCrashFixture
             if (input.Point == "failed-restoration" && point == PayloadPersistencePoint.JournalFlushed &&
                 phase is JournalPhase.Reverting or JournalPhase.Reverted)
             {
-                var bound = new ExtensionPayloadBinding(instance, database, contracts, roots).Read(journalId);
+                var bound = new ExtensionPayloadBinding(instance, database, contracts, roots).Read(journalId, null);
                 match = !bound.Restoration.IsEmpty && bound.Restoration[^1].Record.Stage == input.PhysicalStage &&
                     bound.Restoration[0].Record.Failure is not null;
             }

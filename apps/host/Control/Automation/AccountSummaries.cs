@@ -4,9 +4,10 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.Host.Control.Automation;
 

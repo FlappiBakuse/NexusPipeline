@@ -19,7 +19,7 @@ async function initialLayout(check: Check) {
   const { store } = draftFixture();
   store.state.interface = { revision: 0, operationId: '', values: { theme: 'dark', locale: 'zh-CN',
     dashboardCards: ['status', 'running', 'history-duration'], pinnedSettings: [], collapsedSettings: [] } };
-  const model = useDashboardLayout(store, () => ['game-activities']);
+  const model = useDashboardLayout(store, () => ['game-activities'], undefined);
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   store.state.capabilities!.capabilities.push('settings.write', 'settings.read');
@@ -152,7 +152,7 @@ async function layout(check: Check) {
   const { store, writes } = draftFixture();
   store.state.interface = { revision: 2, operationId: '', values: { theme: 'dark', locale: 'zh-CN',
     dashboardCards: ['status', 'running'], pinnedSettings: [], collapsedSettings: [] } };
-  const model = useDashboardLayout(store, () => ['game-activities']);
+  const model = useDashboardLayout(store, () => ['game-activities'], undefined);
   try {
     store.state.capabilities!.capabilities.push('settings.write', 'settings.read');
     store.saveInterface = async (values, expected, operationId = crypto.randomUUID()) => {

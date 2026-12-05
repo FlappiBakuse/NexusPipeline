@@ -28,7 +28,7 @@ public sealed class DatabaseTransactionTests
             command.CommandText = "UPDATE main.startup_registration_current SET command_json=x'7b7d' WHERE singleton=1;";
             command.ExecuteNonQuery();
             throw new IOException("fixture_interrupted");
-        }));
+        }, false));
         Assert.Equal(0L, Scalar(database.DatabasePath, "SELECT count(*) FROM operations;"));
         Assert.Equal(DBNull.Value, Scalar(database.DatabasePath,
             "SELECT command_json FROM startup_registration_current;"));
@@ -43,7 +43,7 @@ public sealed class DatabaseTransactionTests
         {
             InsertDocument(connection, transaction, operation);
             return true;
-        }));
+        }, false));
         Assert.Equal(0L, Scalar(database.DatabasePath,
             "SELECT count(*) FROM extension_documents;"));
     }
@@ -58,7 +58,7 @@ public sealed class DatabaseTransactionTests
             InsertDocument(connection, transaction, operation.OperationId);
             OperationRows.Accept(connection, transaction, operation, DateTimeOffset.UtcNow);
             return true;
-        });
+        }, false);
         Assert.Equal(operation.OperationId.ToString("D"), Scalar(database.DatabasePath,
             "SELECT operation_id FROM extension_documents;"));
         Assert.False(database.Accept(operation, DateTimeOffset.UtcNow).IsNew);
@@ -69,7 +69,7 @@ public sealed class DatabaseTransactionTests
     {
         var (_, instance, database) = Create();
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.database");
-        using var writer = DatabaseConnections.Open(database.DatabasePath, allowPooling: false);
+        using var writer = DatabaseConnections.Open(database.DatabasePath, allowPooling: false, readOnly: false);
         using var write = writer.BeginTransaction(deferred: false);
         OperationRows.Accept(writer, write, operation, DateTimeOffset.UtcNow);
         using var update = DatabaseConnections.Command(writer, write,
@@ -110,6 +110,6 @@ public sealed class DatabaseTransactionTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        return (root, instance, NexusStateDatabase.CreateFresh(instance));
+        return (root, instance, NexusStateDatabase.CreateFresh(instance, null));
     }
 }

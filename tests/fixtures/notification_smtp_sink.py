@@ -60,6 +60,30 @@ class Input:
         return result
 
 
+def receive_message(reader):
+    digest = hashlib.sha256()
+    prefix = bytearray()
+    size = 0
+    while True:
+        line = reader.line()
+        if line == b".":
+            break
+        if line.startswith(b".."):
+            line = line[1:]
+        line += b"\r\n"
+        size += len(line)
+        if size > 16777216:
+            raise ValueError("message_limit")
+        digest.update(line)
+        prefix.extend(line[:max(0, 65536 - len(prefix))])
+    with gate:
+        if len(state["received"]) >= 8:
+            raise ValueError("message_count_limit")
+        state["received"].append({"size": size, "hash": digest.hexdigest(), "prefix": prefix.decode("utf-8", errors="replace")})
+        state["messages"] += 1
+        publish()
+
+
 def serve(connection):
     stream = connection
     try:
@@ -114,27 +138,7 @@ def serve(connection):
                 reply("250 accepted")
             elif upper == b"DATA":
                 reply("354 End with dot")
-                digest = hashlib.sha256()
-                prefix = bytearray()
-                size = 0
-                while True:
-                    line = reader.line()
-                    if line == b".":
-                        break
-                    if line.startswith(b".."):
-                        line = line[1:]
-                    line += b"\r\n"
-                    size += len(line)
-                    if size > 16777216:
-                        raise ValueError("message_limit")
-                    digest.update(line)
-                    prefix.extend(line[:max(0, 65536 - len(prefix))])
-                with gate:
-                    if len(state["received"]) >= 8:
-                        raise ValueError("message_count_limit")
-                    state["received"].append({"size": size, "hash": digest.hexdigest(), "prefix": prefix.decode("utf-8", errors="replace")})
-                    state["messages"] += 1
-                    publish()
+                receive_message(reader)
                 if configuration["dropDataReply"]:
                     return
                 reply("250 message accepted")

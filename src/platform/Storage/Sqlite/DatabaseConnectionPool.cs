@@ -43,8 +43,8 @@ internal sealed class DatabaseConnectionPool : IDisposable
         catch { _directory.Dispose(); throw; }
     }
 
-    internal static BorrowLease? Borrow(string path, bool connection = true,
-        bool readOnly = false)
+    internal static BorrowLease? Borrow(string path, bool connection,
+        bool readOnly)
     {
         lock (PoolsGate)
         {

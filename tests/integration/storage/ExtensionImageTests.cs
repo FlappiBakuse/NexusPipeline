@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -58,10 +59,10 @@ public sealed class ExtensionImageTests
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenCurrent(instance, lease);
         Assert.True(database.Recovery.RequiresConfirmation);
-        var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources, index, new(), trust);
-        runtime.ConfigurePorts(new(null, null, null, null, null, null));
+        runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
         await runtime.StartAsync(default);
         var restored = Assert.Single(runtime.ReadStates());
         Assert.Equal("fixture-plugin", restored.ExtensionId);
@@ -69,7 +70,7 @@ public sealed class ExtensionImageTests
         Assert.True(restored.DesiredEnabled);
         Assert.True(restored.ActivationId.HasValue, restored.UnavailableReason);
         Assert.True(Directory.Exists(stray));
-        using var connection = DatabaseConnections.Open(path, readOnly: true);
+        using var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true);
         Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings", database.ExtensionAssets));
         Assert.Null(ExtensionDocumentRows.Read(connection, null, "waiting-removal", "settings", database.ExtensionAssets));
         Assert.Equal(imageId, Assert.Single(ExtensionImageRows.List(connection, null, "fixture-plugin", "settings")).Id);
@@ -154,7 +155,7 @@ public sealed class ExtensionImageTests
         {
             _ = await Invoke(frontend, "image-write", Input("settings", 0, [id], image), Guid.NewGuid());
             var catalog = fixture.Package.Catalog;
-            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
             var unknown = orphan ? image : Image(7);
             var file = Path.Combine(catalog.Database.RuntimeRoot, "data", "plugins", "fixture-plugin", "images", id + ".png");
@@ -179,13 +180,13 @@ public sealed class ExtensionImageTests
     private static async Task<JsonElement> Invoke(InstalledFrontend frontend, string operation, object input, Guid? operationId = null)
     {
         var result = await frontend.InvokeAsync(operation, operationId, "images:caller", false,
-            JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default);
+            JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default, "application/json", null, default, default);
         using var parsed = JsonDocument.Parse(result.Content); return parsed.RootElement.Clone();
     }
 
     private static string[] ReadImageIds(InstallRuntimeFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = $"SELECT image_id FROM {DatabaseTables.Name("extension_images")} WHERE extension_id='fixture-plugin' ORDER BY image_id;";
         using var rows = command.ExecuteReader();

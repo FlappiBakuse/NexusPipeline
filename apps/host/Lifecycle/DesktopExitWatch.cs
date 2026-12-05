@@ -1,11 +1,12 @@
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Networking;
+using NexusPipeline.Core.Execution;
 
 namespace NexusPipeline.Host.Lifecycle;
 
 internal sealed class DesktopExitWatch(NativeClientBinding binding, HostLifecycle lifecycle, IHostApplicationLifetime application,
-    Func<CancellationToken, Task>? waitForFamilyExit = null) : IAsyncDisposable
+    Func<CancellationToken, Task>? waitForFamilyExit) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private Task? _watch;
@@ -44,7 +45,7 @@ internal sealed class DesktopExitWatch(NativeClientBinding binding, HostLifecycl
         }
         catch (Exception exception) when (exception is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            ControlErrors.RecordLifetime("desktop-exit-unverified", permit.SessionId, exception, correlationId: permit.CorrelationId);
+            ControlErrors.RecordLifetime("desktop-exit-unverified", permit.SessionId, exception, correlationId: permit.CorrelationId, instanceId: default);
         }
         finally
         {
@@ -68,4 +69,16 @@ internal sealed class DesktopExitWatch(NativeClientBinding binding, HostLifecycl
         }
         finally { _stop.Dispose(); }
     }
+}
+
+internal sealed class HostCompletionExit : IHostCompletionExit
+{
+    private IHostApplicationLifetime? _lifetime;
+    internal void Bind(IHostApplicationLifetime lifetime)
+    {
+        ArgumentNullException.ThrowIfNull(lifetime);
+        if (Interlocked.CompareExchange(ref _lifetime, lifetime, null) is not null)
+            throw new InvalidOperationException("completion_host_lifetime_already_bound");
+    }
+    public void RequestExit() => (Volatile.Read(ref _lifetime) ?? throw new IOException("completion_host_lifetime_unbound")).StopApplication();
 }

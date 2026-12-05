@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Win32;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -20,7 +21,7 @@ public sealed class InstallerOwnedTests
     {
         using var fixture = new OwnedFixture(initialized);
         var runtimeBefore = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
-        var nativeBefore = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths);
+        var nativeBefore = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation");
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         var source = fixture.Read(source =>
         {
@@ -37,7 +38,7 @@ public sealed class InstallerOwnedTests
         Assert.Equal(1, source.Version);
         Assert.Equal("test", source.Profile);
         Assert.True(runtimeBefore.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
-        Assert.True(InstallerMetadataInventory.Equal(nativeBefore, InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(nativeBefore, InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation")));
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));
     }
 
@@ -112,7 +113,7 @@ public sealed class InstallerOwnedTests
         };
         var work = Path.Combine(reserved, "inspection");
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        Assert.Throws<IOException>(() => fixture.Owner.Use(fixture.Product.Application, InstallerRetainedFixture.Parent(), work, source => source));
+        Assert.Throws<IOException>(() => fixture.Owner.Use(fixture.Product.Application, InstallerRetainedFixture.Parent(), work, source => source, false));
         Assert.False(Directory.Exists(work));
     }
 
@@ -174,18 +175,18 @@ public sealed class InstallerOwnedTests
         internal OwnedFixture(bool initialized)
         {
             Product.Begin(); Product.InstallPayload();
-            Identity = Product.Owner.Register(Product.Application, Product.Transaction);
+            Identity = Product.Owner.Register(Product.Application, Product.Transaction, null);
             Runtime = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
             if (!initialized) return;
             using var lease = InstanceLease.Acquire(Runtime, new());
             var database = NexusStateDatabase.OpenCurrent(Runtime, lease);
             _ = new StartupJournalRecovery(Runtime, new(), database,
-                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions"))).Recover(lease);
+                new(Product.Application, Path.Combine(Runtime.RuntimeRoot, "extensions")), null).Recover(lease);
             File.WriteAllBytes(Path.Combine(Runtime.RuntimeRoot, "user-data.bin"), "Keep owned accounts and configuration"u8.ToArray());
         }
 
         internal TResult Read<TResult>(Func<InstallerOwnedSource, TResult> read) => Owner.Use(Product.Application,
-            InstallerRetainedFixture.Parent(), Path.Combine(Product.Root, "inspection"), read);
+            InstallerRetainedFixture.Parent(), Path.Combine(Product.Root, "inspection"), read, false);
 
         public void Dispose() => Product.Dispose();
     }

@@ -18,10 +18,10 @@ export function useSurfaceAvailability(target: AvailableSurface | (() => Availab
 <script setup lang="ts">
 import { computed, inject, watch } from 'vue';
 import type { SurfaceId, SurfaceContext } from '@nexuspipeline/extension-sdk';
-import type { SurfaceStore } from '../app/store-ports';
+import type { SurfaceStore } from '../app/store';
 import { registryKey } from './frontend-registry';
 import SurfaceOutlet from './SurfaceOutlet.vue';
-import { registerProjectDraft, type ProjectDraftBinding } from './project-draft';
+import { registerProjectDraft, type ProjectDraftBinding } from './frontend-transport';
 const props = defineProps<{
   target: SurfaceId;
   store: SurfaceStore;

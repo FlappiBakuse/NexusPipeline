@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, markRaw, onBeforeUnmount, reactive, ref, watch, type Raw } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { arrayValue, objectValue } from '../control/client';
 import { t, locale } from '../app/locale';
-import { HistoryUserPager } from './history-user-pager';
+import { HistoryUserPager } from './history-page-cache';
 const props = defineProps<{
   store: RecordsStore;
   days: Record<string, unknown>[];
@@ -41,7 +41,7 @@ const observer = new IntersectionObserver(
       if (!date) continue;
       if (entry.isIntersecting) {
         visibleDates.add(date);
-        if (expanded.value.has(date)) void load(date);
+        if (expanded.value.has(date)) void load(date, 1);
       } else visibleDates.delete(date);
     }
   },
@@ -73,7 +73,7 @@ function userTotal(user: Record<string, unknown>): number | null {
   const value = (user.totals as Record<string, unknown>).runs;
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
-async function load(date: string, page = 1): Promise<void> {
+async function load(date: string, page: number): Promise<void> {
   if (!props.visible || !expanded.value.has(date) || owners.has(date)) return;
   const previous = windows.value.get(date);
   if (previous && previous.page === page && !previous.error) return;
@@ -145,7 +145,7 @@ function toggle(date: string): void {
     }
   } else next.add(date);
   expanded.value = next;
-  if (next.has(date)) void load(date);
+  if (next.has(date)) void load(date, 1);
 }
 function reset(): void {
   for (const owner of owners.values()) owner.abort();
@@ -161,7 +161,7 @@ watch(
     );
     if (!expanded.value.size && innerWidth > 820 && props.days[0])
       expanded.value.add(String(props.days[0].date));
-    for (const date of expanded.value) if (visibleDates.has(date)) void load(date);
+    for (const date of expanded.value) if (visibleDates.has(date)) void load(date, 1);
   },
   { immediate: true }
 );
@@ -169,7 +169,7 @@ watch(
   () => props.visible,
   (value) => {
     if (!value) reset();
-    else for (const date of expanded.value) if (visibleDates.has(date)) void load(date);
+    else for (const date of expanded.value) if (visibleDates.has(date)) void load(date, 1);
   }
 );
 onBeforeUnmount(() => {
@@ -209,7 +209,7 @@ onBeforeUnmount(() => {
       <div v-if="expanded.has(String(item.date))" class="date-users">
         <nexus-toast v-if="windows.get(String(item.date))?.error" tone="danger"
           :message.prop="t(windows.get(String(item.date))?.error || '')" />
-        <button v-if="windows.get(String(item.date))?.error" type="button" @click="load(String(item.date))">{{ t('重试') }}</button>
+        <button v-if="windows.get(String(item.date))?.error" type="button" @click="load(String(item.date), 1)">{{ t('重试') }}</button>
         <nexus-spinner v-else-if="!windows.has(String(item.date)) || windows.get(String(item.date))?.busy" :label="t('加载运行用户…')" />
         <button
           v-for="user in windows.get(String(item.date))?.items || []"

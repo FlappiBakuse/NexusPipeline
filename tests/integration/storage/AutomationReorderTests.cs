@@ -9,9 +9,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,7 +26,7 @@ public sealed class AutomationReorderTests
     public void AppliesTheSameEncodedSizeLimitWithoutRetainingOutput()
     {
         var exact = new string('a', StrictJson.MaximumBytes - 2);
-        Assert.Equal(StrictJson.MaximumBytes, BoundedJson.Serialize(exact).Length);
+        Assert.Equal(StrictJson.MaximumBytes, BoundedJson.Serialize(exact, null).Length);
         BoundedJson.RequireSize(exact);
         Assert.Throws<JsonException>(() => BoundedJson.RequireSize(exact + "a"));
     }
@@ -100,7 +100,7 @@ public sealed class AutomationReorderTests
     {
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
         var before = service.Read();
         var reorder = new AutomationReorder(before.Revision, AutomationDefinitionKind.Script,
             before.Scripts.Select(value => value.Id).Reverse().ToImmutableArray());
@@ -146,18 +146,18 @@ public sealed class AutomationReorderTests
     {
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
-        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new());
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new(), null);
         const string subject = "local:automation-notification-fixture";
         var deleted = Guid.NewGuid(); var active = Guid.NewGuid();
         var draft = new NotificationTaskInput("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default);
-        _ = await notifications.SaveAsync(Guid.NewGuid(), subject, 0, deleted, 0, draft, []);
-        _ = await notifications.SaveAsync(Guid.NewGuid(), subject, 1, active, 0, draft with { Name = "Live" }, []);
+        _ = await notifications.SaveAsync(Guid.NewGuid(), subject, 0, deleted, 0, draft, [], default);
+        _ = await notifications.SaveAsync(Guid.NewGuid(), subject, 1, active, 0, draft with { Name = "Live" }, [], default);
         var before = definitions.Read();
         var selected = Assert.Single(before.Queues) with { NotifyEnabled = true, NotificationTaskIds = [deleted, active] };
         var change = new AutomationChanges(before.Revision, [], [], [], [], [selected], [], []);
         _ = definitions.Change(AutomationDefinitionStore.Identity(Guid.NewGuid(), subject, change), change, DateTimeOffset.UtcNow);
-        _ = await notifications.DeleteAsync(Guid.NewGuid(), subject, 2, deleted, 1);
+        _ = await notifications.DeleteAsync(Guid.NewGuid(), subject, 2, deleted, 1, default);
 
         var revision = definitions.ReadRevision(); var operations = fixture.Count("operations"); var id = Guid.NewGuid();
         var reorder = new AutomationReorder(revision, AutomationDefinitionKind.Queue, [selected.Id]);

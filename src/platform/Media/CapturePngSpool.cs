@@ -18,7 +18,7 @@ internal sealed class CapturePngSpool : IDisposable
 
     internal CapturePngSpool(RuntimeInstance instance, Guid requestId, int width, int height) : this(requestId, width, height, instance) { }
 
-    internal CapturePngSpool(Guid requestId, int? width = null, int? height = null) : this(requestId, width, height, null) { }
+    internal CapturePngSpool(Guid requestId, int? width, int? height) : this(requestId, width, height, null) { }
 
     private CapturePngSpool(Guid requestId, int? width, int? height, RuntimeInstance? instance)
     {
@@ -122,11 +122,11 @@ internal sealed class CapturePngSpool : IDisposable
     {
         var image = VerifyFrame();
         if (_stream is MemoryStream memory)
-            return new(image.Width, image.Height, memory.GetBuffer().AsSpan(0, checked((int)memory.Length)));
+            return new(image.Width, image.Height, memory.GetBuffer().AsSpan(0, checked((int)memory.Length)), default);
         _stream.Position = 0;
         var bytes = new byte[checked((int)_stream.Length)];
         _stream.ReadExactly(bytes);
-        return new(image.Width, image.Height, bytes);
+        return new(image.Width, image.Height, bytes, default);
     }
 
     internal CapturePngInfo ReadVerifiedInfo()

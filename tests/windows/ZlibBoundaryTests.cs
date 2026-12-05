@@ -17,13 +17,13 @@ public sealed class ZlibBoundaryTests
     {
         var bytes = Png(block, color, null);
         using var png = new MemoryStream(bytes, writable: false);
-        Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(png, allowRgba: true));
+        Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(png, allowRgba: true, allowAncillary: false));
         if (color == 2) RgbCapturePng.Verify(png, 3, 2);
 
         // IHDR CRC follows the signature, length, type, and 13-byte header.
         bytes[8 + 4 + 4 + 13] ^= 0x80;
         png.Position = 0;
-        Assert.Equal("capture_png_invalid", Assert.Throws<IOException>(() => BoundedCapturePng.Verify(png, allowRgba: true)).Message);
+        Assert.Equal("capture_png_invalid", Assert.Throws<IOException>(() => BoundedCapturePng.Verify(png, allowRgba: true, allowAncillary: false)).Message);
     }
 
     [Theory(DisplayName = "A Correct Png Crc Cannot Hide Extra Compressed Members Or An Incomplete Adler Trailer")]
@@ -39,7 +39,7 @@ public sealed class ZlibBoundaryTests
     public void RejectsExtraStreams(int block, string fault)
     {
         using var png = new MemoryStream(Png(block, 6, fault), writable: false); png.Position = 7;
-        Assert.ThrowsAny<IOException>(() => BoundedCapturePng.Verify(png, allowRgba: true));
+        Assert.ThrowsAny<IOException>(() => BoundedCapturePng.Verify(png, allowRgba: true, allowAncillary: false));
         Assert.Equal(7, png.Position);
     }
 

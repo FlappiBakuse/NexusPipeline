@@ -4,11 +4,12 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Media;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -55,12 +56,12 @@ public sealed class InstalledContextTests
         var authorization = new MediaAuthorization();
         var media = new MediaPreviewRegistry(authorization);
         using var fixture = new InstallRuntimeFixture(managedMode: "media-wait",
-            portDependencies: new(null, null, null, media, null, null));
+            portDependencies: new(null, null, null, media, null, null, null, null, null, null));
         authorization.Current = new(fixture.Package.Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
         var observer = new BeforeSqlCommit(() =>
         {
             using var preview = media.Open(authorization.Current, "fixture-plugin", "held");
-            var error = Assert.Throws<IOException>(() => preview.CaptureAsync().AsTask().GetAwaiter().GetResult());
+            var error = Assert.Throws<IOException>(() => preview.CaptureAsync(default).AsTask().GetAwaiter().GetResult());
             Assert.Equal("extension_consumption_resources_unavailable", error.Message);
             Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "media-entered")));
         });
@@ -76,12 +77,12 @@ public sealed class InstalledContextTests
         var authorization = new MediaAuthorization();
         var media = new MediaPreviewRegistry(authorization);
         using var fixture = new InstallRuntimeFixture(managedMode: "media-wait",
-            portDependencies: new(null, null, null, media, null, null));
+            portDependencies: new(null, null, null, media, null, null, null, null, null, null));
         authorization.Current = new(fixture.Package.Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
         _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
         fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
         using var preview = media.Open(authorization.Current, "fixture-plugin", "held");
-        var capture = preview.CaptureAsync().AsTask();
+        var capture = preview.CaptureAsync(default).AsTask();
         try
         {
             await WaitForFile(Path.Combine(fixture.ActivationDirectory, "media-entered"));
@@ -130,7 +131,7 @@ public sealed class InstalledContextTests
         var authorization = new MediaAuthorization();
         var media = new MediaPreviewRegistry(authorization);
         using var fixture = new InstallRuntimeFixture(managedMode: "media-wait",
-            portDependencies: new(null, null, null, media, null, null));
+            portDependencies: new(null, null, null, media, null, null, null, null, null, null));
         var owner = fixture.Package.Catalog;
         authorization.Current = new(owner.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
         var installed = await fixture.Session().ApplyAsync(fixture.Prepared, default);
@@ -145,7 +146,7 @@ public sealed class InstalledContextTests
         }
         Assert.True(fixture.Activator.IsPublished("fixture-plugin", installed.ActivationId!.Value));
         using var preview = media.Open(authorization.Current, "fixture-plugin", "held");
-        await Assert.ThrowsAnyAsync<IOException>(async () => await preview.CaptureAsync());
+        await Assert.ThrowsAnyAsync<IOException>(async () => await preview.CaptureAsync(default));
         Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "media-entered")));
         await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));
     }
@@ -158,7 +159,7 @@ public sealed class InstalledContextTests
         var owner = first.Package.Catalog; var other = second.Package.Catalog;
         var foreign = new SecretFieldService(other.Instance, other.Database, other.Lease, other.Resources, other.Index, other.Contracts);
         var error = Assert.Throws<IOException>(() => new InstalledPortFactory(owner.Instance, owner.Database,
-            owner.Lease, owner.Resources, first.Activator, owner.Contracts, owner.Index, new(null, foreign, null, null, null, null)));
+            owner.Lease, owner.Resources, first.Activator, owner.Contracts, owner.Index, new(null, foreign, null, null, null, null, null, null, null, null)));
         Assert.Equal("secret_service_instance_unbound", error.Message);
     }
 

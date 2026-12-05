@@ -137,7 +137,7 @@ public sealed record ConfigurationSyncDecision(bool IsAllowed, string ReasonCode
 public static class ConfigurationSynchronizationPolicy
 {
     public static ConfigurationSyncDecision Evaluate(FileTreeSnapshot saved, FileTreeSnapshot candidate,
-        TimeSpan elapsed, bool isContentValidated, ConfigurationSyncTrigger trigger = ConfigurationSyncTrigger.InitialDetection)
+        TimeSpan elapsed, bool isContentValidated, ConfigurationSyncTrigger trigger)
     {
         RequireTrigger(elapsed, trigger);
         return Evaluate(FileTreePolicy.Prepare(saved), FileTreePolicy.Prepare(candidate), elapsed, isContentValidated, trigger);

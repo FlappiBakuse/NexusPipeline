@@ -1,11 +1,9 @@
+using NexusPipeline.Platform.Storage;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Settings;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -38,7 +36,7 @@ public sealed class NexusStateDatabase
     private readonly System.Collections.Concurrent.ConcurrentDictionary<RuntimeConfigDiagnostic, byte> _storageDiagnostics = new();
     internal IReadOnlyCollection<RuntimeConfigDiagnostic> StorageDiagnostics => _storageDiagnostics.Keys.ToArray();
 
-    internal void RecordStorageDiagnostic(string file, string code, string? member = null)
+    internal void RecordStorageDiagnostic(string file, string code, string? member)
     {
         if (_storageDiagnostics.TryAdd(new(file, 1, code, member), 0))
             new RuntimeDiagnosticLog(_instance, maintenance: false).Append($"{code}: {file} {member}", newLine: true);
@@ -75,29 +73,23 @@ public sealed class NexusStateDatabase
         OperationsChanged.Pulse();
         AdmissionChanged?.Invoke();
     }
-    internal Execution.AttemptReadRegistry? AttemptReads { get; set; }
+    internal RuntimeInstance Instance => _instance;
+    internal IStateDatabaseHooks Hooks { get; }
     internal InstanceLease? RuntimeLease { get; set; }
     internal Processes.ProcessIdentityLease? ExecutorIdentity => OperatingSystem.IsWindows() ? RuntimeLease?.ExecutorIdentity : null;
-    internal ConfigurationCleanupInbox ConfigurationCleanup { get; } = new();
-    internal AutomationConfigStore AutomationConfig { get; }
-    internal ProfileSnapshots Profiles { get; }
-    internal Extensions.ExtensionAssetFiles ExtensionAssets { get; }
-
-    private NexusStateDatabase(RuntimeInstance instance, string? path = null, bool readOnly = false)
+    private NexusStateDatabase(RuntimeInstance instance, string? path, bool readOnly)
     {
         _instance = instance;
         _layout = new(instance);
         DatabasePath = path ?? _layout.Database;
         _readOnly = readOnly;
-        Profiles = new(instance);
-        ExtensionAssets = new(instance.RuntimeRoot);
-        AutomationConfig = new(instance, new RuntimeConfigStore(instance, watch: false), Profiles);
+        Hooks = StorageRuntimeServices.Current.CreateDatabaseHooks(instance);
     }
 
     internal static NexusStateDatabase OpenOrCreate(RuntimeInstance instance, InstanceLease lease)
     {
         lease.VerifyHeld(instance);
-        var state = new NexusStateDatabase(instance) { RuntimeLease = lease };
+        var state = new NexusStateDatabase(instance, null, false) { RuntimeLease = lease };
         state.Initialize();
         return state;
     }
@@ -112,7 +104,7 @@ public sealed class NexusStateDatabase
     {
         instance = RequireInstance(instance);
         using var connection = OpenCurrent(instance, readOnly: true);
-        return new(instance, readOnly: true);
+        return new(instance, readOnly: true, path: null);
     }
 
     internal static NexusStateDatabase Inspected(DatabaseInspection inspection, RuntimeInstance instance)
@@ -123,7 +115,7 @@ public sealed class NexusStateDatabase
     }
 
     public static NexusStateDatabase OpenExisting(RuntimeInstance instance, string diagnosticRoot,
-        IDatabaseStartupAdmission? admission = null, InstanceLease? startupLease = null)
+        IDatabaseStartupAdmission? admission, InstanceLease? startupLease)
     {
         instance = RequireInstance(instance);
         startupLease?.VerifyHeld(instance);
@@ -140,9 +132,9 @@ public sealed class NexusStateDatabase
         else
         {
             using var connection = OpenCurrent(instance, readOnly: true);
-            DatabaseSchema.VerifyCatalog(connection);
+            DatabaseSchema.VerifyCatalog(connection, null);
         }
-        return startupLease is null ? new(instance) : OpenCurrent(instance, startupLease);
+        return startupLease is null ? new(instance, null, false) : OpenCurrent(instance, startupLease);
     }
 
     public static NexusStateDatabase OpenCurrent(RuntimeInstance instance, InstanceLease startupLease)
@@ -151,7 +143,7 @@ public sealed class NexusStateDatabase
         return startupLease.OpenState();
     }
 
-    public static NexusStateDatabase CreateFresh(RuntimeInstance instance, InstanceLease? startupLease = null)
+    public static NexusStateDatabase CreateFresh(RuntimeInstance instance, InstanceLease? startupLease)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Windows runtime required");
         instance = RequireInstance(instance);
@@ -160,8 +152,8 @@ public sealed class NexusStateDatabase
         var lease = startupLease ?? initializationLease!;
         lease.VerifyHeld(instance);
         RequireEmpty();
-        var state = RuntimeStorage.Initialize(instance, lease);
-        return startupLease is null ? new(instance) : state;
+        var state = StorageRuntimeServices.Current.InitializeFresh(instance, lease);
+        return startupLease is null ? new(instance, null, false) : state;
 
         void RequireEmpty()
         {
@@ -223,8 +215,8 @@ public sealed class NexusStateDatabase
             }
             using var connection = Connect(DatabasePath, SqliteOpenMode.ReadOnly);
             if (!Equals(Scalar(connection, "PRAGMA quick_check(1);"), "ok")) return null;
-            DatabaseInspector.VerifyIdentity(connection, InstanceId);
-            DatabaseSchema.VerifyCatalog(connection);
+            DatabaseInspector.VerifyIdentity(connection, InstanceId, null);
+            DatabaseSchema.VerifyCatalog(connection, null);
             return ReadRecovery(connection);
         }
         catch (FileNotFoundException) { return null; }
@@ -252,36 +244,22 @@ public sealed class NexusStateDatabase
             command.Parameters.AddWithValue("$archive", (object?)archive ?? DBNull.Value);
             command.Parameters.AddWithValue("$rebuild", reason is null ? 0 : 1);
             command.ExecuteNonQuery();
-            if (OperatingSystem.IsWindows()) Secrets.CredentialIdentity.Initialize(_instance, connection, transaction);
-            HostSettingsRows.Insert(connection, transaction, new(0, NexusPipeline.Core.Settings.HostSettings.Default));
-            HostSettingsRows.Execute(connection, transaction, "INSERT INTO settings_current(singleton,revision) VALUES(1,0);");
-            HostSettingsRows.Execute(connection, transaction, "INSERT INTO startup_registration_current VALUES(1,NULL);");
+            Hooks.Initialize(connection, transaction);
             transaction.Commit();
         }
         File.Move(stage, DatabasePath);
         return new(reason, archive, null);
     }
 
-    internal async Task RebuildHistoryAsync(CancellationToken stopping)
+    internal void CompleteHistoryRebuild()
     {
-        if (!HistoryRebuildPending) return;
-        foreach (var (summary, path) in Execution.RunSummaryArchive.ReadForRebuild(_instance, stopping))
-        {
-            Write((connection, transaction) =>
-            {
-                Execution.RunSummaryArchive.Index(connection, transaction, summary, path);
-                return 0;
-            });
-            await Task.Yield();
-        }
-        stopping.ThrowIfCancellationRequested();
         Write((connection, transaction) =>
         {
             using var command = DatabaseConnections.Command(connection, transaction,
                 "UPDATE state_identity SET history_rebuild_pending=0 WHERE singleton=1;");
             command.ExecuteNonQuery();
             return 0;
-        });
+        }, false);
         Volatile.Write(ref _historyRebuildPending, 0);
         NotifyAdmissionChanged();
     }
@@ -303,7 +281,7 @@ public sealed class NexusStateDatabase
         if (!File.Exists(path)) return null;
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > 4096) throw new IOException("state_receipt_unrecognized");
-        var receipt = JsonSerializer.Deserialize<Receipt>(input, RuntimeConfigStore.Json);
+        var receipt = JsonSerializer.Deserialize<Receipt>(input, RuntimeDocumentFile.Json);
         if (receipt is null || receipt.InstanceId != _instance.InstanceId ||
             receipt.PendingReason is not (null or "database_corrupt" or "database_missing") ||
             receipt.ArchiveName is { } archive && (System.IO.Path.GetFileName(archive) != archive || !archive.StartsWith("nexus.db.corrupt.", StringComparison.Ordinal)))
@@ -311,7 +289,7 @@ public sealed class NexusStateDatabase
         return receipt;
     }
 
-    private void WriteReceipt(Receipt receipt) => RuntimeConfigStore.Replace(_layout.StateReceipt, RuntimeConfigStore.Encode(receipt));
+    private void WriteReceipt(Receipt receipt) => RuntimeDocumentFile.Replace(_layout.StateReceipt, RuntimeDocumentFile.Encode(receipt));
 
     private NexusStateRecovery ReadRecovery(SqliteConnection connection)
     {
@@ -327,7 +305,7 @@ public sealed class NexusStateDatabase
     internal SqliteConnection Open()
     {
         RuntimeLease?.VerifyHeld(_instance);
-        return DatabaseConnections.Open(DatabasePath, readOnly: _readOnly);
+        return DatabaseConnections.Open(DatabasePath, readOnly: _readOnly, allowPooling: true);
     }
 
     internal static SqliteConnection OpenCurrent(RuntimeInstance instance, bool readOnly)
@@ -337,8 +315,8 @@ public sealed class NexusStateDatabase
         SqliteConnection? connection = null;
         try
         {
-            connection = DatabaseConnections.Open(path, readOnly);
-            DatabaseInspector.VerifyIdentity(connection, instance.InstanceId);
+            connection = DatabaseConnections.Open(path, readOnly, true);
+            DatabaseInspector.VerifyIdentity(connection, instance.InstanceId, null);
             return connection;
         }
         catch (SqliteException error)
@@ -360,19 +338,19 @@ public sealed class NexusStateDatabase
             connection.Open();
             if (mode != SqliteOpenMode.ReadOnly && !Equals(Scalar(connection, "PRAGMA journal_mode=WAL;"), "wal"))
                 throw new IOException("state_database_wal_required");
-            DatabaseConnections.Configure(connection, mode == SqliteOpenMode.ReadOnly);
+            DatabaseConnections.Configure(connection, mode == SqliteOpenMode.ReadOnly, 8192);
             return connection;
         }
         catch { connection.Dispose(); throw; }
     }
 
-    internal T Write<T>(Func<SqliteConnection, SqliteTransaction, T> operation, bool durable = false)
+    internal T Write<T>(Func<SqliteConnection, SqliteTransaction, T> operation, bool durable)
     {
         if (_readOnly) throw new IOException("maintenance_observation_is_read_only");
         RuntimeLease?.VerifyHeld(_instance);
-        using var lease = _writer.Enter();
+        using var lease = _writer.Enter(default);
         var borrowed = DatabaseWriteScope.Borrow(DatabasePath);
-        using var opened = borrowed is null ? DatabaseConnections.Open(DatabasePath) : null;
+        using var opened = borrowed is null ? DatabaseConnections.Open(DatabasePath, false, true) : null;
         var connection = borrowed ?? opened!;
         if (durable) DatabaseConnections.SetDurability(connection, true);
         try { return WriteInside(connection, operation, durable); }
@@ -382,7 +360,7 @@ public sealed class NexusStateDatabase
     private T WriteInside<T>(SqliteConnection connection, Func<SqliteConnection, SqliteTransaction, T> operation, bool durable)
     {
         using var transaction = connection.BeginTransaction(deferred: false);
-        using var changes = new DatabaseChanges(connection);
+        using var changes = new DatabaseChanges(connection, Hooks);
         var committed = false;
         try
         {
@@ -395,14 +373,14 @@ public sealed class NexusStateDatabase
             if (versioned) Interlocked.Increment(ref _committedReadSequence);
             try
             {
-                Profiles.Commit(connection, transaction, () => RuntimeConfigStore.Commit(transaction, () => CommitPublication(() =>
+                Hooks.Commit(connection, transaction, durable, () =>
                 {
                     CommitChanges(transaction, changes);
                     committed = true;
-                })));
+                });
             }
             finally { if (versioned) Interlocked.Increment(ref _committedReadSequence); }
-            ExtensionAssets.PublishCommitted(connection, transaction);
+            Hooks.PublishCommitted(connection, transaction);
             if (changes.Domains != 0)
             {
                 Changes.Pulse();
@@ -415,23 +393,10 @@ public sealed class NexusStateDatabase
             }
             return result;
 
-            void CommitPublication(Action commit)
-            {
-                if (OperatingSystem.IsWindows() && Secrets.SecretBindingManifest.HasChanges(transaction))
-                {
-                    if (!durable) throw new IOException("secret_binding_publication_requires_durable_transaction");
-                    new Secrets.SecretBindingManifest(_instance).Commit(connection, transaction, commit);
-                }
-                else commit();
-            }
         }
         finally
         {
-            if (!committed)
-            {
-                try { Profiles.DiscardUncommitted(transaction); }
-                finally { ExtensionAssets.DiscardUncommitted(transaction); }
-            }
+            if (!committed) Hooks.DiscardUncommitted(transaction);
         }
     }
 
@@ -439,7 +404,7 @@ public sealed class NexusStateDatabase
         ReadCommittedVersion(static database => database._controlStatisticsVersion);
 
     internal DatabaseVersion? ReadInstallationVersion(DatabaseDomain domains) =>
-        ReadCommittedVersion(database => DatabaseVersion.Read(database, null, domains));
+        ReadCommittedVersion(database => DatabaseVersion.Read(database, null, domains, null));
 
     private T? ReadCommittedVersion<T>(Func<NexusStateDatabase, T> read) where T : struct
     {
@@ -456,11 +421,12 @@ public sealed class NexusStateDatabase
         {
             try { transaction.Commit(); break; }
             catch (SqliteException error) when (error.SqliteErrorCode == 5 && attempt < 2)
+            // lint-allow: PERF_NO_BUSY_POLLING - Retry a busy SQLite commit at most twice with a 50 ms backoff.
             { Thread.Sleep(50); }
         }
         if (changes.Domains != 0)
         {
-            ConfigurationCleanup.Record(changes.Rows);
+            Hooks.RecordRows(changes.Rows);
             if (changes.ControlStatistics != 0)
                 _controlStatisticsVersion = _controlStatisticsVersion.Advance(changes.ControlStatistics);
             for (var index = 0; index < DatabaseLayout.Domains.Length; index++)
@@ -509,7 +475,7 @@ public sealed class NexusStateDatabase
 
     public DatabaseSettings ReadSettings()
     {
-        using var connection = DatabaseConnections.Open(DatabasePath);
+        using var connection = DatabaseConnections.Open(DatabasePath, false, true);
         return new(Convert.ToString(DatabaseConnections.Scalar(connection, "PRAGMA main.journal_mode;"), CultureInfo.InvariantCulture)!,
             Convert.ToInt64(DatabaseConnections.Scalar(connection, "PRAGMA main.synchronous;"), CultureInfo.InvariantCulture),
             Convert.ToInt64(DatabaseConnections.Scalar(connection, "PRAGMA foreign_keys;"), CultureInfo.InvariantCulture),
@@ -517,7 +483,7 @@ public sealed class NexusStateDatabase
     }
 
     public OperationAcceptance Accept(OperationIdentity identity, DateTimeOffset acceptedAt)
-        => Write((connection, transaction) => OperationRows.Accept(connection, transaction, identity, acceptedAt));
+        => Write((connection, transaction) => OperationRows.Accept(connection, transaction, identity, acceptedAt), false);
 
     public DatabaseBackup BackupTo(string destinationPath) =>
         DatabaseBackupStore.Create(this, destinationPath);

@@ -14,7 +14,7 @@ public sealed class ScopeInventoryTests
     public async Task WaitsForCleanup()
     {
         using var fixture = new BoundPackageFixture(); fixture.Publish();
-        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources);
+        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources, null);
         var cleanupEntered = NewSignal(); var finishCleanup = NewSignal();
         var scope = await owner.ActivateManagedAsync(fixture.ManifestBytes, "fixture-plugin", (_, _) =>
             new CallbackExtension(async lifetime => await lifetime.OwnAsync(new CallbackResource(async () =>
@@ -41,7 +41,7 @@ public sealed class ScopeInventoryTests
     public async Task KeepsRunningCallbacks()
     {
         using var fixture = new BoundPackageFixture();
-        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources);
+        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources, null);
         var callbackEntered = NewSignal(); var finishActivation = NewSignal();
         var activating = owner.ActivateManagedAsync(fixture.ManifestBytes, "fixture-plugin", (_, _) =>
             new CallbackExtension(async _ => { callbackEntered.TrySetResult(); await finishActivation.Task; }), default).AsTask();
@@ -59,7 +59,7 @@ public sealed class ScopeInventoryTests
     public async Task RejectsFailedCleanup()
     {
         using var fixture = new BoundPackageFixture();
-        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources);
+        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources, null);
         _ = await owner.ActivateManagedAsync(fixture.ManifestBytes, "fixture-plugin", (_, _) =>
             new CallbackExtension(async scope => await scope.OwnAsync(new CallbackResource(
                 () => ValueTask.FromException(new IOException("controlled_cleanup_failure"))))), default);
@@ -73,7 +73,7 @@ public sealed class ScopeInventoryTests
     public async Task RespectsForeignReferences()
     {
         using var fixture = new BoundPackageFixture();
-        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources);
+        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources, null);
         var operation = Guid.NewGuid();
         using var pin = fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), [new("extension:fixture-plugin", ResourceClaimMode.Reference)]).Lease!;
         using var none = await owner.ReserveForApplyAsync(operation, "fixture-plugin", default);
@@ -90,7 +90,7 @@ public sealed class ScopeInventoryTests
     public async Task KeepsCancelledReservation()
     {
         using var fixture = new BoundPackageFixture();
-        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources);
+        var owner = new ExtensionActivator(fixture.Catalog.Contracts, fixture.Catalog.Lease, fixture.Catalog.Resources, null);
         await using var scope = await owner.ActivateManagedAsync(fixture.ManifestBytes, "fixture-plugin",
             (_, _) => new CallbackExtension(_ => ValueTask.CompletedTask), default);
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();

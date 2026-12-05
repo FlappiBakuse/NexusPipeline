@@ -1,10 +1,10 @@
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -16,8 +16,8 @@ public sealed class OperationIndexTests
     [InlineData(2)]
     public void RejectsAlteredIndexes(int kind)
     {
-        var instance = CreateInstance(); var database = NexusStateDatabase.CreateFresh(instance);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath))
+        var instance = CreateInstance(); var database = NexusStateDatabase.CreateFresh(instance, null);
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, false, true))
         {
             using var command = connection.CreateCommand();
             command.CommandText = kind switch
@@ -37,16 +37,16 @@ public sealed class OperationIndexTests
     [Fact(DisplayName = "Unbound Cancellation Is Rejected Before Parent Dispatch And By Complete Inventory")]
     public void RejectsUnboundCancellation()
     {
-        var instance = CreateInstance(); var database = NexusStateDatabase.CreateFresh(instance);
+        var instance = CreateInstance(); var database = NexusStateDatabase.CreateFresh(instance, null);
         database.Accept(new OperationIdentity(Guid.NewGuid(), "subject", new string('a', 64), "execution.cancel"), DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
             ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction, Guid.NewGuid())).Message);
         Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
-            ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction)).Message);
+            ExecutionCancellationRows.RequireRecognizedTargets(connection, transaction, default)).Message);
         Assert.Equal("execution_cancel_operation_unbound", Assert.Throws<IOException>(() =>
-            NexusPipeline.Platform.Storage.Execution.ExecutionCancellationStore.VerifyInventory(instance, database, new())).Message);
+            NexusPipeline.Platform.Execution.ExecutionCancellationStore.VerifyInventory(instance, database, new(), 128)).Message);
     }
 
     private static RuntimeInstance CreateInstance() => new InstanceRoot(new()).OpenOrCreate(Path.Combine(

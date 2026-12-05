@@ -1,5 +1,5 @@
 using NexusPipeline.Core.Control;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using System.Runtime.Versioning;
 using System.Text.Json;
 
@@ -20,7 +20,7 @@ internal sealed class LocalExtensionControl(ControlAuthentication authority, Ext
         app.MapPost(Route + "/scan", async (HttpContext context) =>
         {
             _ = RequireLocal(context, false);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             if (body.Root.ValueKind != JsonValueKind.Object || body.Root.EnumerateObject().Any())
                 throw new ControlRequestException(400, "request_body_invalid");
             return Results.Json(await packages.ScanLocalIntakeAsync().WaitAsync(context.RequestAborted));
@@ -28,7 +28,7 @@ internal sealed class LocalExtensionControl(ControlAuthentication authority, Ext
         app.MapPost(Route + "/enable", async (HttpContext context) =>
         {
             var request = RequireLocal(context, true);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             if (body.Root.ValueKind != JsonValueKind.Object || body.Root.EnumerateObject().Count() != 2 ||
                 !body.Root.TryGetProperty("candidateId", out var candidate) || candidate.ValueKind != JsonValueKind.String ||
                 !body.Root.TryGetProperty("operationId", out var operation))

@@ -5,7 +5,7 @@ import { ControlClient } from '../../apps/web/src/control/client';
 import type { MediaPool } from '../../apps/web/src/control/media-pool';
 
 export async function loaderContract(check: (value: unknown, name: string) => void): Promise<void> {
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   const activationId = '11111111-1111-4111-8111-111111111111';
   const entries = ['fast-fixture', 'slow-fixture'].map(extensionId => ({ activationId, manifest: {
     format: 'nexus.extension.manifest', version: 1, extensionId, artifactName: 'Fixture', displayName: 'Fixture',

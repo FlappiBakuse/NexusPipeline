@@ -1,6 +1,6 @@
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Windows;
 using Xunit;
 
@@ -16,20 +16,20 @@ public sealed class ControlTokenTests
         using var fixture = SecretTestRuntime.Create();
         var dialog = new ControlledDialog();
         await using var service = new ControlTokenService(fixture.Instance, fixture.Database, fixture.Lease,
-            fixture.Resources, fixture.Service, null, dialog);
+            fixture.Resources, fixture.Service, null, dialog, default);
         using var value = new SecretValue(Token);
         var operation = Guid.NewGuid();
-        var pending = service.ChangeAsync(operation, 0, SecretDisposition.Set, value);
+        var pending = service.ChangeAsync(operation, 0, SecretDisposition.Set, value, true);
         await dialog.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False((await fixture.Service.GetStateAsync(SecretFieldKey.HostControlBearer(fixture.Instance.InstanceId), default)).IsConfigured);
-        var repeated = service.ChangeAsync(operation, 0, SecretDisposition.Set, value);
+        var repeated = service.ChangeAsync(operation, 0, SecretDisposition.Set, value, true);
         Assert.False(pending.IsCompleted); Assert.False(repeated.IsCompleted);
-        Assert.Throws<OperationConflictException>(() => { _ = service.ChangeAsync(operation, 1, SecretDisposition.Set, value); });
+        Assert.Throws<OperationConflictException>(() => { _ = service.ChangeAsync(operation, 1, SecretDisposition.Set, value, true); });
         dialog.Answer.TrySetResult(true);
         var saved = await pending.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(saved.IsConfigured); Assert.Equal(1, saved.Revision);
         Assert.Equal(saved, await repeated.WaitAsync(TimeSpan.FromSeconds(15)));
-        Assert.Equal(saved, await service.ChangeAsync(operation, 0, SecretDisposition.Set, value));
+        Assert.Equal(saved, await service.ChangeAsync(operation, 0, SecretDisposition.Set, value, true));
         Assert.Equal(1, dialog.Calls);
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, fixture.Service);
         Assert.IsType<VerifiedControlBearer>(verifier.Verify(Token));
@@ -42,16 +42,16 @@ public sealed class ControlTokenTests
         using var fixture = SecretTestRuntime.Create();
         var dialog = new ControlledDialog();
         await using var service = new ControlTokenService(fixture.Instance, fixture.Database, fixture.Lease,
-            fixture.Resources, fixture.Service, null, dialog);
+            fixture.Resources, fixture.Service, null, dialog, default);
         using var value = new SecretValue(Token);
         var operation = Guid.NewGuid();
-        var work = service.ChangeAsync(operation, 0, SecretDisposition.Set, value);
+        var work = service.ChangeAsync(operation, 0, SecretDisposition.Set, value, true);
         await dialog.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(service.Cancel(operation));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await work);
         var state = await fixture.Service.GetStateAsync(SecretFieldKey.HostControlBearer(fixture.Instance.InstanceId), default);
         Assert.Equal(0, state.Revision); Assert.False(state.IsConfigured);
-        Assert.Null(new NexusPipeline.Platform.Storage.Operations.OperationQueryService(fixture.Instance, fixture.Lease, fixture.Database)
+        Assert.Null(new NexusPipeline.Platform.Storage.Sqlite.OperationQueryService(fixture.Instance, fixture.Lease, fixture.Database)
             .Read(operation, "host/" + fixture.Instance.InstanceId.ToString("D") + "/control-bearer"));
     }
 
@@ -60,7 +60,7 @@ public sealed class ControlTokenTests
     {
         using var fixture = SecretTestRuntime.Create();
         await using var service = new ControlTokenService(fixture.Instance, fixture.Database, fixture.Lease,
-            fixture.Resources, fixture.Service);
+            fixture.Resources, fixture.Service, null, default);
         using var value = new SecretValue(Token);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();

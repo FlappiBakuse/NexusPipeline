@@ -7,7 +7,7 @@ namespace NexusPipeline.Host.Control.Http;
 
 internal sealed class ControlQueryValues(IQueryCollection query, params string[] allowed)
 {
-    internal void Validate(int maximumValueLength = 256)
+    internal void Validate(int maximumValueLength)
     {
         if (maximumValueLength is < 1 or > 1024) throw Invalid();
         if (query.Any(pair => !allowed.Contains(pair.Key, StringComparer.Ordinal) ||

@@ -24,7 +24,7 @@ internal static class EffectCrashFixture
             var instance = new InstanceRoot(contracts).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, contracts);
             var journal = input.GetProperty("journal").Deserialize<RegisteredJournal>()!;
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"), null, null);
             var gate = new JournalEffectGate(database);
             if (mode == "inspect")
             {
@@ -37,7 +37,7 @@ internal static class EffectCrashFixture
             }
             if (mode is not ("accepted" or "entered" or "sealed")) return 2;
             new OperationRecoveryStore(database).AcceptPrepared(new(journal.OperationId, "fixture-gate-crash", journal.PlanDigest, "fixture.effect-gate"),
-                journal, [], DateTimeOffset.UtcNow);
+                journal, [], DateTimeOffset.UtcNow, null);
             if (mode == "entered") gate.Enter(journal, 1);
             if (mode == "sealed") gate.SealUnentered(journal, 1);
             OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", gate = gate.Read(journal.JournalId), processId = Environment.ProcessId });

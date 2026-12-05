@@ -31,7 +31,7 @@ internal static class FileEffectRows
         }
     }
 
-    internal static IReadOnlyList<FileEffect> Read(SqliteConnection connection, Guid? journalId, SqliteTransaction? transaction = null)
+    internal static IReadOnlyList<FileEffect> Read(SqliteConnection connection, Guid? journalId, SqliteTransaction? transaction)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;

@@ -5,8 +5,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using WireTarget = NexusPipeline.Platform.Serialization.Protocol.ExecutionTarget;
 
@@ -91,7 +91,7 @@ public sealed class TargetInputsTests
         Assert.Equal(before, fixture.Base.Counts());
         var blobs = new RuntimePayloadStore(source.Instance, new());
         Assert.Throws<IOException>(() => ExecutionTargetInputs.Capture(target, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
-            blobs, source.Instance.InstanceId));
+            blobs, source.Instance.InstanceId, null, null, null));
         Assert.False(File.Exists(fixture.Marker + ".started"));
         Assert.Equal(before, fixture.Base.Counts());
     }
@@ -101,12 +101,12 @@ public sealed class TargetInputsTests
     {
         using var fixture = new MuMuDiscoveryFixture();
         using var discovery = fixture.Prepare();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         var before = fixture.Base.Counts();
         var (root, definition) = Definition(fixture);
         var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
         var target = Assert.IsType<WireTarget>(ExecutionTargetInputs.Capture(definition,
-            new Dictionary<Guid, AutomationRoot> { [root.Id] = root }, blobs, fixture.Base.Source.Instance.InstanceId, discovery));
+            new Dictionary<Guid, AutomationRoot> { [root.Id] = root }, blobs, fixture.Base.Source.Instance.InstanceId, discovery, null, null));
         Assert.Equal("mumu", target.Android!.Driver);
         Assert.Equal(3, target.Android.Mapping!.Index);
         Assert.Equal(16384, target.Android.Mapping.EndpointPort);
@@ -146,11 +146,11 @@ public sealed class TargetInputsTests
     {
         using var fixture = new MuMuDiscoveryFixture();
         using var discovery = fixture.Prepare();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         var (root, definition) = Definition(fixture);
         var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
         var target = ExecutionTargetInputs.Capture(definition, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
-            blobs, fixture.Base.Source.Instance.InstanceId, discovery)!;
+            blobs, fixture.Base.Source.Instance.InstanceId, discovery, null, null)!;
         using var draft = fixture.Base.Source.Prepare(new BindingTarget(fixture.Base.Source.OtherBinding));
         var original = Assert.IsType<FrozenExecutionPlan>(draft.ReadPlan()).ReadWire();
         var android = target.Android!;

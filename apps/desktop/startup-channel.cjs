@@ -40,7 +40,7 @@ function connectStartup(config) {
       let end;
       while ((end = pending.indexOf(10)) >= 0) {
         if (end > 16384) throw new Error('desktop_startup_frame_limit');
-        const value = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(pending.subarray(0, end)));
+        const value = strictJson(new TextDecoder('utf-8', { fatal: true }).decode(pending.subarray(0, end)), {});
         pending = pending.subarray(end + 1);
         if (value.kind === 'menu') {
           if (!Number.isInteger(value.action) || value.action < 0 || value.action > 3) throw new Error('desktop_menu_invalid');

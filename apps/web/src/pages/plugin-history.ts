@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { arrayValue, objectValue } from '../control/client';
 
 export function usePluginHistory(store: RecordsStore, visible: () => boolean, pending: () => unknown, revision: () => number) {
@@ -7,7 +7,7 @@ export function usePluginHistory(store: RecordsStore, visible: () => boolean, pe
     historyNext = ref<number | null>(null),
     historyBusy = ref(false);
   let historyOwner: AbortController | undefined;
-  async function loadHistory(reset = true): Promise<void> {
+  async function loadHistory(reset: boolean): Promise<void> {
     historyOwner?.abort();
     if (!visible() || !store.can('operations.read')) return;
     const offset = reset ? 0 : historyNext.value;
@@ -36,7 +36,7 @@ export function usePluginHistory(store: RecordsStore, visible: () => boolean, pe
     [visible, pending, revision, () => store.state.preparationRevision],
     ([active, operation]) => {
       if (!active) historyOwner?.abort();
-      else if (!operation) void loadHistory();
+      else if (!operation) void loadHistory(true);
     },
     { immediate: true }
   );

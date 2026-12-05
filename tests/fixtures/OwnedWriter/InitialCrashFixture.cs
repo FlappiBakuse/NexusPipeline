@@ -4,8 +4,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Configuration;
 
 internal static class InitialCrashFixture
 {
@@ -21,7 +22,7 @@ internal static class InitialCrashFixture
             var actions = new[] { ("preserve-original", FileEffectAction.PreserveOriginal), ("install-candidate", FileEffectAction.InstallCandidate),
                 ("retire-candidate", FileEffectAction.RetireCandidate), ("restore-original", FileEffectAction.RestoreOriginal) };
             registry.AcceptPrepared(new(plan.OperationId, "fixture-subject", new string('a', 64), "configuration.exchange"), registered,
-                actions.Select(item => new FileEffect(plan.JournalId, item.Item1, item.Item2, FileEffectState.Pending, reference.Sha256, null)).ToArray(), DateTimeOffset.UtcNow);
+                actions.Select(item => new FileEffect(plan.JournalId, item.Item1, item.Item2, FileEffectState.Pending, reference.Sha256, null)).ToArray(), DateTimeOffset.UtcNow, null);
             OwnedFixtureEvidence.WriteReport(report, new { status = "faultReady", faultPoint = "accepted-before-initial-journal", processId = Environment.ProcessId });
             await Task.Delay(Timeout.InfiniteTimeSpan);
             return 0;
@@ -31,7 +32,7 @@ internal static class InitialCrashFixture
         {
             OwnedFixtureEvidence.VerifyStopped(input, instance.InstanceId, id);
             return new(instance.InstanceId, id, true, WriterState.Stopped);
-        });
+        }, null);
         var result = handler.Prepare(registry.ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId)).Execute();
         var status = result == JournalRecoveryResult.NotExecuted ? "notExecuted" : result == JournalRecoveryResult.AlreadyCompleted ? "alreadyCompleted" : result.ToString().ToLowerInvariant();
         OwnedFixtureEvidence.WriteReport(report, new { status, phase = registry.ReadSnapshot().Journals.Single(item => item.JournalId == plan.JournalId).Phase.ToString().ToLowerInvariant() });

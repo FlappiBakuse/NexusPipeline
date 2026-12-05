@@ -32,7 +32,7 @@ internal static class MaintenanceStartupFixture
                     }
                     registered = true;
                     if (mode == "fail-registration") throw new IOException("controlled_registration_failure");
-                });
+                }, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (!File.Exists(marker)) await Task.Delay(10, deadline.Token);
         }

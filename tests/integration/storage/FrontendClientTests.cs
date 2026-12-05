@@ -40,7 +40,7 @@ public sealed class FrontendClientTests
         var revoked = false;
         var caller = new AuthenticatedControlRequest(ControlOrigin.Remote, "remote:one", null, () =>
             !revoked ? new(false, false) : throw new UnauthorizedAccessException("fixture_revoked"));
-        var clients = new FrontendClients(TimeProvider.System);
+        var clients = new FrontendClients(TimeProvider.System, default);
         var first = clients.Create(caller, "http://one"); var second = clients.Create(caller, "http://one");
         Assert.NotEqual(first.ClientId, second.ClientId); Assert.NotEqual(first.Token, second.Token);
         var accepted = clients.Resolve(first.Token, caller, "http://one");
@@ -56,7 +56,7 @@ public sealed class FrontendClientTests
     [Fact(DisplayName = "Retirement And Expiry Invalidate Already Accepted Client Work Without Revoking Other Clients")]
     public void RetiresAcceptedClient()
     {
-        var clock = new Clock(); var clients = new FrontendClients(clock); var caller = Caller("remote:one");
+        var clock = new Clock(); var clients = new FrontendClients(clock, default); var caller = Caller("remote:one");
         var first = clients.Create(caller, "http://one"); var second = clients.Create(caller, "http://one");
         var accepted = clients.Resolve(first.Token, caller, "http://one");
         clients.Retire(first.Token, caller, "http://one");
@@ -70,7 +70,7 @@ public sealed class FrontendClientTests
     [Fact(DisplayName = "The Host Bounds Live Frontend Clients And Reclaims Only Expired Grants")]
     public void BoundsLiveClients()
     {
-        var clock = new Clock(); var clients = new FrontendClients(clock); var caller = Caller("remote:one");
+        var clock = new Clock(); var clients = new FrontendClients(clock, default); var caller = Caller("remote:one");
         var first = clients.Create(caller, "http://one");
         for (var index = 1; index < 128; index++) _ = clients.Create(caller, "http://one");
         Assert.Throws<ControlRequestException>(() => clients.Create(caller, "http://one"));
@@ -88,8 +88,8 @@ public sealed class FrontendClientTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
         var authority = new ControlAuthentication(Guid.NewGuid(), false, null,
-            () => new(0, HostSettings.Default), null!, TimeProvider.System);
-        var clients = new FrontendClients(TimeProvider.System);
+            () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var clients = new FrontendClients(TimeProvider.System, default);
         app.Use((context, next) => authority.InvokeAsync(context, next));
         clients.Map(app, authority);
         app.MapGet("/control/v1/client-proof", (HttpContext context) =>

@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -30,7 +30,7 @@ public sealed class InstalledCompilerTests
         {
             var running = registry.UseAsync("fixture-plugin", "project", async (provider, check) =>
             {
-                using var source = new SelectedSourcePort(selected, check, default); retained = source;
+                using var source = new SelectedSourcePort(selected, check, default, null); retained = source;
                 var discovered = await provider.DiscoverAsync(source, JsonSerializer.SerializeToElement(new { }), default);
                 Assert.True(discovered.GetProperty("Exists").GetBoolean());
                 var result = await provider.CompileAsync(source, JsonSerializer.SerializeToElement(new { wait = cancel }), default);

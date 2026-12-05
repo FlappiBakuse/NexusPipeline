@@ -1,8 +1,8 @@
 using System.Text;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -86,7 +86,7 @@ public sealed class ProjectConfigTests
     {
         using var fixture = new ProjectSourceFixture(configuration: true); using var other = new ProjectSourceFixture(); using var source = fixture.Open();
         Assert.Throws<IOException>(() => new ProjectConfigMounts(other.Catalog.Instance, other.Catalog.Database,
-            other.Catalog.Lease, other.Catalog.Resources, source));
+            other.Catalog.Lease, other.Catalog.Resources, source, null, null, default));
         using var mounts = Open(fixture, source);
         Assert.Throws<IOException>(() => mounts.TryRead("CONFIG/local.json", out _, default));
         Assert.Throws<IOException>(() => mounts.TryRead("config/LOCAL.JSON", out _, default));
@@ -94,5 +94,5 @@ public sealed class ProjectConfigTests
     }
 
     private static ProjectConfigMounts Open(ProjectSourceFixture fixture, SelectedProjectSource source) =>
-        new(fixture.Catalog.Instance, fixture.Catalog.Database, fixture.Catalog.Lease, fixture.Catalog.Resources, source);
+        new(fixture.Catalog.Instance, fixture.Catalog.Database, fixture.Catalog.Lease, fixture.Catalog.Resources, source, null, null, default);
 }

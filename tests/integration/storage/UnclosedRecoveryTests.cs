@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
@@ -5,9 +6,9 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -53,17 +54,17 @@ public sealed class UnclosedRecoveryTests
         File.WriteAllBytes(input + ".stopped", JsonSerializer.SerializeToUtf8Bytes(stopped));
         using var lease = InstanceLease.Acquire(source.Instance, new());
         var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "recovery-inspection"),
-            new JournalStartupAdmission(source.Instance, new()));
+            new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
         var roots = new PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(source.Instance, new(), database, roots).Recover(lease);
+        var index = new StartupJournalRecovery(source.Instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady); Assert.NotEmpty(index.Current.Isolations);
         Assert.Equal(JournalPhase.Quarantined, new OperationRecoveryStore(database).ReadJournal(journalId).Phase);
         Assert.Null(new AttemptReceiptStore(database).Read(binding.AttemptId));
         Assert.Null(new JobClosureStore(source.Instance, database, new()).ReadForExecutionEvidence(journalId,
-            binding.WriterId, binding.JobName, binding.SessionId));
+            binding.WriterId, binding.JobName, binding.SessionId, null));
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
         var before = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
-        _ = new StartupJournalRecovery(source.Instance, new(), database, roots).Recover(lease);
+        _ = new StartupJournalRecovery(source.Instance, new(), database, roots, null).Recover(lease);
         var after = new OperationStateStore(source.Instance, new()).ReadAllRevisions(journalId).Select(item => item.Export()).ToArray();
         Assert.Equal(before.Length, after.Length);
         for (var i = 0; i < before.Length; i++) Assert.Equal(before[i], after[i]);

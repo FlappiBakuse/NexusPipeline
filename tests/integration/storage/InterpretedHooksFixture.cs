@@ -6,8 +6,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -98,7 +98,7 @@ internal sealed class InterpretedHooksFixture : IDisposable
             var current = Source.Definitions.Read();
             FrozenPre = ExecutionHookInputs.Read(current.Bindings.Single(binding => binding.Id == Binding.Id), WorkingDirectory,
                 new() { VolumeSerial = PhysicalObjectIdentity.Read(WorkingDirectory).VolumeSerial, FileId = PhysicalObjectIdentity.Read(WorkingDirectory).FileId },
-                current.Roots.ToDictionary(root => root.Id))!.Single(hook => hook.Role == "preHook");
+                current.Roots.ToDictionary(root => root.Id), null)!.Single(hook => hook.Role == "preHook");
             if (accept) Accepted = Base.Base.Service.Start(Guid.NewGuid(), ExecutionHooksFixture.Subject,
                 Source.Request(new BindingTarget(Source.BindingA)), DateTimeOffset.UtcNow);
             else Accepted = null!;
@@ -109,7 +109,7 @@ internal sealed class InterpretedHooksFixture : IDisposable
     internal void Cancel()
     {
         var state = AttemptWriterState.Read(Source.Instance, Source.Database, new(), Accepted.JournalId);
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionHooksFixture.Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }

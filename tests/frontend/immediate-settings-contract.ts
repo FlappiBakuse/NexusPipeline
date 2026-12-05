@@ -19,7 +19,7 @@ export async function immediateSettingsContract(check: Check): Promise<void> {
     read: async () => snapshot, inspect: async () => undefined,
     write: async value => {
       writes.push(value.id); if (writes.length === 1) await held;
-      if (value.revision !== snapshot.revision) throw new ControlFailure(409, 'revision_conflict');
+      if (value.revision !== snapshot.revision) throw new ControlFailure(409, 'revision_conflict', undefined, undefined, false);
       snapshot = { revision: value.revision + 1, values: value.values }; return snapshot;
     } });
   const first = writer.patch({ enabled: true });

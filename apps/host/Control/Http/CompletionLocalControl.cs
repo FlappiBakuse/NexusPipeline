@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Control;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -13,7 +13,7 @@ internal sealed class CompletionLocalControl(CompletionActionService completion,
         app.MapGet("/control/v1/completion/pending", (HttpContext context) =>
         {
             authority.Require(context, ControlCapability.StatusRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             var pending = completion.PendingOperationId is { } id ? completion.Read(id) : null;
             return Results.Json(new { operationId = pending?.OperationId, action = pending?.Frozen.Action.ToString(),
                 phase = pending?.Phase.ToString(), notBeforeUtc = pending?.NotBeforeUtc, serverTimeUtc = DateTimeOffset.UtcNow,
@@ -24,10 +24,10 @@ internal sealed class CompletionLocalControl(CompletionActionService completion,
         {
             var request = authority.Require(context, ControlCapability.CompletionLocal);
             if (request.Origin != ControlOrigin.Local || !RequestAuthority.IsAllowed(context)) return Results.StatusCode(403);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             using var body = await SecretRequestBody.ReadAsync(context, 0);
             try { await completion.CancelLocalAsync(ControlQueryValues.Id(operationId), context.RequestAborted); }
-            catch (InvalidOperationException) { return ControlErrors.Result(409, "completion_not_cancellable"); }
+            catch (InvalidOperationException) { return ControlErrors.Result(409, "completion_not_cancellable", default); }
             return Results.Json(new { cancelled = true });
         });
         app.MapPost("/control/v1/local/completion/revoke", async (HttpContext context) =>

@@ -34,7 +34,7 @@ public sealed class BrowserLoginTests
         var waiting = service.WaitForOffersAsync(fixture.Native, stopping.Token);
         Assert.False(waiting.IsCompleted);
         clock.Now += TimeSpan.FromSeconds(10); Assert.True(service.CanCapture(fixture.Access));
-        var capture = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        var capture = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         var offer = Assert.Single(await waiting.WaitAsync(TimeSpan.FromSeconds(2)));
         using var secret = new SecretValue("synthetic");
         service.Complete(fixture.Native, offer.CaptureId, offer.Nonce, "completed", new Dictionary<string, SecretValue> { ["token"] = secret });
@@ -54,7 +54,7 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "A Rejected Login Candidate Keeps The Same Capture Until Accepted And Native Cleanup Completes")]
     public async Task ContinuesRejectedLogin()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(); service.Poll(fixture.Native);
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null); service.Poll(fixture.Native);
         var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { },
             fixture.Callback.Token, default, (candidate, _) =>
             {
@@ -79,9 +79,9 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "Native Capture Copies Confirmed Secret Material Only After Its Exact Peer Cleanup Acknowledgment")]
     public async Task CompletesOwnedCapture()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions();
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null);
         Assert.False(service.CanCapture(fixture.Access)); Assert.Empty(service.Poll(fixture.Native));
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         var offer = Assert.Single(service.Poll(fixture.Native));
         using var value = new SecretValue("synthetic");
         var values = new Dictionary<string, SecretValue> { ["token"] = value };
@@ -100,8 +100,8 @@ public sealed class BrowserLoginTests
     [InlineData(true)]
     public async Task DrainsCanceledCapture(bool clientEnds)
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(); service.Poll(fixture.Native);
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null); service.Poll(fixture.Native);
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         var offer = Assert.Single(service.Poll(fixture.Native));
         if (clientEnds) fixture.Frontend.Cancel(); else fixture.Callback.Cancel();
         Assert.False(pending.IsCompleted); Assert.True(Assert.Single(service.Poll(fixture.Native)).IsCanceled);
@@ -113,8 +113,8 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "Disposing Native Binding Is Not Physical Exit Proof While Actual Exit Releases A Canceled Capture")]
     public async Task RequiresNativeExit()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(); service.Poll(fixture.Native);
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null); service.Poll(fixture.Native);
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         service.Poll(fixture.Native); fixture.NativeLife.Cancel(); Assert.False(pending.IsCompleted);
         fixture.Exited.SetResult();
         Assert.Equal("browser_login_native_exited", (await Assert.ThrowsAsync<IOException>(() => pending)).Message);
@@ -123,11 +123,11 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "Only One Pending Capture Per Actual Client Is Allowed And An Unoffered Cancel Needs No Window Cleanup")]
     public async Task BoundsClientCapture()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions();
-        await Assert.ThrowsAsync<IOException>(() => service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask());
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null);
+        await Assert.ThrowsAsync<IOException>(() => service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask());
         service.Poll(fixture.Native);
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
-        await Assert.ThrowsAsync<IOException>(() => service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask());
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
+        await Assert.ThrowsAsync<IOException>(() => service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask());
         fixture.Callback.Cancel(); await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.Empty(service.Poll(fixture.Native));
     }
@@ -135,8 +135,8 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "Malformed Captured Material Cannot Become A Successful Login Even With A Genuine Native Peer")]
     public async Task RejectsIncompleteCapture()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(); service.Poll(fixture.Native);
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null); service.Poll(fixture.Native);
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         var offer = Assert.Single(service.Poll(fixture.Native)); using var secret = new SecretValue("contains space");
         service.Complete(fixture.Native, offer.CaptureId, offer.Nonce, "completed", new Dictionary<string, SecretValue> { ["token"] = secret });
         Assert.Equal("browser_login_capture_incomplete", (await Assert.ThrowsAsync<IOException>(() => pending)).Message);
@@ -145,8 +145,8 @@ public sealed class BrowserLoginTests
     [Fact(DisplayName = "A Cleanup Timeout Fails Stop Without Releasing The Pending Capture Or Accepting A Late Secret")]
     public async Task PreservesUnconfirmedCleanup()
     {
-        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(); service.Poll(fixture.Native);
-        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default).AsTask();
+        using var fixture = new Fixture(); await using var service = new BrowserLoginSessions(null); service.Poll(fixture.Native);
+        var pending = service.CaptureAsync(fixture.Access, "fixture", Guid.NewGuid(), Guid.NewGuid(), Policy(), () => { }, fixture.Callback.Token, default, null).AsTask();
         var offer = Assert.Single(service.Poll(fixture.Native));
         Assert.Equal("browser_login_cleanup_unconfirmed", (await Assert.ThrowsAsync<IOException>(() => service.StopAsync(TimeSpan.FromMilliseconds(20)).AsTask())).Message);
         Assert.False(pending.IsCompleted); Assert.True(Assert.Single(service.Poll(fixture.Native)).IsCanceled);

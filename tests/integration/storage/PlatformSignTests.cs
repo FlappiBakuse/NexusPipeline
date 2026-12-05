@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -39,7 +39,7 @@ public sealed class PlatformSignTests
         Assert.All(results, result => Assert.Contains(result.GetProperty("code").GetString(), lostResponse ? new[] { "already", "effect_unknown" } : ["already"]));
         Assert.Equal(14, http.Submissions); Assert.Equal(lostResponse ? 1 : 2, http.Rotations);
         Assert.Contains("fp-it.portal101.cn", http.Origins); Assert.Contains("zonai.skland.com", http.Origins); Assert.Contains("zonai.skport.com", http.Origins);
-        WorkEffectInventory.Verify(fixture.Catalog.Instance, fixture.Catalog.Database, new());
+        WorkEffectInventory.Verify(fixture.Catalog.Instance, fixture.Catalog.Database, new(), true, null);
         new SecretDocumentInventory(fixture.Catalog.Instance, fixture.Catalog.Database, new()).Verify(); inputs.VerifyUnchanged();
 
         async Task<Guid> Save(string name)
@@ -55,7 +55,7 @@ public sealed class PlatformSignTests
         }
         long Count(string sql)
         {
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var query = connection.CreateCommand(); query.CommandText = sql; return (long)query.ExecuteScalar()!;
         }
     }

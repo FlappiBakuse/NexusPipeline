@@ -22,19 +22,19 @@ public sealed class ManualContractTests
         await using var scope = await fixture.ActivateAsync();
         Assert.Equal(planning ? 1 : 0, fixture.Registry.PublishedPlanningEntries().Count);
         var entry = fixture.Registry.RequireManualEntry("fixture", "daily");
-        var observed = await entry.ReadManualAsync(fixture.Invocation.SubjectId);
+        var observed = await entry.ReadManualAsync(fixture.Invocation.SubjectId, default);
         Assert.NotNull(observed); Assert.Equal(7, observed.Task.Revision);
         Assert.Equal(handler.Saved.ScheduledTaskIds.Select(Guid.Parse), observed.Task.ScheduledTaskIds);
-        Assert.Null(await entry.ReadManualAsync(Guid.NewGuid()));
-        var result = await entry.DispatchManualAsync(new(fixture.Invocation, 7));
+        Assert.Null(await entry.ReadManualAsync(Guid.NewGuid(), default));
+        var result = await entry.DispatchManualAsync(new(fixture.Invocation, 7), default);
         Assert.Equal(BusinessOutcome.NotApplicable, result.Business);
         Assert.Equal(1, handler.Calls); Assert.Equal(7, handler.Last!.TaskRevision);
         Assert.Equal(fixture.Invocation.RunId.ToString("D"), handler.Last.Invocation.RunId);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(fixture.Invocation, 8)).AsTask());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(fixture.Invocation, 8), default).AsTask());
         Assert.Equal(1, handler.Calls);
         if (planning)
         {
-            var plans = await Assert.Single(fixture.Registry.PublishedPlanningEntries()).ReadPlansAsync();
+            var plans = await Assert.Single(fixture.Registry.PublishedPlanningEntries()).ReadPlansAsync(default);
             var plan = Assert.Single(plans.Plans.Tasks);
             Assert.Equal(fixture.Invocation.SubjectId, plan.OwnerTaskId); ManualWorkPolicy.RequirePlan(observed.Task, plan);
         }
@@ -64,7 +64,7 @@ public sealed class ManualContractTests
         };
         await using var scope = await fixture.ActivateAsync();
         var entry = fixture.Registry.RequireManualEntry("fixture", "daily");
-        var error = await Record.ExceptionAsync(() => entry.ReadManualAsync(fixture.Invocation.SubjectId).AsTask());
+        var error = await Record.ExceptionAsync(() => entry.ReadManualAsync(fixture.Invocation.SubjectId, default).AsTask());
         switch (fault)
         {
             case "identity":

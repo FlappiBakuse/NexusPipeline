@@ -37,7 +37,7 @@ internal static class PreviewScaler
         {
             cancellation.ThrowIfCancellationRequested();
             bytes.AsSpan(row * width * 4, width * 4).CopyTo(target);
-        });
+        }, false);
         cancellation.ThrowIfCancellationRequested();
         return new(width, height, output.GetBuffer().AsSpan(0, checked((int)output.Length)), image.CapturedAt);
     }

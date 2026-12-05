@@ -12,13 +12,13 @@ internal static class StoreResponseReader
     {
         RequireResponse(response, StrictJson.MaximumBytes, null);
         using var destination = new MemoryStream();
-        await Copy(response, destination, StrictJson.MaximumBytes, null, null, cancellationToken);
+        await Copy(response, destination, StrictJson.MaximumBytes, null, null, cancellationToken, null);
         return destination.ToArray();
     }
 
     internal static async Task Artifact(HttpResponseMessage response, Stream destination, long length,
-        string sha256, CancellationToken cancellationToken, long maximumBytes = MaximumArtifactBytes,
-        Action<long>? received = null)
+        string sha256, CancellationToken cancellationToken, long maximumBytes,
+        Action<long>? received)
     {
         if (maximumBytes is < 1 or > 1073741824 || length < 1 || length > maximumBytes || sha256.Length != 64 ||
             sha256.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')) || !destination.CanWrite)
@@ -36,7 +36,7 @@ internal static class StoreResponseReader
     }
 
     private static async Task Copy(HttpResponseMessage response, Stream destination, long maximum,
-        long? expected, string? sha256, CancellationToken cancellationToken, Action<long>? received = null)
+        long? expected, string? sha256, CancellationToken cancellationToken, Action<long>? received)
     {
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var digest = sha256 is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

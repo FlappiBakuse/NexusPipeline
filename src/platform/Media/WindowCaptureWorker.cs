@@ -50,9 +50,8 @@ public static class WindowCaptureWorker
                 }
             }
             using var parsed = StrictJson.Parse(bytes.ToArray());
-            var request = parsed.RootElement.Deserialize<WindowCaptureRequest>(Options) ?? throw Invalid();
-            if (!JsonElement.DeepEquals(parsed.RootElement, JsonSerializer.SerializeToElement(request, Options)) ||
-                request.Format != WindowCaptureRequest.CurrentFormat || request.Version != WindowCaptureRequest.CurrentVersion ||
+            var request = StrictJson.DecodeExact<WindowCaptureRequest>(parsed.RootElement, Options) ?? throw Invalid();
+            if (request.Format != WindowCaptureRequest.CurrentFormat || request.Version != WindowCaptureRequest.CurrentVersion ||
                 request.FrameCount is not (null or >= 2 and <= 200) || request.RequestId == Guid.Empty ||
                 request.InstanceId == Guid.Empty || request.AttemptId == Guid.Empty ||
                 request.Preview && request.FrameCount is not null || string.IsNullOrEmpty(request.Target.ImagePath) ||
@@ -77,7 +76,7 @@ public static class WindowCaptureWorker
             var (width, height) = request.Preview ? PreviewDimensions(dimensions.Width, dimensions.Height) : dimensions;
             BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(24), width);
             BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(28), height); output.Write(prefix);
-            if (height == dimensions.Height) PngScanlineEncoder.Write(output, width, height, bitmap.ReadRow);
+            if (height == dimensions.Height) PngScanlineEncoder.Write(output, width, height, bitmap.ReadRow, false);
             else bitmap.WriteScaledPng(output, dimensions.Width, dimensions.Height, width, height);
             output.Flush();
             RequireWindow(request, process, window, dimensions);
@@ -113,7 +112,7 @@ public static class WindowCaptureWorker
             bitmap.Capture(window, dimensions.Width, dimensions.Height, request.CaptureMethod ?? "printWindow");
             RequireWindow(request, process, window, dimensions);
             frame.SetLength(0); frame.Position = 0;
-            PngScanlineEncoder.Write(frame, dimensions.Width, dimensions.Height, bitmap.ReadRow);
+            PngScanlineEncoder.Write(frame, dimensions.Width, dimensions.Height, bitmap.ReadRow, false);
             total = checked(total + frame.Length);
             if (total > 67_108_864) throw new IOException("capture_batch_byte_limit");
             var header = new byte[40]; BatchPrefix.CopyTo(header);
@@ -203,7 +202,7 @@ public static class WindowCaptureWorker
                 ReadRow((2 * y + 1) * sourceHeight / (2 * height), row);
                 for (var x = 0; x < width; x++)
                     row.AsSpan(columns[x], 4).CopyTo(destination.AsSpan(x * 4, 4));
-            });
+            }, false);
         }
         public void Dispose()
         {

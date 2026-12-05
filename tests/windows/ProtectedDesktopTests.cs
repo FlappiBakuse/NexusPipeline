@@ -59,7 +59,7 @@ public sealed class ProtectedDesktopTests
         using var image = ProcessIdentityLease.HoldImage(other);
         using var job = new OwnedWorkerJob();
         Assert.Throws<IOException>(() => job.StartDesktop(executable, [marker, "rejected"], directory,
-            Guid.NewGuid(), Guid.NewGuid(), imageProtection: image));
+            Guid.NewGuid(), Guid.NewGuid(), imageProtection: image, beforeStart: null));
         Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
         Assert.False(File.Exists(marker));
     }
@@ -85,7 +85,7 @@ public sealed class ProtectedDesktopTests
         Directory.Move(directory, directory + "-moved");
         using var rejected = new OwnedWorkerJob();
         Assert.Throws<ObjectDisposedException>(() => rejected.StartDesktop(Path.Combine(directory + "-moved", "desktop.exe"),
-            [marker, "disposed"], directory + "-moved", Guid.NewGuid(), Guid.NewGuid(), imageProtection: image));
+            [marker, "disposed"], directory + "-moved", Guid.NewGuid(), Guid.NewGuid(), imageProtection: image, beforeStart: null));
     }
 
     private static (string Directory, string Executable, string Marker) Inputs()

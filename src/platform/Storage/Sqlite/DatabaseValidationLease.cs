@@ -14,8 +14,8 @@ internal sealed class DatabaseValidationLease : IDisposable
     private DatabaseVersion? _validated;
     private bool _disposed;
 
-    internal DatabaseValidationLease(NexusStateDatabase database, string measurement = "installation.sql.validate",
-        DatabaseDomain domains = DatabaseDomain.Extensions | DatabaseDomain.System)
+    internal DatabaseValidationLease(NexusStateDatabase database, string measurement,
+        DatabaseDomain domains)
     {
         _database = database; _measurement = measurement; _domains = domains;
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(database.DatabasePath);
@@ -41,15 +41,15 @@ internal sealed class DatabaseValidationLease : IDisposable
         {
             RequireIdentity();
             var continuous = Continuous();
-            var version = DatabaseVersion.Read(_database, continuous, _domains);
+            var version = DatabaseVersion.Read(_database, continuous, _domains, null);
             if (_validated == version) return;
             _validated = null;
             using var timing = StartupProfile.Measure(_measurement);
-            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true) : null;
+            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true) : null;
             var connection = continuous ?? opened!;
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { validate(connection, transaction); transaction.Commit(); }
-            if (DatabaseVersion.Read(_database, continuous, _domains) == version) _validated = version;
+            if (DatabaseVersion.Read(_database, continuous, _domains, null) == version) _validated = version;
         }
     }
 
@@ -78,7 +78,7 @@ internal sealed class DatabaseValidationLease : IDisposable
     private void ValidateInstallation(Action<SqliteConnection, SqliteTransaction> validate, DatabaseDomain domains)
     {
         using var timing = StartupProfile.Measure(_measurement);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         validate(connection, transaction);
         transaction.Commit();
@@ -90,7 +90,7 @@ internal sealed class DatabaseValidationLease : IDisposable
         {
             RequireIdentity();
             var continuous = Continuous();
-            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true) : null;
+            using var opened = continuous is null ? DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true) : null;
             var connection = continuous ?? opened!;
             using var transaction = DatabaseConnections.BeginRead(connection);
             var value = read(connection, transaction); transaction.Commit(); return value;
@@ -112,5 +112,24 @@ internal sealed class DatabaseValidationLease : IDisposable
             try { _continuous?.Dispose(); }
             finally { _file.Dispose(); _directory.Dispose(); }
         }
+    }
+}
+
+internal readonly record struct DatabaseVersion(long Runtime, long Automation, long Configuration, long Records,
+    long Notifications, long Extensions, long System, long Content)
+{
+    internal static DatabaseVersion Read(NexusStateDatabase database, SqliteConnection? connection, DatabaseDomain domains,
+        SqliteTransaction? transaction)
+    {
+        using var version = connection is null ? null : DatabaseConnections.Command(connection, transaction, "PRAGMA data_version;");
+        var dataVersion = (long?)version?.ExecuteScalar();
+        long Version(DatabaseDomain domain)
+        {
+            if ((domains & domain) == 0) return 0;
+            return dataVersion ?? database.DomainSequence(domain);
+        }
+        return new(Version(DatabaseDomain.Runtime), Version(DatabaseDomain.Automation), Version(DatabaseDomain.Configuration),
+            Version(DatabaseDomain.Records), Version(DatabaseDomain.Notifications), Version(DatabaseDomain.Extensions),
+            Version(DatabaseDomain.System), Version(DatabaseDomain.Content));
     }
 }

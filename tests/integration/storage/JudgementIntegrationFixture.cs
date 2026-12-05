@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -37,7 +37,7 @@ internal sealed class JudgementIntegrationFixture : IDisposable
             beforeAccept?.Invoke(Base);
             var binding = configuration ? Source.BindingA : Source.OtherBinding;
             Accepted = Base.Service.Start(Guid.NewGuid(), Subject, Source.Request(new BindingTarget(binding)), DateTimeOffset.UtcNow);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, null, null, null);
         }
         catch { Base.Dispose(); throw; }
     }
@@ -45,7 +45,7 @@ internal sealed class JudgementIntegrationFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }

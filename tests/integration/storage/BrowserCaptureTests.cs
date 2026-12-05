@@ -16,23 +16,23 @@ public sealed class BrowserCaptureTests
     public async Task RequiresLoginPermission(bool granted)
     {
         using var catalog = new ExtensionCatalogFixture(); using var clients = new NativeClientSessions(catalog.Instance.InstanceId);
-        await using var captures = new BrowserLoginSessions();
+        await using var captures = new BrowserLoginSessions(null);
         using var frontendLife = new CancellationTokenSource(); using var nativeLife = new CancellationTokenSource();
         var native = new DesktopSessionIdentity(catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid()); var client = Guid.NewGuid();
-        clients.Bind(client, native, () => { }, frontendLife.Token, () => { }, nativeLife.Token); captures.Poll(native);
+        clients.Bind(client, native, () => { }, frontendLife.Token, () => { }, nativeLife.Token, null); captures.Poll(native);
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures),
+            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures, CreateHttpClient: null, Desktop: null),
             managedManifestEdit: manifest => { if (granted) Grant(manifest); });
         var frontend = await FrontendInstalledTests.OpenAsync(fixture); var operation = Guid.NewGuid();
         try
         {
             var state = await frontend.InvokeAsync("native-state", null, "fixture", true, "{}"u8.ToArray(), () => { }, default,
-                clientId: client, clientLifetime: frontendLife.Token);
+                clientId: client, clientLifetime: frontendLife.Token, contentType: "application/json", fileName: null);
             using var availability = JsonDocument.Parse(state.Content);
             Assert.True(availability.RootElement.GetProperty("IsBound").GetBoolean());
             Assert.Equal(granted, availability.RootElement.GetProperty("CanCapture").GetBoolean());
             var pending = frontend.InvokeAsync("native-capture", operation, "fixture", true, "{}"u8.ToArray(), () => { }, default,
-                clientId: client, clientLifetime: frontendLife.Token).AsTask();
+                clientId: client, clientLifetime: frontendLife.Token, contentType: "application/json", fileName: null).AsTask();
             if (!granted)
             { await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pending); Assert.Empty(captures.Poll(native)); return; }
             var offer = await Offered(captures, native);
@@ -56,17 +56,17 @@ public sealed class BrowserCaptureTests
     public async Task DrainsOwnedCapture(string ending)
     {
         using var catalog = new ExtensionCatalogFixture(); using var clients = new NativeClientSessions(catalog.Instance.InstanceId);
-        await using var captures = new BrowserLoginSessions();
+        await using var captures = new BrowserLoginSessions(null);
         using var frontendLife = new CancellationTokenSource(); using var nativeLife = new CancellationTokenSource(); using var request = new CancellationTokenSource();
         var native = new DesktopSessionIdentity(catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid()); var client = Guid.NewGuid();
-        clients.Bind(client, native, () => { }, frontendLife.Token, () => { }, nativeLife.Token); captures.Poll(native);
+        clients.Bind(client, native, () => { }, frontendLife.Token, () => { }, nativeLife.Token, null); captures.Poll(native);
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures), managedManifestEdit: Grant);
+            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, BrowserLogins: captures, CreateHttpClient: null, Desktop: null), managedManifestEdit: Grant);
         var frontend = await FrontendInstalledTests.OpenAsync(fixture); Task? stopping = null;
         try
         {
             var pending = frontend.InvokeAsync("native-capture", Guid.NewGuid(), "fixture", false, "{}"u8.ToArray(), () => { }, request.Token,
-                clientId: client, clientLifetime: frontendLife.Token).AsTask();
+                clientId: client, clientLifetime: frontendLife.Token, contentType: "application/json", fileName: null).AsTask();
             var offer = await Offered(captures, native);
             if (ending == "request") request.Cancel();
             else if (ending == "frontend") frontendLife.Cancel();

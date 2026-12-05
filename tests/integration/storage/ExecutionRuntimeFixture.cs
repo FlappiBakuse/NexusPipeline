@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -32,7 +32,7 @@ internal sealed class ExecutionRuntimeFixture : IDisposable
             var factory = new ConfigurationSessionFactory(Source.Instance, Source.Database, new(), Source.Lease, Base.Index)
                 { RestorationObserver = restorationObserver };
             Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, terminalObserver,
-                configurationFactory: factory);
+                configurationFactory: factory, liveMedia: null);
             Accepted = Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject, Source.Request(new QueueTarget(Source.QueueId)),
                 expired ? DateTimeOffset.UtcNow.AddMinutes(-10) : DateTimeOffset.UtcNow);
         }
@@ -42,7 +42,7 @@ internal sealed class ExecutionRuntimeFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionSequentialFixture.Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }

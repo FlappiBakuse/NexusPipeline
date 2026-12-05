@@ -1,5 +1,5 @@
 import { createIdentity } from '../control/identity';
-import { observeLocale } from './locale-observer.js';
+import { observeLocale } from './element-base.js';
 type Axis = 'x' | 'y';
 type Geometry = { range: number; travel: number; offset: number };
 type ScrollDrag = { axis: Axis; pointer: number; start: number; offset: number; thumb: HTMLElement };
@@ -188,21 +188,14 @@ export class ScrollRails {
     const page = axis === 'y' ? this.viewport.clientHeight : this.viewport.clientWidth;
     const backwards = axis === 'y' ? 'ArrowUp' : 'ArrowLeft',
       forwards = axis === 'y' ? 'ArrowDown' : 'ArrowRight';
-    const next =
-      event.key === backwards
-        ? metric.offset - 40
-        : event.key === forwards
-          ? metric.offset + 40
-          : event.key === 'PageUp'
-            ? metric.offset - page
-            : event.key === 'PageDown'
-              ? metric.offset + page
-              : event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                  ? metric.range
-                  : undefined;
-    if (next === undefined) return;
+    let next: number;
+    if (event.key === backwards) next = metric.offset - 40;
+    else if (event.key === forwards) next = metric.offset + 40;
+    else if (event.key === 'PageUp') next = metric.offset - page;
+    else if (event.key === 'PageDown') next = metric.offset + page;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = metric.range;
+    else return;
     event.preventDefault();
     this.setOffset(axis, next);
   }

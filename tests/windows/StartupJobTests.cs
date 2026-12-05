@@ -31,7 +31,7 @@ public sealed class StartupJobTests
         {
             var parent = ProcessIdentityReader.Read(Environment.ProcessId);
             var root = job.Start(fixture, ["maintenance-successor-native", pipeName, JsonSerializer.Serialize(parent),
-                job.Name, report, marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { });
+                job.Name, report, marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
             var actual = ProcessIdentityReader.Read(root.ProcessId);
             using var peer = new NativeClientBinding(actual);
             await pipe.WaitForConnectionAsync(deadline.Token);
@@ -102,7 +102,7 @@ public sealed class StartupJobTests
             {
                 Assert.False(File.Exists(marker)); registered = true;
                 throw new IOException("controlled_registration_failure");
-            }));
+            }, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap));
         Assert.Equal("controlled_registration_failure", error.Message);
         Assert.True(registered); Assert.False(File.Exists(marker));
         Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
@@ -122,7 +122,7 @@ public sealed class StartupJobTests
         var text = stdout.ReadToEndAsync(); var error = stderr.ReadToEndAsync();
         var handle = unrelated.ClientSafePipeHandle.DangerousGetHandle().ToInt64().ToString(CultureInfo.InvariantCulture);
         var identity = job.Start(fixture, ["process-output", "probe", handle], directory,
-            Guid.NewGuid(), Guid.NewGuid(), _ => Assert.False(text.IsCompleted), output);
+            Guid.NewGuid(), Guid.NewGuid(), _ => Assert.False(text.IsCompleted), output, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
         Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
         unrelated.DisposeLocalCopyOfClientHandle();
         using var unrelatedReader = new StreamReader(unrelated);
@@ -142,7 +142,7 @@ public sealed class StartupJobTests
         using var output = new OwnedProcessOutput();
         var identity = parent.StartNested(ancestor, fixture, ["maintenance-startup-native", report, marker, mode, ancestor.Name, parent.Name],
             directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(0, await parent.AwaitRootAsync(identity, TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, await parent.AwaitRootAsync(identity, TimeSpan.FromSeconds(30), default));
         Assert.True(await parent.StopAsync(TimeSpan.FromSeconds(10)));
         Assert.True(await ancestor.StopAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(0x2800u, ReadOwnedFlags(parent));

@@ -9,6 +9,7 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Records;
 
 internal static class HistoryDatasetFixture
 {
@@ -24,7 +25,7 @@ internal static class HistoryDatasetFixture
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var records = new RunRecordStore(database);
         var stages = new List<object>();
         var previous = 0;
@@ -62,10 +63,10 @@ internal static class HistoryDatasetFixture
         var user = Id("user", 3);
         (RecordQuery Query, Func<CompletedRunRecord, bool> Matches)[] filters =
         [
-            (new(), _ => true),
-            (new(AutomationId: automation), record => record.AutomationId == automation),
-            (new(UserId: user), record => record.UserId == user),
-            (new(Business: BusinessOutcome.Failed), record => record.FinalAttempt.Business == BusinessOutcome.Failed)
+            (new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All), _ => true),
+            (new(AutomationId: automation, Limit: 50, UserId: default, Business: default, After: null, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All), record => record.AutomationId == automation),
+            (new(UserId: user, Limit: 50, AutomationId: default, Business: default, After: null, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All), record => record.UserId == user),
+            (new(Business: BusinessOutcome.Failed, Limit: 50, AutomationId: default, UserId: default, After: null, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All), record => record.FinalAttempt.Business == BusinessOutcome.Failed)
         ];
         foreach (var (query, matches) in filters)
         {
@@ -96,7 +97,7 @@ internal static class HistoryDatasetFixture
         var count = 0;
         do
         {
-            var page = records.ReadPage(new(200, After: cursor));
+            var page = records.ReadPage(new(200, After: cursor, AutomationId: default, UserId: default, Business: default, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All));
             foreach (var record in page.Items)
             {
                 if (count >= expected.Count || record != expected[count])
@@ -118,7 +119,7 @@ internal static class HistoryDatasetFixture
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenExisting(Path.Combine(root, "runtime"));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, "query-diagnostics"));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, "query-diagnostics"), null, null);
         var queries = MeasureQueries(new(database), 100000);
         File.WriteAllText(report, JsonSerializer.Serialize(new { status = "PASS", scope = "Independent per-filter query timings on retained P0 dataset", queries }, JsonSerializerOptions.Web));
         return 0;
@@ -138,7 +139,7 @@ internal static class HistoryDatasetFixture
             var reference = blobs.PersistContent(path, frozen, CancellationToken.None);
             var asset = new RecordAsset(Record(index).FinalAttempt.RunId, reference.Sha256, reference.SizeBytes, RecordAssetKind.Screenshot);
             store.AttachVerified(asset);
-            if (store.ReadForRun(asset.RunId).Items.Single() != asset) throw new IOException("Fixture asset reference did not round trip");
+            if (store.ReadForRun(asset.RunId, null, 50).Items.Single() != asset) throw new IOException("Fixture asset reference did not round trip");
             assets.Add(asset);
         }
         File.Delete(path);
@@ -158,7 +159,7 @@ internal static class HistoryDatasetFixture
         using (contracts.Read(identityBytes, "instance.schema.json")) { }
         File.WriteAllBytes(Path.Combine(destination, "instance.json"), identityBytes);
         var restored = new InstanceRoot(contracts).OpenExisting(destination);
-        var verifiedDatabase = NexusStateDatabase.OpenExisting(restored, Path.Combine(root, "restore-diagnostics"));
+        var verifiedDatabase = NexusStateDatabase.OpenExisting(restored, Path.Combine(root, "restore-diagnostics"), null, null);
         var restoredRecords = VerifyRecords(new(verifiedDatabase), ExpectedRecords(100000));
         var targetBlobs = new RuntimePayloadStore(restored, contracts);
         var sourceBlobs = new RuntimePayloadStore(source, contracts);
@@ -172,7 +173,7 @@ internal static class HistoryDatasetFixture
             using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { input.CopyTo(output, 65536); output.Flush(flushToDisk: true); }
             targetBlobs.Verify(reference);
-            if (restoredAssets.ReadForRun(asset.RunId).Items.Single() != asset) throw new IOException("Restored asset reference differs");
+            if (restoredAssets.ReadForRun(asset.RunId, null, 50).Items.Single() != asset) throw new IOException("Restored asset reference differs");
         }
         return new { databaseBackup = backup, restoredRoot = destination, restoredRecords, restoredReferences = assets.Count,
             instanceIdentityRetained = restored.InstanceId == source.InstanceId,
@@ -182,7 +183,7 @@ internal static class HistoryDatasetFixture
     private static CompletedRunRecord Record(int number) => new(Id("automation", number % 20), Id("user", number % 50),
         new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(number / 8), number % 600000,
         new(Id("run", number), Id("attempt", number), 1, number % 10 == 0 ? EngineOutcome.Failed : EngineOutcome.Succeeded,
-            number % 10 == 0 ? BusinessOutcome.Failed : BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"));
+            number % 10 == 0 ? BusinessOutcome.Failed : BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"), global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
 
     private static Guid Id(string kind, int number) => new(SHA256.HashData(Encoding.UTF8.GetBytes($"nexus-history-fixture-1800:{kind}:{number}"))[..16]);
 }

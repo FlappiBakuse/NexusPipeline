@@ -35,7 +35,7 @@ function installFilePermissions(window, getPage, dialog) {
         buttons: [text('cancel'), text('save')], defaultId: 0, cancelId: 0, noLink: true
       });
       allowed = result === 1 && document === generation && current(window.webContents);
-    } catch { }
+    } catch { allowed = false; }
     finally { prompting = false; }
     if (document === generation) {
       if (decisions.size >= 128) decisions.delete(decisions.keys().next().value);

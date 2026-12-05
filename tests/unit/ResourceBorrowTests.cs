@@ -177,7 +177,7 @@ public sealed class ResourceBorrowTests
     {
         var (_, manager) = Ready();
         using var writer = Acquire(manager, Guid.NewGuid());
-        var waiting = manager.AcquireAsync(Guid.NewGuid(), [new(Mutation.ResourceKey, ResourceClaimMode.Reference)], default).AsTask();
+        var waiting = manager.AcquireAsync(Guid.NewGuid(), [new(Mutation.ResourceKey, ResourceClaimMode.Reference)], default, null).AsTask();
         Assert.False(waiting.IsCompleted);
         writer.Dispose();
         var admission = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
@@ -192,7 +192,7 @@ public sealed class ResourceBorrowTests
         var (_, manager) = Ready();
         using var writer = Acquire(manager, Guid.NewGuid());
         using var cancellation = new CancellationTokenSource();
-        var waiting = manager.AcquireAsync(Guid.NewGuid(), [Mutation], cancellation.Token).AsTask();
+        var waiting = manager.AcquireAsync(Guid.NewGuid(), [Mutation], cancellation.Token, null).AsTask();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         Assert.True(writer.IsActive);

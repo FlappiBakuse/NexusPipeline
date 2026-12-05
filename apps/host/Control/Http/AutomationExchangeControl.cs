@@ -24,7 +24,7 @@ internal sealed class AutomationExchangeControl(ControlAuthentication authority,
             if (action is not ("preview" or "apply")) throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, ControlCapability.AutomationExchange);
             Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-automation-import.schema.json");
             if (body.Root.GetProperty("action").GetString() != action) throw new ControlRequestException(400, "request_action_invalid");
             var result = exchange.Import(request, action, body.Root);

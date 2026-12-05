@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -24,7 +24,7 @@ public sealed class StopPublicationTests
         var source = fixture.Base.Source;
         var originalIdentity = PhysicalObjectIdentity.Read(source.Configuration); var originalBytes = File.ReadAllBytes(source.Configuration);
         var state = fixture.Scope.VerifyReadOnly(); var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); var root = collector.Start();
         await RequestRealStop(collector, fixture.Marker, knownBusiness);
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)); fixture.AssertClosed(stopped, executed: true);
@@ -33,7 +33,7 @@ public sealed class StopPublicationTests
         var evidence = proof.Use(binding, value => value); var blobs = new RuntimePayloadStore(source.Instance, new());
         var original = StepEvidenceCodec.Read(blobs, binding, evidence.Artifact);
         Assert.Equal(knownBusiness ? "execution_business_failed" : "execution_step_stall_timeout", original.Stop!.ReasonCode);
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         if (!cancellationFirst) terminal.RecordCollected(fixture.JournalId, proof);
 
         state = fixture.Scope.VerifyReadOnly(); var revisionBeforeCancel = state.Latest.Revision;
@@ -61,11 +61,11 @@ public sealed class StopPublicationTests
         var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
         Assert.Equal(published.Artifact, Published(fixture).Artifact);
 
-        var resumed = new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease)
+        var resumed = new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease, null)
             .Cancel(cancel, fixture.JournalId, DateTimeOffset.UtcNow);
         Assert.False(resumed.Acceptance.IsNew); Assert.True(resumed.IsProjected);
         terminal.CloseUndispatched(fixture.JournalId); terminal.MarkApplied(fixture.JournalId);
-        var receipt = terminal.Commit(fixture.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested");
+        var receipt = terminal.Commit(fixture.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested", null, null);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(knownBusiness ? BusinessOutcome.Failed : BusinessOutcome.Unverified, receipt.Facts.Business);
         Assert.Equal(1, fixture.Base.Count("journal_writer_jobs")); Assert.Equal(1, fixture.Base.Count("journal_writer_job_roots"));
@@ -80,7 +80,7 @@ public sealed class StopPublicationTests
         using var fixture = new StepWriterFixture("wait", judgement: new(AutomationJudgementLanguage.Keywords, [], [], null));
         var source = fixture.Base.Source; var state = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying(); collector.Start();
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
             while (!File.Exists(fixture.Marker + ".output-ready")) await Task.Delay(10, timeout.Token);
@@ -94,7 +94,7 @@ public sealed class StopPublicationTests
             new FailAfterAccepted()).Cancel(cancel, fixture.JournalId, DateTimeOffset.UtcNow));
         state = fixture.Scope.VerifyReadOnly(); Assert.Equal("accepted", state.Cancellation!.Status);
         Assert.Null(DispatchIntentCodec.Read(state.Latest.Root, state.Total));
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         terminal.RecordCollected(fixture.JournalId, proof); var published = Published(fixture);
         Assert.Equal(BusinessOutcome.Unverified, published.Document.Business); Assert.Null(published.Document.Stop);
         Assert.Equal(original.Engine, published.Document.Engine);
@@ -103,9 +103,9 @@ public sealed class StopPublicationTests
         Assert.Equal(originalDocument.RawOutput, published.Document.RawOutput); Assert.Equal(originalDocument.Closure, published.Document.Closure);
         var before = source.Snapshot(); terminal.RecordCollected(fixture.JournalId, proof);
         var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
-        new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease).Cancel(cancel, fixture.JournalId, DateTimeOffset.UtcNow);
+        new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease, null).Cancel(cancel, fixture.JournalId, DateTimeOffset.UtcNow);
         terminal.CloseUndispatched(fixture.JournalId); terminal.MarkApplied(fixture.JournalId);
-        var receipt = terminal.Commit(fixture.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested");
+        var receipt = terminal.Commit(fixture.JournalId, LifecycleOutcome.Cancelled, "execution_cancel_requested", null, null);
         Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business); Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery); Assert.Equal(0, fixture.Base.Count("resource_isolations"));
     }

@@ -26,7 +26,7 @@ public sealed class RuntimePayloadReclamationTests
                 JsonSerializer.SerializeToUtf8Bytes(new { plan.RelativePath }));
             return DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET command_json=$0 WHERE singleton=1;",
                 JsonSerializer.SerializeToUtf8Bytes(new { shared.Sha256 }));
-        });
+        }, false);
 
         database.BackupTo(backup);
         RuntimePayloadReclamation.AfterRecovery(instance, database, lease);
@@ -34,15 +34,15 @@ public sealed class RuntimePayloadReclamationTests
         store.Verify(plan);
         Assert.Throws<FileNotFoundException>(() => store.Verify(orphan));
 
-        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "DELETE FROM initial_extension_state;"));
+        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "DELETE FROM initial_extension_state;"), false);
         RuntimePayloadReclamation.AfterRecovery(instance, database, lease);
         Assert.Throws<FileNotFoundException>(() => store.Verify(plan));
         store.Verify(shared);
 
-        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET command_json=NULL WHERE singleton=1;"));
+        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET command_json=NULL WHERE singleton=1;"), false);
         RuntimePayloadReclamation.AfterRecovery(instance, database, lease);
         Assert.Throws<FileNotFoundException>(() => store.Verify(shared));
-        using var copied = DatabaseConnections.Open(backup, readOnly: true);
+        using var copied = DatabaseConnections.Open(backup, readOnly: true, allowPooling: true);
         using var command = DatabaseConnections.Command(copied, null, "SELECT bytes FROM runtime_payloads WHERE reference=$0;", shared.RelativePath);
         Assert.Equal("shared"u8.ToArray(), Assert.IsType<byte[]>(command.ExecuteScalar()));
     }

@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -29,17 +29,17 @@ public sealed class NotificationScheduledTests
         Assert.Equal(1, fixture.Effects); Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(0, fixture.ComponentCalls);
         Assert.Equal(1, fixture.Base.Count("notification_scheduled_sources"));
         Assert.Equal(savedTask ? 1 : 0, fixture.Base.Count("notification_deliveries"));
-        await fixture.Notifications.RunPassAsync();
+        await fixture.Notifications.RunPassAsync(default);
         Assert.Equal(savedTask ? 1 : 0, sink.Requests.Count);
         Assert.False(fixture.Notifications.HasPendingActivity);
-        await fixture.Tick.TickAsync(); await fixture.Notifications.RunPassAsync();
+        await fixture.Tick.TickAsync(); await fixture.Notifications.RunPassAsync(default);
         Assert.Equal(1, fixture.Effects); Assert.Equal(1, fixture.Base.Count("scheduled_provider_occurrences"));
         Assert.Equal(savedTask ? 1 : 0, sink.Requests.Count);
         Assert.Equal(0, fixture.Base.Count("attempt_receipts")); Assert.Equal(0, fixture.Base.Count("run_records"));
         var source = fixture.Base.Source;
         DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new());
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new());
-        var after = await catalog.SetMaximumAsync(Guid.NewGuid(), "local:scheduled-native", savedTask ? 1 : 0, 11);
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new(), null);
+        var after = await catalog.SetMaximumAsync(Guid.NewGuid(), "local:scheduled-native", savedTask ? 1 : 0, 11, default);
         Assert.Equal(savedTask ? 2 : 1, after.Revision);
         fixture.Base.Execute("UPDATE operations SET operation_kind='notification.registration' WHERE operation_kind='notification.scheduled-source';");
         Assert.ThrowsAny<IOException>(() => DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new()));
@@ -55,7 +55,7 @@ public sealed class NotificationScheduledTests
         var invocation = Assert.Single(fixture.States()).Source.Document.Invocation;
         var source = fixture.Base.Source;
         BlobReference reference;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             reference = Assert.IsType<BlobReference>(NotificationScheduledRows.Lookup(connection, transaction, invocation.NotificationOperationId));
         Assert.Throws<IOException>(() => NotificationScheduledSource.VerifyCommitted(source.Instance, source.Database, new(), reference, Guid.NewGuid()));
@@ -64,9 +64,9 @@ public sealed class NotificationScheduledTests
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new());
         await using var restarted = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index, secrets);
-        restarted.InitializeStartup();
+        restarted.InitializeStartup(null);
         Assert.True(restarted.HasPendingActivity);
-        await restarted.RunPassAsync(); await restarted.RunPassAsync();
+        await restarted.RunPassAsync(default); await restarted.RunPassAsync(default);
         Assert.Single(sink.Requests);
         Assert.False(restarted.HasPendingActivity);
     }
@@ -141,7 +141,7 @@ public sealed class NotificationScheduledTests
         Assert.Equal("returned", Assert.Single(fixture.States()).Result!.Completion);
         Assert.Equal(1, fixture.Effects); Assert.Equal(1, fixture.Base.Count("notification_scheduled_sources"));
         Assert.Equal(1, fixture.Base.Count("notification_scheduled_deliveries")); Assert.Equal(1, fixture.Base.Count("notification_deliveries"));
-        await fixture.Notifications.RunPassAsync(); await fixture.Notifications.RunPassAsync();
+        await fixture.Notifications.RunPassAsync(default); await fixture.Notifications.RunPassAsync(default);
         Assert.Single(sink.Requests); Assert.False(fixture.Notifications.HasPendingActivity);
         DeliveryReferenceIndex.VerifyReadOnly(fixture.Base.Source.Instance, fixture.Base.Source.Database, new());
     }

@@ -4,9 +4,9 @@ using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Processes;
 using Xunit;
@@ -33,8 +33,8 @@ public sealed class ConfigurationWriterTests
         var session = Guid.NewGuid();
         runs.Begin(ConfigurationRunStore.BeginIdentity(session, Subject, receipt.JournalId, step.StepId, prepared),
             receipt.JournalId, step.StepId, prepared, DateTimeOffset.UtcNow);
-        var parent = new StepWriterScope(source.Instance, source.Database, new(), source.Lease, receipt.JournalId, step.StepId);
-        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, parent);
+        var parent = new StepWriterScope(source.Instance, source.Database, new(), source.Lease, receipt.JournalId, step.StepId, "process", default, null);
+        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, parent, null, false);
         var configuration = new RunWriterScope(source.Instance, source.Database, new(), session, Subject, parent);
         var combined = new AttemptWriterScope(parent, configuration);
         combined.RequirePrepared();
@@ -60,20 +60,20 @@ public sealed class ConfigurationWriterTests
         var sessionId = Guid.NewGuid();
         var session = runs.Begin(ConfigurationRunStore.BeginIdentity(sessionId, Subject, receipt.JournalId, step.StepId, prepared),
             receipt.JournalId, step.StepId, prepared, DateTimeOffset.UtcNow);
-        var parent = new StepWriterScope(source.Instance, source.Database, new(), source.Lease, receipt.JournalId, step.StepId);
+        var parent = new StepWriterScope(source.Instance, source.Database, new(), source.Lease, receipt.JournalId, step.StepId, "process", default, null);
         var controller = new ConfigurationRunController(source.Instance, source.Database, new(), source.Lease, fixture.Index,
-            sessionId, Subject, prepared, parent);
+            sessionId, Subject, prepared, parent, false, null, null);
         var completed = false;
         try
         {
             parent.EnterApplying();
-            var identity = controller.Start();
+            var identity = controller.Start(null);
             var ready = await OwnedCrashProcess.ReadReportAsync(report);
             Assert.Equal(identity.ProcessId, ready.GetProperty("processId").GetInt32());
             var expectedFamily = new List<int> { identity.ProcessId };
             if (child) expectedFamily.Add((await OwnedCrashProcess.ReadReportAsync(report + ".child")).GetProperty("processId").GetInt32());
             Assert.NotEqual(original, File.ReadAllBytes(source.Configuration));
-            Assert.Null(await controller.AwaitRootAsync(TimeSpan.FromMilliseconds(100)));
+            Assert.Null(await controller.AwaitRootAsync(TimeSpan.FromMilliseconds(100), default));
             await controller.FinishAsync(Guid.NewGuid(), interrupted: false);
             completed = true;
             Assert.Equal(original, File.ReadAllBytes(source.Configuration));
@@ -125,7 +125,7 @@ public sealed class ConfigurationWriterTests
             Arguments = ["configuration-editor-writer", input, report]
         };
         var change = new AutomationChanges(catalog.Revision, [root], [script], [], [], [], [], []);
-        source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, change),
+        source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, change),
             change, DateTimeOffset.UtcNow);
         return report;
     }

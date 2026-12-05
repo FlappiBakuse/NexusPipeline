@@ -1,10 +1,10 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Core.Settings;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -18,7 +18,7 @@ public sealed class ExtensionPresentationTests
         var parent = Path.GetDirectoryName(owner.Instance.RuntimeRoot)!;
         var roots = new PayloadApplyRoots(Path.Combine(parent, "host"), Path.Combine(parent, "program-extensions"));
         var runtime = new ExtensionRuntimeLifecycle(owner.Instance, owner.Database, owner.Lease, owner.Contracts,
-            roots, owner.Resources, owner.Index, new ExecutionProviderRegistry());
+            roots, owner.Resources, owner.Index, new ExecutionProviderRegistry(), null);
         using var fixture = new InstallRuntimeFixture(savedEnabled: false, catalog: owner, payloadRoots: roots, existingActivator: runtime.Activator);
         await using (runtime)
         {

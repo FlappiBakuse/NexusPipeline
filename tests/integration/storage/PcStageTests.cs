@@ -3,8 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -19,7 +19,7 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(forceClose: false, hooks: false, targetMode: "launcher");
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             var state = fixture.State;
             var target = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
@@ -27,7 +27,7 @@ public sealed class PcStageTests
             var root = Assert.IsType<ProcessIdentity>(TargetRootFacts.Read(fixture.Source.Database, target.Binding));
             Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(root));
             Assert.NotEqual(fixture.GameImage, root.ImagePath);
-            var handoff = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new())
+            var handoff = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null)
                 .Read<TargetRetainedDocument>(target.Evidence!);
             Assert.True(handoff.Native.Inventory.AllFamily.Length >= 2);
             var game = Assert.Single(handoff.Native.Inventory.LivingFamily);
@@ -43,14 +43,14 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(forceClose: false, mainWait: true, hooks: false, gameCanExit: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             await fixture.AwaitMainAsync(); await fixture.ExitGameAsync(); fixture.Cancel();
             var receipt = Assert.IsType<AttemptReceipt>(await running);
             Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
             var state = fixture.State;
             var target = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.Equal("stopped", target.Stage);
-            var proof = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new())
+            var proof = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null)
                 .Read<TargetStoppedDocument>(target.Evidence!);
             Assert.Equal(0U, proof.Inventory.ActiveProcesses); Assert.NotEmpty(proof.Inventory.AllFamily);
             Assert.All(proof.Inventory.AllFamily, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
@@ -66,7 +66,7 @@ public sealed class PcStageTests
         {
             var original = File.ReadAllBytes(fixture.Source.Configuration);
             var identity = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             using var observed = JsonDocument.Parse(File.ReadAllBytes(fixture.GameMarker));
             using var installed = JsonDocument.Parse(observed.RootElement.GetProperty("observedConfiguration").GetString()!);
@@ -88,7 +88,7 @@ public sealed class PcStageTests
         {
             var original = File.ReadAllBytes(fixture.Source.Configuration);
             var identity = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var state = fixture.State;
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
@@ -96,14 +96,14 @@ public sealed class PcStageTests
             Assert.Equal(TargetExecutionOutcome.OwnedReady, stage.Outcome);
             var target = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.Equal("stopped", target.Stage);
-            var stopped = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new())
+            var stopped = new TargetJobEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null)
                 .Read<TargetStoppedDocument>(target.Evidence!);
             Assert.Equal(0U, stopped.Inventory.ActiveProcesses);
             Assert.All(stopped.Inventory.AllFamily, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             Assert.DoesNotContain(state.Jobs, writer => writer.JobName == target.Binding.JobName);
             var main = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
             Assert.Equal(EngineOutcome.Succeeded, main.Latest.Engine); Assert.Equal(BusinessOutcome.Succeeded, main.Latest.Business);
-            Assert.NotEmpty(new PcStageEvidence(fixture.Source.Instance, fixture.Source.Database, new())
+            Assert.NotEmpty(new PcStageEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null)
                 .RequireAll(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.True(File.Exists(fixture.HookMarker + ".pre")); Assert.True(File.Exists(fixture.HookMarker + ".post"));
             Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(identity, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
@@ -122,13 +122,13 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(targetMode: mode);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var state = fixture.State;
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
             var primary = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
             Assert.Equal(EngineOutcome.NotStarted, primary.Latest.Engine); Assert.Equal(BusinessOutcome.Unverified, primary.Latest.Business);
-            Assert.Null(new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Context(primary.Binding).Root);
+            Assert.Null(new StepEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new()).Context(primary.Binding, "process").Root);
             Assert.Equal(expected, Assert.Single(PcStageCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Outcome);
             Assert.Equal("stopped", Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Stage);
             Assert.False(File.Exists(fixture.HookMarker + ".main")); Assert.False(File.Exists(fixture.HookMarker + ".post"));
@@ -142,7 +142,7 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(external: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(TargetExecutionOutcome.ExternalReady,
                 Assert.Single(PcStageCodec.Read(fixture.State.Latest.Root, fixture.State.Total, fixture.State.Attempt.ExecutionPlan.Sha256)).Outcome);
@@ -160,7 +160,7 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(configuration: configuration, launch: false, hooks: hooks);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(TargetExecutionOutcome.Skipped,
                 Assert.Single(PcStageCodec.Read(fixture.State.Latest.Root, fixture.State.Total, fixture.State.Attempt.ExecutionPlan.Sha256)).Outcome);
@@ -177,7 +177,7 @@ public sealed class PcStageTests
         var fixture = new PcStageFixture(forceClose: forceClose, mainWait: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             await fixture.AwaitMainAsync(); fixture.Cancel();
             var receipt = Assert.IsType<AttemptReceipt>(await running);
             Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
@@ -186,7 +186,7 @@ public sealed class PcStageTests
             {
                 Assert.NotNull(writer.ClosedElapsedMilliseconds);
                 var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-                    .ReadForExecutionEvidence(state.Journal.JournalId, writer.WriterId, writer.JobName, writer.SessionId);
+                    .ReadForExecutionEvidence(state.Journal.JournalId, writer.WriterId, writer.JobName, writer.SessionId, null);
                 Assert.NotNull(closure);
                 Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             });

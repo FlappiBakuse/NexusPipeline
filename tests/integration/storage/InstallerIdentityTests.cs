@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -29,7 +29,7 @@ public sealed class InstallerIdentityTests
     {
         using var fixture = new InstallerIdentityFixture();
         var paths = new InstallerPaths(fixture.Manager, fixture.RegistryPath);
-        var metadata = InstallerMetadataInventory.Capture(fixture.Application, paths);
+        var metadata = InstallerMetadataInventory.Capture(fixture.Application, paths, "installation");
         var checkpoint = Path.Combine(fixture.Manager, "metadata-checkpoint");
         var backup = Directory.CreateDirectory(Path.Combine(checkpoint, "before"));
         var writer = ProcessIdentityReader.Read(Environment.ProcessId);

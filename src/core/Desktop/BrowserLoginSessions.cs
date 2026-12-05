@@ -1,11 +1,12 @@
 using NexusPipeline.Core.Secrets;
+using System.Collections.Immutable;
 
 namespace NexusPipeline.Core.Desktop;
 
 public sealed record BrowserLoginOffer(Guid CaptureId, Guid Nonce, Guid ClientId, string ExtensionId, Guid ActivationId,
     Guid OperationId, BrowserLoginPolicy Policy, bool IsCanceled);
 
-public sealed class BrowserLoginSessions(TimeProvider? timeProvider = null) : IAsyncDisposable
+public sealed class BrowserLoginSessions(TimeProvider? timeProvider) : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
@@ -65,7 +66,7 @@ public sealed class BrowserLoginSessions(TimeProvider? timeProvider = null) : IA
 
     public async ValueTask<BrowserLoginMaterial> CaptureAsync(NativeClientAccess client, string extensionId, Guid activationId,
         Guid operationId, BrowserLoginPolicy policy, Action requireCurrent, CancellationToken callbackLifetime, CancellationToken cancellation,
-        Func<BrowserLoginMaterial, CancellationToken, ValueTask<bool>>? validate = null)
+        Func<BrowserLoginMaterial, CancellationToken, ValueTask<bool>>? validate)
     {
         if (string.IsNullOrEmpty(extensionId) || activationId == Guid.Empty || operationId == Guid.Empty || !callbackLifetime.CanBeCanceled)
             throw new UnauthorizedAccessException("browser_login_callback_unbound");
@@ -193,4 +194,25 @@ public sealed class BrowserLoginSessions(TimeProvider? timeProvider = null) : IA
         }
         public void Dispose() { Validated?.Dispose(); Cancellation.Dispose(); }
     }
+}
+
+public sealed class BrowserLoginMaterial : IDisposable
+{
+    public IReadOnlyDictionary<string, SecretValue> Values { get; }
+    public BrowserLoginMaterial(IReadOnlyDictionary<string, SecretValue> values)
+    {
+        if (values.Count is < 1 or > 28) throw new ArgumentException("browser_login_values_invalid");
+        var owned = new Dictionary<string, SecretValue>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var (id, value) in values)
+            {
+                SecretValue? copy = null; value.Use(text => copy = new(text)); owned.Add(id, copy!);
+            }
+            Values = owned.ToImmutableDictionary(StringComparer.Ordinal);
+        }
+        catch { foreach (var value in owned.Values) value.Dispose(); throw; }
+    }
+    public void Dispose() { foreach (var value in Values.Values) value.Dispose(); }
+    public override string ToString() => "[browser login material]";
 }

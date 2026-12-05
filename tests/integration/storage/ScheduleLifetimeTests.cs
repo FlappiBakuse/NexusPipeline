@@ -4,11 +4,11 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Settings;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -85,7 +85,7 @@ public sealed class ScheduleLifetimeTests
         using var fixture = new ScheduleNativeFixture(clock, nextMinute: true);
         var source = fixture.Source;
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock);
+            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, null, null);
         using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try
         {
@@ -119,7 +119,7 @@ public sealed class ScheduleLifetimeTests
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, clock.LocalTimeZone).DateTime);
         var midnight = ScheduleMinutePolicy.LocalDayStart(today.AddDays(1), clock.LocalTimeZone);
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Resources, fixture.Lifecycle, fixture.Index, fixture.Service, clock);
+            fixture.Resources, fixture.Lifecycle, fixture.Index, fixture.Service, clock, null, null);
         using var stopping = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try
         {
@@ -148,10 +148,10 @@ public sealed class ScheduleLifetimeTests
         var clock = new CompletionControlledClock();
         using var fixture = new ScheduleNativeFixture(clock, nextMinute: true);
         var source = fixture.Source;
-        using var config = new RuntimeConfigStore(source.Instance);
+        using var config = new RuntimeConfigStore(source.Instance, true, null);
         var storage = new StorageAdmission(config, source.Database);
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease, fixture.Base.Resources,
-            fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, automaticAllowed: storage.AllowsAutomation)
+            fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, automaticAllowed: storage.AllowsAutomation, contracts: null)
         { Configuration = config };
         var path = Path.Combine(new RuntimeLayout(source.Instance).Config, "notifications.json");
         var original = File.ReadAllBytes(path);
@@ -196,10 +196,10 @@ public sealed class ScheduleLifetimeTests
     {
         var clock = new Clock(); using var fixture = new ScheduleNativeFixture(clock); var source = fixture.Source;
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock);
+            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, null, null);
         try
         {
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
             using (var transaction = connection.BeginTransaction(deferred: true))
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
@@ -222,7 +222,7 @@ public sealed class ScheduleLifetimeTests
         var clock = new Clock(); using var fixture = new ScheduleNativeFixture(clock); var source = fixture.Source;
         fixture.Base.Execute("CREATE TRIGGER main.fixture_schedule_failure BEFORE INSERT ON schedule_minute_claims BEGIN SELECT RAISE(ABORT,'fixture_schedule_failure'); END;");
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock);
+            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, null, null);
         try
         {
             service.Start(); await service.Completion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -242,7 +242,7 @@ public sealed class ScheduleLifetimeTests
         var before = fixture.Count("operations");
         for (var restart = 0; restart < 2; restart++)
         {
-            var runtime = new ScheduleRuntimeService(store, admission, clock); runtime.Initialize();
+            var runtime = new ScheduleRuntimeService(store, admission, clock, null, null, null, null, null, null, null, null); runtime.Initialize();
             for (var minute = 0; minute < 5; minute++)
             {
                 await runtime.TickAsync(); await runtime.TickAsync(); clock.Now += TimeSpan.FromMinutes(1);
@@ -258,7 +258,7 @@ public sealed class ScheduleLifetimeTests
     {
         var clock = new Clock(); using var fixture = new ScheduleNativeFixture(clock, nextMinute: true); var source = fixture.Source;
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock);
+            fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, null, null);
         try
         {
             Assert.True(service.BlocksAutomaticUpdate(TimeSpan.Zero));
@@ -269,7 +269,7 @@ public sealed class ScheduleLifetimeTests
             var catalog = source.Definitions.Read();
             var change = new NexusPipeline.Core.Automation.AutomationChanges(catalog.Revision, [], [], [], [], [],
                 [catalog.Schedules.Single() with { IsEnabled = false }], []);
-            source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), "idle-fixture", change), change, clock.Now);
+            source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(Guid.NewGuid(), "idle-fixture", change), change, clock.Now);
             Assert.True(service.BlocksAutomaticUpdate(TimeSpan.FromMinutes(5)));
             fixture.Store.BlockWaiting(waiting, "schedule_source_unavailable");
             Assert.False(service.BlocksAutomaticUpdate(TimeSpan.FromMinutes(5)));
@@ -289,7 +289,7 @@ public sealed class ScheduleLifetimeTests
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
-            fixture.Resources, fixture.Lifecycle, fixture.Index, fixture.Service);
+            fixture.Resources, fixture.Lifecycle, fixture.Index, fixture.Service, null, null, null);
         service.Start(); await service.StopAsync();
         var error = Assert.Throws<InvalidOperationException>(service.Start);
         Assert.Equal("schedule_service_stopped", error.Message);

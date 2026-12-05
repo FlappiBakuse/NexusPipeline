@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using System.Text;
@@ -24,9 +25,9 @@ public sealed class ConfigurationCursorsTests
         Assert.Equal(fixture.Attempt.Reference, accepted.Plan);
         var parent = new AttemptPlanCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new())).Read(accepted.Plan).ReadWire();
         var childRef = Assert.Single(parent.ConfigurationPlans).Plan;
-        var child = new ConfigurationPlanCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new()))
+        var child = new ConfigurationPlanCodec(fixture.Source.Instance, new(fixture.Source.Instance, new()))
             .Read(new(childRef.RelativePath, childRef.SizeBytes, childRef.Sha256));
-        var state = new RunStateCodec(fixture.Source.Instance, new(), new(fixture.Source.Instance, new())).ReadStructure(child.RunState!);
+        var state = new RunStateCodec(fixture.Source.Instance, new(fixture.Source.Instance, new())).ReadStructure(child.RunState!);
         Assert.Equal(fixture.Saved.Address, state.Source.Address); Assert.Equal(fixture.Saved.Revision, state.Source.Revision);
         Assert.Equal(fixture.State.SnapshotReference, state.SnapshotReference);
         var journal = new OperationRecoveryStore(fixture.Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == accepted.JournalId);
@@ -184,7 +185,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
     internal OperationIdentity Identity { get; }
     internal ConfigurationRevision Saved { get; }
     internal FrozenRunState State { get; }
-    internal RunAttemptAcceptance Acceptance => new(Source.Instance, new(), Source.Database);
+    internal RunAttemptAcceptance Acceptance => new(Source.Instance, new(), Source.Database, null);
 
     internal ConfigurationCursorsFixture()
     {
@@ -193,10 +194,10 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
             var request = Source.Request(new BindingTarget(Source.BindingB));
             Identity = ExecutionStartIdentity.Create(Guid.NewGuid(), "configuration-cursors", request);
             Draft = Source.Builder.Prepare(request, PlanBuilderFixture.CreatedAt);
-            Total = Source.Builder.Freeze(Draft);
+            Total = Source.Builder.Freeze(Draft, null);
             var total = Total.Plan.ReadWire(); var step = total.Steps.Single();
             var index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions"))).Recover(Source.Lease);
+                new(Path.Combine(Source.Root, "host"), Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Source.Lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             Root = Assert.IsType<ResourceOperationLease>(resources.TryAcquire(Identity.OperationId, ExecutionPlanResources.Claims(total)).Lease);
             var slot = Assert.Single(total.ConfigurationSlots);
@@ -206,10 +207,10 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
                 new(Saved.Address, Saved.Revision, Saved.Contract, slot.TargetPath)
                     { WritePolicy = new([""], [Saved.Tree.Shape]) }, [])]);
             Configuration = new ConfigurationRunPreparation(Source.Instance, Source.Database, new(), Source.Lease, resources)
-                .Prepare(Root, Identity.OperationId, Total.Plan, step.StepId, run);
+                .Prepare(Root, Identity.OperationId, Total.Plan, step.StepId, run, default);
             var candidate = Configuration.Use(children => BuildAttempt(total, children));
             Attempt = new AttemptPlanCodec(Source.Instance, new(), new(Source.Instance, new())).Freeze(candidate);
-            State = Configuration.Use(children => new RunStateCodec(Source.Instance, new(), new(Source.Instance, new()))
+            State = Configuration.Use(children => new RunStateCodec(Source.Instance, new(Source.Instance, new()))
                 .ReadStructure(Assert.Single(children).Plan.RunState!));
         }
         catch { Attempt?.Dispose(); Configuration?.Dispose(); Root?.Dispose(); Total?.Dispose(); Draft?.Dispose(); Source.Dispose(); throw; }
@@ -220,7 +221,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
         var attemptId = Guid.NewGuid().ToString("D");
         var journalId = Guid.NewGuid();
         var start = new RuntimePayloadStore(Source.Instance, new()).PersistPlan(StartRequestCodec.Encode(
-            Identity, Source.Request(new BindingTarget(Source.BindingB)), Guid.Parse(total.RunId), journalId));
+            Identity, Source.Request(new BindingTarget(Source.BindingB)), Guid.Parse(total.RunId), journalId, default));
         var archive = new RuntimeTreeTransfer(new(SnapshotBudget.Default), new(Source.Instance, new()));
         return new()
         {
@@ -242,7 +243,7 @@ internal sealed class ConfigurationCursorsFixture : IDisposable
         };
     }
 
-    internal AttemptAcceptanceResult Accept() => Acceptance.AcceptStart(Identity, Draft, Attempt, DateTimeOffset.UtcNow);
+    internal AttemptAcceptanceResult Accept() => Acceptance.AcceptStart(Identity, Draft, Attempt, DateTimeOffset.UtcNow, null, null);
 
     internal ConfigurationSaveResult SaveNext()
     {

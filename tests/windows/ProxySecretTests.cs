@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -158,7 +159,7 @@ public sealed class ProxySecretTests
         var before = PersistentFingerprints(fixture);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "namespace-diagnostics");
         Assert.ThrowsAny<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics,
-            new JournalStartupAdmission(fixture.Instance, new())));
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null));
         Assert.Equal(before, PersistentFingerprints(fixture));
     }
 
@@ -170,7 +171,7 @@ public sealed class ProxySecretTests
         var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
         var state = await fixture.Service.ApplyAsync(Guid.NewGuid(), host, 0, SecretDisposition.Set, material, default);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "valid-diagnostics");
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics, new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, diagnostics, new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         var service = new SecretFieldService(fixture.Instance, reopened, fixture.Lease, fixture.Resources, fixture.Index, new());
         using var root = Root(fixture, out var owner);
         using var prepared = service.PrepareProxyCredential(root, owner);
@@ -212,7 +213,7 @@ public sealed class ProxySecretTests
             "BEGIN SELECT RAISE(ABORT,'fixture_host_field_rollback'); END;");
         await Assert.ThrowsAsync<SqliteException>(async () =>
             await fixture.Service.ApplyAsync(operation, host, 1, SecretDisposition.Clear, null, default));
-        Assert.DoesNotContain(new OperationRecoveryStore(fixture.Database).ReadHistory(), journal => journal.OperationId == operation);
+        Assert.DoesNotContain(new OperationRecoveryStore(fixture.Database).ReadHistory(false, ""), journal => journal.OperationId == operation);
         Assert.Equal(state, await fixture.Service.GetStateAsync(host, default));
         Assert.Equal(ciphertext, File.ReadAllBytes(payload));
         Execute(fixture, "DROP TRIGGER main.fail_host_publication;");

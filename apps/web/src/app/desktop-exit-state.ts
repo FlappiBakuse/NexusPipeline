@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { ControlClient } from '../control/client';
-import { desktop, type ExitState } from './desktop';
+import { desktop, type ExitState, type ExitReadiness } from './desktop';
 import { registerMessages } from './locale';
 
 registerMessages({
@@ -40,4 +40,8 @@ export function useDesktopExit(client: ControlClient) {
   onMounted(() => { stop = desktop?.onExitState(update); });
   onBeforeUnmount(() => { stop?.(); client.setExitBlocked(false); });
   return { exitMessage: message, exitFailed: failed };
+}
+
+export function prepareAppExit(client: Pick<ControlClient, 'pendingWrites'>) {
+  return async (): Promise<ExitReadiness> => client.pendingWrites === 0 ? 'ready' : 'pending-writes';
 }

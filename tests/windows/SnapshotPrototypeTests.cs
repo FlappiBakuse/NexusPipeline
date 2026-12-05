@@ -4,6 +4,7 @@ using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
 using Xunit;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.WindowsTests;
 
@@ -16,10 +17,10 @@ public sealed class SnapshotPrototypeTests
         var root = Path.Combine(parent, "snapshot-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "source-runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential");
         using (var secret = new SecretValue("snapshot-secret-fixture-018"))
-            await new SecretFieldStore(instance, database).ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, secret, default);
+            await new SecretFieldStore(instance, database, null).ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, secret, default);
         using var lease = InstanceLease.Acquire(instance, contracts);
         var artifact = Path.Combine(root, "snapshot");
         var files = FixtureInstanceSnapshot.Create(instance, database, artifact);

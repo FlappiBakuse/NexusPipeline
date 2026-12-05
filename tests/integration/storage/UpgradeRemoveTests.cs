@@ -4,10 +4,11 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -154,7 +155,7 @@ public sealed class UpgradeRemoveTests
         using var root = fixture.Original.Package.Catalog.Resources.TryAcquire(Guid.NewGuid(),
             [new("extension:fixture-plugin", NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation)]).Lease!;
         Assert.NotNull(root);
-        using var closed = await fixture.Original.Activator.ReserveForApplyAsync(root, "fixture-plugin", default);
+        using var closed = await fixture.Original.Activator.ReserveForApplyAsync(root, "fixture-plugin", default, false);
     }
 
     private sealed class PreservationFault(ExtensionUpgradeFixture fixture) : IPayloadPersistenceObserver

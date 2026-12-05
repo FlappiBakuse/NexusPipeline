@@ -126,7 +126,19 @@ async function readSummary(): Promise<void> {
   }
 }
 
-let layoutTimer: ReturnType<typeof setInterval> | undefined;
+let layoutTimer: ReturnType<typeof setTimeout> | undefined;
+const needsLayoutRetry = computed(() =>
+  props.visible && !layoutCards.value && (!layout.value || props.store.state.feedError || !props.store.state.events)
+);
+function armLayoutRetry(): void {
+  clearTimeout(layoutTimer);
+  if (!needsLayoutRetry.value || document.hidden) return;
+  layoutTimer = setTimeout(() => {
+    if (!needsLayoutRetry.value || document.hidden) return;
+    void readLayout();
+    armLayoutRetry();
+  }, 60000);
+}
 let dayTimer: ReturnType<typeof setTimeout> | undefined;
 function armDayBoundary(): void {
   if (dayTimer) clearTimeout(dayTimer);
@@ -169,16 +181,17 @@ watch(
 watch(statisticsVisible, (visible) => {
   if (visible && props.visible) void readSummary();
 });
+watch(needsLayoutRetry, armLayoutRetry);
 onMounted(() => {
-  layoutTimer = setInterval(() => {
-    if (props.visible && !layoutCards.value && (!layout.value || props.store.state.feedError || !props.store.state.events)) void readLayout();
-  }, 60000);
+  document.addEventListener('visibilitychange', armLayoutRetry);
+  armLayoutRetry();
   armDayBoundary();
 });
 onBeforeUnmount(() => {
   activeOwner?.abort();
   summaryOwner?.abort();
-  if (layoutTimer) clearInterval(layoutTimer);
+  document.removeEventListener('visibilitychange', armLayoutRetry);
+  clearTimeout(layoutTimer);
   if (dayTimer) clearTimeout(dayTimer);
 });
 </script>
@@ -223,7 +236,7 @@ onBeforeUnmount(() => {
             :bundle="store.state.automation?.bundle"
             :loading="activeLoading"
             :error="activeError"
-            @details="store.navigate('dispatch')"
+            @details="store.navigate('dispatch', false)"
           />
           <ExtensionOutlet target="overview.after-running" :store="store" :visible="visible" />
         </section>

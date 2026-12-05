@@ -1,6 +1,8 @@
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Secrets;
+using NexusPipeline.Core.Automation;
+using System.Collections.Immutable;
 
 namespace NexusPipeline.Core.Scheduling;
 
@@ -265,13 +267,13 @@ public sealed class PublishedWorkEntry
         string provider, Guid activation)
     { _owner = owner; RegistrationIdentity = registration; ExtensionId = extension; ProviderId = provider; ActivationId = activation; }
 
-    public ValueTask<ObservedWorkPlans> ReadPlansAsync(CancellationToken cancellation = default) =>
+    public ValueTask<ObservedWorkPlans> ReadPlansAsync(CancellationToken cancellation) =>
         _owner.ReadPlansAsync(this, cancellation);
 
-    public ValueTask<ObservedManualTask?> ReadManualAsync(Guid taskId, CancellationToken cancellation = default) =>
+    public ValueTask<ObservedManualTask?> ReadManualAsync(Guid taskId, CancellationToken cancellation) =>
         _owner.ReadManualAsync(this, taskId, cancellation);
 
-    public ValueTask<IDisposable> QuiesceAsync(IReadOnlyList<Guid> taskIds, CancellationToken cancellation = default) =>
+    public ValueTask<IDisposable> QuiesceAsync(IReadOnlyList<Guid> taskIds, CancellationToken cancellation) =>
         _owner.QuiesceAsync(this, taskIds, cancellation);
 
     public WorkTaskUse EnterTask(Guid taskId) => _owner.EnterTask(this, taskId);
@@ -287,13 +289,13 @@ public sealed class PublishedWorkEntry
         return admitted();
     }
 
-    public ValueTask<ScheduledBusinessResult> DispatchPlannedAsync(PlannedScheduledInvocation invocation, CancellationToken cancellation = default) =>
+    public ValueTask<ScheduledBusinessResult> DispatchPlannedAsync(PlannedScheduledInvocation invocation, CancellationToken cancellation) =>
         _owner.DispatchPlannedAsync(this, invocation, cancellation);
 
-    public ValueTask<ScheduledBusinessResult> DispatchAsync(FrozenScheduledInvocation invocation, CancellationToken cancellation = default) =>
+    public ValueTask<ScheduledBusinessResult> DispatchAsync(FrozenScheduledInvocation invocation, CancellationToken cancellation) =>
         _owner.DispatchEntryAsync(this, invocation, cancellation);
 
-    public ValueTask<ScheduledBusinessResult> DispatchManualAsync(ManualInvocation invocation, CancellationToken cancellation = default) =>
+    public ValueTask<ScheduledBusinessResult> DispatchManualAsync(ManualInvocation invocation, CancellationToken cancellation) =>
         _owner.DispatchManualAsync(this, invocation, cancellation);
 }
 
@@ -303,4 +305,68 @@ public sealed class ObservedWorkPlans
     public ScheduledWorkPlans Plans { get; }
     internal ObservedWorkPlans(PublishedWorkEntry entry, ScheduledWorkPlans plans)
     { Entry = entry; Plans = plans; }
+}
+
+public static class ScheduledSourcePolicy
+{
+    public static AutomationQueue RequireCurrent(ScheduledOccurrenceProposal frozen, AutomationCatalog catalog)
+    {
+        AutomationCatalogPolicy.Validate(catalog);
+        var schedule = catalog.Schedules.SingleOrDefault(item => item.Id == frozen.ScheduleId);
+        var queue = catalog.Queues.SingleOrDefault(item => item.Id == frozen.QueueId);
+        if (schedule is null || !schedule.IsEnabled || schedule.QueueId != frozen.QueueId || queue is null || !queue.ScheduleEnabled || queue.ScriptIds.IsEmpty)
+            throw Cancelled();
+        TimeZoneInfo zone;
+        try { zone = TimeZoneInfo.FindSystemTimeZoneById(schedule.TimeZoneId); }
+        catch (TimeZoneNotFoundException) { throw Cancelled(); }
+        catch (InvalidTimeZoneException) { throw Cancelled(); }
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(checked(frozen.TriggerUtcMinute * 60)), zone);
+        if (schedule.LocalMinute != local.Hour * 60 + local.Minute || !schedule.Weekdays.Contains((int)local.DayOfWeek)) throw Cancelled();
+        return queue;
+    }
+
+    private static ExecutionSelectionException Cancelled() => new("execution_schedule_cancelled");
+}
+
+public enum ScheduleOccurrencePhase { WaitingForAdmission, Accepted, Completed, Blocked }
+public sealed record ScheduledOccurrence(Guid InstanceId, ScheduledOccurrenceProposal Frozen, string SubjectId,
+    ScheduleOccurrencePhase Phase, Guid? JournalId, Guid? AttemptId, string? ReasonCode);
+public sealed record ScheduleCheckpoint(ScheduleMinuteWatermark Watermark, long CatalogRevision);
+
+public interface IScheduleOccurrenceStore
+{
+    ScheduleCheckpoint ReadCheckpoint();
+    ImmutableArray<ScheduledOccurrence> CommitMinute(ScheduleMinuteScan scan);
+    ImmutableArray<ScheduledOccurrence> CommitCurrentMinute();
+    ScheduledOccurrence BlockWaiting(ScheduledOccurrence expected, string reasonCode);
+    ImmutableArray<ScheduledOccurrence> ReadWaiting(int limit);
+}
+
+public interface IScheduledExecutionAdmission
+{
+    // The adapter rechecks the actual durable occurrence and uses the ordinary execution admission owner.
+    ValueTask<IExecutionAdmissionReceipt> StartAsync(ScheduledOccurrence occurrence, CancellationToken cancellation);
+}
+
+public sealed class ScheduleTick
+{
+    private readonly object _gate = new();
+    private Task _active = Task.CompletedTask;
+    private bool _stopping;
+
+    public Task Run(Func<Task> tick)
+    {
+        ArgumentNullException.ThrowIfNull(tick);
+        lock (_gate)
+        {
+            if (_stopping) throw new InvalidOperationException("schedule_stopping");
+            if (!_active.IsCompleted) return _active;
+            return _active = Task.Run(tick);
+        }
+    }
+
+    public Task StopAsync()
+    {
+        lock (_gate) { _stopping = true; return _active; }
+    }
 }

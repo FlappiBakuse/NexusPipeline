@@ -6,10 +6,10 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Maintenance;
-using UpdateRecipe = NexusPipeline.Platform.Storage.Maintenance.UpdateRecipe;
+using NexusPipeline.Platform.Maintenance;
+using UpdateRecipe = NexusPipeline.Platform.Maintenance.UpdateRecipe;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

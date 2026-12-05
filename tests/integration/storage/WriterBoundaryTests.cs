@@ -1,8 +1,9 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -73,7 +74,7 @@ public sealed class WriterBoundaryTests
         try
         {
             Assert.Equal("writer_job_closure_gate_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Source.Instance,
-                Path.Combine(fixture.Base.Source.Root, "duration-diagnostic"), new JournalStartupAdmission(fixture.Base.Source.Instance, new()))).Message);
+                Path.Combine(fixture.Base.Source.Root, "duration-diagnostic"), new JournalStartupAdmission(fixture.Base.Source.Instance, new(), null, null, null), null)).Message);
             Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.Configuration));
             Assert.Equal(frozen + 1, Current(fixture).ClosedElapsedMilliseconds);
         }
@@ -83,7 +84,7 @@ public sealed class WriterBoundaryTests
 
     private static (Guid Journal, Guid Writer, string JobName, long Session)[] ReadJobs(RunWriterFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Base.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Base.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT journal_id,writer_id,job_name,session_id FROM main.journal_writer_jobs ORDER BY journal_id,writer_id,job_name;";
         using var rows = command.ExecuteReader();

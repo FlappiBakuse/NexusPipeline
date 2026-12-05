@@ -29,7 +29,7 @@ internal sealed class DatabaseWriteScope : IDisposable
                 scope._file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 scope._identity = PhysicalObjectIdentity.Read(scope._file.SafeFileHandle);
                 if (PhysicalObjectIdentity.Read(path) != scope._identity) throw new IOException("database_write_identity_changed");
-                scope._connection = DatabaseConnections.Open(path);
+                scope._connection = DatabaseConnections.Open(path, false, true);
             }
             catch
             {
@@ -51,4 +51,33 @@ internal sealed class DatabaseWriteScope : IDisposable
         try { _connection?.Dispose(); }
         finally { try { _file?.Dispose(); } finally { _directory?.Dispose(); } }
     }
+}
+
+internal sealed class DatabaseTransactionContext : IDisposable
+{
+    [ThreadStatic] private static DatabaseTransactionContext? _current;
+    private readonly DatabaseTransactionContext? _previous;
+    private readonly string _path;
+    internal SqliteConnection Connection { get; }
+    internal SqliteTransaction Transaction { get; }
+    internal bool Durable { get; }
+
+    internal DatabaseTransactionContext(string path, SqliteConnection connection, SqliteTransaction transaction, bool durable)
+    {
+        _previous = _current;
+        _path = path;
+        Connection = connection;
+        Transaction = transaction;
+        Durable = durable;
+        _current = this;
+    }
+
+    internal static DatabaseTransactionContext? Find(string path)
+    {
+        for (var current = _current; current is not null; current = current._previous)
+            if (StringComparer.OrdinalIgnoreCase.Equals(path, current._path)) return current;
+        return null;
+    }
+
+    public void Dispose() => _current = _previous;
 }

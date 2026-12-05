@@ -18,7 +18,7 @@ public sealed class StartObserverTests
         var firstReady = Path.Combine(root, Guid.NewGuid() + ".json");
         var secondReady = Path.Combine(root, Guid.NewGuid() + ".json");
         var first = job.Start(fixture, [firstReady, "observer"], root,
-            Guid.NewGuid(), Guid.NewGuid(), _ => { });
+            Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
         await AwaitFileAsync(firstReady);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!observed.Any(identity => identity.ProcessId == first.ProcessId)) await Task.Delay(10, deadline.Token);
@@ -35,7 +35,7 @@ public sealed class StartObserverTests
         Assert.False(job.ContainsProcessHandle(caller.SafeHandle));
         observer.Dispose();
         var second = job.Start(fixture, [secondReady, "detached"], root,
-            Guid.NewGuid(), Guid.NewGuid(), _ => { });
+            Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
         await AwaitFileAsync(secondReady);
         var active = job.ActiveProcessIds();
         Assert.Contains(first.ProcessId, active);
@@ -58,7 +58,7 @@ public sealed class StartObserverTests
         });
         var ready = Path.Combine(root, Guid.NewGuid() + ".json");
         var started = job.Start(fixture, [ready, "failed-observer"], root,
-            Guid.NewGuid(), Guid.NewGuid(), _ => { });
+            Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
         await called.Task.WaitAsync(TimeSpan.FromSeconds(10));
         observer.Dispose();
         Assert.Contains(observer.Failures, failure => failure.EndsWith(":IOException", StringComparison.Ordinal));

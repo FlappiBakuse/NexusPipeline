@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -18,7 +18,7 @@ public sealed class ImageFreshnessTests
             var receipt = await fixture.RunAsync(); var source = fixture.Source;
             new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var query = new NexusPipeline.Core.Records.ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var query = new NexusPipeline.Core.Records.ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var original = Assert.Single(reader.ReadPage(query).Items);
             var state = fixture.State;
             var command = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)[0];

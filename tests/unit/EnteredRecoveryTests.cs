@@ -13,7 +13,7 @@ public sealed class EnteredRecoveryTests
     public void RestoresEnteredAttempts(JournalPhase phase)
     {
         var fixture = new Fixture(phase);
-        Assert.Equal(JournalRecoveryResult.Restored, new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Equal(JournalRecoveryResult.Restored, new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(phase == JournalPhase.Applied ? new[] { "freeze", "stop", "collect", "restore", "commit" } :
             new[] { "freeze", "stop", "collect", "applied", "restore", "commit" }, fixture.Events);
         Assert.Equal(EngineOutcome.Succeeded, fixture.State.Facts.Engine);
@@ -28,7 +28,7 @@ public sealed class EnteredRecoveryTests
     {
         var fixture = new Fixture() { State = Fixture.Initial() with { Facts = Fixture.Facts() with
             { Engine = EngineOutcome.Running, Business = BusinessOutcome.Unverified } } };
-        Assert.Equal(JournalRecoveryResult.Restored, new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Equal(JournalRecoveryResult.Restored, new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(EngineOutcome.Unknown, fixture.State.Facts.Engine);
         Assert.Equal(BusinessOutcome.Unverified, fixture.State.Facts.Business);
     }
@@ -40,7 +40,7 @@ public sealed class EnteredRecoveryTests
     public void RequiresRecoveryEvidence(string failure, string reason)
     {
         var fixture = new Fixture() { Failure = failure }; var before = fixture.State.Facts;
-        Assert.Equal(JournalRecoveryResult.Quarantined, new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Equal(JournalRecoveryResult.Quarantined, new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(before.Engine, fixture.State.Facts.Engine); Assert.Equal(before.Business, fixture.State.Facts.Business);
         Assert.Equal(RecoveryOutcome.Quarantined, fixture.State.Facts.Recovery); Assert.Equal(reason, fixture.State.Facts.ReasonCode);
         Assert.DoesNotContain("commit", fixture.Events);
@@ -54,7 +54,7 @@ public sealed class EnteredRecoveryTests
     public void RejectsWrongPhases(EffectGateState gate)
     {
         var fixture = new Fixture() { State = Fixture.Initial() with { Gate = gate } };
-        Assert.Throws<InvalidOperationException>(() => new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Throws<InvalidOperationException>(() => new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Empty(fixture.Events);
     }
 
@@ -62,7 +62,7 @@ public sealed class EnteredRecoveryTests
     public void PreservesExistingQuarantine()
     {
         var fixture = new Fixture(JournalPhase.Quarantined);
-        Assert.Equal(JournalRecoveryResult.Quarantined, new EnteredAttemptRecovery(fixture).Recover()); Assert.Empty(fixture.Events);
+        Assert.Equal(JournalRecoveryResult.Quarantined, new EnteredAttemptRecovery(fixture).Recover(false)); Assert.Empty(fixture.Events);
         Assert.Equal(JournalRecoveryResult.Restored, new EnteredAttemptRecovery(fixture).Recover(true));
     }
 
@@ -70,7 +70,7 @@ public sealed class EnteredRecoveryTests
     public void DefersBoundChildren()
     {
         var fixture = new Fixture(); fixture.State = fixture.State with { CanDeferConfigurationCompletion = true };
-        Assert.Equal(JournalRecoveryResult.PendingConfigurationCompletion, new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Equal(JournalRecoveryResult.PendingConfigurationCompletion, new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(new[] { "freeze", "stop", "collect", "applied", "pending" }, fixture.Events);
         Assert.Equal(JournalPhase.Applied, fixture.State.Phase);
         Assert.Equal(LifecycleOutcome.Running, fixture.State.Facts.Lifecycle);
@@ -96,7 +96,7 @@ public sealed class EnteredRecoveryTests
         fixture.State = fixture.State with { DatabaseAgrees = false, Writers = WriterState.Stopped, IsWriterObservationComplete = true,
             AreWorkersCollected = true, IsConfigurationRestored = true, CanReconcileRecordedCommit = true,
             Facts = fixture.State.Facts with { Lifecycle = LifecycleOutcome.Interrupted, Recovery = RecoveryOutcome.Restored } };
-        Assert.Equal(JournalRecoveryResult.AlreadyCompleted, new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Equal(JournalRecoveryResult.AlreadyCompleted, new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(new[] { "reconcile" }, fixture.Events);
     }
 
@@ -107,7 +107,7 @@ public sealed class EnteredRecoveryTests
     public void RejectsChangedOutcomes(string change)
     {
         var fixture = new Fixture() { ChangeAfterStop = change };
-        Assert.Throws<InvalidOperationException>(() => new EnteredAttemptRecovery(fixture).Recover());
+        Assert.Throws<InvalidOperationException>(() => new EnteredAttemptRecovery(fixture).Recover(false));
         Assert.Equal(new[] { "freeze", "stop" }, fixture.Events);
     }
 

@@ -162,8 +162,10 @@ async function changeValue(
   revision: number,
   mode: 'set' | 'clear',
   value: string,
-  operationId = createIdentity()
+  operationId: string | undefined
 ): Promise<LocalSecretStatus> {
+  if (operationId === undefined) operationId = createIdentity();
+
   return client.trackExternalWrite(async () => {
     const headers = client.headers();
     headers.set('Nexus-Operation-Id', operationId);
@@ -191,7 +193,7 @@ async function changeValue(
           objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536)))).code || code
         );
       } catch {
-        /* Preserve the HTTP failure if its response body is unavailable. */
+        code = 'secret_change_failed';
       }
       throw new ControlFailure(response.status, code, undefined, operationId, response.status >= 500);
     }

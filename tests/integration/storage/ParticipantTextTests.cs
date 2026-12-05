@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Core.Execution;
 using Xunit;
@@ -35,8 +35,7 @@ public sealed class ParticipantTextTests
         var changed = Guid.NewGuid(); node["writerId"] = changed.ToString("D");
         var next = ExecutionParticipantText.Read<StepWriterIntent>(JsonSerializer.SerializeToElement(node),
             StepResultCodec.Options, Invalid);
-        Assert.True(first.MatchesOriginal); Assert.True(next.MatchesOriginal);
-        Assert.Equal(original.WriterId, first.Value.WriterId); Assert.Equal(changed, next.Value.WriterId);
+        Assert.Equal(original.WriterId, first.WriterId); Assert.Equal(changed, next.WriterId);
         Assert.Throws<JsonException>(() => ExecutionParticipantText.Read<ExecutionCaptureIntent>(
             JsonSerializer.SerializeToElement(node), StepResultCodec.Options, Invalid));
     }
@@ -53,7 +52,7 @@ public sealed class ParticipantTextTests
             Assert.Throws<JsonException>(() => WriterIntentCodec.IsParticipant(JsonSerializer.SerializeToElement(node)));
             var parsed = ExecutionParticipantText.Read<StepWriterIntent>(
                 JsonSerializer.SerializeToElement(node["identity"]), StepResultCodec.Options, Invalid);
-            Assert.Equal(original, parsed.Value); Assert.True(parsed.MatchesOriginal);
+            Assert.Equal(original, parsed);
         });
     }
 
@@ -80,7 +79,7 @@ public sealed class ParticipantTextTests
         else if (fault == "extra") identity["unrecognized"] = 1;
         else Assert.True(identity.Remove("reasonCode"));
         var rejection = Record.Exception(() => PcStageCodec.IsParticipant(JsonSerializer.SerializeToElement(participant)));
-        if (fault == "extra") Assert.IsType<JsonException>(rejection);
+        if (fault is "extra" or "omitted") Assert.IsType<JsonException>(rejection);
         else Assert.Equal("execution_target_stage_unrecognized", Assert.IsType<IOException>(rejection).Message);
     }
 }

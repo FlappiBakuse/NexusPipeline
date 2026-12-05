@@ -6,8 +6,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Compilation;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -61,22 +61,22 @@ public sealed class ProjectSubsetTests
         var work = fixture.Service.UseAsync(fixture.Project.Binding, 1, "maas", selection, () => { }, (snapshot, current, _) =>
         {
             current(); var blobs = new RuntimePayloadStore(catalog.Instance, catalog.Contracts);
-            var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document);
+            var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document, true);
             var tree = Assert.Single(restored.Value.ResourceTrees); Assert.Equal("", tree.Path); Assert.NotNull(tree.IncludedPaths);
             Assert.Equal(fixture.Project.Path, tree.SourceRoot);
             Assert.Equal(new[] { "Agent", "python.exe" }, tree.IncludedPaths ?? throw new IOException("fixture_subset_missing"));
-            using var input = new ProviderProjectInput(blobs, restored);
-            var manifest = input.Read(new() { Fingerprint = snapshot.Document.Sha256, Sequence = 1, Kind = "manifest" });
+            using var input = new ProviderProjectInput(blobs, restored, null, null, null);
+            var manifest = input.Read(new() { Fingerprint = snapshot.Document.Sha256, Sequence = 1, Kind = "manifest" }, default);
             Assert.Equal("", Assert.Single(manifest.Trees!).Path);
             var contents = input.Read(new() { Fingerprint = snapshot.Document.Sha256, Sequence = 2, Kind = "file", Name = tree.Name,
-                Path = "Agent/run.py", Offset = 0, MaximumBytes = 4096 });
+                Path = "Agent/run.py", Offset = 0, MaximumBytes = 4096 }, default);
             Assert.Equal("print('frozen')", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(contents.ContentBase64!)));
             Assert.Throws<IOException>(() => input.Read(new() { Fingerprint = snapshot.Document.Sha256, Sequence = 3, Kind = "file", Name = tree.Name,
-                Path = "config/local.json", Offset = 0, MaximumBytes = 4096 }));
+                Path = "config/local.json", Offset = 0, MaximumBytes = 4096 }, default));
             var altered = restored.Value with { ResourceTrees = [tree with { IncludedPaths = null }] };
-            Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(altered))));
+            Assert.Throws<IOException>(() => CompiledProjectCodec.Read(catalog.Instance, blobs, blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(altered)), true));
             return ValueTask.FromResult(true);
-        }, default).AsTask();
+        }, default, null, null).AsTask();
         if (overlap) Assert.Equal("project_resource_configuration_overlap", (await Assert.ThrowsAsync<IOException>(() => work)).Message);
         else Assert.True(await work);
     }
@@ -99,20 +99,20 @@ public sealed class ProjectSubsetTests
         await fixture.Service.UseAsync(fixture.Project.Binding, 1, "maas", selection, () => { }, (snapshot, _, _) =>
         {
             var blobs = new RuntimePayloadStore(catalog.Instance, catalog.Contracts);
-            var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document);
+            var restored = CompiledProjectCodec.Read(catalog.Instance, blobs, snapshot.Document, true);
             var tree = Assert.Single(restored.Value.ResourceTrees);
             Assert.Null(tree.Archive);
-            using var input = new ProviderProjectInput(blobs, restored);
+            using var input = new ProviderProjectInput(blobs, restored, null, null, null);
             var request = new ExecutionProjectRequest { Fingerprint = snapshot.Document.Sha256, Sequence = 1, Kind = "manifest" };
-            var manifest = input.Read(request);
+            var manifest = input.Read(request, default);
             Assert.Empty(manifest.Trees!);
             Assert.Equal(fixture.Project.Path, manifest.ReadOnlyResources!.SourceRoot);
             Assert.Equal(new[] { "resource" }, manifest.ReadOnlyResources.Paths);
-            Assert.Throws<IOException>(() => input.Read(request with { Kind = "file", Name = tree.Name, Path = "image.png", Offset = 0, MaximumBytes = 1 }));
+            Assert.Throws<IOException>(() => input.Read(request with { Kind = "file", Name = tree.Name, Path = "image.png", Offset = 0, MaximumBytes = 1 }, default));
             fixture.Project.Write("resource/image.png", [7, 8]);
             Assert.Equal(new byte[] { 7, 8 }, File.ReadAllBytes(Path.Combine(fixture.Project.Path, "resource/image.png")));
             return ValueTask.FromResult(true);
-        }, default);
+        }, default, null, null);
     }
 
     [Fact(DisplayName = "A saved choice expires when an executable input is updated")]
@@ -124,15 +124,15 @@ public sealed class ProjectSubsetTests
         var binding = fixture.Project.Binding;
         var selection = JsonSerializer.SerializeToElement(new { resourcePath = "", includedPaths = new[] { "python.exe", "Agent" } });
         await fixture.Service.SaveAsync(Guid.NewGuid(), "fixture", binding, 1, 0, "maas",
-            selection, () => { }, DateTimeOffset.UtcNow, default);
+            selection, () => { }, DateTimeOffset.UtcNow, default, null, null);
 
         Task<bool> Load() => fixture.Service.UseSavedAsync(binding, 1, "maas", () => { },
-            (_, _, _) => ValueTask.FromResult(true), default).AsTask();
+            (_, _, _) => ValueTask.FromResult(true), default, null).AsTask();
         Assert.True(await Load());
         fixture.Project.Write("python.exe", [4, 3, 2, 1]);
         Assert.Equal("project_selection_contract_changed", (await Assert.ThrowsAsync<IOException>(Load)).Message);
         await fixture.Service.SaveAsync(Guid.NewGuid(), "fixture", binding, 1, 1, "maas",
-            selection, () => { }, DateTimeOffset.UtcNow, default);
+            selection, () => { }, DateTimeOffset.UtcNow, default, null, null);
         Assert.True(await Load());
     }
 }

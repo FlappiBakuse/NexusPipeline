@@ -9,8 +9,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -30,7 +30,7 @@ internal sealed class ProjectFrontendControl(Guid instanceId, ControlAuthenticat
             if (action == "result") caller.Require(ControlCapability.OperationsRead);
             var client = frontends.Clients.Read(context, caller) ?? throw new UnauthorizedAccessException("project_frontend_client_required");
             var frontend = frontends.Current(extensionId, activationId);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             using var body = await ControlRequestBody.ReadAsync(context, 131072);
             body.RequireSchema(contracts, "control-project-surface.schema.json");
             var surface = body.Root.GetProperty("context");
@@ -48,7 +48,7 @@ internal sealed class ProjectFrontendControl(Guid instanceId, ControlAuthenticat
                     ControlRequestBody.Uuid(target.GetProperty("scriptId")), target.GetProperty("scriptRevision").GetInt64());
                 candidate = target.TryGetProperty("candidateId", out var id) ? ControlRequestBody.Uuid(id) : null;
                 draft = candidate is { } previous ? new(owner, drafts.ReadManaged(previous, caller.SubjectId, ownerId, owner),
-                    drafts.ReadProtections(previous, caller.SubjectId, ownerId, owner), previous) : new(owner, null);
+                    drafts.ReadProtections(previous, caller.SubjectId, ownerId, owner), previous) : new(owner, null, null, default);
             }
             if ((action == "select") != body.Root.TryGetProperty("operationId", out _))
                 throw new ControlRequestException(400, "project_operation_identity_invalid");

@@ -20,9 +20,9 @@ public sealed class BoundedTaskScript
     }
 
     public byte[] Execute(ReadOnlyMemory<byte> request, CancellationToken cancellationToken)
-        => Execute(request, cancellationToken, null);
+        => Execute(request, cancellationToken, null, null);
 
-    internal byte[] Execute(ReadOnlyMemory<byte> request, CancellationToken cancellationToken, Func<string, string, string>? readCompiled, Func<string, string>? readSource = null)
+    internal byte[] Execute(ReadOnlyMemory<byte> request, CancellationToken cancellationToken, Func<string, string, string>? readCompiled, Func<string, string>? readSource)
         => ExecuteCore(request, cancellationToken, readCompiled, null, readSource, false);
 
     internal byte[] Discover(ReadOnlyMemory<byte> request, CancellationToken cancellationToken,

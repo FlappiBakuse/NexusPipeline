@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,10 +8,10 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -123,7 +124,7 @@ internal sealed class ConfigurationRunFixture : IDisposable
         Saved = new(resources[0].Target.Address, 1, Guid.Parse(plan.Steps[0].UserId!), Guid.Parse(plan.Steps[0].ScriptId), contract, tree);
         Lease = InstanceLease.Acquire(Source.Instance, new());
         Index = new StartupJournalRecovery(Source.Instance, new(), Source.Database,
-            new(Source.Root, Path.Combine(Source.Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+            new(Source.Root, Path.Combine(Source.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
         Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
         Preparation = new(Source.Instance, Source.Database, new(), Lease, Resources);
     }
@@ -182,16 +183,16 @@ internal sealed class ConfigurationRunFixture : IDisposable
     });
 
     internal AttemptAcceptanceResult Accept(NexusPipeline.Platform.Serialization.Protocol.RunAttemptPlan parent, string subject = Subject) =>
-        new RunAttemptAcceptance(Source.Instance, new(), Source.Database).Accept(new(Owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
+        new RunAttemptAcceptance(Source.Instance, new(), Source.Database, null).Accept(new(Owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
     internal void Install(Guid journalId)
     {
-        new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Install(journalId);
+        new ConfigurationEditExchange(Source.Instance, Source.Database, new(), null).Install(journalId, default);
         _installed.Add(journalId);
     }
     internal void Restore()
     {
         foreach (var id in _installed)
-            Assert.Equal(ConfigurationRecoveryResult.Restored, new ConfigurationEditExchange(Source.Instance, Source.Database, new()).Restore(id));
+            Assert.Equal(ConfigurationRecoveryResult.Restored, new ConfigurationEditExchange(Source.Instance, Source.Database, new(), null).Restore(id));
         _installed.Clear(); VerifyOriginal();
     }
     internal void SaveAgain()

@@ -125,10 +125,10 @@ public static class ExecutionSelectionPolicy
 {
     public const string InputsVerified = "execution_inputs_verified";
 
-    public static ExecutionSelection Select(AutomationCatalog catalog, HostSettingsSnapshot settings, ExecutionSelectionRequest request, IReadOnlyDictionary<Guid, int>? successfulRunsToday = null)
+    public static ExecutionSelection Select(AutomationCatalog catalog, HostSettingsSnapshot settings, ExecutionSelectionRequest request, IReadOnlyDictionary<Guid, int>? successfulRunsToday)
     {
         ArgumentNullException.ThrowIfNull(catalog); ArgumentNullException.ThrowIfNull(settings);
-        request = FreezeRequest(request);
+        request = FreezeRequest(request, null);
         AutomationCatalogPolicy.Validate(catalog); HostSettingsPolicy.Validate(settings.Values);
         if (catalog.Revision != request.ExpectedCatalogRevision) throw new ExecutionSelectionException("execution_catalog_revision_conflict");
         if (settings.Revision != request.ExpectedSettingsRevision) throw new ExecutionSelectionException("execution_settings_revision_conflict");
@@ -224,7 +224,7 @@ public static class ExecutionSelectionPolicy
             => (binding, AutomationBindingPolicy.Resolve(users[binding.UserId], binding));
     }
 
-    public static ExecutionPlanExplanation Explain(ExecutionSelection selection, ImmutableArray<ExecutionItemReadiness> readiness, bool blockAll = false)
+    public static ExecutionPlanExplanation Explain(ExecutionSelection selection, ImmutableArray<ExecutionItemReadiness> readiness, bool blockAll)
     {
         ArgumentNullException.ThrowIfNull(selection);
         if (readiness.IsDefault || readiness.Length != selection.Items.Count(item => item.Disposition == ExecutionSelectionDisposition.Candidate))
@@ -315,7 +315,7 @@ public static class ExecutionSelectionPolicy
     private static AutomationHook? FreezeHook(AutomationHook? hook) => hook is null ? null :
         new(hook.Executable with { }, hook.Arguments.Select(value => value).ToImmutableArray());
 
-    public static ExecutionSelectionRequest FreezeRequest(ExecutionSelectionRequest request, IReadOnlyDictionary<Guid, int>? successfulRunsToday = null)
+    public static ExecutionSelectionRequest FreezeRequest(ExecutionSelectionRequest request, IReadOnlyDictionary<Guid, int>? successfulRunsToday)
     {
         if (request is null || request.ExpectedCatalogRevision is < 0 or > 9007199254740991 || request.ExpectedSettingsRevision is < 0 or > 9007199254740991)
             throw new ExecutionSelectionException("execution_selection_request_invalid");

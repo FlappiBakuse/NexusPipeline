@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Platform.Extensions;
 

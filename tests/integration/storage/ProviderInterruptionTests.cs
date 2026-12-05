@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -28,7 +28,7 @@ public sealed class ProviderInterruptionTests
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
         RequireStopped(fixture, first);
         var journal = new OperationStateStore(fixture.Source.Instance, new()).Read(first.JournalId).Export();
-        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
         retries.Tick(DateTimeOffset.UtcNow);
         if (!declared || !approved)
         {
@@ -39,7 +39,7 @@ public sealed class ProviderInterruptionTests
         else
         {
             Assert.Equal(1, fixture.Base.Inbox.PendingCount);
-            var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(first.Facts.RunId, second.Facts.RunId);
             Assert.NotEqual(first.Facts.AttemptId, second.Facts.AttemptId);
             Assert.Equal(2, second.Facts.Ordinal);

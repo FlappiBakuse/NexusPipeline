@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -17,7 +17,7 @@ public sealed class ProviderPackageTests
         using var fixture = new ProviderPackageFixture();
         var before = fixture.Fingerprint(); var package = fixture.Verify();
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
-        var port = new ExecutionRegistrationPort(scope, package, registry);
+        var port = new ExecutionRegistrationPort(scope, package, registry, null);
         await port.RegisterAsync(default);
         Assert.Throws<IOException>(() => registry.Acquire("provider-fixture"));
         scope.Publish();
@@ -36,7 +36,7 @@ public sealed class ProviderPackageTests
     {
         using var fixture = new ProviderPackageFixture(); var package = fixture.Verify();
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
-        await new ExecutionRegistrationPort(scope, package, registry).RegisterAsync(default); scope.Publish();
+        await new ExecutionRegistrationPort(scope, package, registry, null).RegisterAsync(default); scope.Publish();
         using var prepared = registry.Acquire("provider-fixture");
         var upstream = package.Worker; var arguments = new[] { "original" };
         var first = ExecutionProviderInputs.Capture(prepared, upstream, arguments);
@@ -92,7 +92,7 @@ public sealed class ProviderPackageTests
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
         var before = fixture.Fingerprint();
         await Assert.ThrowsAsync<IOException>(async () =>
-            await new ExecutionRegistrationPort(scope, package, registry).RegisterAsync(default));
+            await new ExecutionRegistrationPort(scope, package, registry, null).RegisterAsync(default));
         scope.Publish();
         Assert.Throws<IOException>(() => registry.Acquire("provider-fixture"));
         Assert.Equal(before, fixture.Fingerprint());
@@ -114,7 +114,7 @@ public sealed class ProviderPackageTests
         var before = fixture.Fingerprint();
         var registry = new ExecutionProviderRegistry(); await using var scope = new ExtensionScope("provider-fixture");
         await Assert.ThrowsAsync<IOException>(async () =>
-            await new ExecutionRegistrationPort(scope, package, registry).RegisterAsync(default));
+            await new ExecutionRegistrationPort(scope, package, registry, null).RegisterAsync(default));
         scope.Publish(); Assert.Throws<IOException>(() => registry.Acquire("provider-fixture"));
         Assert.Equal(before, fixture.Fingerprint());
     }

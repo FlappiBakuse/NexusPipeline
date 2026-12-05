@@ -13,7 +13,7 @@ public sealed class OutputCaptureTests
         using var output = new OwnedProcessOutput(); using var job = new OwnedWorkerJob();
         var capture = new ProcessOutputCapture(output, 8, 32);
         var identity = job.Start(fixture, ["process-output", "tail", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         var drain = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.True(drain.IsComplete); Assert.Equal(0, drain.DiscardedLines);
         var lines = await ReadAsync(capture);
@@ -31,7 +31,7 @@ public sealed class OutputCaptureTests
         using var output = new OwnedProcessOutput(); using var job = new OwnedWorkerJob();
         var capture = new ProcessOutputCapture(output, 4, 32);
         var identity = job.Start(fixture, ["process-output", "many-lines", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         var drain = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.False(drain.IsComplete); Assert.True(drain.StandardOutputEof); Assert.True(drain.StandardErrorEof);
         Assert.Equal("process_output_queue_overflow", drain.FailureCode);
@@ -48,7 +48,7 @@ public sealed class OutputCaptureTests
         using var output = new OwnedProcessOutput(); using var job = new OwnedWorkerJob();
         var capture = new ProcessOutputCapture(output, 4, 32);
         var identity = job.Start(fixture, ["process-output", "bulk", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         var drain = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.False(drain.IsComplete); Assert.True(drain.StandardOutputEof); Assert.True(drain.StandardErrorEof);
         Assert.Equal("process_output_line_exceeded", drain.FailureCode); Assert.Equal(2, drain.DiscardedLines);
@@ -63,7 +63,7 @@ public sealed class OutputCaptureTests
         using var output = new OwnedProcessOutput(); using var job = new OwnedWorkerJob();
         var capture = new ProcessOutputCapture(output, 8, 32);
         var identity = job.Start(fixture, ["process-output", "invalid", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(19, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(19, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         var drain = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.False(drain.IsComplete); Assert.True(drain.StandardOutputEof); Assert.True(drain.StandardErrorEof);
         Assert.Equal("process_output_encoding_invalid", drain.FailureCode);
@@ -80,7 +80,7 @@ public sealed class OutputCaptureTests
         using var observer = job.ObserveProcessStarts(pid => observed[pid] = 0);
         var capture = new ProcessOutputCapture(output, 8, 32);
         var identity = job.Start(fixture, ["process-output", "child-root", marker], directory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-        Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, await job.AwaitRootAsync(identity, TimeSpan.FromSeconds(10), default));
         var pending = await capture.DrainAsync(TimeSpan.FromMilliseconds(100));
         Assert.False(pending.IsComplete); Assert.True(pending.DeadlineExceeded);
         Assert.False(pending.StandardOutputEof); Assert.False(capture.Completion.IsCompleted);

@@ -3,9 +3,9 @@ using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -45,13 +45,13 @@ internal sealed class AdmissionPublicationFixture : IDisposable
                 new(ConfigurationRevisionService.ResourceKey(address), ResourceClaimMode.Mutation)]));
             _root = Assert.IsType<ResourceOperationLease>(Admission.Resources.TryAcquire(sessionId, claims).Lease);
             Edit = Store.Begin(ConfigurationEditStore.BeginIdentity(sessionId, "admission-edit", Request), _prepared, PlanBuilderFixture.CreatedAt);
-            ConfigurationRecoveryHolds.Publish(source.Database, Admission.Index);
+            ConfigurationRecoveryHolds.Publish(source.Database, Admission.Index, null);
             Assert.False(Directory.Exists(JournalDirectory));
         }
         catch { _prepared?.Dispose(); _root?.Dispose(); Admission.Dispose(); throw; }
     }
 
-    internal AdmissionPublicationEvidence Evidence() => new(Admission.Source.Instance, Admission.Source.Database, new(), Roots);
+    internal AdmissionPublicationEvidence Evidence() => new(Admission.Source.Instance, Admission.Source.Database, new(), Roots, default);
 
     internal void DamageInitialPlan(string fault)
     {

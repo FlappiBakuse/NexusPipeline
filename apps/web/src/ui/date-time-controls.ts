@@ -1,8 +1,8 @@
 import { createIdentity } from '../control/identity';
 import { controlStyles } from './control-styles.js';
 import dropdownMotion from './dropdown-motion.css?inline';
-import { orientDropdown } from './dropdown-origin.js';
-import { observeLocale } from './locale-observer.js';
+import { orientDropdown } from './floating-element.js';
+import { observeLocale } from './element-base.js';
 
 export const pad = (value: number): string => String(value).padStart(2, '0');
 export const dateText = (value: Date): string =>
@@ -43,7 +43,7 @@ function calendarChoices(
   }
   return grid;
 }
-function choiceButton(label: string, action: string, value = ''): HTMLButtonElement {
+function choiceButton(label: string, action: string, value: string): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';
   button.textContent = label;
@@ -287,8 +287,8 @@ export class DateControl {
     const footer = document.createElement('div');
     footer.className = 'footer';
     footer.append(
-      choiceButton(this.chinese ? '清除' : 'Clear', 'clear'),
-      choiceButton(this.chinese ? '现在' : 'Now', 'now')
+      choiceButton(this.chinese ? '清除' : 'Clear', 'clear', ''),
+      choiceButton(this.chinese ? '现在' : 'Now', 'now', '')
     );
     this.popup.append(footer);
     if (action) Array.from(this.popup.querySelectorAll<HTMLButtonElement>('button'))
@@ -491,7 +491,7 @@ export class TimeControl {
       wheel.className = 'wheel';
       wheel.setAttribute('role', 'group');
       wheel.setAttribute('aria-label', label);
-      const button = (text: string, value: number, step = false) => {
+      const button = (text: string, value: number, step: boolean) => {
         const item = document.createElement('button');
         item.type = 'button';
         item.textContent = text;
@@ -513,7 +513,7 @@ export class TimeControl {
       for (const offset of [-1, 0, 1]) {
         const limit = unit === 'hour' ? 24 : 60,
           value = (this[unit] + offset + limit) % limit;
-        const item = button(pad(value), value);
+        const item = button(pad(value), value, false);
         item.setAttribute('role', 'option');
         item.setAttribute('aria-selected', String(offset === 0));
         values.append(item);

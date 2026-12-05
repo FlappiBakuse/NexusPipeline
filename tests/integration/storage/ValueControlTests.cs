@@ -15,7 +15,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage;
 using Xunit;
 
@@ -30,7 +30,7 @@ public sealed class ValueControlTests
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var service = new ValueService(source.Instance, source.Database, new(), source.Lease, fixture.Resources);
         var resource = Assert.Single(service.Read(source.BindingA));
-        var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision).Items);
+        var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items);
         var before = fixture.Counts();
         var document = service.ReadDocument(source.BindingA, resource.ResourceId, resource.Revision, "", file.Sha256, ConfigurationSyntax.Json);
         Assert.True(document.Value.GetProperty("fixture").GetBoolean());
@@ -51,14 +51,14 @@ public sealed class ValueControlTests
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var service = new ValueService(source.Instance, source.Database, new(), source.Lease, fixture.Resources);
         var resource = Assert.Single(service.Read(source.BindingA));
-        var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision).Items); var live = File.ReadAllBytes(source.Configuration);
+        var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items); var live = File.ReadAllBytes(source.Configuration);
         var operation = Guid.NewGuid();
         var request = Bytes(operation, resource.ResourceId, file.Sha256, true, false);
         var before = fixture.Counts();
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ConfigurationValueControl(authority, new(service), new()).Map(app);
         await app.StartAsync();
@@ -84,7 +84,7 @@ public sealed class ValueControlTests
         using (var json = JsonDocument.Parse(content)) Assert.False(json.RootElement.GetProperty("fixture").GetBoolean());
         var catalog = source.Definitions.Read(); var binding = catalog.Bindings.Single(item => item.Id == source.BindingA);
         var changes = new AutomationChanges(catalog.Revision, [], [], [], [binding with { Priority = binding.Priority + 1 }], [], [], []);
-        source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(
+        source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(
             Guid.NewGuid(), "generic-control-fixture", changes), changes, DateTimeOffset.UtcNow);
         using (var replay = await http.PostAsJsonAsync(route + "apply", wire))
         {
@@ -105,7 +105,7 @@ public sealed class ValueControlTests
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var service = new ValueService(source.Instance, source.Database, new(), source.Lease, fixture.Resources);
-        var resource = Assert.Single(service.Read(source.BindingA)); var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision).Items);
+        var resource = Assert.Single(service.Read(source.BindingA)); var file = Assert.Single(service.ReadFiles(source.BindingA, resource.ResourceId, resource.Revision, -1, 50).Items);
         var bytes = Bytes(Guid.NewGuid(), resource.ResourceId, file.Sha256, true, false);
         var before = fixture.Counts(); var live = File.ReadAllBytes(source.Configuration);
         using (var mutation = fixture.Resources.TryAcquire(Guid.NewGuid(),

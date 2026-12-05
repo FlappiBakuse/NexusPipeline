@@ -7,7 +7,7 @@ const labels = [
   ['启动本地服务', 'Starting local service'], ['启动客户端', 'Starting client'],
   ['检查或应用启动更新', 'Checking startup updates'], ['正在打开控制台', 'Opening console']
 ];
-let state, elapsed = 0, updated = performance.now();
+let state, elapsed = 0, updated = performance.now(), elapsedTimer;
 function render(value) {
   const now = performance.now();
   elapsed = Math.max(elapsed + now - updated, Number.isFinite(value.elapsedMilliseconds) ? value.elapsedMilliseconds : 0);
@@ -32,14 +32,21 @@ function render(value) {
   document.querySelector('#diagnostic').textContent = failed ? `${value.reason}\n${value.errorCode}` : '';
   document.querySelector('#copy').textContent = en ? 'Copy diagnostics' : '复制诊断';
   document.querySelector('#exit').textContent = en ? 'Exit' : '退出';
+  updateElapsed();
 }
 for (const id of ['hide', 'minimize', 'maximize', 'copy', 'exit'])
   document.getElementById(id).addEventListener('click', () => window.nexusStartup.action(id));
 window.nexusStartup.subscribe(render);
 window.nexusStartup.action('state').then(render);
-setInterval(() => {
-  if (!state) return;
-  const seconds = Math.floor((elapsed + performance.now() - updated) / 1000);
+function updateElapsed() {
+  clearTimeout(elapsedTimer);
+  if (!state || document.hidden) return;
+  const total = elapsed + performance.now() - updated;
+  const seconds = Math.floor(total / 1000);
   document.querySelector('#elapsed').textContent = state.kind === 'failed' ? '' :
     state.locale === 'en-US' ? `Elapsed: ${seconds}s` : `已用时 ${seconds} 秒`;
-}, 250);
+  if (state.kind !== 'failed') elapsedTimer = setTimeout(updateElapsed, Math.ceil(1000 - total % 1000));
+}
+document.addEventListener('visibilitychange', updateElapsed);
+window.addEventListener('pagehide', () => clearTimeout(elapsedTimer));
+window.addEventListener('pageshow', updateElapsed);

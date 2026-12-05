@@ -1,5 +1,5 @@
 import { createIdentity } from '../control/identity';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type {
   AutomationBundle,
   ControlAutomationChange,
@@ -9,7 +9,7 @@ import { ControlFailure, objectValue } from '../control/client';
 import { matchesSchema, schemaAt } from '../control/schema';
 import { argumentText, type ScriptPaths } from './script-paths';
 import { automationBundle } from '../control/automation';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 
 type Script = AutomationBundle['scripts'][number];
 export const templateKey = (id: string): string => 'script-template/' + id;
@@ -30,7 +30,7 @@ export async function loadTemplate(
   } catch {
     throw new Error('导入文件无法解析。');
   }
-  if (!matchesSchema(data, schemaAt('automation-bundle.schema.json')))
+  if (!matchesSchema(data, schemaAt('automation-bundle.schema.json', ''), 0))
     throw new Error('请选择新版通用脚本模板。');
   const bundle = automationBundle(data);
   if (

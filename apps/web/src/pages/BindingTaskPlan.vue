@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import type { ConfigurationStore } from '../app/store-ports';
+import type { ConfigurationStore } from '../app/store';
 import { locale, t } from '../app/locale';
 import { objectValue } from '../control/client';
 import { extensionList, type ExtensionDetails } from '../control/extensions';
@@ -10,7 +10,7 @@ import AdapterDiagnostics from './AdapterDiagnostics.vue';
 import AdapterEditorPanel from './AdapterEditorPanel.vue';
 import TaskCards from './TaskCards.vue';
 import TaskSummary from './TaskSummary.vue';
-import { configurationDrafts } from './configuration-drafts';
+import { configurationDrafts } from '../app/editor-drafts';
 import { readAdapterDetails } from './adapter-details';
 import { configurationOverview, type ConfigurationOverview, adapterCommand, adapterResult, adapterSelection, adapterTasks, type AdapterResult, type AdapterSource, type AdapterTask } from './adapter-contracts';
 import './configuration-messages';

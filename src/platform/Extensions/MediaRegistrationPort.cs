@@ -53,6 +53,7 @@ public sealed class MediaRegistrationPort : IMediaPreviewRegistrationPort
             await using var result = await provider.CaptureAsync(capture, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("media_frame_missing");
             cancellationToken.ThrowIfCancellationRequested();
+            // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the plugin's media descriptor before allocating and reading its frame.
             var descriptor = reader.Read<MediaFrame>(JsonSerializer.SerializeToUtf8Bytes(result.Descriptor), "media-frame.schema.json");
             if (descriptor.Capture != capture) throw new JsonException("media_frame_identity_mismatch");
             var bytes = new byte[checked((int)descriptor.SizeBytes)];

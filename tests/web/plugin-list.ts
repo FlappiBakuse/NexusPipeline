@@ -57,7 +57,7 @@ export async function run(): Promise<string[]> {
   const store = {
     state: { capabilities: { instanceId: 'fixture' } }, can: () => true,
     client: { authoritySignal, read: async (_path: string, parse: (value: unknown) => unknown) => {
-      if (remote) throw new ControlFailure(403, 'control_capability_denied');
+      if (remote) throw new ControlFailure(403, 'control_capability_denied', undefined, undefined, false);
       return parse(response);
     }, write: async (_path: string, _body: unknown, parse: (value: unknown) => unknown) => {
       scans++;

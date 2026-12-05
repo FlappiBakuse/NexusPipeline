@@ -141,3 +141,36 @@ internal static class Program
         return JsonSerializer.Serialize<object>(all ? new Dictionary<string, object> { [device.Index.ToString()] = value } : value);
     }
 }
+
+internal sealed record Device(string Driver, string Endpoint, int Port, int Index, string Package, string Nonce,
+    bool Online, string? Foreground, string? FailAction = null, string? OverflowAction = null,
+    string? ServerAction = null, int DelayMilliseconds = 0, int? ReportedPort = null, string? ResponseAction = null, string? ResponseStandardOutput = null,
+    string? ResponseStandardError = null, int ResponseExitCode = 0, bool HangAfterResponse = false, int ResponsePaddingBytes = 0, string? ScreenshotMode = null,
+    int BootPolls = 0);
+internal sealed record Invocation(string[] Arguments, string WorkingDirectory, int ProcessId, string Nonce);
+
+internal static class DeviceInputFixture
+{
+    internal static string? Action(string[] arguments)
+    {
+        if (arguments is not ["shell", var command]) return null;
+        return command switch
+        {
+            "input tap 1 1" or "input tap 123 45" or "input swipe 10 20 50 60 20" or "input keyevent 4" or "input text 'nexus%sdevice'" => "input",
+            "device-fixture-output" => "device-output",
+            "device-fixture-hang" => "device-hang",
+            _ => null
+        };
+    }
+}
+
+internal static partial class FixtureExtensions
+{
+    internal static Task<int?> RunAsync(string[] args)
+    {
+        Task<int?>? result = null;
+        Dispatch(args, ref result);
+        return result ?? Task.FromResult<int?>(null);
+    }
+    static partial void Dispatch(string[] args, ref Task<int?>? result);
+}

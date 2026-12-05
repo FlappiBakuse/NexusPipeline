@@ -17,7 +17,7 @@ public sealed class DatabaseCopyTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "copy-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var original = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.command");
         var late = new OperationIdentity(Guid.NewGuid(), "fixture", new string('b', 64), "fixture.command");
         database.Accept(original, DateTimeOffset.UtcNow);
@@ -58,7 +58,7 @@ public sealed class DatabaseCopyTests
             copyBytes = File.ReadAllBytes(path);
             if (fault == "admission") throw new IOException("fixture_admission_failed");
         });
-        Assert.Equal(expected, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance, diagnostic, admission)).Message);
+        Assert.Equal(expected, Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance, diagnostic, admission, null)).Message);
         Assert.NotNull(copyPath);
         Assert.Equal(copyIdentity, PhysicalObjectIdentity.Read(copyPath));
         Assert.Equal(copyBytes, File.ReadAllBytes(copyPath));

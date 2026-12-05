@@ -1,6 +1,6 @@
 using System.Text.Json;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 
 namespace NexusPipeline.Platform.Security;
 

@@ -1,5 +1,5 @@
 import { createApp, h, nextTick, ref, withDirectives } from 'vue';
-import { fieldHelp } from '../../apps/web/src/components/field-help';
+import { fieldHelp } from '../../apps/web/src/components/form-validation';
 import FormNumber from '../../apps/web/src/components/FormNumber.vue';
 import FormSelect from '../../apps/web/src/components/FormSelect';
 import ScriptFields from '../../apps/web/src/pages/ScriptFields.vue';
@@ -15,7 +15,7 @@ const helpText = '-1 表示不限制；正整数达到当天成功次数上限�
 
 export async function fieldHelpContract(fixture: HTMLElement, check: Check) {
   const store = createStore(new ControlClient(location.origin, async () => { throw Error('Unexpected help request'); }));
-  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script')) as AutomationBundle['scripts'][number]);
+  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as AutomationBundle['scripts'][number]);
   script.value.id = crypto.randomUUID();
   script.value.limits = { maximumAttempts: 3, stallTimeoutSeconds: 300, totalTimeoutSeconds: 7200 };
   store.state.capabilities = { instanceId: 'field-help', hostVersion: '0.18.0', capabilities: [] };

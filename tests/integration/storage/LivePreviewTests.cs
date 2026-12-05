@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Net;
@@ -14,10 +15,11 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -40,14 +42,14 @@ public sealed class LivePreviewTests
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
-                new JournalStartupAdmission(instance, new(), installation.Roots));
+                new JournalStartupAdmission(instance, new(), installation.Roots, null, null), null);
             var settingsStore = new HostSettingsStore(database); var savedSettings = settingsStore.Read();
             var enabled = new HostSettingsChange(savedSettings.Revision, savedSettings.Values with
             { Extensions = [new("fixture-plugin", true)], Service = savedSettings.Values.Service with { AllowRemoteAccess = true } });
             settingsStore.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", enabled), enabled, DateTimeOffset.UtcNow);
             settingsRevision = settingsStore.Read().Revision;
             binding = Seed(database, marker);
-            var index = new StartupJournalRecovery(instance, new(), database, installation.Roots).Recover(lease);
+            var index = new StartupJournalRecovery(instance, new(), database, installation.Roots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             var secrets = new SecretFieldService(instance, database, lease, resources, index, new());
             using var value = new SecretValue(token);

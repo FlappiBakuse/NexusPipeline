@@ -9,8 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Tests.Fixtures;
 using Xunit;
 
@@ -42,12 +42,12 @@ public sealed class UpdateControlTests
             UpdateFeedFixture.FeedRoot, UpdateFeedFixture.StoreRoot, [UpdateFeedFixture.Artifacts], 1, 1);
         await using var updates = new HostUpdateService(owner.Instance, owner.Database, owner.Lease, owner.Resources, owner.Contracts,
             new PayloadApplyRoots(Path.GetDirectoryName(owner.Instance.RuntimeRoot)!, Path.Combine(owner.Instance.RuntimeRoot, "extensions")),
-            trust, () => throw new IOException("unexpected_update_network_request"));
+            trust, () => throw new IOException("unexpected_update_network_request"), null);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
         var authority = new ControlAuthentication(owner.Instance.InstanceId, false, null,
-            () => new(0, HostSettings.Default), null!, TimeProvider.System);
+            () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use((context, next) => authority.InvokeAsync(context, next));
         new HostUpdateControl(authority, updates, owner.Contracts).Map(app);
         await app.StartAsync();

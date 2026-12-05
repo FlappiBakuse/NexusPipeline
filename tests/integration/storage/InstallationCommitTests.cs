@@ -3,10 +3,10 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -60,7 +60,7 @@ public sealed class InstallationCommitTests
         finally { fixture.Package.Catalog.Sql("DROP TRIGGER main.fixture_commit_failure;"); }
         Assert.True(System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(before),
             System.Text.Json.JsonSerializer.SerializeToElement(new HostSettingsStore(fixture.Package.Catalog.Database).Read())));
-        using (var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
         var physical = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts).Read(fixture.Accepted.JournalId);

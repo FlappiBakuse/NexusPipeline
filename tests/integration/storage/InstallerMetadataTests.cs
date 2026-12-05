@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -22,8 +22,8 @@ public sealed class InstallerMetadataTests
             key.SetValue("Dword", -1, RegistryValueKind.DWord);
             key.SetValue("Qword", long.MaxValue, RegistryValueKind.QWord);
         }
-        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
-        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
+        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         Assert.True(InstallerMetadataInventory.Equal(before, after));
         Assert.True(before.Uninstall.Exists); Assert.True(before.Ownership.Exists);
         Assert.Equal(PhysicalObjectIdentity.Read(fixture.Application), before.RootIdentity);
@@ -41,7 +41,7 @@ public sealed class InstallerMetadataTests
     public void DetectsChangedObjects(bool replacement)
     {
         using var fixture = new InstallerMetadataFixture();
-        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         var bytes = File.ReadAllBytes(fixture.Engine);
         if (replacement)
         {
@@ -49,7 +49,7 @@ public sealed class InstallerMetadataTests
             File.WriteAllBytes(fixture.Engine, bytes);
         }
         else File.WriteAllBytes(fixture.Engine, [1, 3, 5]);
-        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var after = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         Assert.False(InstallerMetadataInventory.Equal(before, after));
         Assert.Equal(replacement ? bytes : new byte[] { 1, 3, 5 }, File.ReadAllBytes(fixture.Engine));
     }
@@ -65,7 +65,7 @@ public sealed class InstallerMetadataTests
         var file = directory ? Path.Combine(unknown, "user.txt") : unknown;
         File.WriteAllText(file, "Unknown retained bytes");
         var identity = PhysicalObjectIdentity.Read(file);
-        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths));
+        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation"));
         Assert.Equal("Unknown retained bytes", File.ReadAllText(file));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(file));
     }
@@ -83,7 +83,7 @@ public sealed class InstallerMetadataTests
             if (fault == "kind") key.SetValue("Unknown", new byte[] { 1, 2 }, RegistryValueKind.None);
             if (fault == "length") key.SetValue("Unknown", new string('x', 32769), RegistryValueKind.String);
         }
-        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths));
+        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation"));
         using var after = Registry.CurrentUser.OpenSubKey(fixture.Paths.RegistryKey);
         Assert.NotNull(after);
         if (fault == "subkey") { using var child = after.OpenSubKey("foreign"); Assert.Equal("retained", child!.GetValue("user")); }
@@ -97,7 +97,7 @@ public sealed class InstallerMetadataTests
         using var fixture = new InstallerMetadataFixture();
         fixture.WriteShortcut(Path.Combine(fixture.Application, ApplicationTree.HostEntry));
         var before = File.ReadAllBytes(fixture.Shortcut);
-        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         Assert.Single(snapshot.Files, file => file.Role == "desktop");
         Assert.Equal(before, File.ReadAllBytes(fixture.Shortcut));
     }
@@ -111,7 +111,7 @@ public sealed class InstallerMetadataTests
         fixture.WriteShortcut(arguments ? Path.Combine(fixture.Application, ApplicationTree.HostEntry) : Path.Combine(fixture.Root, "foreign.exe"),
             arguments ? "--foreign" : "");
         var before = File.ReadAllBytes(fixture.Shortcut);
-        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths));
+        Assert.Throws<IOException>(() => InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation"));
         Assert.Equal(before, File.ReadAllBytes(fixture.Shortcut));
     }
 
@@ -119,7 +119,7 @@ public sealed class InstallerMetadataTests
     public void LeavesMissingMetadata()
     {
         using var fixture = new InstallerMetadataFixture(seed: false);
-        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths);
+        var snapshot = InstallerMetadataInventory.Capture(fixture.Application, fixture.Paths, "installation");
         Assert.Null(snapshot.RootIdentity); Assert.False(snapshot.Uninstall.Exists); Assert.False(snapshot.Ownership.Exists);
         Assert.Empty(snapshot.Files); Assert.False(Directory.Exists(fixture.Root));
         using var key = Registry.CurrentUser.OpenSubKey(fixture.Paths.UninstallRegistryKey);

@@ -4,9 +4,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -31,9 +31,9 @@ internal sealed class ExtensionWorkflowFixture : IAsyncDisposable
         _ = settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
         var parent = Path.Combine(Package.Root, "installed"); Directory.CreateDirectory(parent);
         Roots = new(Path.Combine(Package.Root, "host"), parent);
-        Activator = new(owner.Contracts, owner.Lease, owner.Resources);
+        Activator = new(owner.Contracts, owner.Lease, owner.Resources, null);
         _ = new InstalledPortFactory(owner.Instance, owner.Database, owner.Lease, owner.Resources,
-            Activator, owner.Contracts, owner.Index, new(null, null, null, null, null, null));
+            Activator, owner.Contracts, owner.Index, new(null, null, null, null, null, null, null, null, null, null));
         var bytes = File.ReadAllBytes(Package.Archive); if (corrupt) bytes[^1] ^= 1;
         Handler = new(bytes, blockTransfer);
         var trust = new StoreTrustPolicy(new Dictionary<string, byte[]>
@@ -41,7 +41,7 @@ internal sealed class ExtensionWorkflowFixture : IAsyncDisposable
             [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0");
         Transport = new(owner.Contracts, trust, () => new HttpClient(Handler, disposeHandler: false));
         Workflow = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources,
-            owner.Index, owner.Store, Activator, Transport);
+            owner.Index, owner.Store, Activator, Transport, null);
         Coordinator = new(Workflow, new(1, 1));
         var catalog = owner.Store.ReadCached(ExtensionStoreChannel.Stable)!;
         Request = new(PayloadAction.Install, "fixture-plugin", 0, new HostSettingsStore(owner.Database).Read().Revision,

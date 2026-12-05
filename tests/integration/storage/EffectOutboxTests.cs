@@ -16,7 +16,7 @@ public sealed class EffectOutboxTests
         var fixture = Create();
         var requests = Enumerable.Range(0, 8).Select(_ => fixture.Journal with { JournalId = Guid.NewGuid() }).ToArray();
         var results = await Task.WhenAll(requests.Select(journal => Task.Run(() => fixture.Registry.AcceptPrepared(fixture.Operation, journal,
-            [fixture.Effect with { JournalId = journal.JournalId }], DateTimeOffset.UtcNow))));
+            [fixture.Effect with { JournalId = journal.JournalId }], DateTimeOffset.UtcNow, null))));
         var winner = Assert.Single(results, result => result.Acceptance.IsNew);
         var journal = Assert.Single(requests, request => request.JournalId == winner.JournalId);
         Assert.All(results, result =>
@@ -32,7 +32,7 @@ public sealed class EffectOutboxTests
         var impostor = fixture.Journal with { JournalId = Guid.NewGuid() };
         Assert.Throws<OperationConflictException>(() => fixture.Registry.AcceptPrepared(
             new(fixture.Operation.OperationId, "other-subject", fixture.Operation.RequestDigest, fixture.Operation.Kind), impostor,
-            [fixture.Effect with { JournalId = impostor.JournalId }], DateTimeOffset.UtcNow));
+            [fixture.Effect with { JournalId = impostor.JournalId }], DateTimeOffset.UtcNow, null));
         Assert.Null(fixture.Registry.FindJournal(impostor.JournalId));
         AssertIsolated(fixture, journal);
         Assert.Equal(effect, Assert.Single(fixture.Outbox.Read(journal.JournalId)));
@@ -44,9 +44,9 @@ public sealed class EffectOutboxTests
         var fixture = Create();
         var invalid = fixture.Effect with { StepId = "invalid/step" };
         Assert.Throws<ArgumentException>(() => fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal,
-            [fixture.Effect, invalid], DateTimeOffset.UtcNow));
+            [fixture.Effect, invalid], DateTimeOffset.UtcNow, null));
         AssertUnaccepted(fixture);
-        var retry = fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        var retry = fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         Assert.True(retry.Acceptance.IsNew);
         Assert.Equal(fixture.Journal.JournalId, retry.JournalId);
         Assert.Equal(fixture.Effect, Assert.Single(fixture.Outbox.Read(retry.JournalId)));
@@ -57,22 +57,22 @@ public sealed class EffectOutboxTests
     public void PreservesUnclosedIsolation()
     {
         var fixture = Create();
-        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         var journal = fixture.Journal with { Revision = 2, Phase = JournalPhase.Applying };
         new JournalEffectGate(fixture.Database).Enter(fixture.Journal, 1);
-        fixture.Registry.Advance(journal, 1);
+        fixture.Registry.Advance(journal, 1, null, false);
         var started = new string('c', 64);
-        fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId, FileEffectState.Pending, FileEffectState.Started, started);
+        fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId, FileEffectState.Pending, FileEffectState.Started, started, null);
         Assert.Equal("file_effect_state_conflict", Assert.Throws<IOException>(() => fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId,
-            FileEffectState.Pending, FileEffectState.Started, new string('d', 64))).Message);
+            FileEffectState.Pending, FileEffectState.Started, new string('d', 64), null)).Message);
         journal = journal with { Revision = 3, Phase = JournalPhase.Applied };
-        fixture.Registry.Advance(journal, 2);
+        fixture.Registry.Advance(journal, 2, null, false);
         AssertUnclosed(fixture, journal);
         Assert.Equal(fixture.Effect with { State = FileEffectState.Started, ReceiptDigest = started }, Assert.Single(fixture.Outbox.Read(journal.JournalId)));
         var completed = new string('e', 64);
-        fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId, FileEffectState.Started, FileEffectState.Completed, completed);
+        fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId, FileEffectState.Started, FileEffectState.Completed, completed, null);
         var terminal = journal with { Revision = 4, Phase = JournalPhase.Committed };
-        fixture.Registry.Advance(terminal, 3);
+        fixture.Registry.Advance(terminal, 3, null, false);
         AssertRegistration(fixture.Registry, terminal, JournalPhase.Committed);
         Assert.Empty(fixture.Registry.ReadSnapshot().Isolations);
         Assert.Equal(fixture.Effect with { State = FileEffectState.Completed, ReceiptDigest = completed }, Assert.Single(fixture.Outbox.Read(journal.JournalId)));
@@ -85,18 +85,18 @@ public sealed class EffectOutboxTests
     {
         var fixture = Create();
         var journal = fixture.Journal;
-        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         new JournalEffectGate(fixture.Database).Enter(journal, 1);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "UPDATE main.resource_isolations SET reason_code=$reason;";
         command.Parameters.AddWithValue("$reason", oldReason);
         command.ExecuteNonQuery();
-        var before = OperationRecoveryStore.ReadSnapshot(connection, transaction);
+        var before = OperationRecoveryStore.ReadSnapshot(connection, transaction, default, false);
         var original = Assert.Single(before.Isolations);
         Assert.Equal(oldReason, original.ReasonCode);
-        fixture.Registry.AdvanceInside(connection, transaction, journal with { Revision = 2, Phase = JournalPhase.Applying }, 1);
+        fixture.Registry.AdvanceInside(connection, transaction, journal with { Revision = 2, Phase = JournalPhase.Applying }, 1, null, false);
         transaction.Commit();
         var after = fixture.Registry.ReadSnapshot();
         Assert.Equal(before.Revision + 1, after.Revision);
@@ -112,8 +112,8 @@ public sealed class EffectOutboxTests
     public void RejectsInvalidMembers(string fault)
     {
         var fixture = Create();
-        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.Parameters.AddWithValue("$id", fixture.Journal.JournalId.ToString("D"));
@@ -128,20 +128,20 @@ public sealed class EffectOutboxTests
         };
         command.ExecuteNonQuery();
         Assert.Equal(fault == "effects" ? "file_effect_limit" : "recovery_registry_resource_limit",
-            Assert.Throws<IOException>(() => OperationRecoveryStore.ReadSnapshot(connection, transaction, fixture.Journal.JournalId)).Message);
+            Assert.Throws<IOException>(() => OperationRecoveryStore.ReadSnapshot(connection, transaction, fixture.Journal.JournalId, false)).Message);
     }
 
     [Fact(DisplayName = "An Applied Journal With Pending Effect Stays Isolated And Cannot Start Late Effects")]
     public void RejectsLateEffects()
     {
         var fixture = Create();
-        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         new JournalEffectGate(fixture.Database).Enter(fixture.Journal, 1);
-        fixture.Registry.Advance(fixture.Journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1);
+        fixture.Registry.Advance(fixture.Journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1, null, false);
         var applied = fixture.Journal with { Phase = JournalPhase.Applied, Revision = 3 };
-        fixture.Registry.Advance(applied, 2);
+        fixture.Registry.Advance(applied, 2, null, false);
         Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => fixture.Outbox.Record(fixture.Journal.JournalId, fixture.Effect.StepId,
-            FileEffectState.Pending, FileEffectState.Started, new string('c', 64))).Message);
+            FileEffectState.Pending, FileEffectState.Started, new string('c', 64), null)).Message);
         AssertUnclosed(fixture, applied);
         Assert.Equal(fixture.Effect, Assert.Single(fixture.Outbox.Read(fixture.Journal.JournalId)));
     }
@@ -150,16 +150,16 @@ public sealed class EffectOutboxTests
     public void RequiresUnexecutedProof()
     {
         var fixture = Create();
-        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         var receipt = new string('c', 64);
         Assert.Equal("file_effect_no_effect_evidence_required", Assert.Throws<IOException>(() => fixture.Outbox.Record(fixture.Journal.JournalId, fixture.Effect.StepId,
-            FileEffectState.Pending, FileEffectState.NotExecuted, receipt)).Message);
+            FileEffectState.Pending, FileEffectState.NotExecuted, receipt, null)).Message);
         Assert.Equal(fixture.Effect, Assert.Single(fixture.Outbox.Read(fixture.Journal.JournalId)));
         AssertIsolated(fixture, fixture.Journal);
         var evidence = new NoEffectEvidence(true, false, false, false);
         new JournalEffectGate(fixture.Database).SealUnentered(fixture.Journal, 1);
         fixture.Outbox.Record(fixture.Journal.JournalId, fixture.Effect.StepId, FileEffectState.Pending, FileEffectState.NotExecuted, receipt, evidence);
-        fixture.Registry.Advance(fixture.Journal with { Revision = 2, Phase = JournalPhase.Committed }, 1, evidence);
+        fixture.Registry.Advance(fixture.Journal with { Revision = 2, Phase = JournalPhase.Committed }, 1, evidence, false);
         Assert.Empty(fixture.Registry.ReadSnapshot().Isolations);
         Assert.Equal(fixture.Effect with { State = FileEffectState.NotExecuted, ReceiptDigest = receipt }, Assert.Single(fixture.Outbox.Read(fixture.Journal.JournalId)));
     }
@@ -168,13 +168,13 @@ public sealed class EffectOutboxTests
     public void ReplaysOriginalJournal()
     {
         var fixture = Create();
-        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, fixture.Journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         var independent = fixture.Journal with { JournalId = Guid.NewGuid() };
         fixture.Registry.RegisterPrepared(independent);
         var proposed = fixture.Journal with { JournalId = Guid.NewGuid() };
         var before = fixture.Registry.ReadSnapshot().Isolations;
         var replay = fixture.Registry.AcceptPrepared(fixture.Operation, proposed,
-            [fixture.Effect with { JournalId = proposed.JournalId }], DateTimeOffset.UtcNow);
+            [fixture.Effect with { JournalId = proposed.JournalId }], DateTimeOffset.UtcNow, null);
         Assert.False(replay.Acceptance.IsNew);
         Assert.Equal(fixture.Operation.OperationId, replay.Acceptance.OperationId);
         Assert.Equal(fixture.Journal.JournalId, replay.JournalId);
@@ -195,20 +195,20 @@ public sealed class EffectOutboxTests
         var fixture = Create();
         var journal = fixture.Journal with { Kind = JournalKind.FileCleanup };
         var effect = fixture.Effect with { Action = FileEffectAction.RemoveOwned };
-        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [effect], DateTimeOffset.UtcNow);
-        fixture.Registry.Advance(journal with { Revision = 2, Phase = JournalPhase.Applying }, 1);
+        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [effect], DateTimeOffset.UtcNow, null);
+        fixture.Registry.Advance(journal with { Revision = 2, Phase = JournalPhase.Applying }, 1, null, false);
         var applied = journal with { Revision = 3, Phase = JournalPhase.Applied };
-        fixture.Registry.Advance(applied, 2);
+        fixture.Registry.Advance(applied, 2, null, false);
         AssertUnclosed(fixture, applied);
         var snapshot = fixture.Registry.ReadSnapshot();
         Assert.Equal("recovery_registry_terminal_effect_unclosed", Assert.Throws<InvalidOperationException>(() => RecoveryRegistryPolicy.Verify(snapshot with
         {
             Journals = [journal with { Revision = 4, Phase = JournalPhase.Committed }], Isolations = []
         })).Message);
-        fixture.Outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Pending, FileEffectState.Started, new string('c', 64));
+        fixture.Outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Pending, FileEffectState.Started, new string('c', 64), null);
         AssertUnclosed(fixture, applied);
-        fixture.Outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Started, FileEffectState.Completed, new string('d', 64));
-        fixture.Registry.Advance(journal with { Revision = 4, Phase = JournalPhase.Committed }, 3);
+        fixture.Outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Started, FileEffectState.Completed, new string('d', 64), null);
+        fixture.Registry.Advance(journal with { Revision = 4, Phase = JournalPhase.Committed }, 3, null, false);
         Assert.Empty(fixture.Registry.ReadSnapshot().Isolations);
         Assert.Equal(effect with { State = FileEffectState.Completed, ReceiptDigest = new string('d', 64) }, Assert.Single(fixture.Outbox.Read(journal.JournalId)));
     }
@@ -218,7 +218,7 @@ public sealed class EffectOutboxTests
     {
         var fixture = Create();
         var journal = fixture.Journal with { Kind = JournalKind.FileCleanup };
-        Assert.Throws<ArgumentException>(() => fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow));
+        Assert.Throws<ArgumentException>(() => fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow, null));
         AssertUnaccepted(fixture);
     }
 
@@ -229,9 +229,9 @@ public sealed class EffectOutboxTests
     {
         var fixture = Create();
         var journal = fixture.Journal with { Kind = kind };
-        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow);
+        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
         Assert.Throws<ArgumentException>(() => fixture.Outbox.Record(journal.JournalId, fixture.Effect.StepId,
-            FileEffectState.Pending, FileEffectState.Reverted, new string('c', 64)));
+            FileEffectState.Pending, FileEffectState.Reverted, new string('c', 64), null));
         Assert.Equal(fixture.Effect, Assert.Single(fixture.Outbox.Read(journal.JournalId)));
     }
 
@@ -242,8 +242,8 @@ public sealed class EffectOutboxTests
     {
         var fixture = Create();
         var journal = fixture.Journal with { Kind = kind };
-        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+        fixture.Registry.AcceptPrepared(fixture.Operation, journal, [fixture.Effect], DateTimeOffset.UtcNow, null);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE main.file_effects SET state='reverted',receipt_digest=$digest WHERE journal_id=$id;";
         command.Parameters.AddWithValue("$id", journal.JournalId.ToString("D"));
@@ -256,7 +256,7 @@ public sealed class EffectOutboxTests
     private static void AssertUnclosed(Fixture fixture, RegisteredJournal journal)
     {
         var terminal = journal with { Phase = JournalPhase.Committed, Revision = journal.Revision + 1 };
-        Assert.Equal("file_effects_not_closed", Assert.Throws<IOException>(() => fixture.Registry.Advance(terminal, journal.Revision)).Message);
+        Assert.Equal("file_effects_not_closed", Assert.Throws<IOException>(() => fixture.Registry.Advance(terminal, journal.Revision, null, false)).Message);
         AssertIsolated(fixture, journal);
     }
 
@@ -273,7 +273,7 @@ public sealed class EffectOutboxTests
         Assert.Null(fixture.Registry.FindJournal(fixture.Journal.JournalId));
         Assert.Empty(fixture.Outbox.Read(fixture.Journal.JournalId));
         Assert.DoesNotContain(fixture.Registry.ReadSnapshot().Isolations, item => item.JournalId == fixture.Journal.JournalId);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadExisting(connection, transaction, fixture.Operation));
     }
@@ -282,7 +282,7 @@ public sealed class EffectOutboxTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(root);
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture-subject", new string('a', 64), "fixture.file-operation");
         var journal = new RegisteredJournal(Guid.NewGuid(), operation.OperationId, JournalKind.RunAttempt, JournalPhase.Prepared, 1,
             $"blobs/plans/{new string('b', 64)}.json", new string('b', 64), ["fixture:configuration"]);

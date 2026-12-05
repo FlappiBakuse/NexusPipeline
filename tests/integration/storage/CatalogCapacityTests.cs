@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -5,10 +6,11 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -29,7 +31,7 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
         (long Bytes, RecordAsset First, RecordAsset[] Samples) images;
         using (var lease = InstanceLease.Acquire(instance, contracts))
         {
-            var database = NexusStateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance, null);
             var records = new RunRecordStore(database);
             var blobs = new RuntimePayloadStore(instance, contracts);
             var assets = new RecordAssetStore(database, blobs);
@@ -45,7 +47,7 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
             {
                 var plan = records.ExplainPage(item.Query);
                 var count = CatalogCapacityData.Scan(records, item.Query);
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
                 using var sql = RecordPageQuery.Create(connection, item.Query);
                 queries.Add(new { item.Name, count, item.Query.Limit, sql = sql.CommandText,
                     parameters = sql.Parameters.Cast<Microsoft.Data.Sqlite.SqliteParameter>()
@@ -54,7 +56,7 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
             Phase("recordPagesAllFiltersDatesAndStableCursors", start);
             start = probe.Observe();
             ReadAssetPages(assets);
-            var assetPlan = assets.ExplainPage(images.First.RunId, limit: 17);
+            var assetPlan = assets.ExplainPage(images.First.RunId, limit: 17, after: null);
             queries.Add(new { name = "assets", plan = assetPlan });
             RequireMetadataOnly(root, records, assets, images.First);
             OpenSamples(assets, images.Samples);
@@ -64,12 +66,12 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
         using (var reopenedLease = InstanceLease.Acquire(instance, contracts))
         {
             var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup-inspection"),
-                new JournalStartupAdmission(instance, contracts));
+                new JournalStartupAdmission(instance, contracts, null, null, null), null);
             Phase("stateDatabaseOpenExistingAndActualJournalStartupAdmission", reopenStart);
             var start = probe.Observe();
             var records = new RunRecordStore(reopened);
             Assert.Equal(CatalogCapacityData.RecordCount,
-                CatalogCapacityData.Scan(records, new RecordQuery(200)));
+                CatalogCapacityData.Scan(records, new RecordQuery(200, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)));
             var assets = new RecordAssetStore(reopened, new(instance, contracts));
             ReadAssetPages(assets);
             OpenSamples(assets, images.Samples);
@@ -128,8 +130,8 @@ public sealed class CatalogCapacityTests(ITestOutputHelper output)
     {
         using var held = new FileStream(Path.Combine(root, "blobs", "content", sample.Sha256 + ".bin"),
             FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Assert.Contains(sample, assets.ReadForRun(sample.RunId, limit: 200).Items);
-        Assert.NotEmpty(records.ReadPage(new(200)).Items);
+        Assert.Contains(sample, assets.ReadForRun(sample.RunId, limit: 200, after: null).Items);
+        Assert.NotEmpty(records.ReadPage(new(200, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         Assert.Throws<IOException>(() => { using var original = assets.OpenVerified(sample); });
     }
 

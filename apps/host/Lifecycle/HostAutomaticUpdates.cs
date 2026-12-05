@@ -5,15 +5,15 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Host.Lifecycle;
 
-internal sealed record AutomaticUpdateStatus(DateTimeOffset? LastCheckedAtUtc, string? AvailableHostVersion, string? FailureCode, Guid? PendingOperationId = null);
+internal sealed record AutomaticUpdateStatus(DateTimeOffset? LastCheckedAtUtc, string? AvailableHostVersion, string? FailureCode, Guid? PendingOperationId);
 
 [SupportedOSPlatform("windows")]
 internal sealed class HostAutomaticUpdates : IAsyncDisposable
@@ -35,13 +35,13 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
     private long _observedSettingsRevision = -1;
     private DatabaseVersion? _observedMutation;
     private bool _hasPending;
-    private AutomaticUpdateStatus _status = new(null, null, null);
+    private AutomaticUpdateStatus _status = new(null, null, null, default);
     internal AutomaticUpdateStatus Status => Volatile.Read(ref _status);
     internal bool HasStartupPending => _startupPending.Count != 0;
 
     internal HostAutomaticUpdates(RuntimeInstance instance, NexusStateDatabase database,
         HostSettingsService settings, HostUpdateService updates, HostMaintenanceController maintenance,
-        ExtensionPackageService packages, ExtensionRuntimeLifecycle extensions, CancellationToken stopping, TimeProvider? clock = null)
+        ExtensionPackageService packages, ExtensionRuntimeLifecycle extensions, CancellationToken stopping, TimeProvider? clock)
     {
         _instance = instance; _database = database; _settings = settings; _updates = updates;
         _maintenance = maintenance; _packages = packages; _extensions = extensions;
@@ -103,7 +103,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 
     private async Task<bool> TickAsync()
     {
-        var observed = DatabaseVersion.Read(_database, null, DatabaseDomain.Runtime | DatabaseDomain.System | DatabaseDomain.Extensions);
+        var observed = DatabaseVersion.Read(_database, null, DatabaseDomain.Runtime | DatabaseDomain.System | DatabaseDomain.Extensions, null);
         if (_observedMutation == observed && !_hasPending && !_pendingPluginScan && _clock.GetUtcNow() < _nextCheck) return false;
         if (await ApplyPendingAsync(false)) return true;
         var saved = _settings.Read();
@@ -118,7 +118,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
         if (_clock.GetUtcNow() >= _nextCheck)
         {
             _nextCheck = _clock.GetUtcNow() + AutomaticUpdatePolicy.CheckInterval;
-            await CheckAsync();
+            await CheckAsync(false, default);
         }
         _observedMutation = observed;
         return false;
@@ -140,16 +140,16 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 
     private async Task<HostUpdateOperation> StartMaintenanceAsync(Guid operationId, string subject)
     {
-        try { return await _maintenance.StartAsync(operationId, subject, _stop.Token); }
+        try { return await _maintenance.StartAsync(operationId, subject, _stop.Token, null); }
         catch (Exception error) when (error is not OperationCanceledException || CleanupFailures.Read(error).Count != 0)
         {
             if (HostHandoffDiagnostic.Read(error) is { } diagnostic)
-                MaintenanceDiagnostic.Record(_instance, operationId, "controller", diagnostic.Stage, error);
+                MaintenanceDiagnostic.Record(_instance, operationId, "controller", diagnostic.Stage, error, null, default);
             throw;
         }
     }
 
-    private async Task CheckAsync(bool startup = false, CancellationToken cancellation = default)
+    private async Task CheckAsync(bool startup, CancellationToken cancellation)
     {
         if (!cancellation.CanBeCanceled) cancellation = _stop.Token;
         var settings = _settings.Read();
@@ -158,7 +158,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
             var channel = settings.Effective.Updates.Channel == UpdateChannel.Stable ? HostUpdateChannel.Stable : HostUpdateChannel.Prerelease;
             var feed = await _updates.RefreshAsync(Subject, channel, cancellation);
             var release = AutomaticUpdatePolicy.LatestReachableRelease(feed, UpdateReleaseTrust.CurrentVersion);
-            Volatile.Write(ref _status, new(DateTimeOffset.UtcNow, release?.HostVersion, null));
+            Volatile.Write(ref _status, new(DateTimeOffset.UtcNow, release?.HostVersion, null, default));
             if (release is not null && _settings.Read().Saved.Revision == settings.Saved.Revision &&
                 _settings.Read().Effective.Updates is { CheckEnabled: true, AutoApplyEnabled: true })
             {
@@ -167,15 +167,15 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
                     desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser,
                     _maintenance.HasDesktop && desktop.OpenOnStartup, "/");
                 var pending = await _updates.PrepareAsync(new(OperationId("host", $"{settings.Saved.Revision}:{feed.Identity}:{release.HostVersion}"),
-                    Subject, feed.Identity, release.HostVersion, startup ? HostUpdateTiming.NextStartup : HostUpdateTiming.WhenIdle, window), cancellation);
+                    Subject, feed.Identity, release.HostVersion, startup ? HostUpdateTiming.NextStartup : HostUpdateTiming.WhenIdle, window), cancellation, null);
                 Volatile.Write(ref _status, Status with { PendingOperationId = pending.OperationId });
             }
         }
         if (!startup && _settings.Read().Effective.Updates.PluginAutoUpdateEnabled && _packages.HasReleaseTrust)
-            await UpdatePluginsAsync(_settings.Read());
+            await UpdatePluginsAsync(_settings.Read(), null);
     }
 
-    private async Task UpdatePluginsAsync(SettingsRuntimeSnapshot settings, ExtensionCatalogView? cached = null)
+    private async Task UpdatePluginsAsync(SettingsRuntimeSnapshot settings, ExtensionCatalogView? cached)
     {
         var channel = settings.Effective.Updates.PluginSource == PluginSourceChannel.Stable ? ExtensionStoreChannel.Stable : ExtensionStoreChannel.Develop;
         var catalog = cached ?? await _packages.RefreshAsync(Subject, channel, _stop.Token);
@@ -183,7 +183,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
         {
             if (!_settings.Read().Effective.Updates.PluginAutoUpdateEnabled) return;
             ExtensionInstalledMetadata original;
-            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true))
+            using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
             using (var transaction = DatabaseConnections.BeginRead(connection))
             { original = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, state.ExtensionId) ?? throw new IOException("automatic_extension_missing"); transaction.Commit(); }
             var candidate = catalog.Entries.SingleOrDefault(item => item.ExtensionId == state.ExtensionId);

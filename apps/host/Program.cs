@@ -20,11 +20,11 @@ if (interactiveDesktopLaunch)
 }
 
 if (args is ["install-bundle", "--runtime-root", var installationRoot, "--bundle", var bundleRoot] && OperatingSystem.IsWindows())
-    return await DesktopStartup.RunAsync(installationRoot, 0, installationBundle: (bundleRoot, ExtensionStoreChannel.Stable));
+    return await DesktopStartup.RunAsync(installationRoot, 0, installationBundle: (bundleRoot, ExtensionStoreChannel.Stable), nativeClientProcessId: default, startupLease: null, maintenanceOrigin: null, launchDesktop: false, resumeWindow: null, showStartupProgress: false);
 
 #if NEXUS_TEST_HOST
 if (args is ["install-bundle", "--runtime-root", var testRoot, "--bundle", var testBundle, "--channel", "develop"] && OperatingSystem.IsWindows())
-    return await DesktopStartup.RunAsync(testRoot, 0, installationBundle: (testBundle, ExtensionStoreChannel.Develop));
+    return await DesktopStartup.RunAsync(testRoot, 0, installationBundle: (testBundle, ExtensionStoreChannel.Develop), nativeClientProcessId: default, startupLease: null, maintenanceOrigin: null, launchDesktop: false, resumeWindow: null, showStartupProgress: false);
 #endif
 
 if (args is ["--mumu-live-capture-worker"] && OperatingSystem.IsWindows())
@@ -41,7 +41,7 @@ if (args is ["control", .. var command])
     Console.InputEncoding = new System.Text.UTF8Encoding(false);
     Console.OutputEncoding = new System.Text.UTF8Encoding(false);
     return command is ["menu", .. var menu]
-        ? await NexusPipeline.Host.Control.Cli.ControlMenu.RunAsync(menu)
+        ? await NexusPipeline.Host.Control.Cli.ControlMenu.RunAsync(menu, null, null, null)
         : await NexusPipeline.Host.Control.Cli.ControlCli.RunAsync(command);
 }
 
@@ -71,7 +71,7 @@ if (OperatingSystem.IsWindows() && (args.Length == 5 || args.Length == 7 && args
     {
         int? port = portValue == "saved" ? null : int.Parse(portValue, System.Globalization.CultureInfo.InvariantCulture);
         return await NexusPipeline.Host.Desktop.DesktopStartup.RunAsync(runtimeRoot, port, args.Length == 7 ? int.Parse(args[6]) : null,
-            launchDesktop: entry == "desktop", showStartupProgress: interactiveDesktopLaunch);
+            launchDesktop: entry == "desktop", showStartupProgress: interactiveDesktopLaunch, startupLease: null, maintenanceOrigin: null, resumeWindow: null, installationBundle: default);
     }
     catch (Exception exception) when (exception is IOException or System.Text.Json.JsonException or ArgumentException or
         System.ComponentModel.Win32Exception or UnauthorizedAccessException)

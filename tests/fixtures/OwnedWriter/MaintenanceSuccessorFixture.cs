@@ -38,7 +38,7 @@ internal static class MaintenanceSuccessorFixture
                         if (oldJob.IsInvalid || process.IsInvalid || !JobNative.IsProcessInJob(process, oldJob, out var member) || member)
                             throw new IOException("fixture_successor_kept_old_job");
                         excluded = true;
-                    });
+                    }, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
                 while (!File.Exists(marker)) await Task.Delay(10, deadline.Token);
                 if (!childJob.CapturePreparedFamily().LivingMembers.Any(item => item.ProcessId == child.ProcessId))
                     throw new IOException("fixture_successor_family_missing");

@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -98,7 +99,7 @@ public sealed class AttemptCompletionTests
     {
         using var fixture = new AttemptCompletionFixture(); fixture.Seal();
         using (var job = new OwnedWorkerJob())
-            new JournalWriterStore(fixture.Source.Source.Database).RegisterJob(fixture.Group.Resources.Select(item => item.JournalId).ToArray(), job);
+            new JournalWriterStore(fixture.Source.Source.Database).RegisterJob(fixture.Group.Resources.Select(item => item.JournalId).ToArray(), job, null, null);
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
@@ -123,12 +124,12 @@ public sealed class AttemptCompletionTests
         using var fixture = new AttemptCompletionFixture(); fixture.Seal();
         var child = fixture.Group.Resources[0].JournalId;
         new ConfigurationEditExchange(fixture.Source.Source.Instance,
-            fixture.Source.Source.Database, new()).Materialize(child);
+            fixture.Source.Source.Database, new(), null).Materialize(child);
         new ConfigurationRecoverySession(fixture.Source.Source.Instance, child, new(), fixture.Source.Source.Database, () =>
         {
-            var observed = new JournalWriterStore(fixture.Source.Source.Database).ObserveForCurrentExecutor(child);
+            var observed = new JournalWriterStore(fixture.Source.Source.Database).ObserveForCurrentExecutor(child, null);
             return new(fixture.Source.Source.Instance.InstanceId, child, observed.IsComplete, observed.State);
-        }).Quarantine("fixture_configuration_unknown");
+        }, null).Quarantine("fixture_configuration_unknown");
         Assert.Throws<IOException>(() => ConfigurationCompletionBinding.Read(fixture.Source.Source.Instance,
             fixture.Source.Source.Database, new(), fixture.ParentJournalId));
         Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
@@ -142,7 +143,7 @@ public sealed class AttemptCompletionTests
     public void ReconcilesTypedIntent()
     {
         using var fixture = new AttemptCompletionFixture(); fixture.Seal();
-        var exchange = new ConfigurationEditExchange(fixture.Source.Source.Instance, fixture.Source.Source.Database, new());
+        var exchange = new ConfigurationEditExchange(fixture.Source.Source.Instance, fixture.Source.Source.Database, new(), null);
         foreach (var resource in fixture.Group.Resources) Assert.Equal(ConfigurationRecoveryResult.NotExecuted, exchange.Restore(resource.JournalId));
         new WriterAdmissionStore(fixture.Source.Source.Instance, fixture.Source.Source.Database, new())
             .CloseRunAdmission(fixture.Group.SessionId, 0, requireNoJobs: true);

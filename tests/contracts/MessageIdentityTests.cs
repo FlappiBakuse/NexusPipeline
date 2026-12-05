@@ -37,7 +37,7 @@ public sealed class MessageIdentityTests
     [Fact(DisplayName = "Discovery May Omit Run Identity But Cannot Inject One Into An Unbound Request")]
     public void BindsDiscoveryIdentity()
     {
-        var expected = new TaskMessageIdentity("bettergi", Guid.NewGuid(), "discover", null, null);
+        var expected = new TaskMessageIdentity("bettergi", Guid.NewGuid(), "discover", null, null, null);
         var message = ValidResponse(expected);
         var reader = new TaskMessageReader(new ContractReader());
         var parsed = reader.ReadResponse(JsonSerializer.SerializeToUtf8Bytes(message), expected);

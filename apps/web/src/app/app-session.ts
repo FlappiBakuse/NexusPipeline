@@ -1,7 +1,7 @@
 import { ControlClient, ControlFailure } from '../control/client';
 import { capabilities, type Capabilities } from '../control/models';
 import { EventFeed, eventSnapshot, type EventSnapshot } from '../control/event-feed';
-import type { HostState } from './host-state';
+import type { HostState } from './host-snapshots';
 import { HostSnapshots, SnapshotStreamChanged, type SnapshotReads, type SnapshotRevisions } from './host-snapshots';
 import type { AppRoute } from './navigation';
 
@@ -42,7 +42,7 @@ export class AppSession {
     document.addEventListener('visibilitychange', this.visibility);
   }
 
-  async navigate(page: AppRoute, preserveLocation = false, initialAccess?: Capabilities, signal?: AbortSignal,
+  async navigate(page: AppRoute, preserveLocation: boolean, initialAccess?: Capabilities, signal?: AbortSignal,
     initialSnapshot?: EventSnapshot): Promise<void> {
     this.navigationOwner?.abort();
     const owner = new AbortController();
@@ -84,7 +84,7 @@ export class AppSession {
     try {
       const { snapshot, access } = await this.readAccess(scope);
       scope.throwIfAborted();
-      if (snapshot.instanceId !== access.instanceId) throw new ControlFailure(409, 'control_instance_changed');
+      if (snapshot.instanceId !== access.instanceId) throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
       if (this.state.capabilities && this.state.capabilities.instanceId !== access.instanceId)
         this.navigationOwner?.abort();
       if (this.accessChanged(access)) this.changeAccess(access);
@@ -152,7 +152,7 @@ export class AppSession {
       snapshot.instanceId !== access.instanceId ||
       (this.state.capabilities && access.instanceId !== this.state.capabilities.instanceId)
     )
-      throw new ControlFailure(409, 'control_instance_changed');
+      throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
     const accessChanged = this.accessChanged(access);
     if (accessChanged) this.changeAccess(access);
     const restart =

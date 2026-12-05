@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -126,7 +126,7 @@ public sealed class RunProgressTests
         }
         Assert.Equal(identity, PhysicalObjectIdentity.Read(target));
         AssertSavedOutput(fixture);
-        var diagnostics = new NexusPipeline.Platform.Storage.Records.RunDiagnosticStore(fixture.Base.Source.Instance,
+        var diagnostics = new NexusPipeline.Platform.Records.RunDiagnosticStore(fixture.Base.Source.Instance,
             fixture.Base.Source.Database).Read([fixture.Session.ParentJournalId]);
         Assert.Contains(diagnostics, item => item.StepId == fixture.Session.StepId && item.ReasonCode == "configuration_sync_capture_rejected");
     }

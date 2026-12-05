@@ -1,7 +1,7 @@
 namespace NexusPipeline.Core.Records;
 
 public enum RunLogRole { Main, PreHook, PostHook }
-public sealed record RunLogKey(Guid RunId, Guid AttemptId, string StepId, RunLogRole Role = RunLogRole.Main)
+public sealed record RunLogKey(Guid RunId, Guid AttemptId, string StepId, RunLogRole Role)
 {
     public int? InvocationOrdinal { get; init; }
 }
@@ -15,18 +15,18 @@ public sealed record RunLogDescription(RunLogKey Key, string SnapshotSha256, lon
 {
     public RecordContentAvailability ContentAvailability { get; init; }
 }
-public sealed record RunLogSlice(long ObservedOffset, string Source, int? FileSourceId, byte[] Bytes, long? FileOffset = null);
+public sealed record RunLogSlice(long ObservedOffset, string Source, int? FileSourceId, byte[] Bytes, long? FileOffset);
 public sealed record RunLogTail(RunLogDescription Description, IReadOnlyList<RunLogSlice> Slices, bool PrefixOmitted);
 
 public interface IRunLogReader
 {
     RunLogDescription Describe(RunLogKey key);
-    RunLogTail ReadTail(RunLogKey key, int maximumBytes = 65536);
+    RunLogTail ReadTail(RunLogKey key, int maximumBytes);
     Stream OpenPart(RunLogKey key, string snapshotSha256, int partIndex);
     Stream OpenOriginal(RunLogKey key, string snapshotSha256);
 }
 
-public sealed record LogCatalogQuery(Guid RunId, Guid AttemptId, int AfterPosition = -1, int Limit = 50);
+public sealed record LogCatalogQuery(Guid RunId, Guid AttemptId, int AfterPosition, int Limit);
 public sealed record LogCatalogItem(int Position, RunLogKey Key, string SnapshotSha256, long ObservedBytes,
     long RecordedBytes, long DiscardedBytes, bool IsComplete, int PartCount)
 {

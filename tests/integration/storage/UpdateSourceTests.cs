@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -36,12 +36,12 @@ public sealed class UpdateSourceTests
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
         var sourceCodec = new UpdateSourceCodec(fixture.Instance, new());
-        var source = sourceCodec.ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = sourceCodec.ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         source = source with { Feed = source.Feed with { KeyId = "caller-chosen" } };
         var changed = fixture.Plan with { MaintenanceSource = sourceCodec.Persist(source) };
-        Assert.Throws<IOException>(() => new PayloadApplyAcceptance(fixture.Instance, new(), fixture.Database, fixture.Roots)
+        Assert.Throws<IOException>(() => new PayloadApplyAcceptance(fixture.Instance, new(), fixture.Database, fixture.Roots, null)
             .Accept(new OperationIdentity(changed.OperationId, "fixture", new('a', 64), "fixture.payload"), changed, DateTimeOffset.UtcNow));
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadOwned(connection, transaction, changed.OperationId, "fixture"));
         transaction.Commit();
@@ -53,7 +53,7 @@ public sealed class UpdateSourceTests
     public void VerifiesColdArchive()
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         NexusPipeline.Platform.Storage.BlobReference reference;
         using (var prepared = fixture.Codec.Freeze(fixture.Plan)) reference = prepared.Reference;
         var archive = Path.Combine(fixture.Instance.RuntimeRoot, source.Archive.RelativePath);
@@ -67,7 +67,7 @@ public sealed class UpdateSourceTests
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
         var codec = new UpdateSourceCodec(fixture.Instance, new());
-        var source = codec.ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = codec.ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         var error = Assert.Throws<IOException>(() => codec.RequireTrustedContents(source, fixture.Plan, fixture.Database,
             UpdateSourceSeed.Verifier(new()), default));
         Assert.Equal("update_payload_profile_invalid", error.Message);

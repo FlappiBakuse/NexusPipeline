@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -23,15 +23,15 @@ public sealed class FrontendPublicationTests
         await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostControlBearer(fixture.Instance.InstanceId), 0, SecretDisposition.Set, bearer, default);
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, secrets);
         var creator = Caller(verifier.Verify(token)!);
-        using var clients = new FrontendClients(TimeProvider.System);
+        using var clients = new FrontendClients(TimeProvider.System, default);
         var grant = clients.Create(creator, "http://fixture");
         var proof = verifier.Verify(token)!; var caller = Caller(proof);
         using var request = proof.EnterRequest();
         var identity = clients.Resolve(grant.Token, caller, "http://fixture");
-        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), secretService: secrets);
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), secretService: secrets, observer: null);
         using var value = disposition == SecretDisposition.Set ? new SecretValue("synthetic-private-value") : null;
         var result = await service.WriteAsync(Guid.NewGuid(), caller.SubjectId, "fixture-plugin", "tasks", 0, "{}"u8.ToArray(),
-            [new(Guid.NewGuid(), "credential", 0, disposition, value)], identity.RequireCurrent, default);
+            [new(Guid.NewGuid(), "credential", 0, disposition, value)], identity.RequireCurrent, default, null, null);
         Assert.Equal(1, result.Revision); Assert.True(fixture.Index.Current.IsReady);
         identity.RequireCurrent(); Assert.False(identity.Lifetime.IsCancellationRequested);
         Assert.NotNull(verifier.Verify(token));
@@ -55,7 +55,7 @@ public sealed class FrontendPublicationTests
         await otherSecrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostControlBearer(other.Instance.InstanceId), 0, SecretDisposition.Set, original, default);
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, secrets);
         using var otherVerifier = new ControlBearerVerifier(other.Instance, other.Database, other.Lease, other.Index, otherSecrets);
-        using var clients = new FrontendClients(TimeProvider.System);
+        using var clients = new FrontendClients(TimeProvider.System, default);
         var grant = clients.Create(Caller(verifier.Verify(token)!), "http://fixture");
         AuthenticatedControlRequest caller;
         if (changed == "rotation")

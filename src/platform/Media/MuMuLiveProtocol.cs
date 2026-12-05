@@ -1,7 +1,7 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Media;
 
@@ -66,7 +66,7 @@ internal static class MuMuLiveProtocol
             value.StandardErrorBytes < 0 || value.StandardErrorBytes > MuMuCaptureSequence.MaximumErrorBytes ||
             sequence != 2 && value.StandardOutputBytes + value.StandardErrorBytes > MuMuCaptureSequence.MaximumInfoBytes ||
             !FileTreePolicy.Digest(value.StandardOutputSha256) || !FileTreePolicy.Digest(value.StandardErrorSha256)) throw Invalid();
-        TargetJobEvidence.RequireInventory(value.Stopped);
+        TargetJobEvidence.RequireInventory(value.Stopped, false);
         if (value.Stopped.ActiveProcesses != 0 || value.Stopped.TotalProcesses == 0 ||
             !value.Stopped.LivingFamily.IsEmpty || value.Stopped.LimitFlags != 0x00002000) throw Invalid();
     }

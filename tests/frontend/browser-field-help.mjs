@@ -6,7 +6,7 @@ export async function checkFieldHelp(page, output) {
     const { registerElements } = await import('/apps/web/src/ui/register-elements.ts');
     const { tooltipContract } = await import('/tests/frontend/tooltip-contract.ts');
     const { fieldHelpContract } = await import('/tests/frontend/field-help-contract.ts');
-    registerElements();
+    registerElements(customElements);
     await import('/apps/web/src/styles/theme.css');
     await import('/apps/web/src/ui/theme.css');
     await import('/apps/web/src/styles/painted-controls.css');

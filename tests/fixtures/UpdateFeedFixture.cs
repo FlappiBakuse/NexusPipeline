@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 
 namespace NexusPipeline.Tests.Fixtures;
 
@@ -16,7 +16,7 @@ internal sealed class UpdateFeedFixture : IDisposable
 
     internal UpdateFeedVerifier Verifier(byte[]? publicKey = null, long floor = 1) => new(Contracts,
         new UpdateTrustPolicy(new Dictionary<string, byte[]> { ["fixture-only"] = publicKey ?? Signer.ExportSubjectPublicKeyInfo() },
-            FeedRoot, StoreRoot, [Artifacts], floor, floor, "0.18.0"));
+            FeedRoot, StoreRoot, [Artifacts], floor, floor, "0.18.0", "production"));
 
     internal JsonObject Document(long sequence = 1, string channel = "stable", string version = "0.18.0")
     {

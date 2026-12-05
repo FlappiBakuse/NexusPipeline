@@ -79,7 +79,7 @@ for (const code of ['media_waiting_for_game', 'media_window_not_ready', 'media_e
   });
   const owner = new AbortController();
   const transport = new InstalledTransport('local', 'live-screenshot', 'activation', client,
-    { acquire: async () => { throw new clientModule.ControlFailure(code === 'access_denied' ? 403 : 409, code); } }, owner.signal);
+    { acquire: async () => { throw new clientModule.ControlFailure(code === 'access_denied' ? 403 : 409, code, undefined, undefined, false); } }, owner.signal);
   const pending = transport.preview({ runId: 'run', attemptId: 'attempt' }, 'current-task', owner.signal);
   const states = { media_waiting_for_game: 'waiting_for_game', media_window_not_ready: 'window_not_ready',
     media_emulator_not_ready: 'emulator_not_ready', media_preview_unavailable: 'unavailable' };

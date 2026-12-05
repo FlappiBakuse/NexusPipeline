@@ -25,11 +25,11 @@ export class InterfaceChanges {
 
   private readonly commands = reactive(new Map<string, Change>());
 
-  private key(instance = this.state.capabilities?.instanceId): string {
+  private key(instance: string | undefined): string {
     return 'interface-command/' + instance;
   }
   current(): Change {
-    const key = this.key();
+    const key = this.key(this.state.capabilities?.instanceId);
     if (!this.commands.has(key)) this.commands.set(key, { pending: null, error: '' });
     return this.commands.get(key)!;
   }
@@ -47,7 +47,7 @@ export class InterfaceChanges {
   async save(values: InterfaceValues, revision: number, id: string): Promise<InterfaceSnapshot> {
     const instance = this.state.capabilities?.instanceId,
       change = this.current();
-    if (!instance || change.pending) throw new ControlFailure(409, 'interface_change_pending');
+    if (!instance || change.pending) throw new ControlFailure(409, 'interface_change_pending', undefined, undefined, false);
     const pending: Pending = {
       id,
       revision,

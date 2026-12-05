@@ -10,12 +10,12 @@ public sealed class WriteGateTests
     public async Task BoundsWriteCapacity()
     {
         var gate = new DatabaseWriteGate(2, TimeSpan.FromSeconds(3));
-        using var first = gate.Enter();
+        using var first = gate.Enter(default);
         using var release = new ManualResetEventSlim();
         var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waiting = Task.Run(() =>
         {
-            using var second = gate.Enter();
+            using var second = gate.Enter(default);
             acquired.SetResult();
             Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
         });
@@ -24,7 +24,7 @@ public sealed class WriteGateTests
             await WaitPendingAsync(gate, 2);
             Assert.False(acquired.Task.IsCompleted);
             var elapsed = Stopwatch.StartNew();
-            Assert.Equal("database_writer_capacity_exceeded", Assert.Throws<IOException>(() => gate.Enter()).Message);
+            Assert.Equal("database_writer_capacity_exceeded", Assert.Throws<IOException>(() => gate.Enter(default)).Message);
             Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(500));
             first.Dispose();
             await acquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -43,8 +43,8 @@ public sealed class WriteGateTests
     public async Task ReleasesExpiredSlots()
     {
         var gate = new DatabaseWriteGate(2, TimeSpan.FromSeconds(1));
-        using var first = gate.Enter();
-        Assert.Equal("database_writer_busy", Assert.Throws<IOException>(() => gate.Enter()).Message);
+        using var first = gate.Enter(default);
+        Assert.Equal("database_writer_busy", Assert.Throws<IOException>(() => gate.Enter(default)).Message);
         await RequireActiveWriterAsync(gate, first);
     }
 
@@ -52,7 +52,7 @@ public sealed class WriteGateTests
     public async Task ReleasesCancelledSlots()
     {
         var gate = new DatabaseWriteGate(2, TimeSpan.FromSeconds(3));
-        using var first = gate.Enter();
+        using var first = gate.Enter(default);
         using var cancellation = new CancellationTokenSource();
         var waiting = Task.Run(() => gate.Enter(cancellation.Token));
         await WaitPendingAsync(gate, 2);
@@ -65,8 +65,8 @@ public sealed class WriteGateTests
     private static async Task RequireActiveWriterAsync(DatabaseWriteGate gate, IDisposable first)
     {
         // A fresh admission must use the freed queue slot while the original writer still owns the gate.
-        Assert.Equal("database_writer_busy", Assert.Throws<IOException>(() => gate.Enter()).Message);
-        var successor = Task.Run(() => gate.Enter());
+        Assert.Equal("database_writer_busy", Assert.Throws<IOException>(() => gate.Enter(default)).Message);
+        var successor = Task.Run(() => gate.Enter(default));
         try
         {
             await WaitPendingAsync(gate, 2);

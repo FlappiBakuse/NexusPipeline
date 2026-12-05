@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -97,7 +97,7 @@ public sealed class CheckInSchedule
 
         List<Guid> ReadOperations(string status)
         {
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var query = DatabaseConnections.Command(connection, null,
                 "SELECT operation_id FROM main.operations WHERE operation_kind='schedule.provider-invoke' AND status=$0 ORDER BY rowid DESC;", status);
             var result = new List<Guid>();
@@ -132,7 +132,7 @@ public sealed class CheckInSchedule
         Assert.Equal(1, fixture.Http.Submissions); Assert.Empty(sink.Requests);
         Assert.Equal(notify ? 1 : 0, fixture.Execution.Count("notification_deliveries"));
         Assert.Equal(0, fixture.Execution.Count("manual_work_runs"));
-        await fixture.Notifications.RunPassAsync();
+        await fixture.Notifications.RunPassAsync(default);
         Assert.Equal(notify ? 1 : 0, sink.Requests.Count); Assert.Null(fixture.Notifications.FailureCode);
         var current = await fixture.Call("read-state", new { }, read: true);
         var run = Assert.Single(current.GetProperty("tasks").EnumerateArray()).GetProperty("recentRun");

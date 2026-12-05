@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
@@ -7,15 +8,14 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 
 namespace NexusPipeline.StorageTests;
 
@@ -55,7 +55,7 @@ public sealed class EditControllerTests
         Assert.True(process.HasExited); fixture.VerifyOriginals(); Assert.Empty(fixture.Index.Current.ResourceHolds);
         Assert.NotNull(fixture.Lifecycle.RequestClose(closing, Guid.NewGuid()).Permit);
         Assert.All(fixture.Request.Targets, target => Assert.Equal(save ? 2 : 1, fixture.Base.Revisions.Read(target.Address)!.Revision));
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "inspect"), new JournalStartupAdmission(fixture.Base.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "inspect"), new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null);
         ConfigurationEditInventory.VerifyReadOnly(reopened);
     }
 
@@ -286,7 +286,7 @@ public sealed class EditControllerTests
         var evidence = new[] { "", "-wal", "-shm", "-journal" }.Where(suffix => File.Exists(path + suffix))
             .ToDictionary(suffix => suffix, suffix => File.ReadAllBytes(path + suffix));
         Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance,
-            Path.Combine(fixture.Base.Root, "unknown-claims"), new JournalStartupAdmission(fixture.Base.Instance, new()))).Message);
+            Path.Combine(fixture.Base.Root, "unknown-claims"), new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null)).Message);
         Assert.Equal(evidence.Keys.Order(), new[] { "", "-wal", "-shm", "-journal" }.Where(suffix => File.Exists(path + suffix)).Order());
         foreach (var pair in evidence) Assert.Equal(pair.Value, File.ReadAllBytes(path + pair.Key));
         fixture.VerifyOriginals();
@@ -337,9 +337,9 @@ internal sealed class EditControllerFixture : IAsyncDisposable
         }).ToImmutableArray();
         Request = WithCommand(SessionId, new(1, targets), outputShape, value);
         Lease = InstanceLease.Acquire(Base.Instance, new());
-        Index = new StartupJournalRecovery(Base.Instance, new(), Base.Database, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+        Index = new StartupJournalRecovery(Base.Instance, new(), Base.Database, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
         Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
-        Controller = new(Base.Instance, Base.Database, new(), Lease, Resources, Index, observer);
+        Controller = new(Base.Instance, Base.Database, new(), Lease, Resources, Index, observer, null);
     }
 
     internal ConfigurationEditRequest WithCommand(Guid sessionId, ConfigurationEditRequest request, string shape, string value)

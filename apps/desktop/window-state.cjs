@@ -12,7 +12,7 @@ function createWindowState(profilePath, screen) {
   try {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32768) throw new Error('desktop_window_state_invalid');
-    const value = strictJson(fs.readFileSync(file, 'utf8'));
+    const value = strictJson(fs.readFileSync(file, 'utf8'), {});
     if (!validSaved(value)) throw new Error('desktop_window_state_invalid');
     saved = value;
   } catch (error) {

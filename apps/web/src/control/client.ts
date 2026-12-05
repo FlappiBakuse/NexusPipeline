@@ -5,9 +5,9 @@ export class ControlFailure extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly correlationId?: string,
-    readonly operationId?: string,
-    readonly uncertain = false,
+    readonly correlationId: string | undefined,
+    readonly operationId: string | undefined,
+    readonly uncertain: boolean,
     options?: ErrorOptions
   ) {
     super(code, options);
@@ -17,7 +17,7 @@ export class ControlFailure extends Error {
 export type Decoder<T> = (value: unknown) => T;
 
 export class ControlClient {
-  private readonly reads = new ControlReads((path, signal) => this.request(path, undefined, signal));
+  private readonly reads = new ControlReads((path, signal) => this.request(path, undefined, signal, undefined, false));
   clearPrepared(): void { this.reads.clear(); }
   invalidatePrepared(): void { this.reads.invalidatePrepared(); }
   invalidateDirectories(): void { this.reads.invalidateDirectories(); }
@@ -34,8 +34,8 @@ export class ControlClient {
   private restarting = false;
   private readonly frontendSession: FrontendSession;
   constructor(
-    private readonly origin = location.origin,
-    private readonly send: typeof fetch = globalThis.fetch.bind(globalThis)
+    private readonly origin: string,
+    private readonly send: typeof fetch
   ) { this.frontendSession = new FrontendSession(origin, send, () => this.headers(), typeof window === 'undefined' ? undefined : window.nexusDesktopChannel); }
   get pendingWrites(): number {
     return this.writes;
@@ -43,8 +43,8 @@ export class ControlClient {
   get authoritySignal(): AbortSignal { return this.authority.signal; }
   setExitBlocked(value: boolean): void { this.exitBlocked = value; }
   private requireWrite(): void {
-    if (this.exitBlocked) throw new ControlFailure(409, 'desktop_exit_in_progress');
-    if (this.restarting) throw new ControlFailure(409, 'host_restart_unavailable');
+    if (this.exitBlocked) throw new ControlFailure(409, 'desktop_exit_in_progress', undefined, undefined, false);
+    if (this.restarting) throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
   }
   authenticate(token: string): void {
     this.authority.abort();
@@ -69,7 +69,7 @@ export class ControlClient {
     this.clearPrepared();
     this.writes++;
     try {
-      const response = await this.request(path, body, signal, operationId);
+      const response = await this.request(path, body, signal, operationId, body !== undefined);
       try {
         return decode(response);
       } catch {
@@ -95,7 +95,7 @@ export class ControlClient {
       this.writes || this.restarting ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId)
     )
-      throw new ControlFailure(409, 'host_restart_unavailable');
+      throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
     const submission = this.write('/control/v1/maintenance/restart/' + operationId, null, decode, operationId);
     this.restarting = true;
     try {
@@ -119,7 +119,7 @@ export class ControlClient {
       ...(signal ? { signal } : {})
     }), signal);
     if (response.status === 304 && knownDigest && response.headers.get('ETag') === '"' + knownDigest + '"') return response;
-    if (!response.ok) throw await this.failure(response);
+    if (!response.ok) throw await this.failure(response, undefined, false);
     return response;
   }
   async upload(path: string, file: File, operationId: string, signal: AbortSignal): Promise<unknown> {
@@ -145,13 +145,14 @@ export class ControlClient {
   }
   private async request(
     path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    operationId?: string,
-    isWrite = body !== undefined
+    body: unknown | undefined,
+    signal: AbortSignal | undefined,
+    operationId: string | undefined,
+    isWrite: boolean | undefined
   ): Promise<unknown> {
     if (!path.startsWith('/control/v1/') || path.includes('..') || path.includes('\\'))
       throw new Error('control_path_invalid');
+    if (isWrite === undefined) isWrite = body !== undefined;
     const headers = path.includes('/frontend/') ? await this.frontendSession.headers(path, signal) : this.headers();
     const deadline = AbortSignal.timeout(path.includes('/frontend/') && path.includes('/invoke/') ? 360000 : 30000);
     if (body !== undefined) headers.set('Content-Type', 'application/json');
@@ -184,7 +185,7 @@ export class ControlClient {
       throw new ControlFailure(0, 'write_outcome_unknown', undefined, operationId, true, { cause: error });
     }
   }
-  private async failure(response: Response, operationId?: string, isWrite = false): Promise<ControlFailure> {
+  private async failure(response: Response, operationId: string | undefined, isWrite: boolean): Promise<ControlFailure> {
     const uncertain = isWrite && response.status >= 500;
     try {
       const value = objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536))));
@@ -294,4 +295,30 @@ export function dateValue(value: unknown): string {
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(text) || !Number.isFinite(Date.parse(text)))
     throw new TypeError('control_date_invalid');
   return text;
+}
+
+export function transientReadFailure(error: unknown): boolean {
+  return error instanceof ControlFailure && !error.uncertain &&
+    (error.status === 0 && error.code === 'connection_lost' || [408, 429, 502, 503, 504].includes(error.status));
+}
+
+export async function retryRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  const delays = [1000, 3000, 10000];
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const result = await read();
+      signal.throwIfAborted();
+      return result;
+    }
+    catch (error) {
+      signal.throwIfAborted();
+      if (!transientReadFailure(error) || attempt >= delays.length) throw error;
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+        const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, delays[attempt]);
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+    }
+  }
 }

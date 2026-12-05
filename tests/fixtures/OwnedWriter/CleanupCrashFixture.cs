@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class CleanupCrashFixture
@@ -26,17 +27,17 @@ internal static class CleanupCrashFixture
             using var lease = InstanceLease.Acquire(instance, contracts);
             var blobs = new RuntimePayloadStore(instance, contracts);
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
-            var plan = new CleanupPlanCodec(instance, contracts, blobs).Read(reference);
+            var plan = new CleanupPlanCodec(instance, contracts, blobs, null, null).Read(reference);
             var diagnostics = Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-database-diagnostics");
-            var database = NexusStateDatabase.OpenExisting(instance, diagnostics);
+            var database = NexusStateDatabase.OpenExisting(instance, diagnostics, null, null);
             var observer = new Observer(point, revision, report);
             object result;
             if (mode == "execute")
             {
-                new FileCleanupAcceptance(instance, contracts, database, observer).Accept(
+                new FileCleanupAcceptance(instance, contracts, database, observer, null).Accept(
                     new(plan.OperationId, "fixture-subject", new string('a', 64), "file.cleanup"), plan, DateTimeOffset.UtcNow);
                 result = new FileCleanupRecovery(new CleanupRecoverySession(instance, plan.JournalId, contracts, database,
-                    () => new(instance.InstanceId, plan.JournalId, true, WriterState.Stopped), observer)).Execute();
+                    () => new(instance.InstanceId, plan.JournalId, true, WriterState.Stopped), observer, null)).Execute();
             }
             else if (mode == "recover")
             {
@@ -46,7 +47,7 @@ internal static class CleanupCrashFixture
                 {
                     OwnedFixtureEvidence.VerifyStopped(input, instance.InstanceId, id);
                     return new(instance.InstanceId, id, true, WriterState.Stopped);
-                }, observer).Prepare(registered).Execute();
+                }, observer, null, null, null).Prepare(registered).Execute();
             }
             else return 2;
             var snapshot = new OperationRecoveryStore(database).ReadSnapshot();

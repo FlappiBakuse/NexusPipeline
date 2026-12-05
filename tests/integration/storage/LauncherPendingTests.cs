@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -7,8 +8,8 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -31,9 +32,9 @@ public sealed class LauncherPendingTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new()));
+            new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
@@ -79,9 +80,9 @@ public sealed class LauncherPendingTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "restart-diagnostics"),
-            new JournalStartupAdmission(instance, new()));
+            new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var state = AttemptWriterState.Read(instance, database, new(), fixture.Parent);
         Assert.Equal(JournalPhase.Quarantined, state.Journal.Phase);

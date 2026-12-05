@@ -1,8 +1,9 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -69,11 +70,11 @@ public sealed class BoundInputsTests
         var journal = new OperationRecoveryStore(source.Database).ReadJournal(fixture.Accepted.JournalId);
         var path = Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath);
         var before = File.ReadAllBytes(path);
-        using (AttemptPlanReadScope.HoldParents(source.Instance, new()))
+        using (AttemptPlanReadScope.HoldParents(source.Instance, new(), null))
         {
-            var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), journal);
+            var plan = AttemptPreparedBinding.ReadPlan(source.Instance, new(), journal, null);
             Assert.Equal(journal.OperationId.ToString("D"), plan.OperationId);
-            Assert.Equal(plan.AttemptId, AttemptPreparedBinding.ReadPlan(source.Instance, new(), journal).AttemptId);
+            Assert.Equal(plan.AttemptId, AttemptPreparedBinding.ReadPlan(source.Instance, new(), journal, null).AttemptId);
             Assert.Throws<IOException>(() => File.WriteAllBytes(path, [9, 7, 3]));
         }
         using var available = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);

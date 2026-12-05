@@ -8,6 +8,7 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.WindowsTests;
 
@@ -25,8 +26,8 @@ public sealed class SecretStoreTests
         var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
         await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         File.Delete(path);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
-        var store = new SecretFieldStore(fixture.Instance, reopened);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), null, null);
+        var store = new SecretFieldStore(fixture.Instance, reopened, null);
         Assert.Equal(first, await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
         using var other = new SecretValue("another-fixture-value");
         await Assert.ThrowsAsync<OperationConflictException>(async () => await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, other, default));
@@ -42,7 +43,7 @@ public sealed class SecretStoreTests
         var fixture = Create();
         using var value = new SecretValue(Canary);
         var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        using var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(fixture.Instance));
+        using var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(fixture.Instance), false, true);
         using var command = connection.CreateCommand();
         command.CommandText = fault == "missing" ? "DELETE FROM main.secret_credential_key;" :
             "UPDATE main.secret_credential_key SET ciphertext=X'120004';";
@@ -64,8 +65,8 @@ public sealed class SecretStoreTests
         using var value = new SecretValue(Canary);
         var accepted = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
         Assert.True(accepted.IsConfigured && accepted.IsReadable);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"));
-        using var material = await new SecretFieldStore(fixture.Instance, reopened).ReadAsync(fixture.Key, default);
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), null, null);
+        using var material = await new SecretFieldStore(fixture.Instance, reopened, null).ReadAsync(fixture.Key, default);
         material.Use(chars => Assert.True(chars.SequenceEqual(Canary)));
         var input = Path.Combine(fixture.Root, "read-input.json");
         var report = Path.Combine(fixture.Root, "read-report.json");
@@ -183,7 +184,7 @@ public sealed class SecretStoreTests
         var parent = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new IOException("Missing external fixture root");
         var root = Path.Combine(parent, "secret-store-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        return new(root, instance, new(instance, NexusStateDatabase.CreateFresh(instance)), new("fixture-extension", Guid.NewGuid(), "credential"));
+        return new(root, instance, new(instance, NexusStateDatabase.CreateFresh(instance, null), null), new("fixture-extension", Guid.NewGuid(), "credential"));
     }
     private static string[] CipherFiles(string root) => Directory.EnumerateFiles(Path.Combine(root, "secrets/payloads"))
         .Order(StringComparer.Ordinal).Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();

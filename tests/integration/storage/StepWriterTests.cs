@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -5,9 +6,9 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -32,10 +33,10 @@ public sealed class StepWriterTests
         Assert.Equal(EffectGateState.Entered, running.Gate.State); Assert.Equal(running.Latest.Revision, running.Journal.Revision);
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)); fixture.AssertClosed(stopped, executed: true);
         Assert.Equal("ready\n", await stdout.WaitAsync(TimeSpan.FromSeconds(10))); Assert.Equal("", await stderr.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(1, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(1), default));
         Assert.Equal(JournalPhase.Applying, fixture.Scope.VerifyReadOnly().Journal.Phase);
         Assert.Equal("original log\n", File.ReadAllText(source.Log)); Assert.Equal("{\"fixture\":true}", File.ReadAllText(source.Configuration));
-        Assert.Throws<IOException>(() => fixture.Writer.Start());
+        Assert.Throws<IOException>(() => fixture.Writer.Start(null));
     }
 
     [Fact(DisplayName = "An Unstarted Step Can Close Its Actual Empty Job At Zero Without Pretending The Parent Executed")]
@@ -45,7 +46,7 @@ public sealed class StepWriterTests
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)); fixture.AssertClosed(stopped, executed: false);
         Assert.Empty(stopped.Closure.Family); Assert.Null(stopped.Closure.Root); Assert.Equal(0, stopped.Closure.RunElapsedMilliseconds);
         Assert.False(File.Exists(fixture.Marker)); Assert.Equal(EffectGateState.Unentered, fixture.Scope.VerifyReadOnly().Gate.State);
-        Assert.Throws<IOException>(() => fixture.Writer.Start()); Assert.Throws<IOException>(() => fixture.Scope.EnterApplying());
+        Assert.Throws<IOException>(() => fixture.Writer.Start(null)); Assert.Throws<IOException>(() => fixture.Scope.EnterApplying());
         var repeated = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         fixture.AssertClosed(repeated, stopped.WasExecuted);
         Assert.Equal(stopped.Reference, repeated.Reference);
@@ -59,7 +60,7 @@ public sealed class StepWriterTests
         using var fixture = new StepWriterFixture(); var source = fixture.Base.Source;
         if (entered) fixture.Scope.EnterApplying();
         var original = Assert.Single(fixture.Scope.VerifyReadOnly().Steps);
-        Assert.Throws<IOException>(() => new StepWriterScope(source.Instance, source.Database, new(), source.Lease, fixture.JournalId, fixture.StepId));
+        Assert.Throws<IOException>(() => new StepWriterScope(source.Instance, source.Database, new(), source.Lease, fixture.JournalId, fixture.StepId, "process", default, null));
         using var extra = new OwnedWorkerJob();
         Assert.Throws<IOException>(() => new JournalWriterStore(source.Database).RegisterJob(fixture.JournalId, extra));
         var state = fixture.Scope.VerifyReadOnly();
@@ -81,7 +82,7 @@ public sealed class StepWriterTests
         {
             await Assert.ThrowsAsync<SqliteException>(() => fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)));
             var pending = fixture.Scope.VerifyReadOnly(); elapsed = Assert.Single(pending.Steps).ClosedElapsedMilliseconds!.Value;
-            Assert.True(pending.Latest.Revision > pending.Journal.Revision); Assert.Throws<IOException>(() => fixture.Writer.Start());
+            Assert.True(pending.Latest.Revision > pending.Journal.Revision); Assert.Throws<IOException>(() => fixture.Writer.Start(null));
             await Task.Delay(100); Assert.Equal(elapsed, Assert.Single(fixture.Scope.VerifyReadOnly().Steps).ClosedElapsedMilliseconds);
         }
         finally { fixture.Base.Execute("DROP TRIGGER main.fail_step_close;"); }

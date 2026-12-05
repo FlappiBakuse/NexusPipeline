@@ -34,7 +34,7 @@ export async function registryContracts(checks: string[]): Promise<void> {
     if (!condition) throw new Error(name);
     checks.push(name);
   };
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   let rollbackCount = 0;
   const failed = extension('failed-fixture', async context => {
     context.registerStyle('body{--failed-fixture:1}');
@@ -212,7 +212,7 @@ export async function registryContracts(checks: string[]): Promise<void> {
   }
   let language = 'zh-CN', localeChanges = 0;
   const localized = new FrontendRegistry({ get locale() { return language; }, appearance: 'dark',
-    translate: (_id, key) => key });
+    translate: (_id, key) => key }, undefined);
   const localeOwner = await localized.activate(manifest('locale-fixture'), extension('locale-fixture', context => {
     context.registerRoute({ id: 'route', path: '/plugin/locale-fixture/tasks',
       get label() { return context.locale === 'en-US' ? 'Tasks' : '任务'; },
@@ -245,7 +245,7 @@ export async function registryContracts(checks: string[]): Promise<void> {
 }
 
 async function retryOutlet(checks: string[]): Promise<void> {
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   let release!: () => void, attempts = 0, failures = 0, disposed = 0;
   const blocked = new Promise<void>(resolve => { release = resolve; });
   const owner = await registry.activate(manifest('retry-fixture'), extension('retry-fixture', context => {
@@ -297,7 +297,7 @@ async function retryOutlet(checks: string[]): Promise<void> {
 }
 
 async function retainedOutlet(checks: string[]): Promise<void> {
-  const registry = new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined);
   let disposed = 0;
   const card = extension('retained-fixture', context => {
     context.registerSurface({ id: 'card', target: 'overview.cards', mount: surface => {

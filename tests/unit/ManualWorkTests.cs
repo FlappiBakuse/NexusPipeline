@@ -41,10 +41,10 @@ public sealed class ManualWorkTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "tasks", source);
         var entry = registry.RequireManualEntry("fixture", "tasks");
-        var observed = await entry.ReadManualAsync(source.TaskId);
+        var observed = await entry.ReadManualAsync(source.TaskId, default);
         Assert.NotNull(observed); Assert.Equal(7, observed.Task.Revision); Assert.Empty(observed.Task.ScheduledTaskIds);
         Assert.Empty(registry.PublishedPlanningEntries());
-        Assert.Null(await entry.ReadManualAsync(Guid.NewGuid()));
+        Assert.Null(await entry.ReadManualAsync(Guid.NewGuid(), default));
         Assert.Throws<InvalidOperationException>(() => registry.RequireManualEntry("another", "tasks"));
     }
 
@@ -56,11 +56,11 @@ public sealed class ManualWorkTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "tasks", source);
         var entry = registry.RequireManualEntry("fixture", "tasks");
-        var result = await entry.DispatchManualAsync(new(invocation, 7));
+        var result = await entry.DispatchManualAsync(new(invocation, 7), default);
         Assert.Equal(BusinessOutcome.Unverified, result.Business); Assert.Equal(1, source.Calls);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(invocation, 6)).AsTask());
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(Invocation(source.TaskId), 7)).AsTask());
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchAsync(invocation).AsTask());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(invocation, 6), default).AsTask());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchManualAsync(new(Invocation(source.TaskId), 7), default).AsTask());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => entry.DispatchAsync(invocation, default).AsTask());
         Assert.Equal(1, source.Calls);
     }
 
@@ -72,11 +72,11 @@ public sealed class ManualWorkTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "tasks", source);
         var entry = registry.RequireManualEntry("fixture", "tasks");
-        var running = entry.DispatchManualAsync(new(invocation, 7)).AsTask();
+        var running = entry.DispatchManualAsync(new(invocation, 7), default).AsTask();
         await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         registration.Dispose();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.ReadManualAsync(source.TaskId).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.ReadManualAsync(source.TaskId, default).AsTask());
     }
 
     [Fact(DisplayName = "A Manual Source Cannot Substitute Another Task Identity Into A Requested Snapshot")]
@@ -87,7 +87,7 @@ public sealed class ManualWorkTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "tasks", source);
         var entry = registry.RequireManualEntry("fixture", "tasks");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.ReadManualAsync(source.TaskId).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.ReadManualAsync(source.TaskId, default).AsTask());
     }
 
     [Fact(DisplayName = "A Published Manual Task Cannot Reenter Until Its Canceled Callback Returns And Its Quiescence Hold Releases")]
@@ -98,18 +98,18 @@ public sealed class ManualWorkTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "tasks", source);
         var entry = registry.RequireManualEntry("fixture", "tasks");
-        var running = entry.DispatchManualAsync(new(invocation, 7)).AsTask();
+        var running = entry.DispatchManualAsync(new(invocation, 7), default).AsTask();
         await source.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var draining = entry.QuiesceAsync([source.TaskId]).AsTask();
+        var draining = entry.QuiesceAsync([source.TaskId], default).AsTask();
         Assert.True(source.CapturedCancellation.IsCancellationRequested); Assert.False(draining.IsCompleted);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.DispatchManualAsync(new(invocation, 7)).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.DispatchManualAsync(new(invocation, 7), default).AsTask());
         source.Release.TrySetResult();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
         var hold = await draining.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.DispatchManualAsync(new(invocation, 7)).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => entry.DispatchManualAsync(new(invocation, 7), default).AsTask());
         Assert.Equal(1, source.Calls);
         hold.Dispose(); source.Hold = false;
-        _ = await entry.DispatchManualAsync(new(invocation, 7));
+        _ = await entry.DispatchManualAsync(new(invocation, 7), default);
         Assert.Equal(2, source.Calls);
     }
 

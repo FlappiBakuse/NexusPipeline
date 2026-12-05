@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Collections.Immutable;
 using NexusPipeline.Core.Configuration;
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -27,7 +28,7 @@ public sealed class PayloadRecoveryTests
         {
             var roots = new PayloadApplyRoots(fixture.Roots.HostPayloadRoot, moved);
             var lookup = new PayloadAcceptanceLookup(fixture.Instance, fixture.Database, new(), roots);
-            var source = new PayloadSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.ExtensionSource!);
+            var source = new PayloadSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.ExtensionSource!, null);
             var replay = lookup.ReadAccepted(fixture.Plan.OperationId, "local", ExtensionApplyRequest.FromSource(source));
             Assert.Equal(accepted.Plan, replay!.Plan);
             Assert.Equal(accepted.JournalId, replay.JournalId);
@@ -131,7 +132,7 @@ public sealed class PayloadRecoveryTests
         saved = saved with { Stage = "original-preservation-started",
             CandidateObjects = PhysicalTreeIdentity.Capture(candidate, plan.Candidate.Snapshot).ToImmutableArray() };
         Assert.Equal((false, false), effects.ObserveRestoration(plan, saved));
-        effects.PreserveOriginal(plan, saved);
+        effects.PreserveOriginal(plan, saved, null);
         saved = saved with { Stage = "original-preserved" };
         effects.InstallCandidate(plan, saved);
         saved = saved with { Stage = "candidate-installed" };
@@ -169,7 +170,7 @@ public sealed class PayloadRecoveryTests
         fixture.Accept();
         var id = fixture.Plan.JournalId;
         var session = new PreparedPayloadSession(fixture.Instance, id, new(), fixture.Database, fixture.Roots,
-            () => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped));
+            () => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped), null);
         var evidence = JournalBytes(fixture);
         var registration = new OperationRecoveryStore(fixture.Database);
         fixture.Database.Write((connection, transaction) =>
@@ -183,7 +184,7 @@ public sealed class PayloadRecoveryTests
             command.Parameters.AddWithValue("$id", id.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
-        });
+        }, false);
 
         Assert.Throws<IOException>(session.SealEffectEntry);
         Assert.Throws<IOException>(() => session.Inspect());

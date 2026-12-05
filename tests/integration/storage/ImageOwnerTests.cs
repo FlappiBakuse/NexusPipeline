@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -28,7 +29,7 @@ public sealed class ImageOwnerTests
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         var journal = new OperationStateStore(source.Instance, new()).Read(fixture.Parent).Export();
         var images = new ImageCatalogReader(source.Instance, source.Database);
-        var image = Assert.Single(images.ReadPage(new(receipt.Facts.RunId, fixture.Attempt)).Items);
+        var image = Assert.Single(images.ReadPage(new(receipt.Facts.RunId, fixture.Attempt, -1, 50)).Items);
         Assert.Equal(RunImageOutcome.Captured, image.Outcome);
         Assert.Equal(RecordContentAvailability.Retired, image.ContentAvailability);
         Assert.Throws<RetiredContentException>(() => images.OpenOriginal(image.Key, image.ResultSha256));
@@ -37,7 +38,7 @@ public sealed class ImageOwnerTests
         Assert.Equal(JournalPhase.Prepared, registered.Phase); Assert.Equal(1, registered.Revision);
         Assert.Equal(materialized, new OperationStateStore(source.Instance, new()).Exists(registered.JournalId));
         BlobReference proof;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
             proof = Assert.IsType<BlobReference>(RecordRetirementRows.Find(connection, null, registered.OperationId));
         var blobs = new RuntimePayloadStore(source.Instance, new());
         var document = RecordRetirementCodec.Read<RecordRetirementDocument>(blobs, proof);
@@ -51,8 +52,8 @@ public sealed class ImageOwnerTests
         using var lease = InstanceLease.Acquire(source.Instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"));
         var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "image-retirement-restart"),
-            new JournalStartupAdmission(source.Instance, new(), roots));
-        var recovery = new StartupJournalRecovery(source.Instance, new(), database, roots);
+            new JournalStartupAdmission(source.Instance, new(), roots, null, null), null);
+        var recovery = new StartupJournalRecovery(source.Instance, new(), database, roots, null);
         var index = recovery.Recover(lease); Assert.True(index.Current.IsReady);
         var snapshot = new OperationRecoveryStore(database).ReadSnapshot();
         Assert.Equal(JournalPhase.Committed, Assert.Single(snapshot.Journals,
@@ -60,7 +61,7 @@ public sealed class ImageOwnerTests
         var effects = snapshot.FileEffects.Where(item => item.JournalId == registered.JournalId).ToArray();
         Assert.NotEmpty(effects); Assert.All(effects, item => Assert.Equal(FileEffectState.NotExecuted, item.State));
         var after = new ImageCatalogReader(source.Instance, database);
-        Assert.Equal(image, Assert.Single(after.ReadPage(new(receipt.Facts.RunId, fixture.Attempt)).Items));
+        Assert.Equal(image, Assert.Single(after.ReadPage(new(receipt.Facts.RunId, fixture.Attempt, -1, 50)).Items));
         Assert.Throws<RetiredContentException>(() => after.OpenOriginal(image.Key, image.ResultSha256));
         RequireOriginal();
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
@@ -77,7 +78,7 @@ public sealed class ImageOwnerTests
             Assert.Equal(fixture.OriginalIdentity, PhysicalObjectIdentity.Read(source.Configuration));
             using var input = blobs.OpenVerified(content); using var bytes = new MemoryStream(); input.CopyTo(bytes);
             Assert.Equal(png, bytes.ToArray());
-            Assert.Contains(new RecordAssetStore(database, blobs).ReadForRun(receipt.Facts.RunId).Items,
+            Assert.Contains(new RecordAssetStore(database, blobs).ReadForRun(receipt.Facts.RunId, null, 50).Items,
                 asset => asset.Kind == RecordAssetKind.Screenshot && asset.Sha256 == image.ImageSha256);
         }
     }

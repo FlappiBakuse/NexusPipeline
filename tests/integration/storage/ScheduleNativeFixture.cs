@@ -7,9 +7,9 @@ using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Scheduling;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -42,26 +42,26 @@ internal sealed class ScheduleNativeFixture : IDisposable
             .Select(binding => binding with { IsEnabled = false }).ToImmutableArray(),
             [queue with { ScriptIds = [queue.ScriptIds[0]], CompletionAction = AutomationCompletionAction.None }],
             [new(ScheduleId, 0, queue.Id, true, "UTC", [(int)trigger.DayOfWeek], trigger.Hour * 60 + trigger.Minute)], []);
-        Source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(
+        Source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(
             Guid.NewGuid(), "schedule-fixture", changes), changes, now);
         Store = new(Source.Instance, Source.Database, Source.Lease, Base.Resources, Clock);
         Scheduler = new(Store,
-            new ScheduledExecutionAdmission(Source.Instance, Source.Database, Source.Lease, Base.Service, Clock), Clock);
-        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox);
+            new ScheduledExecutionAdmission(Source.Instance, Source.Database, Source.Lease, Base.Service, Clock), Clock, null, null, null, null, null, null, null, null);
+        Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, null, null, null);
     }
 
     internal ScheduledOccurrence CommitOnly()
     {
         var checkpoint = Store.ReadCheckpoint();
-        var scan = ScheduleMinutePolicy.Scan(Source.Instance.InstanceId, Source.Definitions.Read(), checkpoint.Watermark, Clock.GetUtcNow());
+        var scan = ScheduleMinutePolicy.Scan(Source.Instance.InstanceId, Source.Definitions.Read(), checkpoint.Watermark, Clock.GetUtcNow(), null);
         return Xunit.Assert.Single(Store.CommitMinute(scan));
     }
 
     internal RunBudgetObservation? Budget(Guid runId)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
-        return RunBudgetRows.Read(connection, transaction, runId);
+        return RunBudgetRows.Read(connection, transaction, runId, null);
     }
 
     internal void RequireActualClosure(Guid operationId)
@@ -71,7 +71,7 @@ internal sealed class ScheduleNativeFixture : IDisposable
         var writers = AttemptWriterState.Read(Source.Instance, Source.Database, new(), journal.JournalId);
         var process = Xunit.Assert.Single(writers.Jobs, job => job.Role == "process");
         var closure = new JobClosureStore(Source.Instance, Source.Database, new())
-            .ReadForExecutionEvidence(journal.JournalId, process.WriterId, process.JobName, process.SessionId);
+            .ReadForExecutionEvidence(journal.JournalId, process.WriterId, process.JobName, process.SessionId, null);
         Xunit.Assert.NotNull(closure); Xunit.Assert.True(closure.WasExecuted);
         foreach (var identity in closure.Family) Xunit.Assert.Equal(WriterState.Stopped,
             WriterStopEvidence.ObserveProcess(identity));
@@ -79,13 +79,13 @@ internal sealed class ScheduleNativeFixture : IDisposable
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
 
     internal long Count(string table)
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM " + table + ";";
         return (long)command.ExecuteScalar()!;
     }

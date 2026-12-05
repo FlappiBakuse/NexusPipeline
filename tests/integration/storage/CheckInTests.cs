@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -66,8 +66,8 @@ public sealed class CheckInTests
         SecretPayloadIdentity Payload(Guid id)
         {
             using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath,
-                readOnly: true);
-            return SecretFieldStore.ReadPayload(connection, null, id);
+                readOnly: true, allowPooling: true);
+            return SecretFieldStore.ReadPayload(connection, null, id, false);
         }
 
         async Task<Guid> Publish(Guid? taskId, long revision, string action)
@@ -130,7 +130,7 @@ public sealed class CheckInTests
         Assert.Equal(1L, Count("SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"));
         Assert.Equal(2L, Count("SELECT COUNT(*) FROM main.work_effect_claims;"));
         Assert.Equal(0L, Count("SELECT COUNT(*) FROM main.schedule_minute_claims;"));
-        WorkEffectInventory.Verify(fixture.Catalog.Instance, fixture.Catalog.Database, new());
+        WorkEffectInventory.Verify(fixture.Catalog.Instance, fixture.Catalog.Database, new(), true, null);
         new SecretDocumentInventory(fixture.Catalog.Instance, fixture.Catalog.Database, new()).Verify();
         foreach (var task in new[] { first, second })
         {
@@ -154,7 +154,7 @@ public sealed class CheckInTests
         }
         long Count(string sql)
         {
-            using var read = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true);
+            using var read = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var query = read.CreateCommand(); query.CommandText = sql; return (long)query.ExecuteScalar()!;
         }
     }

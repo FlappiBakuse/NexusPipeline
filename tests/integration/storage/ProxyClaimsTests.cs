@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
@@ -8,10 +9,11 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -41,7 +43,7 @@ public sealed class ProxyClaimsTests
         Assert.Equal("secret_unavailable", Assert.Throws<IOException>(() =>
             fixture.Service.Start(operation, "unreadable-proxy", request, DateTimeOffset.UtcNow)).Message);
         Assert.Equal(before.Rows, source.Snapshot().Rows);
-        Assert.Null(new RunAttemptAcceptance(source.Instance, new(), source.Database)
+        Assert.Null(new RunAttemptAcceptance(source.Instance, new(), source.Database, null)
             .LookupStart(ExecutionStartIdentity.Create(operation, "unreadable-proxy", request)));
         var after = await secrets.GetStateAsync(key, default);
         Assert.Equal(status.SecretId, after.SecretId); Assert.Equal(status.Revision, after.Revision);
@@ -94,16 +96,16 @@ public sealed class ProxyClaimsTests
         await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostProxyPassword(source.Instance.InstanceId),
             0, SecretDisposition.Set, material, default);
         var operation = Guid.NewGuid(); var owner = new object();
-        using var draft = new ExecutionAdmissionDraft(owner, preview, TimeProvider.System, TimeProvider.System.GetTimestamp());
+        using var draft = new ExecutionAdmissionDraft(owner, preview, TimeProvider.System, TimeProvider.System.GetTimestamp(), default, null, false);
         using var root = fixture.Resources.TryAcquire(operation, ExecutionPlanResources.Claims(preview.ReadPlan()!.ReadWire())).Lease!;
         var identity = ExecutionStartIdentity.Create(operation, "proxy-admission", source.Request(new BindingTarget(source.OtherBinding)));
         var before = source.Snapshot();
         var error = Assert.Throws<InvalidOperationException>(() => new ExecutionAdmissionPreparation(owner, source.Instance, source.Database,
             new(), source.Lease, fixture.Resources, fixture.Index, builder,
-            new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Freeze(identity, draft, root));
+            new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Freeze(identity, draft, root, null));
         Assert.Equal("secret_revision_conflict", error.Message);
         Assert.Equal(before.Rows, source.Snapshot().Rows);
-        Assert.Null(new RunAttemptAcceptance(source.Instance, new(), source.Database).LookupStart(identity));
+        Assert.Null(new RunAttemptAcceptance(source.Instance, new(), source.Database, null).LookupStart(identity));
     }
 
     [Fact(DisplayName = "Acceptance Rechecks The Exact Credential Reference Inside The Same Transaction")]
@@ -115,17 +117,17 @@ public sealed class ProxyClaimsTests
         using var preview = builder.Prepare(request, DateTimeOffset.UtcNow);
         var operation = Guid.NewGuid(); var owner = new object();
         var identity = ExecutionStartIdentity.Create(operation, "proxy-admission", request);
-        using var draft = new ExecutionAdmissionDraft(owner, preview, TimeProvider.System, TimeProvider.System.GetTimestamp());
+        using var draft = new ExecutionAdmissionDraft(owner, preview, TimeProvider.System, TimeProvider.System.GetTimestamp(), default, null, false);
         using var root = fixture.Resources.TryAcquire(operation, ExecutionPlanResources.Claims(preview.ReadPlan()!.ReadWire())).Lease!;
         using var prepared = new ExecutionAdmissionPreparation(owner, source.Instance, source.Database, new(), source.Lease,
             fixture.Resources, fixture.Index, builder,
-            new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Freeze(identity, draft, root);
+            new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Freeze(identity, draft, root, null);
         fixture.Execute("INSERT INTO main.secret_fields(owner_kind,owner_id,subject_id,field,revision,secret_id) " +
             $"VALUES('host','{source.Instance.InstanceId:D}','{source.Instance.InstanceId:D}','proxy-password',1,NULL);");
         var before = source.Snapshot();
-        var acceptance = new RunAttemptAcceptance(source.Instance, new(), source.Database);
+        var acceptance = new RunAttemptAcceptance(source.Instance, new(), source.Database, null);
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() =>
-            acceptance.AcceptStart(identity, preview, prepared.Attempt, DateTimeOffset.UtcNow)).Message);
+            acceptance.AcceptStart(identity, preview, prepared.Attempt, DateTimeOffset.UtcNow, null, null)).Message);
         Assert.Null(acceptance.LookupStart(identity));
         Assert.Equal(before.Rows, source.Snapshot().Rows);
     }
@@ -142,7 +144,7 @@ public sealed class ProxyClaimsTests
         var changed = catalog.Scripts.Single(script => script.Id == source.OtherScriptId) with
             { Judgement = new(AutomationJudgementLanguage.JavaScript, [], [], "globalThis.nexusJudge=()=>({outcome:'unverified',reason:''});") };
         var change = new AutomationChanges(catalog.Revision, [], [changed], [], [], [], [], []);
-        source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(
+        source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(
             Guid.NewGuid(), "proxy-admission", change), change, DateTimeOffset.UtcNow);
     }
 
@@ -158,11 +160,11 @@ public sealed class ProxyClaimsTests
             var changed = catalog.Scripts.Single(script => script.Id == source.OtherScriptId) with
                 { Judgement = new(AutomationJudgementLanguage.JavaScript, [], [], "globalThis.nexusJudge = () => ({outcome:'unverified',reason:''});") };
             var change = new AutomationChanges(catalog.Revision, [], [changed], [], [], [], [], []);
-            source.Definitions.Commit(NexusPipeline.Platform.Storage.Automation.AutomationDefinitionStore.Identity(
+            source.Definitions.Commit(NexusPipeline.Platform.Automation.AutomationDefinitionStore.Identity(
                 Guid.NewGuid(), "host-proxy-claim-fixture", change), change, PlanBuilderFixture.CreatedAt);
         }
         var index = new StartupJournalRecovery(source.Instance, new(), source.Database,
-            new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Recover(source.Lease);
+            new(Path.Combine(source.Root, "host"), Path.Combine(source.Instance.RuntimeRoot, "extensions")), null).Recover(source.Lease);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, resources, index, new());
         using var value = new SecretValue("actual-frozen-claim-dpapi-value");

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { AutomationBundle, ControlEmulatorDiscover, EmulatorTargetSelection } from '../control/wire.generated';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { objectValue } from '../control/client';
 import { matchesSchema, schemaAt } from '../control/schema';
 import { locale } from '../app/locale';
@@ -47,7 +47,7 @@ async function discover(): Promise<void> {
   loading.value = true;
   diagnostics.value = [];
   try {
-    if (!matchesSchema(body, schemaAt('control-emulator-discover.schema.json'))) throw new Error('emulator_request_invalid');
+    if (!matchesSchema(body, schemaAt('control-emulator-discover.schema.json', ''), 0)) throw new Error('emulator_request_invalid');
     const response = await props.store.client.query('/control/v1/automation/emulators/discover', body, objectValue, operation.signal);
     if (!current()) return;
     if (response.catalogRevision !== revision || !Array.isArray(response.roots) || !Array.isArray(response.targets) || !Array.isArray(response.diagnostics))
@@ -59,7 +59,7 @@ async function discover(): Promise<void> {
     });
     const foundOptions = response.targets.map(value => {
       const option = objectValue(value), adb = objectValue(option.adb);
-      if (!matchesSchema(option.selection, schemaAt('emulator-target.schema.json#/$defs/selection')) || typeof option.name !== 'string' ||
+      if (!matchesSchema(option.selection, schemaAt('emulator-target.schema.json#/$defs/selection', ''), 0) || typeof option.name !== 'string' ||
         typeof option.endpoint !== 'string' || typeof adb.rootId !== 'string' || typeof adb.relativePath !== 'string' ||
         !foundRoots.some(root => root.id === adb.rootId)) throw new Error('emulator_response_invalid');
       return option as unknown as Option;

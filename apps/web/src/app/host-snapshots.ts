@@ -1,12 +1,21 @@
 import { ControlClient, ControlFailure } from '../control/client';
-import { automation, settings, status, type AutomationSnapshot } from '../control/models';
+import {
+  automation,
+  settings,
+  status,
+  type AutomationSnapshot,
+  type Capabilities,
+  type SettingsSnapshot,
+  type HostStatus
+} from '../control/models';
 import type { ControlAutomationChange, ControlAutomationReorder } from '../control/wire.generated';
 import { acceptedCatalogRevision } from '../control/automation';
-import { interfaceSnapshot } from '../control/interface';
+import { interfaceSnapshot, type InterfaceSnapshot } from '../control/interface';
 import type { EventSnapshot } from '../control/event-feed';
-import type { HostState } from './host-state';
 import type { InterfaceChanges } from './interface-changes';
-import { abortable } from '../control/abortable';
+import { abortable } from '../control/control-reads';
+import { shallowReactive } from 'vue';
+import type { AppRoute } from './navigation';
 
 export type SnapshotRevisions = { catalog: number; settings: number; appearance: number; mutation: number };
 export type SnapshotReads = { settings: number; status: number };
@@ -111,7 +120,7 @@ export class HostSnapshots {
       return request.ticket;
     };
     if (plan.automation) add('automation', target?.catalog, (ticket, owner) => this.readAutomation(ticket, owner, target?.catalog));
-    if (plan.settings) issued.settings = add('settings', target?.settings, (ticket, owner) => this.readSettings(ticket, owner));
+    if (plan.settings) issued.settings = add('settings', target?.settings, (ticket, owner) => this.readSettings(ticket, owner, false));
     if (plan.status) issued.status = add('status', target?.mutation, (ticket, owner) => this.readStatus(ticket, owner, target?.mutation));
     if (plan.interface) add('interface', target?.appearance, (ticket, owner) => this.readInterface(ticket, owner));
     await Promise.all(work);
@@ -180,7 +189,7 @@ export class HostSnapshots {
     if (current() < target()) throw new Error('event_state_changed');
   }
 
-  async refreshSettings(accepted?: number, signal?: AbortSignal, refreshStartup = false): Promise<NonNullable<HostState['settings']>['saved']> {
+  async refreshSettings(accepted: number | undefined, signal: AbortSignal | undefined, refreshStartup: boolean): Promise<NonNullable<HostState['settings']>['saved']> {
     const plan = { automation: false, settings: true, status: false, interface: false };
     const target = () => Math.max(accepted ?? 0, revision(this.state.events?.settingsRevision) ?? 0);
     let issued = 0;
@@ -280,7 +289,7 @@ export class HostSnapshots {
       this.state.automation = value;
   }
 
-  private async readSettings(ticket: number, signal?: AbortSignal, refreshStartup = false): Promise<void> {
+  private async readSettings(ticket: number, signal: AbortSignal | undefined, refreshStartup: boolean): Promise<void> {
     const path = refreshStartup ? '/control/v1/settings?refreshStartup=true' : '/control/v1/settings';
     const value = await this.client.read(path, settings, signal);
     signal?.throwIfAborted();
@@ -299,7 +308,7 @@ export class HostSnapshots {
     signal?.throwIfAborted();
     if (ticket !== this.reads.status) return;
     if (this.state.capabilities && value.instanceId !== this.state.capabilities.instanceId)
-      throw new ControlFailure(409, 'control_instance_changed');
+      throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
     this.state.status = value;
     this.committed.status = ticket;
     if (mutation !== undefined) this.statusMutation = mutation;
@@ -311,3 +320,26 @@ export class HostSnapshots {
     if (ticket === this.reads.interface) this.interfaces.observe(value);
   }
 }
+
+export function createHostState() {
+  return shallowReactive({
+    page: 'dashboard' as AppRoute,
+    visible: !document.hidden,
+    busy: false,
+    error: '',
+    notice: '',
+    capabilities: null as Capabilities | null,
+    automation: null as AutomationSnapshot | null,
+    settings: null as SettingsSnapshot | null,
+    status: null as HostStatus | null,
+    revision: 0,
+    preparationRevision: 0,
+    uncertainOperation: '',
+    feedError: '',
+    eventStreamId: '',
+    interface: null as InterfaceSnapshot | null,
+    events: null as Record<string, unknown> | null
+  });
+}
+
+export type HostState = ReturnType<typeof createHostState>;

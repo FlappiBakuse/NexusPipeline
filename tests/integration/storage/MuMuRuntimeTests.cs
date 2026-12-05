@@ -5,9 +5,9 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -65,7 +65,7 @@ public sealed class MuMuRuntimeTests
             finally { foreach (var item in paired) item.Dispose(); }
             var original = File.ReadAllBytes(Path.Combine(fixture.ScreenshotDirectory!, "fixture-screenshot.png"));
             using (var input = new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
-                .OpenCaptured(saved.State.Binding, saved.State.Result!))
+                .OpenCaptured(saved.State.Binding, saved.State.Result!, default))
             {
                 using var bytes = new MemoryStream(); input.CopyTo(bytes); Assert.Equal(original, bytes.ToArray());
             }
@@ -94,7 +94,7 @@ public sealed class MuMuRuntimeTests
             Assert.NotNull(saved.Parent); fixture.VerifyOriginal();
             new ImageCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
             var image = Assert.Single(new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database)
-                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Unavailable, image.Outcome); Assert.Null(image.Width); Assert.Null(image.Height);
         });
     }
@@ -144,7 +144,7 @@ public sealed class MuMuRuntimeTests
     public async Task PreservesCaptureCommandFailure()
     {
         using var fixture = new AndroidRuntimeFixture(responseAction: "capture", stdout: "over-quota", hang: true, accept: false);
-        var image = ExecutionHookImages.Capture(fixture.ToolImage, runtime: true);
+        var image = ExecutionHookImages.Capture(fixture.ToolImage, runtime: true, inputs: null);
         ProcessIdentity? child = null;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var failure = await Assert.ThrowsAsync<IOException>(() => OwnedCaptureCommand.RunAsync(image,
@@ -165,10 +165,10 @@ public sealed class MuMuRuntimeTests
             captureMode: "rgb", serverAction: "capture", forceClose: false);
         await fixture.ExecuteAsync(async () =>
         {
-            using var external = new OwnedWorkerJob(); external.ObserveProcessIdentities(_ => { });
+            using var external = new OwnedWorkerJob(); external.ObserveProcessIdentities(_ => { }, null);
             var image = Path.Combine(fixture.ScreenshotDirectory!, Path.GetFileName(fixture.ToolImage));
             var root = external.Start(image, ["--fixture-server", fixture.Nonce], fixture.ScreenshotDirectory!,
-                fixture.Source.Instance.InstanceId, Guid.NewGuid(), _ => { });
+                fixture.Source.Instance.InstanceId, Guid.NewGuid(), _ => { }, null);
             try
             {
                 var receipt = await fixture.RunAsync(); Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);

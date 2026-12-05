@@ -17,9 +17,7 @@ internal sealed class JudgementProbeFrame(JudgementProbeExchange exchange) : IDi
 
     public void Dispose()
     {
-        if (_bytes is not { } bytes) return;
         _bytes = null;
-        CryptographicOperations.ZeroMemory(bytes);
     }
 }
 

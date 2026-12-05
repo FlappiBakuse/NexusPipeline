@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -42,7 +42,7 @@ public sealed class BusinessPreservationTests
         new RunDaysMaintenance(source.Instance, source.Database, source.Lease, fixture.Resources, clock).Tick();
         Assert.Equal(saved.Revision, source.Definitions.Read().Revision);
         var codec = new AutomationBundleCodec(new());
-        var bytes = codec.Encode(saved, clock.Now);
+        var bytes = codec.Encode(saved, clock.Now, default, null);
         using var wire = JsonDocument.Parse(bytes);
         var core = wire.RootElement;
         var profile = Assert.Single(core.GetProperty("users").EnumerateArray(), item => item.GetProperty("id").GetGuid() == source.UserA);
@@ -63,7 +63,7 @@ public sealed class BusinessPreservationTests
     public async Task SkipsFailedDependencies()
     {
         using var fixture = new ExecutionRuntimeFixture(independentSuccessors: true, successDependency: true);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         var state = fixture.State;
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         var skip = Assert.Single(BindingSkipCodec.Read(state.Latest.Root, state.Total));
@@ -71,7 +71,7 @@ public sealed class BusinessPreservationTests
         Assert.Equal("execution_queue_dependency_not_successful", skip.ReasonCode);
         Assert.Equal(new[] { state.Total.Steps[0].StepId, state.Total.Steps[2].StepId }, state.Steps.Select(step => step.StepId));
         Assert.Equal(2, fixture.Base.Count("journal_writer_job_roots"));
-        Assert.True(ExecutionBindingRoles.IsComplete(state.Latest.Root, state.Total, skip.StepId));
+        Assert.True(ExecutionBindingRoles.IsComplete(state.Latest.Root, state.Total, skip.StepId, default, null));
         Assert.Empty(state.Jobs.Where(job => job.StepId == skip.StepId));
         Assert.True(fixture.Base.Index.Current.IsReady); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
     }
@@ -80,7 +80,7 @@ public sealed class BusinessPreservationTests
     public async Task CancelsUnlimitedExecution()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait", limits: new(1, 0, 0));
-        var running = fixture.Consumer.RunNextAsync(); await fixture.Ready(".output-ready"); fixture.Cancel();
+        var running = fixture.Consumer.RunNextAsync(default); await fixture.Ready(".output-ready"); fixture.Cancel();
         var receipt = Assert.IsType<AttemptReceipt>(await running);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal(0, fixture.State.Total.Budget.TotalTimeoutSeconds);
@@ -120,14 +120,14 @@ public sealed class BusinessPreservationTests
             { BindingOverrides = new() { General = new(true, true, -1, -1) } };
         var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding with { IsEnabled = false }], [], [], []);
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "override-configuration-fixture", changes), changes, DateTimeOffset.UtcNow);
-        var saved = new NexusPipeline.Platform.Storage.Configuration.ConfigurationRevisionStore(source.Instance, source.Database, new());
+        var saved = new NexusPipeline.Platform.Configuration.ConfigurationRevisionStore(source.Instance, source.Database, new());
         var before = catalog.Scripts.Single(script => script.Id == binding.ScriptId).ConfigurationPaths.Single();
         var address = new NexusPipeline.Core.Configuration.ConfigurationAddress(binding.Id,
-            NexusPipeline.Platform.Storage.Configuration.GenericConfigurationPolicy.ResourceId(before));
+            NexusPipeline.Platform.Configuration.GenericConfigurationPolicy.ResourceId(before));
         var original = saved.Read(address)!;
         var update = new NexusPipeline.Core.Configuration.ConfigurationRevisionChange(address, original.Revision,
             binding.Revision + 1, original.Contract, original.Tree, NexusPipeline.Core.Configuration.ConfigurationUpdateKind.Manual);
-        saved.Commit(NexusPipeline.Platform.Storage.Configuration.ConfigurationRevisionStore.Identity(Guid.NewGuid(), "override-configuration-fixture", update), update, DateTimeOffset.UtcNow);
+        saved.Commit(NexusPipeline.Platform.Configuration.ConfigurationRevisionStore.Identity(Guid.NewGuid(), "override-configuration-fixture", update), update, DateTimeOffset.UtcNow);
         var accepted = fixture.Service.Start(Guid.NewGuid(), "override-configuration-fixture", source.Request(new BindingTarget(binding.Id)), DateTimeOffset.UtcNow);
         Assert.True(accepted.Acceptance.IsNew); Assert.Equal(1, fixture.Inbox.PendingCount);
         Assert.False(source.Definitions.Read().Bindings.Single(item => item.Id == binding.Id).IsEnabled);
@@ -138,7 +138,7 @@ public sealed class BusinessPreservationTests
     {
         using var fixture = new ExecutionRuntimeFixture(configuration: true, independentSuccessors: true, limits: new(3, 30, 120));
         var original = File.ReadAllBytes(fixture.Source.Configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         var state = fixture.State; var first = state.Total.Steps[0].StepId;
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
@@ -156,7 +156,7 @@ public sealed class BusinessPreservationTests
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
         new LogCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
         var logs = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
-        var key = new NexusPipeline.Core.Records.RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, first);
+        var key = new NexusPipeline.Core.Records.RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, first, global::NexusPipeline.Core.Records.RunLogRole.Main);
         var description = logs.Describe(key);
         using var content = logs.OpenOriginal(key, description.SnapshotSha256);
         using var text = new StreamReader(content, System.Text.Encoding.UTF8);

@@ -3,7 +3,7 @@ import BindingEditorDialog from '../../apps/web/src/pages/BindingEditorDialog.vu
 import { FrontendRegistry, registryKey } from '../../apps/web/src/extensions/frontend-registry';
 import { ControlClient } from '../../apps/web/src/control/client';
 import { createStore } from '../../apps/web/src/app/store';
-import { prepareAppExit } from '../../apps/web/src/app/exit-preparation';
+import { prepareAppExit } from '../../apps/web/src/app/desktop-exit-state';
 
 export const settle = async () => {
   for (let index = 0; index < 8; index++) {
@@ -50,7 +50,7 @@ export function bindingEditorFixture(parent: HTMLElement) {
     store, bindingId: 'binding', bindingRevision: 1, scriptRevision: 1, extensionId: undefined,
     visible: true, onClose: () => { visible.value = false; }
   }) : null });
-  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }));
+  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined));
   app.mount(holder);
   return { holder, writes, reopen: () => { visible.value = true; }, dispose: () => { app.unmount(); holder.remove(); store.dispose(); } };
 }

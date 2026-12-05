@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -80,8 +80,8 @@ public sealed class InstallerGateTests
             var paths = InstallerPaths.Current();
             var application = Path.Combine(root, "application"); var id = Guid.NewGuid();
             Directory.CreateDirectory(application);
-            var store = new InstallerCheckpointStore(paths, "test");
-            store.Create(application, id, new('a', 64), Parent());
+            var store = new InstallerCheckpointStore(paths, "test", "installation");
+            store.Create(application, id, new('a', 64), Parent(), null, null, null);
             Assert.Throws<IOException>(() => new InstanceRoot(new()).OpenOrCreate(Path.Combine(application, "runtime")));
             Assert.False(Directory.Exists(Path.Combine(application, "runtime")));
             new InstallerMetadataRecovery(paths, store).RestoreCurrentMetadata(application, id);

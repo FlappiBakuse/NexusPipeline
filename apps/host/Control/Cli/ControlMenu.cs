@@ -4,52 +4,52 @@ namespace NexusPipeline.Host.Control.Cli;
 
 internal static class ControlMenu
 {
-    private sealed record Entry(string Label, string Command, string[] Options, bool Body = false, bool Confirm = false);
+    private sealed record Entry(string Label, string Command, string[] Options, bool Body, bool Confirm);
     private static readonly (string Label, Entry[] Entries)[] Groups =
     [
         ("状态与诊断 / Status and diagnostics", [
-            new("状态 / Status", "status", []), new("权限 / Capabilities", "capabilities", []),
-            new("诊断 / Doctor", "doctor", []), new("操作结果 / Operation result", "operation", ["id"])]),
+            new("状态 / Status", "status", [], false, false), new("权限 / Capabilities", "capabilities", [], false, false),
+            new("诊断 / Doctor", "doctor", [], false, false), new("操作结果 / Operation result", "operation", ["id"], false, false)]),
         ("脚本、用户与队列 / Scripts, users and queues", [
-            new("定义列表 / Definitions", "automation", []),
-            new("按 ID 或唯一名称解析 / Resolve ID or unique name", "resolve", ["kind", "value"]),
+            new("定义列表 / Definitions", "automation", [], false, false),
+            new("按 ID 或唯一名称解析 / Resolve ID or unique name", "resolve", ["kind", "value"], false, false),
             new("变更定义 / Change definitions", "automation-change", [], true, true),
-            new("导入预览 / Preview import", "automation-import-preview", [], true),
+            new("导入预览 / Preview import", "automation-import-preview", [], true, false),
             new("应用导入 / Apply import", "automation-import-apply", [], true, true),
-            new("发现模拟器实例 / Discover emulator instances", "emulator-discover", [], true)]),
+            new("发现模拟器实例 / Discover emulator instances", "emulator-discover", [], true, false)]),
         ("执行与调度 / Execution and scheduling", [
-            new("调度 / Scheduling", "scheduling", []),
-            new("执行预览 / Preview execution", "execution-preview", [], true),
+            new("调度 / Scheduling", "scheduling", [], false, false),
+            new("执行预览 / Preview execution", "execution-preview", [], true, false),
             new("开始执行 / Start execution", "execution-start", ["id"], true, true),
             new("取消执行 / Cancel execution", "execution-cancel", ["id", "start-operation-id"], true, true)]),
-        ("历史记录 / History", [new("记录 / Records", "records", []),
-            new("执行尝试 / Attempts", "record-attempts", ["run-id"]),
-            new("日志 / Logs", "record-logs", ["run-id", "attempt-id"]),
-            new("图像 / Images", "record-images", ["run-id", "attempt-id"])]),
+        ("历史记录 / History", [new("记录 / Records", "records", [], false, false),
+            new("执行尝试 / Attempts", "record-attempts", ["run-id"], false, false),
+            new("日志 / Logs", "record-logs", ["run-id", "attempt-id"], false, false),
+            new("图像 / Images", "record-images", ["run-id", "attempt-id"], false, false)]),
         ("设置与通知 / Settings and notifications", [
-            new("设置 / Settings", "settings", []), new("保存设置 / Save settings", "settings-save", [], true, true),
-            new("通知 / Notifications", "notifications", []),
+            new("设置 / Settings", "settings", [], false, false), new("保存设置 / Save settings", "settings-save", [], true, true),
+            new("通知 / Notifications", "notifications", [], false, false),
             new("保存通知 / Save notification", "notification-save", [], true, true),
             new("测试通知 / Test notification", "notification-test", [], true, true),
             new("删除通知 / Delete notification", "notification-delete", [], true, true)]),
-        ("插件 / Extensions", [new("插件 / Extensions", "extensions", []),
-            new("目录 / Catalog", "extension-catalog", ["channel"]),
-            new("刷新目录 / Refresh catalog", "extension-refresh", ["channel"]),
+        ("插件 / Extensions", [new("插件 / Extensions", "extensions", [], false, false),
+            new("目录 / Catalog", "extension-catalog", ["channel"], false, false),
+            new("刷新目录 / Refresh catalog", "extension-refresh", ["channel"], false, false),
             new("安装、更新或移除 / Install, update or remove", "extension-apply", [], true, true),
             new("恢复 / Reconcile", "extension-reconcile", [], true, true),
-            new("插件操作 / Extension operation", "extension-operation", ["id"])]),
+            new("插件操作 / Extension operation", "extension-operation", ["id"], false, false)]),
         ("更新与维护 / Updates and maintenance", [
-            new("更新源 / Feed", "maintenance-feed", ["channel"]),
-            new("刷新更新源 / Refresh feed", "maintenance-refresh", ["channel"]),
+            new("更新源 / Feed", "maintenance-feed", ["channel"], false, false),
+            new("刷新更新源 / Refresh feed", "maintenance-refresh", ["channel"], false, false),
             new("准备更新 / Prepare update", "maintenance-prepare", [], true, true),
             new("开始更新 / Start update", "maintenance-start", ["id"], false, true),
             new("取消更新 / Cancel update", "maintenance-cancel", ["id"], false, true),
             new("重启 Host / Restart Host", "host-restart", ["id"], false, true),
-            new("维护结果 / Maintenance result", "maintenance-operation", ["id"])])
+            new("维护结果 / Maintenance result", "maintenance-operation", ["id"], false, false)])
     ];
 
-    internal static async Task<int> RunAsync(string[] args, TextReader? input = null, TextWriter? prompts = null,
-        Func<string[], Task<int>>? execute = null)
+    internal static async Task<int> RunAsync(string[] args, TextReader? input, TextWriter? prompts,
+        Func<string[], Task<int>>? execute)
     {
         input ??= Console.In; prompts ??= Console.Error; execute ??= ControlCli.RunAsync;
         try

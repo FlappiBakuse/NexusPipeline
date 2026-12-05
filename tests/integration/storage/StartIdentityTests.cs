@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -111,7 +111,7 @@ public sealed class StartIdentityTests
             "script-user-script" => new ScriptUserTarget(Guid.Empty, OtherId), "script-user-user" => new ScriptUserTarget(TargetId, Guid.Empty),
             "queue" => new QueueTarget(Guid.Empty), _ => new UnsupportedTarget()
         }, 7, 0);
-        Assert.Equal("execution_selection_request_invalid", Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.FreezeRequest(request)).Message);
+        Assert.Equal("execution_selection_request_invalid", Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.FreezeRequest(request, null)).Message);
         Assert.Equal("execution_selection_request_invalid", Assert.Throws<ExecutionSelectionException>(() => ExecutionStartIdentity.Create(OperationId, Subject, request)).Message);
     }
 

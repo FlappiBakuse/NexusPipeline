@@ -19,7 +19,7 @@ public sealed class ControlListenerTests
         probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var mcpPort = mcpEnabled ? ((IPEndPoint)probe.LocalEndPoint!).Port : (int?)null;
         probe.Dispose();
-        using var listener = new ControlListener(IPAddress.Loopback, 0, mcpPort);
+        using var listener = new ControlListener(IPAddress.Loopback, 0, mcpPort, null);
         Assert.InRange(listener.Port, 1, 65535);
         Assert.NotEqual(mcpPort, listener.Port);
         using var competing = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -57,7 +57,7 @@ public sealed class ControlListenerTests
         holder.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         holder.Listen();
         var port = ((IPEndPoint)holder.LocalEndPoint!).Port;
-        var error = Assert.Throws<Win32Exception>(() => new ControlListener(IPAddress.Loopback, mcp ? 0 : port, mcp ? port : null));
+        var error = Assert.Throws<Win32Exception>(() => new ControlListener(IPAddress.Loopback, mcp ? 0 : port, mcp ? port : null, null));
         Assert.Equal($"control_{(mcp ? "mcp" : "web")}_listener_port_{port}_bind_failed", error.Message);
         Assert.Contains((SocketError)error.NativeErrorCode, new[] { SocketError.AccessDenied, SocketError.AddressAlreadyInUse });
     }

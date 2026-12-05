@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -31,7 +31,7 @@ public sealed class SavedTaskTests
         Assert.Equal(0, fixture.Base.Count("run_records"));
         using (var replacement = new SecretValue(new Uri(sink.Address, "replacement").AbsoluteUri))
             _ = await fixture.Catalog.SaveAsync(Guid.NewGuid(), "local:saved-test", 1, fixture.TaskId, 1, fixture.Input,
-                [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)]);
+                [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)], default);
         var original = Assert.Single(delivery.Document.Secrets.Where(item => item.Payload is not null)).Payload!;
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(source.Instance, source.Database, new(),
             original.SecretId, original.Digest, original.SizeBytes));
@@ -81,7 +81,7 @@ public sealed class SavedTaskTests
             var source = fixture.Base.Source;
             var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
             Assert.Equal(accepted.Delivery, evidence.Read(accepted.Delivery).Reference);
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, false, true))
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = "UPDATE main.notification_saved_tests SET sha256=$changed;";

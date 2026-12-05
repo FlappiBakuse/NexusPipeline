@@ -20,8 +20,8 @@ import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
 import { FrontendLoader } from '../extensions/frontend-loader';
 import { locale, t, registerMessages } from './locale';
 import { pageMeta } from './navigation';
-import { prepareAppExit } from './exit-preparation';
-import { hasCredentialDraft, restoreTrayDraft, saveTrayDraft } from './tray-drafts';
+import { prepareAppExit } from './desktop-exit-state';
+import { hasCredentialDraft, restoreTrayDraft, saveTrayDraft } from './editor-drafts';
 import StartupPreparation from './StartupPreparation.vue';
 import { interfacePreparation } from './interface-preparation';
 import { clearExtensionIcons } from '../control/extension-icons';
@@ -35,7 +35,7 @@ registerMessages({
   '写入结果待确认，返回原页面后将自动确认。': 'Return to the original page to resume automatic confirmation.',
   '界面设置结果待确认，页面将自动更新。': 'Waiting for confirmation. The interface will update automatically.'
 });
-const client = new ControlClient();
+const client = new ControlClient(location.origin, globalThis.fetch.bind(globalThis));
 const { exitMessage, exitFailed } = useDesktopExit(client);
 const store = createStore(client);
 const localPlugins = createLocalPlugins(store);

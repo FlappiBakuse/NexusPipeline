@@ -3,8 +3,7 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -25,7 +24,7 @@ public sealed class LocalExtensionIntakeTests
             ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1);
         await using var runtime = new ExtensionRuntimeLifecycle(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, roots, owner.Resources, owner.Index, new ExecutionProviderRegistry(), trust);
-        runtime.ConfigurePorts(new(null, null, null, null, null, null));
+        runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
         var original = new InstallRuntimeFixture(savedEnabled: false, catalog: owner,
             payloadRoots: roots, existingActivator: runtime.Activator);
         try { await original.Session().ApplyAsync(original.Prepared, default); }
@@ -40,7 +39,7 @@ public sealed class LocalExtensionIntakeTests
         using var handler = new ExtensionWorkflowFixture.TransferHandler([], false);
         using var transport = new StoreHttpTransport(owner.Contracts, trust.Policy, () => new HttpClient(handler, disposeHandler: false));
         var workflow = new ExtensionApplyWorkflow(owner.Instance, owner.Database, owner.Lease, owner.Contracts, roots,
-            owner.Resources, owner.Index, runtime.Catalog, runtime.Activator, transport);
+            owner.Resources, owner.Index, runtime.Catalog, runtime.Activator, transport, null);
         using var mutation = new SemaphoreSlim(1);
         var refreshes = 0;
         var intake = new LocalExtensionIntake(owner.Instance, owner.Database, owner.Contracts, roots, runtime, workflow,

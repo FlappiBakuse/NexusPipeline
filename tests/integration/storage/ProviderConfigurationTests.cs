@@ -5,9 +5,9 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -35,7 +35,7 @@ public sealed class ProviderConfigurationTests
         var state = fixture.State; var main = Assert.Single(state.Steps);
         var child = Assert.Single(state.Attempt.ConfigurationPlans);
         var blobs = new RuntimePayloadStore(source.Instance, new());
-        var plan = new ConfigurationPlanCodec(source.Instance, new(), blobs).ReadStructure(AttemptPlanCodec.Reference(child.Plan));
+        var plan = new ConfigurationPlanCodec(source.Instance, blobs).ReadStructure(AttemptPlanCodec.Reference(child.Plan));
         var closures = new JobClosureStore(source.Instance, source.Database, new());
         var parentClosure = closures.Read(state.Journal.JournalId, main.WriterId, main.JobName, main.SessionId)!;
         var childClosure = closures.Read(plan.JournalId, main.WriterId, main.JobName, main.SessionId)!;

@@ -5,7 +5,7 @@ using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Cli;
 using NexusPipeline.Host.Control.Mcp;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -64,7 +64,7 @@ public sealed class SourcePackageTests
             Assert.Equal(extensionId == "baah" ? ["one.json", "two.json"] : new[] { "First account", "Second account" }, arguments);
             Assert.Equal("/control/v1/automation/scripts/discover", ControlCliRequest.Parse(
                 ["script-discover", "--address", "http://127.0.0.1:27100", "--input", "request.json"]).Path);
-            var tools = new McpAutomationTools(null!, sources: cases);
+            var tools = new McpAutomationTools(null!, sources: cases, emulators: null, contracts: null);
             Assert.Contains(tools.List(caller), item => item.Name == "script_discover");
             var repeated = await tools.DiscoverSourceAsync(caller, JsonSerializer.SerializeToElement(new { arguments = command }));
             Assert.NotNull(repeated);

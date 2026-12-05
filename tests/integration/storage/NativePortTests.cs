@@ -16,15 +16,15 @@ public sealed class NativePortTests
         using var frontendLifetime = new CancellationTokenSource(); using var nativeLifetime = new CancellationTokenSource();
         using var window = new ProbeWindowFixture();
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(null, null, null, null, null, null, NativeClients: clients),
+            portDependencies: new(null, null, null, null, null, null, NativeClients: clients, CreateHttpClient: null, Desktop: null, BrowserLogins: null),
             managedManifestEdit: manifest => {
                 if (granted) manifest["permissions"]!["desktopAccess"] = new System.Text.Json.Nodes.JsonArray("window-inventory");
             });
         var frontend = await FrontendInstalledTests.OpenAsync(fixture); var client = Guid.NewGuid();
         var desktop = new NexusPipeline.Core.Desktop.DesktopSession(catalog.Instance.InstanceId, Guid.NewGuid());
-        clients.Bind(client, desktop.Identity, () => { }, frontendLifetime.Token, () => desktop.RequireCurrent(desktop.Identity), nativeLifetime.Token);
-        Task<NexusPipeline.Platform.Storage.Extensions.FrontendContent> Read(Guid id) => frontend.InvokeAsync("native-windows", Guid.NewGuid(),
-            "controlled:frontend", false, "{}"u8.ToArray(), () => { }, default, clientId: id, clientLifetime: frontendLifetime.Token).AsTask();
+        clients.Bind(client, desktop.Identity, () => { }, frontendLifetime.Token, () => desktop.RequireCurrent(desktop.Identity), nativeLifetime.Token, null);
+        Task<NexusPipeline.Platform.Extensions.FrontendContent> Read(Guid id) => frontend.InvokeAsync("native-windows", Guid.NewGuid(),
+            "controlled:frontend", false, "{}"u8.ToArray(), () => { }, default, clientId: id, clientLifetime: frontendLifetime.Token, contentType: "application/json", fileName: null).AsTask();
         try
         {
             if (!granted) { await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Read(client)); return; }
@@ -51,7 +51,7 @@ public sealed class NativePortTests
         using var frontendLifetime = new CancellationTokenSource(); using var nativeLifetime = new CancellationTokenSource();
         var presence = new DesktopPresence(); presence.Begin(Guid.NewGuid());
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend", catalog: catalog,
-            portDependencies: new(null, null, null, null, null, null, Desktop: presence, NativeClients: clients));
+            portDependencies: new(null, null, null, null, null, null, Desktop: presence, NativeClients: clients, CreateHttpClient: null, BrowserLogins: null));
         var frontend = await FrontendInstalledTests.OpenAsync(fixture); var actualClient = Guid.NewGuid(); var live = true;
         var desktop = new NexusPipeline.Core.Desktop.DesktopSession(catalog.Instance.InstanceId, Guid.NewGuid());
         try
@@ -59,18 +59,18 @@ public sealed class NativePortTests
             async Task<bool> Available(Guid client)
             {
                 var reply = await frontend.InvokeAsync("native-state", null, "controlled:frontend", isLocal, "{}"u8.ToArray(), () => { }, default,
-                    clientId: client, clientLifetime: frontendLifetime.Token);
+                    clientId: client, clientLifetime: frontendLifetime.Token, contentType: "application/json", fileName: null);
                 using var state = System.Text.Json.JsonDocument.Parse(reply.Content);
                 Assert.False(state.RootElement.GetProperty("CanCapture").GetBoolean());
                 return state.RootElement.GetProperty("IsBound").GetBoolean();
             }
             Task Call(Guid id, string operation = "native-require") => frontend.InvokeAsync(operation, operation == "native-read" ? null : Guid.NewGuid(),
                 "controlled:frontend", isLocal, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { clientId = actualClient, native = true }),
-                () => { }, default, clientId: id, clientLifetime: frontendLifetime.Token).AsTask();
+                () => { }, default, clientId: id, clientLifetime: frontendLifetime.Token, contentType: "application/json", fileName: null).AsTask();
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Call(actualClient));
             Assert.False(await Available(actualClient));
             clients.Bind(actualClient, desktop.Identity, () => { }, frontendLifetime.Token,
-                () => { if (!live) throw new UnauthorizedAccessException(); desktop.RequireCurrent(desktop.Identity); }, nativeLifetime.Token);
+                () => { if (!live) throw new UnauthorizedAccessException(); desktop.RequireCurrent(desktop.Identity); }, nativeLifetime.Token, null);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Call(Guid.NewGuid()));
             await Call(actualClient);
             Assert.True(await Available(actualClient)); Assert.False(await Available(Guid.NewGuid()));

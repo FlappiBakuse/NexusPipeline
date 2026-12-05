@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.StorageTests;
 
@@ -22,10 +22,10 @@ internal sealed class InstallerRecoveryFixture : IDisposable
         Metadata = new(seed: !fresh);
         Directory.CreateDirectory(Metadata.Application);
         if (typedValues) WriteValues(original: true);
-        Store = new(Metadata.Paths, "test"); Backup = new(Metadata.Paths, Store); Recovery = new(Metadata.Paths, Store);
+        Store = new(Metadata.Paths, "test", "installation"); Backup = new(Metadata.Paths, Store); Recovery = new(Metadata.Paths, Store);
         var processes = ProcessSnapshotProbe.Capture(Environment.ProcessId, "", default);
         if (processes.Truncated || processes.Processes.Count != 1) throw new IOException("installer_parent_fixture_unavailable");
-        Prepared = Store.Create(Metadata.Application, Guid.NewGuid(), new('a', 64), ProcessIdentityReader.Read(processes.Processes[0].Ppid));
+        Prepared = Store.Create(Metadata.Application, Guid.NewGuid(), new('a', 64), ProcessIdentityReader.Read(processes.Processes[0].Ppid), null, null, null);
     }
 
     internal void InstallMetadata(bool typedValues = false)

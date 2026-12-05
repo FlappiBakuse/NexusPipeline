@@ -2,9 +2,9 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,19 +21,19 @@ public sealed class StepLimitsTests
     public async Task EnforcesMonotonicLimits(string mode, int stall, int total, bool fileLogs, string? expectedStop)
     {
         using var fixture = new ExecutionRuntimeFixture(configuration: fileLogs, mode: mode, limits: new(1, stall, total), independentSuccessors: true);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync()); var source = fixture.Source;
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default)); var source = fixture.Source;
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = fixture.State;
         Assert.Equal(3, state.Steps.Length); Assert.All(state.Coverage, item => Assert.Equal(StepCompletionKind.Collected, item.Kind));
         Assert.Equal(3 + state.Attempt.ConfigurationPlans.Count, fixture.Base.Count("journal_writer_job_roots"));
         var closures = new JobClosureStore(source.Instance, source.Database, new());
-        var actualRoots = state.Steps.Select(job => closures.ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId)!).ToArray();
+        var actualRoots = state.Steps.Select(job => closures.ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId, null)!).ToArray();
         Assert.All(actualRoots, closure => { Assert.True(closure.WasExecuted); Assert.NotNull(closure.Root); });
         Assert.Equal(3, actualRoots.DistinctBy(closure => (closure.JobName, closure.Root!.ProcessId, closure.Root!.CreatedAtUtc)).Count());
         foreach (var child in state.Attempt.ConfigurationPlans)
         {
             Assert.Equal(state.Total.Steps[0].StepId, child.StepId);
-            var plan = new ConfigurationPlanCodec(source.Instance, new(), new(source.Instance, new())).ReadStructure(AttemptPlanCodec.Reference(child.Plan));
+            var plan = new ConfigurationPlanCodec(source.Instance, new(source.Instance, new())).ReadStructure(AttemptPlanCodec.Reference(child.Plan));
             var primary = actualRoots[0];
             var stored = Assert.IsType<FrozenJobClosure>(closures.Read(plan.JournalId, primary.WriterId, primary.JobName, primary.SessionId));
             Assert.Equal(primary.Root, stored.Root); Assert.True(primary.Family.SequenceEqual(stored.Family));
@@ -50,7 +50,7 @@ public sealed class StepLimitsTests
                 Assert.Equal(result.Binding.StepId, timeout.StepId);
                 Assert.True(timeout.ConsumedMilliseconds >= total * 1000);
                 var fact = ExecutionBindingRoles.Combine(state.Latest.Root, state.Total,
-                    state.Coverage.Single(item => item.StepId == timeout.StepId));
+                    state.Coverage.Single(item => item.StepId == timeout.StepId), null);
                 Assert.Equal(BindingTimeoutCodec.Reason, fact.ReasonCode);
                 Assert.Equal(EngineOutcome.Failed, fact.Engine);
                 Assert.False(ExecutionInvocationStore.CanRetry(state, timeout.StepId));
@@ -76,7 +76,7 @@ public sealed class StepLimitsTests
     public async Task PreservesNaturalExit()
     {
         using var fixture = new ExecutionRuntimeFixture(judgement: new(AutomationJudgementLanguage.Keywords, ["ready"], [], null));
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business); Assert.Equal(3, fixture.Base.Count("journal_writer_job_roots"));
         var source = fixture.Source;
@@ -91,7 +91,7 @@ public sealed class StepLimitsTests
     public async Task ContinuesFailedBindings()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait", judgement: new(AutomationJudgementLanguage.Keywords, [], ["ready"], null));
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Failed, receipt.Facts.Business);
         Assert.Equal(EngineOutcome.Unknown, receipt.Facts.Engine); Assert.Equal(3, fixture.Base.Count("journal_writer_job_roots"));
         foreach (var result in RequireAllStepResults(fixture))
@@ -105,7 +105,7 @@ public sealed class StepLimitsTests
     public async Task PrioritizesAcceptedCancellation()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait", limits: new(1, 2, 30));
-        var running = fixture.Consumer.RunNextAsync(); await fixture.Ready(".output-ready"); fixture.Cancel();
+        var running = fixture.Consumer.RunNextAsync(default); await fixture.Ready(".output-ready"); fixture.Cancel();
         var receipt = Assert.IsType<AttemptReceipt>(await running);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(1, fixture.Base.Count("journal_writer_job_roots"));
         var result = Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
@@ -135,7 +135,7 @@ public sealed class StepLimitsTests
     public async Task BindsCollectedTimeout(bool changeDuration)
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait", limits: new(1, 1, 30));
-        _ = await fixture.Consumer.RunNextAsync(); var source = fixture.Source;
+        _ = await fixture.Consumer.RunNextAsync(default); var source = fixture.Source;
         var state = fixture.State; var result = StepResultCodec.Read(state.Latest.Root, state.Total)[0];
         var document = StepEvidenceCodec.Read(new(source.Instance, new()), result.Binding, result.Latest.Artifact);
         var original = document.Stop!;

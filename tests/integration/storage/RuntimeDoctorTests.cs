@@ -6,6 +6,8 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -17,12 +19,12 @@ public sealed class RuntimeDoctorTests
         var fixture = Create();
         using var owner = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenCurrent(fixture.Instance, owner);
-        var doctor = new RuntimeDoctor(fixture.Instance, database, new RecoveryIndex());
+        var doctor = new RuntimeDoctor(fixture.Instance, database, new RecoveryIndex(), null);
         long Revision() => database.ReadControlVersion()!.Value.Revision;
         var initial = doctor.ReadControlSnapshot(); var revision = Revision();
         var sequence = database.CommitSequence;
         var registry = new OperationRecoveryStore(database);
-        _ = registry.PublishVerified(registry.ReadSnapshot().Revision);
+        _ = registry.PublishVerified(registry.ReadSnapshot().Revision, 0L);
         Assert.True(database.CommitSequence > sequence);
         Assert.Equal(revision, Revision());
         Assert.Equal(initial, doctor.ReadControlSnapshot());
@@ -33,7 +35,7 @@ public sealed class RuntimeDoctorTests
                 "UPDATE main.settings_current SET revision=1 WHERE singleton=1; " +
                 "UPDATE main.automation_catalog_state SET revision=1 WHERE singleton=1;");
             return command.ExecuteNonQuery();
-        });
+        }, false);
         Assert.Equal(++revision, Revision());
         Assert.Equal(1, doctor.ReadControlSnapshot().SettingsRevision);
         Assert.Equal(1, doctor.ReadControlSnapshot().CatalogRevision);
@@ -42,7 +44,7 @@ public sealed class RuntimeDoctorTests
             using var command = DatabaseConnections.Command(connection, transaction,
                 "UPDATE main.automation_catalog_state SET revision=2 WHERE singleton=1;");
             command.ExecuteNonQuery(); throw new InvalidOperationException("rollback");
-        }));
+        }, false));
         Assert.Equal(revision, Revision());
         Assert.Equal(1, doctor.ReadControlSnapshot().CatalogRevision);
         database.Write((connection, transaction) =>
@@ -50,7 +52,7 @@ public sealed class RuntimeDoctorTests
             OperationRows.Accept(connection, transaction,
                 new OperationIdentity(Guid.NewGuid(), "control-revision", new string('a', 64), "fixture.control"), DateTimeOffset.UtcNow);
             return true;
-        });
+        }, false);
         Assert.Equal(++revision, Revision());
         Assert.Equal(1, doctor.ReadControlSnapshot().Counts.PendingOperations);
         var pending = database.ReadControlVersion()!.Value;
@@ -66,7 +68,7 @@ public sealed class RuntimeDoctorTests
         var (instance, _) = Create();
         using var owner = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenCurrent(instance, owner);
-        var doctor = new RuntimeDoctor(instance, database, new RecoveryIndex());
+        var doctor = new RuntimeDoctor(instance, database, new RecoveryIndex(), null);
         var original = doctor.ReadControlSnapshot();
         var automation = Guid.NewGuid();
         var writer = Task.Run(() =>
@@ -83,7 +85,7 @@ public sealed class RuntimeDoctorTests
                         new OperationIdentity(Guid.NewGuid(), "control-snapshot", new string('a', 64), "fixture.control"), DateTimeOffset.UtcNow);
                     RunRecordStore.PublishInside(connection, transaction, RecordStoreFixture.Record(revision, automation));
                     return true;
-                });
+                }, false);
         });
         try
         {
@@ -110,7 +112,7 @@ public sealed class RuntimeDoctorTests
     public void RechecksControlSettings()
     {
         var fixture = Create();
-        var doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, new RecoveryIndex());
+        var doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, new RecoveryIndex(), null);
         Assert.Equal(0, doctor.ReadControlSnapshot().SettingsRevision);
         Save(2);
         Assert.Equal("settings_proxy_url_required", Assert.Throws<HostSettingsException>(() => doctor.ReadControlSnapshot()).Message);
@@ -121,7 +123,7 @@ public sealed class RuntimeDoctorTests
             using var command = DatabaseConnections.Command(connection, transaction,
                 "UPDATE main.settings_snapshots SET proxy_mode=$0,proxy_url=NULL WHERE revision=0;", mode);
             return command.ExecuteNonQuery();
-        });
+        }, false);
     }
 
     [Fact(DisplayName = "The Actual Read Only Diagnostic Counts Saved Facts Without Exporting Private Reasons Subjects Or Paths")]
@@ -136,9 +138,9 @@ public sealed class RuntimeDoctorTests
         recovery.PublishVerified(0, 1, [new("private-resource-" + canary, Guid.NewGuid(), canary)]);
         recovery.BlockUnknown("https://private.invalid/" + canary);
         var original = recovery.Current;
-        var before = records.ReadPage(new()).Items.ToArray();
-        IRuntimeDoctor doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, recovery);
-        var report = doctor.ReadSupport();
+        var before = records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.ToArray();
+        IRuntimeDoctor doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, recovery, null);
+        var report = doctor.ReadSupport(default);
         Assert.Equal(fixture.Instance.InstanceId, report.InstanceId);
         Assert.NotEqual(Guid.Empty, report.ReportId); Assert.Equal("nexus.runtime.diagnostic", report.Format); Assert.Equal(1, report.Version);
         Assert.Equal(DiagnosticAdmissionState.Blocked, report.Admission);
@@ -159,7 +161,7 @@ public sealed class RuntimeDoctorTests
         Assert.Equal(original.Isolations.ToArray(), current.Isolations.ToArray());
         Assert.Equal(original.ResourceHolds.ToArray(), current.ResourceHolds.ToArray());
         Assert.Equal(original.SnapshotCompletions.ToArray(), current.SnapshotCompletions.ToArray());
-        Assert.Equal(before, records.ReadPage(new()).Items);
+        Assert.Equal(before, records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
     }
 
     [Theory(DisplayName = "Unknown Or Concurrently Changed Recovery Never Produces A Ready Diagnostic")]
@@ -169,7 +171,7 @@ public sealed class RuntimeDoctorTests
     {
         var fixture = Create();
         var recovery = new ChangingIndex(changed);
-        var report = new RuntimeDoctor(fixture.Instance, fixture.Database, recovery).Read();
+        var report = new RuntimeDoctor(fixture.Instance, fixture.Database, recovery, null).Read(default);
         Assert.Equal(changed ? DiagnosticAdmissionState.ChangedDuringRead : DiagnosticAdmissionState.Blocked, report.Admission);
         Assert.Equal(0, report.CompletedRunCount); Assert.Equal(0, report.AttemptReceiptCount);
     }
@@ -178,10 +180,10 @@ public sealed class RuntimeDoctorTests
     public void RejectsForeignReads()
     {
         var fixture = Create(); var other = Create(); var index = new RecoveryIndex();
-        Assert.Throws<IOException>(() => new RuntimeDoctor(fixture.Instance, other.Database, index));
-        var doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, index);
+        Assert.Throws<IOException>(() => new RuntimeDoctor(fixture.Instance, other.Database, index, null));
+        var doctor = new RuntimeDoctor(fixture.Instance, fixture.Database, index, null);
         Assert.Throws<OperationCanceledException>(() => doctor.Read(new CancellationToken(true)));
-        Assert.Equal(0, doctor.Read().CompletedRunCount);
+        Assert.Equal(0, doctor.Read(default).CompletedRunCount);
     }
 
     [Theory(DisplayName = "Status Reads Current Operations And Reports Admission Changes")]
@@ -191,7 +193,7 @@ public sealed class RuntimeDoctorTests
     {
         var (instance, database) = Create();
         database.Accept(new(Guid.NewGuid(), "control-status", new string('a', 64), "fixture.control"), DateTimeOffset.UtcNow);
-        var status = new RuntimeDoctor(instance, database, new ChangingIndex(changed)).ReadStatus();
+        var status = new RuntimeDoctor(instance, database, new ChangingIndex(changed), null).ReadStatus(default);
         Assert.Equal(instance.InstanceId, status.InstanceId);
         Assert.Equal(changed ? DiagnosticAdmissionState.ChangedDuringRead : DiagnosticAdmissionState.Blocked, status.Admission);
         Assert.Equal(3, status.RecoveryRevision);

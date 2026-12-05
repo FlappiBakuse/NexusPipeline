@@ -1,12 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -54,7 +56,7 @@ public sealed class ActivationFailureTests
         Assert.Equal("committed", bound.Restoration[^1].Record.Stage);
         var failure = bound.Restoration[0].Record.Failure;
         Assert.NotNull(failure); Assert.NotEqual(Guid.Empty, failure.ActivationId);
-        Assert.Equal(JournalWriterStore.CurrentWriter, failure.Writer);
+        Assert.Equal(JournalWriterRegistration.CurrentWriter, failure.Writer);
         Assert.True(File.Exists(Path.Combine(fixture.NextActivationDirectory, "activated.json")));
         Assert.True(File.Exists(Path.Combine(fixture.NextActivationDirectory, "cleaned.json")));
         using (var resource = File.Open(Path.Combine(fixture.NextActivationDirectory, "resource.bin"),
@@ -62,7 +64,7 @@ public sealed class ActivationFailureTests
         var actual = fixture.Scan(fixture.Original.Target);
         Assert.Equal(bound.Plan.Before.Snapshot.Entries, actual.Entries);
         Assert.Equal(bound.Plan.Before.OriginalObjects, PhysicalTreeIdentity.Capture(fixture.Original.Target, actual));
-        using (var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(owner.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Equal(original.Commit!.InstalledRevision,
                 ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
@@ -87,7 +89,7 @@ public sealed class ActivationFailureTests
             File.Delete(Path.Combine(fixture.Original.ActivationDirectory, filename));
         var enabled = await new InstalledActivationService(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, fixture.Original.Roots, owner.Resources, owner.Index, owner.Store, fixture.Original.Activator)
-            .ActivateAsync("fixture-plugin", default);
+            .ActivateAsync("fixture-plugin", default, null);
         Assert.Equal(1, enabled.InstalledRevision);
         Assert.True(fixture.Original.Activator.IsPublished("fixture-plugin", enabled.ActivationId));
         Assert.Equal(saved, fixture.Bound().Latest.Export());
@@ -177,7 +179,7 @@ public sealed class ActivationFailureTests
 
         void Sql(string sql)
         {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
         }
     }

@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -19,7 +19,7 @@ public sealed class RunPreparationTests
         var request = fixture.Request with { AutoSyncEnabled = autoSync, SyncInitially = autoSync, SyncAtFinish = autoSync };
         var original = fixture.Read(fixture.Saved.Tree);
         using var root = fixture.Acquire(request);
-        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request);
+        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request, default);
         var candidate = prepared.Use(resources => Assert.Single(resources).Plan.Candidate.Snapshot);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"tasks":{"one":true},"count":17}"""), JsonNode.Parse(fixture.Read(candidate))));
         var paths = new[] { Content(fixture.Saved.Tree), Content(candidate) };
@@ -43,7 +43,7 @@ public sealed class RunPreparationTests
     {
         using var fixture = new ConfigurationRunFixture();
         using var root = fixture.Acquire(fixture.Request);
-        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request);
+        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default);
         root.Dispose();
         Assert.Equal(ResourceLeaseDenial.Conflict, fixture.Resources.TryAcquire(Guid.NewGuid(), fixture.Claims(fixture.Request)).Denial);
         var session = Guid.NewGuid();
@@ -86,7 +86,7 @@ public sealed class RunPreparationTests
         using var root = Assert.IsType<ResourceOperationLease>(manager.TryAcquire(fixture.Owner, required).Lease);
         var before = PersistentFingerprints(fixture.Source.Root);
         PreparedConfigurationRun Prepare() =>
-            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request);
+            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request, default);
         var rejected = fault switch
         {
             "missing-configuration" or "contract" or "binding-revision" or "user-definition" =>
@@ -117,7 +117,7 @@ public sealed class RunPreparationTests
         using var root = Assert.IsType<ResourceOperationLease>(fixture.Resources.TryAcquire(fixture.Owner, [new("fixture:root", ResourceClaimMode.Reference)]).Lease);
         var before = PersistentFingerprints(fixture.Source.Root);
         Assert.Equal("configuration_edit_target_overlap", Assert.Throws<ConfigurationException>(() =>
-            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request)).Message);
+            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default)).Message);
         Assert.Equal(before, PersistentFingerprints(fixture.Source.Root));
         fixture.VerifyOriginal();
     }
@@ -132,7 +132,7 @@ public sealed class RunPreparationTests
         using var root = fixture.Acquire(fixture.Request);
         var before = PersistentFingerprints(fixture.Source.Root);
         Assert.Equal("configuration_run_step_unbound", Assert.Throws<IOException>(() =>
-            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request)).Message);
+            fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, request, default)).Message);
         Assert.Equal(before, PersistentFingerprints(fixture.Source.Root));
         fixture.VerifyOriginal();
     }

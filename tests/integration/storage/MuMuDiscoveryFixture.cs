@@ -1,6 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -16,7 +16,7 @@ internal sealed class MuMuDiscoveryFixture : IDisposable
         try
         {
             var original = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE") ?? throw new IOException("fixture_image_missing");
-            var image = ExecutionHookImages.Capture(original, runtime: true);
+            var image = ExecutionHookImages.Capture(original, runtime: true, inputs: null);
             var directory = Path.Combine(Base.Source.Root, "mumu manager 空格");
             Directory.CreateDirectory(directory);
             Manager = Path.Combine(directory, Path.GetFileName(original));

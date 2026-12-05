@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +22,7 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "payload-plan-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var roots = new PayloadApplyRoots(Path.Combine(root, "host-payload"), Path.Combine(root, "extensions"));
         Directory.CreateDirectory(roots.ExtensionPayloadRoot);
         var target = kind == JournalKind.UpdateApply ? roots.HostPayloadRoot : Path.Combine(roots.ExtensionPayloadRoot, "fixture-extension");
@@ -95,20 +96,20 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
         using var acquiredLease = _heldLease is null ? InstanceLease.Acquire(Instance, new()) : null;
         (_heldLease ?? acquiredLease!).VerifyHeld(Instance);
         using var borrow = _operationRoot is null ? null : _operationRoot.Borrow(_resources!, Plan.OperationId,
-            new PayloadSourceCodec(Instance, new()).ReadMetadata(Plan.ExtensionSource!).Claims);
+            new PayloadSourceCodec(Instance, new()).ReadMetadata(Plan.ExtensionSource!, null).Claims);
         JournalRecoveryResult Execute()
         {
             var journal = new OperationRecoveryStore(Database).ReadJournal(Plan.JournalId);
             PayloadWriterObservation Observe(Guid id)
             {
                 var writers = new JournalWriterStore(Database);
-                var native = writers.Observe(id, writers.RequireCurrentExecutor(id));
+                var native = writers.Observe(id, writers.RequireCurrentExecutor(id, null));
                 var actual = new PayloadWriterObservation(Instance.InstanceId, id, native.IsComplete, native.State);
                 var requested = deny?.Invoke(id);
                 return requested is not null && (requested.InstanceId != Instance.InstanceId || requested.JournalId != id ||
                     !requested.IsComplete || requested.State != WriterState.Stopped) ? requested : actual;
             }
-            return new PreparedPayloadHandler(Instance, new(), Database, Roots, Plan.Kind, Observe, observer)
+            return new PreparedPayloadHandler(Instance, new(), Database, Roots, Plan.Kind, Observe, observer, null, null, null)
                 .Prepare(journal).Execute();
         }
         return borrow is null ? Execute() : borrow.Use(Execute);

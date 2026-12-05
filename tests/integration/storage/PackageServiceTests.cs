@@ -4,8 +4,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -56,7 +56,7 @@ public sealed class PackageServiceTests
         Assert.Equal(accepted.JournalId, operation.InitialJournalId); Assert.Null(queries.Read(id, "another-subject"));
         Assert.Null(queries.Read(Guid.NewGuid(), "local"));
         var bound = new ExtensionPayloadBinding(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database,
-            fixture.Package.Catalog.Contracts, fixture.Roots).Read(accepted.JournalId);
+            fixture.Package.Catalog.Contracts, fixture.Roots).Read(accepted.JournalId, null);
         Assert.Equal(JournalPhase.Committed, bound.Registered.Phase); Assert.NotNull(bound.Commit);
         var state = Assert.Single(fixture.Runtime.ReadStates()); Assert.True(state.IsInstalled);
         Assert.Equal(enabled, state.DesiredEnabled); Assert.Equal(enabled, state.ActivationId.HasValue);

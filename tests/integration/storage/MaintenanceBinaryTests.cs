@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -99,7 +99,7 @@ public sealed class MaintenanceBinaryTests
         Assert.Equal(200, (int)restoredOperation.StatusCode);
         using var restoredOutcome = JsonDocument.Parse(await restoredOperation.Content.ReadAsStringAsync(deadline.Token));
         Assert.Equal("originalRestored", restoredOutcome.RootElement.GetProperty("outcome").GetString());
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             var row = MaintenanceOperationRows.ReadOwned(connection, transaction, fixture.Plan.OperationId, fixture.Subject);
@@ -110,7 +110,7 @@ public sealed class MaintenanceBinaryTests
         else published.VerifyPayload(fixture.Plan.TargetPath);
         var journal = new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId);
         Assert.Equal(NexusPipeline.Core.Configuration.JournalPhase.Committed, journal.Phase);
-        using var sql = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var sql = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = sql.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM main.journal_writers WHERE journal_id=$journal;";
         command.Parameters.AddWithValue("$journal", fixture.Plan.JournalId.ToString("D"));
@@ -219,7 +219,7 @@ public sealed class MaintenanceBinaryTests
         using var operation = JsonDocument.Parse(await completed.Content.ReadAsStringAsync(deadline.Token));
         Assert.Equal("updated", operation.RootElement.GetProperty("outcome").GetString());
         MaintenanceOperationRow? row;
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
         {
             row = MaintenanceOperationRows.ReadOwned(connection, transaction, fixture.Plan.OperationId, fixture.Subject);
@@ -230,7 +230,7 @@ public sealed class MaintenanceBinaryTests
         Assert.Equal("candidate_started", row.TerminalCode);
         if (published is null) Assert.Equal("candidate", File.ReadAllText(Path.Combine(fixture.Plan.TargetPath, "README.md")));
         else published.VerifyPayload(fixture.Plan.TargetPath);
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT process_id FROM main.journal_writers WHERE journal_id=$journal AND image_path=$path AND process_id<>$old;";
@@ -250,7 +250,7 @@ public sealed class MaintenanceBinaryTests
         using var successor = await MaintenanceDesktopObservation.WaitAsync(fixture, candidateId, true, cancellation);
         Assert.NotEqual(old.Identity.ProcessId, successor.Identity.ProcessId);
         Assert.True(old.Process.HasExited);
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         Assert.Equal(new UpdateWindowIntent(UpdateWindowMode.Desktop, true, "/settings"), source.Window);
         File.WriteAllBytes(Path.Combine(fixture.Root, "desktop-handoff.json"), JsonSerializer.SerializeToUtf8Bytes(new
         {

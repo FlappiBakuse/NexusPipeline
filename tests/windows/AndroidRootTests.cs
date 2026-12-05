@@ -17,7 +17,7 @@ public sealed class AndroidRootTests
         {
             var root = job.Start(executable, ["process-output", "child-root", marker], directory,
                 Guid.NewGuid(), Guid.NewGuid(), _ => { }, output);
-            Assert.Equal(0, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(15)));
+            Assert.Equal(0, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(15), default));
             var child = int.Parse(await File.ReadAllTextAsync(marker + ".child"));
             var actual = job.UseExitedRoot(root, code =>
             {
@@ -58,7 +58,7 @@ public sealed class AndroidRootTests
             var error = Assert.Throws<IOException>(() => job.UseExitedRoot(root, _ => { invoked = true; return true; }));
             Assert.Equal("worker_root_still_running", error.Message); Assert.False(invoked);
             Assert.Contains(root.ProcessId, job.ActiveProcessIds());
-            Assert.Null(await job.AwaitRootAsync(root, TimeSpan.FromMilliseconds(50)));
+            Assert.Null(await job.AwaitRootAsync(root, TimeSpan.FromMilliseconds(50), default));
         }
         finally
         {

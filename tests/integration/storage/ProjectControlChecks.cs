@@ -18,7 +18,7 @@ using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Mcp;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -30,8 +30,8 @@ internal static class ProjectControlChecks
     {
         var catalog = project.Catalog;
         await using var previews = new ProjectPreviewService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
-            new(), provider.Roots, provider.Activator);
-        var useCases = new ProjectUseCases(compilation, previews, new());
+            new(), provider.Roots, provider.Activator, null);
+        var useCases = new ProjectUseCases(compilation, previews, new(), null);
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
@@ -44,17 +44,17 @@ internal static class ProjectControlChecks
             try
             {
                 Console.SetError(capture);
-                using var profile = StartupProfile.Begin("project-control-json");
+                using var profile = StartupProfile.Begin("project-control-json", null);
                 await next(context);
             }
             finally { Console.SetError(previous); }
             profiles.Writer.TryWrite(capture.ToString());
         });
-        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ProjectControl(authority, useCases).Map(app);
         var frontends = new ExtensionFrontendControl(authority, provider.Activator); frontends.Map(app);
-        using var drafts = new NexusPipeline.Platform.Storage.Configuration.BindingDrafts(catalog.Instance, catalog.Database, new());
+        using var drafts = new NexusPipeline.Platform.Configuration.BindingDrafts(catalog.Instance, catalog.Database, new(), null);
         new ProjectFrontendControl(catalog.Instance.InstanceId, authority, frontends, useCases, new(), drafts).Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();

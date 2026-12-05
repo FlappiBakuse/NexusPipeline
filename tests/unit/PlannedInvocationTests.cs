@@ -16,7 +16,7 @@ public sealed class PlannedInvocationTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "daily", source);
         var entry = Assert.Single(registry.PublishedPlanningEntries());
-        var result = await entry.DispatchPlannedAsync(new(invocation, 3, 2));
+        var result = await entry.DispatchPlannedAsync(new(invocation, 3, 2, default), default);
         Assert.Equal(BusinessOutcome.Unverified, result.Business);
         Assert.Equal(1, source.PlannedCalls); Assert.Equal(0, source.ComponentCalls);
         Assert.NotNull(source.Last); Assert.Equal(3, source.Last.PlansRevision); Assert.Equal(2, source.Last.TaskRevision);
@@ -32,7 +32,7 @@ public sealed class PlannedInvocationTests
         var activation = new ExtensionActivation("fixture"); activation.Publish();
         using var registration = registry.Register(activation, "daily", source);
         var entry = Assert.Single(registry.PublishedPlanningEntries());
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await entry.DispatchPlannedAsync(new(invocation, plans, task)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () => await entry.DispatchPlannedAsync(new(invocation, plans, task, default), default));
         Assert.Equal(0, source.PlannedCalls); Assert.Equal(0, source.ComponentCalls);
     }
 
@@ -44,7 +44,7 @@ public sealed class PlannedInvocationTests
         using var registration = registry.Register(activation, "daily", source);
         var entry = Assert.Single(registry.PublishedPlanningEntries());
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await entry.DispatchPlannedAsync(new(Invocation(source.TaskId), 3, 2)));
+            await entry.DispatchPlannedAsync(new(Invocation(source.TaskId), 3, 2, default), default));
         Assert.Equal(0, source.PlannedCalls); Assert.Equal(0, source.ComponentCalls);
     }
 
@@ -70,7 +70,7 @@ public sealed class PlannedInvocationTests
         internal int PlannedCalls, ComponentCalls;
         internal PlannedScheduledInvocation? Last;
         public ValueTask<ScheduledWorkPlans> ReadPlansAsync(CancellationToken cancellation) =>
-            ValueTask.FromResult(new ScheduledWorkPlans(3, [new(TaskId, 2, true, "UTC", [0], 0, 120, ImmutableArray<Guid>.Empty)]));
+            ValueTask.FromResult(new ScheduledWorkPlans(3, [new(TaskId, 2, true, "UTC", [0], 0, 120, ImmutableArray<Guid>.Empty, default)]));
         public ValueTask<ScheduledBusinessResult> ExecuteAsync(FrozenScheduledInvocation invocation, CancellationToken cancellation)
         { ComponentCalls++; return ValueTask.FromResult(new ScheduledBusinessResult(BusinessOutcome.Unverified, "component_only")); }
         public ValueTask<ScheduledBusinessResult> ExecutePlannedAsync(PlannedScheduledInvocation invocation, CancellationToken cancellation)

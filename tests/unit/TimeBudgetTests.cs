@@ -8,7 +8,7 @@ public sealed class TimeBudgetTests
     [Fact(DisplayName = "Explicit Unlimited Execution Tracks Elapsed Time Without Adding An Artificial Deadline Or Stall Limit")]
     public void PreservesUnlimitedExecution()
     {
-        var clock = new Clock { Now = DateTimeOffset.Parse("2026-10-22T00:00:00Z") }; var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.Zero, DateTimeOffset.MaxValue);
+        var clock = new Clock { Now = DateTimeOffset.Parse("2026-10-22T00:00:00Z") }; var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.Zero, DateTimeOffset.MaxValue, default);
         clock.Timestamp += TimeSpan.FromDays(30).Ticks;
         var snapshot = budget.Read();
         Assert.Equal((long)TimeSpan.FromDays(30).TotalMilliseconds, snapshot.ConsumedMilliseconds);
@@ -24,7 +24,7 @@ public sealed class TimeBudgetTests
     {
         var clock = new Clock(); var start = clock.GetTimestamp(); var deadline = clock.Now.AddMinutes(1);
         clock.Advance(TimeSpan.FromSeconds(12));
-        var budget = new ExecutionTimeBudget(clock, start, TimeSpan.FromMinutes(1), deadline);
+        var budget = new ExecutionTimeBudget(clock, start, TimeSpan.FromMinutes(1), deadline, default);
         Assert.Equal(TimeSpan.FromSeconds(48), budget.Read().Remaining);
         clock.Advance(TimeSpan.FromSeconds(30));
         Assert.Equal(TimeSpan.FromSeconds(18), budget.Limit(TimeSpan.FromSeconds(30)));
@@ -36,7 +36,7 @@ public sealed class TimeBudgetTests
     [Fact(DisplayName = "Wall Clock Rollback Cannot Add Time To The Monotonic Budget Or Reopen An Observed Deadline")]
     public void RejectsClockExtensions()
     {
-        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), clock.Now.AddMinutes(1));
+        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), clock.Now.AddMinutes(1), default);
         clock.Advance(TimeSpan.FromSeconds(20)); clock.Now = clock.Now.AddDays(-1);
         Assert.Equal(TimeSpan.FromSeconds(40), budget.Read().Remaining);
         clock.Now = clock.Now.AddDays(2);
@@ -49,7 +49,7 @@ public sealed class TimeBudgetTests
     public void KeepsReducedDeadline()
     {
         var clock = new Clock(); var deadline = clock.Now.AddMinutes(1);
-        var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), deadline);
+        var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), deadline, default);
         clock.Now = deadline.AddSeconds(-10);
         Assert.Equal(TimeSpan.FromSeconds(10), budget.Read().Remaining);
         clock.Now = clock.Now.AddDays(-1); clock.Advance(TimeSpan.FromSeconds(7));
@@ -63,7 +63,7 @@ public sealed class TimeBudgetTests
     [Fact(DisplayName = "A Rehydrated Budget Keeps Consumed Time And Rounds The Checkpoint Up Without Gaining Fractional Milliseconds")]
     public void PreservesConsumedTime()
     {
-        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1), clock.Now.AddSeconds(1));
+        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1), clock.Now.AddSeconds(1), default);
         clock.Advance(TimeSpan.FromTicks(10001));
         var saved = budget.Read(); Assert.Equal(2, saved.ConsumedMilliseconds);
         var restored = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromSeconds(1), clock.Now.AddSeconds(1),
@@ -76,7 +76,7 @@ public sealed class TimeBudgetTests
     [Fact(DisplayName = "A Regressing Monotonic Source Is Rejected Instead Of Returning More Execution Time")]
     public void RejectsRegressingClocks()
     {
-        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), clock.Now.AddMinutes(1));
+        var clock = new Clock(); var budget = new ExecutionTimeBudget(clock, clock.GetTimestamp(), TimeSpan.FromMinutes(1), clock.Now.AddMinutes(1), default);
         clock.Advance(TimeSpan.FromSeconds(5)); _ = budget.Read();
         clock.Timestamp--;
         Assert.Equal("execution_monotonic_clock_regressed", Assert.Throws<InvalidOperationException>(() => budget.Read()).Message);

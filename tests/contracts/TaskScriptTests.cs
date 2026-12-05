@@ -120,7 +120,7 @@ public sealed class TaskScriptTests
         var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
         var script = new BoundedTaskScript(source, digest);
         var error = Assert.Throws<IOException>(() => script.Execute("{}"u8.ToArray(), default,
-            (_, _) => { Thread.Sleep(2100); return "[]"; }));
+            (_, _) => { Thread.Sleep(2100); return "[]"; }, null));
         Assert.Equal("task_script_timeout", error.Message);
     }
 

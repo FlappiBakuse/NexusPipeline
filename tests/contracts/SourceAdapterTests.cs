@@ -21,7 +21,7 @@ public sealed class SourceAdapterTests
         await fixture.ActivateAsync();
         var result = fixture.Executor(Script).DiscoverSource(Guid.Parse(fixture.Request.OperationId), "sample-adapter",
             path => { Assert.Equal("config", path); return "[{\"name\":\"account.json\",\"kind\":\"file\"}]"; },
-            path => { Assert.Equal("config/account.json", path); return "{\"name\":\"Selected account\"}"; }, default);
+            path => { Assert.Equal("config/account.json", path); return "{\"name\":\"Selected account\"}"; }, default, false);
         Assert.Equal("Selected account", Assert.Single(result.Candidates!).Title);
     }
 
@@ -35,7 +35,7 @@ public sealed class SourceAdapterTests
             { Specialized = fixture.Manifest.Specialized! with { SourceDiscovery = false } };
         await fixture.ActivateAsync();
         Assert.Throws<UnauthorizedAccessException>(() => fixture.Executor(Script).DiscoverSource(Guid.NewGuid(), "sample-adapter",
-            _ => throw new InvalidOperationException("must_not_read"), _ => throw new InvalidOperationException("must_not_read"), default));
+            _ => throw new InvalidOperationException("must_not_read"), _ => throw new InvalidOperationException("must_not_read"), default, false));
     }
 
     [Fact]
@@ -43,12 +43,12 @@ public sealed class SourceAdapterTests
     {
         await using var fixture = new TaskScriptFixture(); Enable(fixture); await fixture.ActivateAsync();
         const string wrong = "globalThis.nexusDiscoverScript = input => ({...input, direction:'response',extensionId:'foreign-adapter',candidates:[],diagnostics:[]});";
-        Assert.Throws<JsonException>(() => fixture.Executor(wrong).DiscoverSource(Guid.NewGuid(), "sample-adapter", _ => "[]", _ => "{}", default));
+        Assert.Throws<JsonException>(() => fixture.Executor(wrong).DiscoverSource(Guid.NewGuid(), "sample-adapter", _ => "[]", _ => "{}", default, false));
         await fixture.Scope.DisposeAsync();
         var read = false;
         Assert.ThrowsAny<OperationCanceledException>(() => fixture.Executor(Script).DiscoverSource(Guid.NewGuid(), "sample-adapter",
             _ => { read = true; return "[{\"name\":\"account.json\",\"kind\":\"file\"}]"; },
-            _ => { read = true; return "{\"name\":\"Selected account\"}"; }, default));
+            _ => { read = true; return "{\"name\":\"Selected account\"}"; }, default, false));
         Assert.False(read);
     }
 

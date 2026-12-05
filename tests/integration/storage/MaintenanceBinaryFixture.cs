@@ -8,9 +8,10 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -43,7 +44,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
         var target = Path.Combine(Root, "installed");
         Directory.CreateDirectory(target);
         Instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(target, "runtime"));
-        Database = NexusStateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance, null);
         if (published is null)
         {
             CopyBuild(target, desktop, bundled: true);
@@ -71,18 +72,18 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
             window: desktop ? new(UpdateWindowMode.Desktop, true, "/settings") : null,
             hostVersion: hostVersion);
         var roots = new PayloadApplyRoots(target, Path.Combine(Instance.RuntimeRoot, "extensions"));
-        var source = new UpdateSourceCodec(Instance, contracts).ReadMetadata(Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(Instance, contracts).ReadMetadata(Plan.MaintenanceSource!, null);
         var recovery = new RecoveryIndex(); recovery.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new(recovery, TimeProvider.System));
         if (acceptPending) using (var lease = InstanceLease.Acquire(Instance, contracts))
         {
             var service = new HostUpdateService(Instance, Database, lease, resources, contracts, roots,
-                UpdateReleaseTrust.Configured(), () => new HttpClient(new ArtifactHandler(blobs, source)));
+                UpdateReleaseTrust.Configured(), () => new HttpClient(new ArtifactHandler(blobs, source)), null);
             try
             {
                 _ = service.PrepareAsync(new(Plan.OperationId, Subject, source.Feed.Identity, source.HostVersion,
-                    source.Timing, source.Window), CancellationToken.None).GetAwaiter().GetResult();
-                using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
+                    source.Timing, source.Window), CancellationToken.None, null).GetAwaiter().GetResult();
+                using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, allowPooling: true);
                 using var transaction = connection.BeginTransaction(deferred: true);
                 var row = MaintenanceOperationRows.ReadOwned(connection, transaction, Plan.OperationId, Subject)!;
                 Plan = new PayloadPlanCodec(Instance, contracts, blobs, roots).Read(row.Plan);
@@ -105,13 +106,13 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
 
     internal HttpClient CreateUpdateClient()
     {
-        var source = new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!, null);
         return new(new ArtifactHandler(new(Instance, new()), source));
     }
 
     internal void UseOperation(Guid operationId, string subject)
     {
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         var row = MaintenanceOperationRows.ReadOwned(connection, transaction, operationId, subject) ?? throw new IOException("fixture_pending_missing");
         Plan = new PayloadPlanCodec(Instance, new(), new(Instance, new()),
@@ -143,7 +144,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
             RedirectStandardError = true, CreateNoWindow = true };
         if (_failCandidateStartup)
             start.Environment["NEXUS_TEST_UPDATE_FAIL_VERSION"] =
-                new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!).HostVersion;
+                new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!, null).HostVersion;
         foreach (var value in new[] { _desktop ? "desktop" : "serve", "--runtime-root", Instance.RuntimeRoot, "--port", "saved" }) start.ArgumentList.Add(value);
         var process = Process.Start(start) ?? throw new IOException("fixture_host_start_failed");
         HostErrors = process.StandardError.ReadToEndAsync();
@@ -179,7 +180,7 @@ internal sealed class MaintenanceBinaryFixture : IDisposable
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
-            using (var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true))
+            using (var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, allowPooling: true))
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_kind='schedule.startup' AND status='completed');";

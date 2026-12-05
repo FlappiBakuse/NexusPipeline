@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import type { RecordPage, RecordRow } from '../control/models';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
 import { historyRow, recordBusiness, recordLifecycle } from './history-format';

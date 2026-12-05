@@ -1,48 +1,42 @@
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
 public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEffectGate
 {
     public EffectGateSnapshot Read(Guid journalId) => HistoryReadScope.ReadDatabase(database,
-        (connection, transaction) => ReadInside(connection, transaction, journalId));
+        (connection, transaction) => ReadInside(connection, transaction, journalId), global::NexusPipeline.Platform.Storage.Sqlite.DatabaseDomain.Runtime);
 
     internal EffectGateSnapshot ReadInside(SqliteConnection connection, SqliteTransaction transaction, Guid journalId)
         => Read(connection, transaction, journalId).Gate;
 
     public EffectGateSnapshot Enter(RegisteredJournal expected, long expectedGateRevision)
-        => Move(expected, expectedGateRevision, EffectGateState.Entered);
+        => Move(expected, expectedGateRevision, EffectGateState.Entered, null);
 
     public EffectGateSnapshot SealUnentered(RegisteredJournal expected, long expectedGateRevision)
-        => Move(expected, expectedGateRevision, EffectGateState.Sealed);
+        => Move(expected, expectedGateRevision, EffectGateState.Sealed, null);
 
-    internal EffectGateSnapshot EnterExecution(AttemptWriterState state, string stepId, string role = "process")
-        => Move(state.Journal, state.Gate.Revision, EffectGateState.Entered, (connection, transaction) =>
-        {
-            AttemptWriterState.RequireCursor(connection, transaction, state.Journal, EffectGateState.Unentered);
-            ExecutionStepAdmission.RequireOpenRoles(state.Total, state.Jobs, stepId, role, state.Latest.Root);
-            ExecutionStepAdmission.RequireJobsInside(connection, transaction, state.Journal.JournalId, state.AllJobs);
-        });
+    internal EffectGateSnapshot EnterVerified(RegisteredJournal expected, long expectedGateRevision,
+        Action<SqliteConnection, SqliteTransaction> verify) => Move(expected, expectedGateRevision, EffectGateState.Entered, verify);
 
     internal EffectGateSnapshot EnterExtension(RegisteredJournal expected, long expectedGateRevision,
         Action<SqliteConnection, SqliteTransaction> verify)
     {
         if (expected.Kind != JournalKind.ExtensionApply) throw new IOException("extension_effect_kind_unbound");
-        return Move(expected, expectedGateRevision, EffectGateState.Entered, verify);
+        return EnterVerified(expected, expectedGateRevision, verify);
     }
 
     internal EffectGateSnapshot EnterMaintenance(RegisteredJournal expected, long expectedGateRevision,
         Action<SqliteConnection, SqliteTransaction> verify)
     {
         if (expected.Kind != JournalKind.UpdateApply) throw new IOException("maintenance_effect_kind_unbound");
-        return Move(expected, expectedGateRevision, EffectGateState.Entered, verify);
+        return EnterVerified(expected, expectedGateRevision, verify);
     }
 
     internal static void Require(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, EffectGateState expected,
-        bool requireApplying = false)
+        bool requireApplying)
     {
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -57,7 +51,7 @@ public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEff
     }
 
     private EffectGateSnapshot Move(RegisteredJournal expected, long expectedRevision, EffectGateState next,
-        Action<SqliteConnection, SqliteTransaction>? verify = null)
+        Action<SqliteConnection, SqliteTransaction>? verify)
     {
         return database.Write((connection, transaction) =>
         {
@@ -72,7 +66,7 @@ public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEff
             if (current.Gate.State != EffectGateState.Unentered) throw new IOException("effect_gate_already_decided");
             verify?.Invoke(connection, transaction);
             if (next == EffectGateState.Entered && expected.Kind == JournalKind.RunAttempt)
-                ExecutionCancellationRows.RequireDispatchOpen(connection, transaction, expected.JournalId);
+                StorageRuntimeServices.Current.RequireDispatchOpen(connection, transaction, expected.JournalId);
             var revision = checked(expectedRevision + 1);
             using var command = connection.CreateCommand();
             command.Transaction = transaction;

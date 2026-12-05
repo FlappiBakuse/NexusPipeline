@@ -4,9 +4,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,15 +24,15 @@ internal sealed class DeliveryReferenceFixture : IDisposable
     internal PlanBuilderFixture Source => Runtime.Source;
 
     internal DeliveryReferenceFixture() => Catalog = new(Source.Instance, Source.Database,
-        Source.Lease, Runtime.Base.Resources, Runtime.Base.Index, new());
+        Source.Lease, Runtime.Base.Resources, Runtime.Base.Index, new(), null);
 
     internal async Task Prepare()
     {
-        var receipt = Assert.IsType<AttemptReceipt>(await Runtime.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await Runtime.Consumer.RunNextAsync(default));
         using var secret = new SecretValue("https://notification-fixture.invalid/original");
         _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:delivery-component", 0, TaskId, 0, Input,
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)]);
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, secret)], default);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         var cursor = NotificationCatalogRows.ReadCurrent(connection, null)!;
         var catalog = new NotificationCatalogCodec(Source.Instance).Read(cursor.Reference);
         var secrets = Enum.GetValues<NotificationSecretField>().Select(field =>
@@ -55,7 +55,7 @@ internal sealed class DeliveryReferenceFixture : IDisposable
             new(receipt, AttemptPlanCodec.Reference(state.Attempt.ExecutionPlan),
                 new(state.Total.DefinitionBundle.RelativePath, state.Total.DefinitionBundle.SizeBytes, state.Total.DefinitionBundle.Sha256),
                 "queue", Source.QueueId), cursor.Reference, cursor.Revision,
-            Assert.Single(catalog.Document.Tasks), "actual receipt", "metadata component only", secrets, null));
+            Assert.Single(catalog.Document.Tasks), "actual receipt", "metadata component only", secrets, null, null, default));
     }
 
     internal void Accept(NotificationDeliverySnapshot? snapshot = null) => Source.Lease.PublishExecution(() =>
@@ -64,32 +64,32 @@ internal sealed class DeliveryReferenceFixture : IDisposable
             NotificationDeliveryRows.AcceptInside(connection, transaction, snapshot ?? Snapshot,
                 DateTimeOffset.UtcNow, Source.Lease.StartupGeneration);
             return true;
-        }));
+        }, false));
 
     internal void Transition(NotificationDeliveryState state)
     {
-        var actual = NotificationDeliveryOwner.Capture(JournalWriterStore.CurrentWriter);
+        var actual = NotificationDeliveryOwner.Capture(JournalWriterRegistration.CurrentWriter);
         Source.Lease.PublishExecution(() => Source.Database.Write((connection, transaction) =>
         {
             var before = NotificationDeliveryRows.ReadState(connection, transaction, Snapshot.Document.OperationId);
             NotificationDeliveryRows.AppendInside(connection, transaction, Snapshot,
                 new("nexus.notification.delivery-transition", 1, before.OperationId, before.Ordinal + 1, state,
                     Source.Lease.StartupGeneration, state == NotificationDeliveryState.Sending ? actual : before.Sender,
-                    NotificationDeliveryStates.Reason(state), null));
+                    NotificationDeliveryStates.Reason(state), null, null));
             return true;
-        }));
+        }, false));
     }
 
     internal async Task Replace()
     {
         using var replacement = new SecretValue("https://notification-fixture.invalid/replacement");
         _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:delivery-component", 1, TaskId, 1, Input,
-            [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)]);
+            [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, replacement)], default);
     }
 
     internal long Operations()
     {
-        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM main.operations;";
         return (long)command.ExecuteScalar()!;
     }

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
+using NexusPipeline.Core.Scheduling;
 
 namespace NexusPipeline.Core.Notifications;
 
@@ -49,7 +50,7 @@ public static class NotificationTaskPolicy
         {
             if (task is null || task.Id == Guid.Empty || task.Revision is < 1 or > MaximumRevision || !ids.Add(task.Id) ||
                 !Text(task.Name, 64, required: true) || task.Name.Trim() != task.Name || !names.Add(task.Name) ||
-                !Text(task.Remark, 512) || task.Remark.Trim() != task.Remark || !Enum.IsDefined(task.Kind))
+                !Text(task.Remark, 512, false) || task.Remark.Trim() != task.Remark || !Enum.IsDefined(task.Kind))
                 Reject("notification_task_invalid");
             ValidateConfiguration(task.Configuration);
         }
@@ -107,14 +108,14 @@ public static class NotificationTaskPolicy
     }
 
     public static NotificationTaskSelection ValidateSelection(NotificationTaskCatalog catalog, NotificationTaskSelection selection,
-        NotificationTaskSelection? previous = null)
+        NotificationTaskSelection? previous)
     {
         Validate(catalog);
         return ValidateSelectionIds(catalog.Tasks.Select(task => task.Id).ToHashSet(), selection, previous);
     }
 
     public static NotificationTaskSelection ValidateSelectionIds(IReadOnlySet<Guid> knownTaskIds,
-        NotificationTaskSelection selection, NotificationTaskSelection? previous = null)
+        NotificationTaskSelection selection, NotificationTaskSelection? previous)
     {
         ArgumentNullException.ThrowIfNull(knownTaskIds);
         if (knownTaskIds.Count > 99 || knownTaskIds.Contains(Guid.Empty)) Reject("notification_targets_invalid");
@@ -136,10 +137,10 @@ public static class NotificationTaskPolicy
     {
         if (configuration is null || configuration.TimeoutSeconds is < 1 or > 300 || !Enum.IsDefined(configuration.WebhookKind) ||
             !Enum.IsDefined(configuration.SmtpSecurity) || configuration.SmtpPort is < 1 or > 65535 ||
-            !Text(configuration.WebhookTemplate, 65536) || !Text(configuration.FeishuAppId, 1024) ||
-            !Text(configuration.SlackChannelId, 1024) || !Text(configuration.SmtpHost, 1024) ||
-            !Text(configuration.SmtpUser, 1024) || !Text(configuration.SmtpFrom, 1024) ||
-            !Text(configuration.SmtpTo, 4096) || !Text(configuration.SmtpSubjectPrefix, 1024))
+            !Text(configuration.WebhookTemplate, 65536, false) || !Text(configuration.FeishuAppId, 1024, false) ||
+            !Text(configuration.SlackChannelId, 1024, false) || !Text(configuration.SmtpHost, 1024, false) ||
+            !Text(configuration.SmtpUser, 1024, false) || !Text(configuration.SmtpFrom, 1024, false) ||
+            !Text(configuration.SmtpTo, 4096, false) || !Text(configuration.SmtpSubjectPrefix, 1024, false))
             Reject("notification_configuration_invalid");
     }
 
@@ -149,9 +150,44 @@ public static class NotificationTaskPolicy
         if (current.Revision != expected || current.Revision == MaximumRevision) Reject("notification_revision_conflict");
     }
 
-    private static bool Text(string? value, int maximumBytes, bool required = false) => value is not null &&
+    private static bool Text(string? value, int maximumBytes, bool required) => value is not null &&
         (!required || !string.IsNullOrWhiteSpace(value)) && !value.Contains('\0') && Encoding.UTF8.GetByteCount(value) <= maximumBytes;
 
     [DoesNotReturn]
     private static void Reject(string code) => throw new NotificationTaskException(code);
 }
+
+public sealed class NotificationSubmission
+{
+    public string ExtensionId { get; }
+    public FrozenScheduledInvocation Invocation { get; }
+    public Guid OperationId { get; }
+    public IReadOnlyList<Guid> NotificationTaskIds { get; }
+    public string Title { get; }
+    public string Body { get; }
+
+    public NotificationSubmission(string extensionId, FrozenScheduledInvocation invocation, Guid operationId, IReadOnlyList<Guid> targets, string title, string body)
+    {
+        Extensions.ExtensionIdentifiers.Require(extensionId);
+        var ids = Array.AsReadOnly(targets.ToArray());
+        if (operationId == Guid.Empty || operationId != invocation.NotificationOperationId || ids.Count is < 1 or > 99 ||
+            ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Count || ids.Any(id => !invocation.NotificationTaskIds.Contains(id)) ||
+            string.IsNullOrWhiteSpace(title) || title.Length > 200 || string.IsNullOrWhiteSpace(body) || body.Length > 4000)
+            throw new ArgumentException("notification_submission_invalid");
+        ExtensionId = extensionId; Invocation = invocation; OperationId = operationId; NotificationTaskIds = ids; Title = title; Body = body;
+    }
+}
+
+public sealed record NotificationQueueAcceptance(Guid OperationId, Guid AcceptanceId, bool IsNew);
+
+public interface INotificationSubmissionAuthorization
+{
+    void AssertAllowed(NotificationSubmission submission);
+}
+
+public interface INotificationSubmissionQueue
+{
+    ValueTask<NotificationQueueAcceptance> AcceptAsync(NotificationSubmission submission, CancellationToken cancellationToken);
+}
+
+public sealed record NotificationTestAcceptance(Guid OperationId, Guid TaskId, bool IsNew);

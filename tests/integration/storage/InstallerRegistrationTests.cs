@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Win32;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -14,15 +14,15 @@ public sealed class InstallerRegistrationTests
     public void RegistersNewInstallation()
     {
         using var fixture = new InstallerRegistrationFixture(); fixture.Begin(); fixture.InstallPayload();
-        var identity = fixture.Owner.Register(fixture.Application, fixture.Transaction);
+        var identity = fixture.Owner.Register(fixture.Application, fixture.Transaction, null);
         Assert.Equal(identity, new InstallationAnchor(fixture.Paths.ManagerRoot, fixture.Paths.RegistryKey).Read(fixture.Application));
         Assert.Equal(fixture.Digest, identity.ManifestSha256); Assert.Equal("active", identity.State);
         Assert.Equal(PhysicalObjectIdentity.Read(fixture.Application), identity.RootIdentity);
         Assert.Equal(File.ReadAllBytes(fixture.WorkerPath),
             File.ReadAllBytes(Path.Combine(fixture.Paths.ManagerRoot, InstallationAnchor.WorkerFile)));
         Assert.False(Directory.Exists(fixture.Checkpoint));
-        Assert.Equal(identity, fixture.Owner.Register(fixture.Application, fixture.Transaction));
-        using var payload = InstallationPayload.Open(fixture.Application, fixture.Digest, "test");
+        Assert.Equal(identity, fixture.Owner.Register(fixture.Application, fixture.Transaction, null));
+        using var payload = InstallationPayload.Open(fixture.Application, fixture.Digest, "test", false);
     }
 
     [Theory(DisplayName = "Registration Resumes Only Frozen Physical Objects After A Known Partial Metadata Publication")]
@@ -32,7 +32,7 @@ public sealed class InstallerRegistrationTests
     {
         using var fixture = new InstallerRegistrationFixture(); fixture.Begin(); fixture.InstallPayload();
         fixture.Owner.PrepareRegistration(fixture.Application, fixture.Transaction);
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var frame = store.Read(fixture.Application, fixture.Transaction);
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var frame = store.Read(fixture.Application, fixture.Transaction);
         Assert.Equal("planned", frame.Stage);
         File.Move(Path.Combine(fixture.Checkpoint, "identity.pending"), Path.Combine(fixture.Paths.ManagerRoot, InstallationAnchor.IdentityFile));
         if (registryPrefix)
@@ -41,7 +41,7 @@ public sealed class InstallerRegistrationTests
             using var key = Registry.CurrentUser.CreateSubKey(fixture.Paths.RegistryKey);
             key.SetValue("ApplicationRoot", fixture.Application, RegistryValueKind.String);
         }
-        var identity = fixture.Owner.Register(fixture.Application, fixture.Transaction);
+        var identity = fixture.Owner.Register(fixture.Application, fixture.Transaction, null);
         Assert.Equal(identity, new InstallationAnchor(fixture.Paths.ManagerRoot, fixture.Paths.RegistryKey).Read(fixture.Application));
         Assert.False(Directory.Exists(fixture.Checkpoint));
     }
@@ -66,7 +66,7 @@ public sealed class InstallerRegistrationTests
         }
         var bytes = File.ReadAllBytes(file); var original = PhysicalObjectIdentity.Read(file);
         var registration = JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Paths.UninstallRegistryKey));
-        Assert.Throws<IOException>(() => fixture.Owner.Register(fixture.Application, fixture.Transaction));
+        Assert.Throws<IOException>(() => fixture.Owner.Register(fixture.Application, fixture.Transaction, null));
         Assert.Equal(bytes, File.ReadAllBytes(file)); Assert.Equal(original, PhysicalObjectIdentity.Read(file));
         Assert.Equal(registration, JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Paths.UninstallRegistryKey)));
         if (fault == "native")
@@ -88,7 +88,7 @@ public sealed class InstallerRegistrationTests
         fixture.Owner.PrepareRegistration(fixture.Application, fixture.Transaction);
         var worker = Path.Combine(fixture.Checkpoint, "worker.pending"); File.WriteAllBytes(worker, [7, 11, 17]);
         var identity = Path.Combine(fixture.Checkpoint, "identity.pending"); var bytes = File.ReadAllBytes(identity);
-        Assert.Throws<IOException>(() => fixture.Owner.Register(fixture.Application, fixture.Transaction));
+        Assert.Throws<IOException>(() => fixture.Owner.Register(fixture.Application, fixture.Transaction, null));
         Assert.Equal(bytes, File.ReadAllBytes(identity)); Assert.Equal(new byte[] { 7, 11, 17 }, File.ReadAllBytes(worker));
         Assert.False(File.Exists(Path.Combine(fixture.Paths.ManagerRoot, InstallationAnchor.IdentityFile)));
         Assert.False(InstallerMetadataInventory.CaptureRegistry(fixture.Paths.RegistryKey).Exists);
@@ -101,7 +101,7 @@ public sealed class InstallerRegistrationTests
         var begun = await fixture.Execute("installer-state", "begin", "--root", fixture.Application,
             "--transaction", fixture.Transaction.ToString("D"), "--manifest", fixture.Digest, "--manifest-file", fixture.TargetPath);
         Assert.Equal(0, begun.ExitCode);
-        Assert.Equal("installation", new InstallerCheckpointStore(fixture.Paths, "test").Read(fixture.Application, fixture.Transaction).Scope);
+        Assert.Equal("installation", new InstallerCheckpointStore(fixture.Paths, "test", "installation").Read(fixture.Application, fixture.Transaction).Scope);
         Assert.Equal(0, (await fixture.Execute("installer-state", "begin", "--root", fixture.Application,
             "--transaction", fixture.Transaction.ToString("D"), "--manifest", fixture.Digest, "--manifest-file", fixture.TargetPath)).ExitCode);
         fixture.InstallPayload();

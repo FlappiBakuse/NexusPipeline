@@ -3,8 +3,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -20,15 +20,15 @@ public sealed class March7thTests
         await using var fixture = new March7thFixture(child);
         await fixture.InstallAsync();
         var selection = fixture.Selection();
-        var discovery = await fixture.Adapters.DiscoverAsync(March7thFixture.Subject, selection, default);
+        var discovery = await fixture.Adapters.DiscoverAsync(March7thFixture.Subject, selection, default, null);
         Assert.Equal(33, discovery.Tasks.Length);
         Assert.Contains(discovery.Tasks, task => task.TaskId == "march7th:daily_enable" && task.IsSelected && task.IsRetrySafe);
         var configured = await fixture.Adapters.ProposeConfigurationAsync(March7thFixture.Subject,
-            selection with { OperationId = Guid.NewGuid() }, default);
+            selection with { OperationId = Guid.NewGuid() }, default, null);
         Assert.Empty(configured.Diagnostics.Where(item => item.Severity == AdapterDiagnosticSeverity.Blocking));
         var accepted = fixture.Service.Start(Guid.NewGuid(), March7thFixture.Subject,
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(fixture.Original, File.ReadAllBytes(fixture.Configuration));
         var attempts = File.ReadAllLines(fixture.Log + ".attempts");
@@ -39,14 +39,14 @@ public sealed class March7thTests
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.All(observed.Observations.Where(item => item.TaskId == "march7th:daily_enable" ||
             item.TaskId == (child ? "march7th:reward_mail_enable" : "march7th:forgottenhall_enable")),
             item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
         var invocation = Assert.Single(ExecutionInvocationCodec.Read(state.Latest.Root, state.Total));
         var inputPlan = Assert.Single(invocation.ConfigurationPlans.Select(reference =>
-            new NexusPipeline.Platform.Storage.Journals.ConfigurationPlanCodec(fixture.Source.Instance, new(), blobs).ReadStructure(reference)));
-        var input = new RunStateCodec(fixture.Source.Instance, new(), blobs).ReadStructure(inputPlan.RunState!);
+            new NexusPipeline.Platform.Configuration.ConfigurationPlanCodec(fixture.Source.Instance, blobs).ReadStructure(reference)));
+        var input = new RunStateCodec(fixture.Source.Instance, blobs).ReadStructure(inputPlan.RunState!);
         Assert.NotNull(input.InputReference);
         PreparedRetryOrigin.RequireSaved(fixture.Source.Instance, fixture.Source.Database, new(), state.Attempt, state.Total,
             result.Binding.StepId, new Dictionary<NexusPipeline.Core.Configuration.ConfigurationAddress, FrozenRunState> { [input.Source.Address] = input });

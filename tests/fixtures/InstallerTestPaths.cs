@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
+using NexusPipeline.Platform.Storage;
 
-namespace NexusPipeline.Platform.Storage.Installation;
+namespace NexusPipeline.Platform.Installation;
 
 [SupportedOSPlatform("windows")]
 internal static class InstallerTestPaths

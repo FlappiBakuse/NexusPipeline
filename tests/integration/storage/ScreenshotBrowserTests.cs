@@ -5,8 +5,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -104,7 +104,7 @@ public sealed class ScreenshotBrowserTests
     }
     private static void CopyProgram(string executable, string directory)
     {
-        var image = ExecutionHookImages.Capture(executable, runtime: true);
+        var image = ExecutionHookImages.Capture(executable, runtime: true, inputs: null);
         File.Copy(executable, Path.Combine(directory, Path.GetFileName(executable)));
         foreach (var file in image.RuntimeFiles)
         {

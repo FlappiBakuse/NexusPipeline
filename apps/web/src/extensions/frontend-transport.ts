@@ -1,7 +1,6 @@
 import type { FrontendTransport, FrontendImage, FrontendPreview, SurfaceContext } from '@nexuspipeline/extension-sdk';
 import { ControlFailure, ControlClient, objectValue, stringValue } from '../control/client';
 import type { MediaPool } from '../control/media-pool';
-import { projectDraft } from './project-draft';
 
 export class InstalledTransport implements FrontendTransport {
   private readonly listeners = new Set<() => void>();
@@ -127,3 +126,27 @@ const previewStates: Record<string, Exclude<FrontendPreview['state'], 'ready'> |
   media_emulator_not_ready: 'emulator_not_ready',
   media_preview_unavailable: 'unavailable'
 };
+
+export interface ProjectDraftBinding {
+  userId: string;
+  scriptId: string;
+  scriptRevision: number;
+  candidateId?: string;
+}
+interface Owner {
+  read(): ProjectDraftBinding;
+  stage(candidate: string): void;
+}
+const owners = new Map<string, Owner>();
+const key = (context: SurfaceContext, extensionId: string) => JSON.stringify(
+  [context.instanceId, context.surfaceId, context.entityId, extensionId]);
+
+export function registerProjectDraft(context: SurfaceContext, extensionId: string, owner: Owner): () => void {
+  const id = key(context, extensionId);
+  owners.set(id, owner);
+  return () => { if (owners.get(id) === owner) owners.delete(id); };
+}
+
+export function projectDraft(context: SurfaceContext, extensionId: string): Owner | undefined {
+  return owners.get(key(context, extensionId));
+}

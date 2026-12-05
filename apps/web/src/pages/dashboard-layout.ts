@@ -1,13 +1,14 @@
 import { computed, reactive, shallowRef, toRefs, watch } from 'vue';
 import type { AppStore } from '../app/store';
-import { interfaceSettings } from '../app/interface-settings';
+import { interfaceSettings } from '../app/settings-writes';
 import { dashboardCards, dashboardDefaults, type DashboardCard } from '../control/interface';
 
 type Layout = { dashboardCards: DashboardCard[]; dashboardAvailableCards: DashboardCard[] };
 
-export function useDashboardLayout(store: AppStore, contributions: () => DashboardCard[] = () => [],
-  catalog: () => DashboardCard[] = () => [...contributions(), ...dashboardDefaults]) {
+export function useDashboardLayout(store: AppStore, contributions: () => DashboardCard[],
+  catalog: (() => DashboardCard[]) | undefined) {
   const defaults = () => [...contributions(), ...dashboardDefaults];
+  const availableCatalog = catalog ?? defaults;
   const owner = shallowRef<ReturnType<typeof interfaceSettings>>();
   const preview = shallowRef<Layout>();
   const state = reactive({ editing: false, saving: false });
@@ -31,11 +32,11 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     return hasDefaultLayout ? defaults() : cards;
   };
   const available = () => preview.value?.dashboardAvailableCards ?? dashboardCards([
-    ...(commands().state.values.dashboardAvailableCards ?? []), ...catalog()
+    ...(commands().state.values.dashboardAvailableCards ?? []), ...availableCatalog()
   ]).filter(id => !selected().includes(id));
   watch(() => store.state.interface, value => { if (value) commands().observe(value); }, { immediate: true });
   const close = () => { state.editing = false; preview.value = undefined; };
-  function change(cards: DashboardCard[], availableCards = available()): void {
+  function change(cards: DashboardCard[], availableCards: string[]): void {
     if (!state.editing || state.saving || !store.can('settings.write')) return;
     preview.value = { dashboardCards: dashboardCards(cards),
       dashboardAvailableCards: dashboardCards([...availableCards, ...selected()]).filter(id => !cards.includes(id)) };
@@ -69,12 +70,12 @@ export function useDashboardLayout(store: AppStore, contributions: () => Dashboa
     layoutError: computed(() => owner.value?.state.error || ''),
     cards: computed(selected), beginLayout: begin, cancelLayout: close, saveLayout: save,
     readLayout: async () => { try { const latest = await store.inspectInterface(); commands().observe(latest); } catch (reason) { store.report(reason); } },
-    changeLayout: (cards: DashboardCard[]) => change(cards),
+    changeLayout: (cards: DashboardCard[]) => change(cards, available()),
     changeAvailableLayout: (cards: DashboardCard[]) => {
       const ids = available();
       if (cards.length === ids.length && new Set(cards).size === cards.length && cards.every(id => ids.includes(id)))
         change(selected(), cards);
     },
-    resetLayout: () => change(defaults(), catalog())
+    resetLayout: () => change(defaults(), availableCatalog())
   };
 }

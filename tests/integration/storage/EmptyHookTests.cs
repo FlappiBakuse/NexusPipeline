@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,7 +19,7 @@ public sealed class EmptyHookTests
         var source = fixture.Source;
         var step = Assert.Single(accepted.Prepared.Total.Plan.ReadWire().Steps);
         var parent = new StepWriterScope(source.Instance, source.Database, new(), source.Lease,
-            accepted.Receipt.JournalId, step.StepId, "preHook");
+            accepted.Receipt.JournalId, step.StepId, "preHook", default, null);
         IConfigurationWriterScope scope = parent;
         if (configuration)
         {
@@ -31,7 +31,7 @@ public sealed class EmptyHookTests
             scope = new AttemptWriterScope(parent,
                 new(source.Instance, source.Database, new(), id, ExecutionHooksFixture.Subject, parent));
         }
-        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, deferRegistration: true);
+        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, deferRegistration: true, persistenceObserver: null);
         var before = source.Snapshot();
         writer.ReleaseEmptyJob();
         var after = source.Snapshot();

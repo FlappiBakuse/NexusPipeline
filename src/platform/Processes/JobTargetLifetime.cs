@@ -1,7 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
+using System.Collections.Immutable;
 
 namespace NexusPipeline.Platform.Processes;
 
@@ -123,3 +124,8 @@ internal sealed class JobTargetLifetime(OwnedWorkerJob owner, SafeKernelHandle j
 
     private JobNative.ExtendedLimits ReadLimits() => JobStateReader.Limits(job);
 }
+
+internal sealed record OwnedTargetInventory(ImmutableArray<ProcessIdentity> AllFamily, ImmutableArray<ProcessIdentity> LivingFamily, uint TotalProcesses,
+    uint ActiveProcesses, int RetainedKernelObjects, uint LimitFlags);
+
+internal sealed record OwnedTargetHandoff(OwnedTargetInventory Inventory, uint PreviousLimitFlags, uint EffectiveLimitFlags);

@@ -17,7 +17,7 @@ public sealed class ExecutionTimeBudget
     private TimeSpan? _minimumRemaining;
 
     public ExecutionTimeBudget(TimeProvider clock, long startedTimestamp, TimeSpan total, DateTimeOffset deadlineUtc,
-        TimeSpan previouslyConsumed = default)
+        TimeSpan previouslyConsumed)
     {
         ArgumentNullException.ThrowIfNull(clock);
         var unlimited = total == TimeSpan.Zero && deadlineUtc == DateTimeOffset.MaxValue;

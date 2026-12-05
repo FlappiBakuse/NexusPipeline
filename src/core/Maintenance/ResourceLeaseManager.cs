@@ -29,10 +29,10 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public Task ObserveHostActivityChange() => lifecycle.ObserveWorkRelease();
 
     public ResourceLeaseAdmission TryAcquire(Guid operationId, IReadOnlyList<ResourceClaim> claims)
-        => Acquire(operationId, claims, null);
+        => Acquire(operationId, claims, null, null, null, null, null);
 
     public async ValueTask<ResourceLeaseAdmission> AcquireAsync(Guid operationId, IReadOnlyList<ResourceClaim> claims,
-        CancellationToken cancellationToken, Func<Func<ResourceLeaseAdmission>, ResourceLeaseAdmission>? orderAdmission = null)
+        CancellationToken cancellationToken, Func<Func<ResourceLeaseAdmission>, ResourceLeaseAdmission>? orderAdmission)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var frozen = FreezeClaims(claims);
@@ -69,7 +69,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryCompletePayload(HostCompletionDrain drain)
     {
         ArgumentNullException.ThrowIfNull(drain);
-        return Acquire(drain.OperationId, PayloadCompletionClaims.All, null, hostPayloadCompletion: drain);
+        return Acquire(drain.OperationId, PayloadCompletionClaims.All, null, hostPayloadCompletion: drain, snapshotCompletion: null, acceptedRun: null, notificationQueue: null);
     }
 
     public PreparedDesktopExit PrepareDesktopExit(HostCompletionDrain drain, ResourceOperationLease root)
@@ -83,19 +83,19 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryContinue(RecoveryContinuation continuation, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(continuation);
-        return Acquire(continuation.OperationId, claims, continuation);
+        return Acquire(continuation.OperationId, claims, continuation, null, null, null, null);
     }
 
     public ResourceLeaseAdmission TryCompleteSnapshots(SnapshotCompletionPermit permit, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(permit);
-        return Acquire(permit.Completion.ParentOperationId, claims, null, permit);
+        return Acquire(permit.Completion.ParentOperationId, claims, null, permit, null, null, null);
     }
 
     public ResourceLeaseAdmission TryContinueRun(AcceptedExecutionRun run, Guid operationId, IReadOnlyList<ResourceClaim> claims)
     {
         ArgumentNullException.ThrowIfNull(run);
-        return Acquire(operationId, claims, null, acceptedRun: run);
+        return Acquire(operationId, claims, null, acceptedRun: run, snapshotCompletion: null, notificationQueue: null, hostPayloadCompletion: null);
     }
 
     public AcceptedNotificationQueue RegisterNotificationQueue(ResourceOperationLease metadataRoot)
@@ -115,7 +115,7 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     public ResourceLeaseAdmission TryContinueQueue(AcceptedNotificationQueue queue, Guid deliveryOperationId)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        return Acquire(deliveryOperationId, NotificationQueueResources.SenderClaims, null, notificationQueue: queue);
+        return Acquire(deliveryOperationId, NotificationQueueResources.SenderClaims, null, notificationQueue: queue, snapshotCompletion: null, acceptedRun: null, hostPayloadCompletion: null);
     }
 
     internal AcceptedExecutionRun AcceptRun(ResourceOperationLease root, Guid operationId, Guid runId)
@@ -151,16 +151,18 @@ public sealed class ResourceLeaseManager(HostLifecycle lifecycle)
     }
 
     private ResourceLeaseAdmission Acquire(Guid operationId, IReadOnlyList<ResourceClaim> claims, RecoveryContinuation? continuation,
-        SnapshotCompletionPermit? snapshotCompletion = null, AcceptedExecutionRun? acceptedRun = null,
-        AcceptedNotificationQueue? notificationQueue = null, HostCompletionDrain? hostPayloadCompletion = null)
+        SnapshotCompletionPermit? snapshotCompletion, AcceptedExecutionRun? acceptedRun,
+        AcceptedNotificationQueue? notificationQueue, HostCompletionDrain? hostPayloadCompletion)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("resource_operation_identity_required");
         var frozen = FreezeClaims(claims);
-        IDisposable? write = hostPayloadCompletion is not null ? lifecycle.EnterPayloadCompletion(hostPayloadCompletion, frozen) :
-            notificationQueue is not null ? lifecycle.TryEnterQueue(notificationQueue, this, operationId, frozen) :
-            acceptedRun is not null ? lifecycle.TryEnterRun(acceptedRun, this, operationId, frozen) :
-            snapshotCompletion is not null ? lifecycle.EnterSnapshotCompletion(snapshotCompletion, frozen) :
-            continuation is null ? lifecycle.TryEnterWrite(frozen, operationId) : lifecycle.TryEnterContinuation(continuation, frozen);
+        IDisposable? write;
+        if (hostPayloadCompletion is not null) write = lifecycle.EnterPayloadCompletion(hostPayloadCompletion, frozen);
+        else if (notificationQueue is not null) write = lifecycle.TryEnterQueue(notificationQueue, this, operationId, frozen);
+        else if (acceptedRun is not null) write = lifecycle.TryEnterRun(acceptedRun, this, operationId, frozen);
+        else if (snapshotCompletion is not null) write = lifecycle.EnterSnapshotCompletion(snapshotCompletion, frozen);
+        else if (continuation is not null) write = lifecycle.TryEnterContinuation(continuation, frozen);
+        else write = lifecycle.TryEnterWrite(frozen, operationId);
         if (write is null) return new(null, ResourceLeaseDenial.HostUnavailable);
         try
         {

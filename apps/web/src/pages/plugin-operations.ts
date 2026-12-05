@@ -1,7 +1,7 @@
 import { createIdentity } from '../control/identity';
 import { reactive } from 'vue';
 import type { AppStore } from '../app/store';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 import { ControlFailure, integerValue, objectValue, stringValue } from '../control/client';
 import {
   extensionList,
@@ -13,11 +13,10 @@ import {
   type CatalogEntry
 } from '../control/extensions';
 import { completedSettings, savedSettings } from '../control/settings';
-import type {
-  ControlExtensionApply,
-  ControlExtensionReconcile,
-  ControlHostSettings
-} from '../control/wire.generated';
+import type { ControlExtensionApply, ControlExtensionReconcile, ControlHostSettings } from '../control/wire.generated';
+import { t } from '../app/locale';
+import { leaveModal } from '../ui/modal-surface';
+import type { ConfirmDialog } from '../ui/dialog-elements';
 
 interface PluginCommand {
   kind: 'apply' | 'local' | 'setting' | 'reconcile';
@@ -86,7 +85,7 @@ export class PluginOperations {
     try {
       for (const item of items) {
         if (!ready()) break;
-        if (started) await this.store.refreshSettings(undefined, authority);
+        if (started) await this.store.refreshSettings(undefined, authority, false);
         if (!ready()) break;
         started = true;
         if (!await this.applyCommand(item.candidate, 'upgrade', item.installed, catalog, authority, false)) break;
@@ -202,7 +201,7 @@ export class PluginOperations {
       this.mark();
     }
   }
-  private async inspectApply(pending: PluginCommand, authority: AbortSignal, refresh = true): Promise<boolean> {
+  private async inspectApply(pending: PluginCommand, authority: AbortSignal, refresh: boolean): Promise<boolean> {
     const body = pending.apply;
     const operationId = pending.local?.operationId ?? body!.operationId;
     const result = await this.store.client.read(
@@ -326,7 +325,7 @@ export class PluginOperations {
     if (!this.current() || authority.aborted || this.state.pending !== pending) return;
     const command = pending.reconcile!;
     const [saved, result] = await Promise.all([
-      this.store.refreshSettings(acceptedSettings, authority),
+      this.store.refreshSettings(acceptedSettings, authority, false),
       this.store.client.read('/control/v1/extensions', extensionList, authority)
     ]);
     if (!this.current() || authority.aborted || this.state.pending !== pending) return;
@@ -356,7 +355,7 @@ export class PluginOperations {
     const authority = this.store.client.authoritySignal;
     this.state.busy = true;
     try {
-      if (pending.kind === 'apply' || pending.kind === 'local') await this.inspectApply(pending, authority);
+      if (pending.kind === 'apply' || pending.kind === 'local') await this.inspectApply(pending, authority, true);
       else {
         if (pending.kind === 'setting') {
           const operation = await this.store.client.read(
@@ -402,4 +401,32 @@ export class PluginOperations {
       this.mark();
     }
   }
+}
+
+let pending: Promise<boolean> | undefined;
+export function confirmAction(message: string, signal: AbortSignal | undefined,
+  options: { title?: string; confirmLabel?: string }): Promise<boolean> {
+  if (pending || signal?.aborted) return Promise.resolve(false);
+  pending = new Promise<boolean>((resolve) => {
+    const dialog = document.createElement('nexus-confirm-dialog') as ConfirmDialog;
+    Object.assign(dialog, { open: true, title: options.title || t('确认'), message, confirmLabel: options.confirmLabel || '' });
+    const scope = new AbortController();
+    const finish = (value: boolean): void => {
+      if (scope.signal.aborted) return;
+      scope.abort();
+      leaveModal(dialog, () => {
+        dialog.remove();
+        resolve(value);
+      });
+    };
+    dialog.addEventListener('nexus-confirm', () => finish(true), { signal: scope.signal });
+    dialog.addEventListener('nexus-cancel', () => finish(false), { signal: scope.signal });
+    dialog.addEventListener('nexus-close', () => finish(false), { signal: scope.signal });
+    window.addEventListener('hashchange', () => finish(false), { signal: scope.signal });
+    signal?.addEventListener('abort', () => finish(false), { once: true, signal: scope.signal });
+    document.body.append(dialog);
+  }).finally(() => {
+    pending = undefined;
+  });
+  return pending;
 }

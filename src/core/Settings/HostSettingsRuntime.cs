@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 namespace NexusPipeline.Core.Settings;
 
 public sealed record SettingsStartupValues(DesktopMode DesktopMode, ServicePreferences Service, PluginSourceChannel PluginSource,
-    bool? RegisteredAutoStart = null);
+    bool? RegisteredAutoStart);
 public sealed record SettingsRuntimeSnapshot(HostSettingsSnapshot Saved, HostSettings Effective, ImmutableArray<SettingsRestartReason> RestartReasons)
 {
     public StartupEffectStatus? StartupEffect { get; init; }

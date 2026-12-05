@@ -3,7 +3,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Host.Control.Http;
@@ -19,12 +19,12 @@ internal sealed class RuntimeStorageControl(ControlAuthentication authority, Run
         app.MapGet(Route, (HttpContext context) =>
         {
             RequireLocal(context, ControlCapability.SettingsRead);
-            return Results.Json(config.Read());
+            return Results.Json(config.Read(true));
         });
         app.MapPost(Route + "/config", async (HttpContext context) =>
         {
             RequireLocal(context, ControlCapability.ConfigurationRepair);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             ControlRequestBody.RequireMembers(body.Root, "expectedRevision", "changes", "overwrite");
             if (!body.Root.TryGetProperty("expectedRevision", out var expected) || expected.ValueKind != JsonValueKind.String ||
                 !body.Root.TryGetProperty("changes", out var changes) || changes.ValueKind != JsonValueKind.Object ||
@@ -36,13 +36,13 @@ internal sealed class RuntimeStorageControl(ControlAuthentication authority, Run
                     changes.EnumerateObject().ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal),
                     overwrite.ValueKind == JsonValueKind.True));
             }
-            catch (RuntimeConfigConflictException error) { return ControlErrors.Result(409, error.Message); }
+            catch (RuntimeConfigConflictException error) { return ControlErrors.Result(409, error.Message, default); }
             catch (RuntimeConfigValidationException error) { return Results.Json(new { error.Diagnostics }, statusCode: 400); }
         });
         app.MapPost(Route + "/confirm-recovery", async (HttpContext context) =>
         {
             RequireLocal(context, ControlCapability.ConfigurationRepair);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             ControlRequestBody.RequireMembers(body.Root, "confirm");
             if (!body.Root.TryGetProperty("confirm", out var confirm) || confirm.ValueKind != JsonValueKind.True)
                 throw new ControlRequestException(400, "storage_recovery_confirmation_required");
@@ -77,23 +77,23 @@ internal sealed class RuntimeStorageControl(ControlAuthentication authority, Run
             LocalExplorer.Open(layout.Data, path, select);
             return Results.Json(new { opened = true });
         }
-        catch (FileNotFoundException) { return ControlErrors.Result(404, "local_resource_missing"); }
-        catch (IOException) { return ControlErrors.Result(409, "local_resource_unavailable"); }
-        catch (System.ComponentModel.Win32Exception) { return ControlErrors.Result(409, "local_explorer_unavailable"); }
+        catch (FileNotFoundException) { return ControlErrors.Result(404, "local_resource_missing", default); }
+        catch (IOException) { return ControlErrors.Result(409, "local_resource_unavailable", default); }
+        catch (System.ComponentModel.Win32Exception) { return ControlErrors.Result(409, "local_explorer_unavailable", default); }
     }
 
     private string ConfigurationFile(RuntimeLayout layout, string id)
     {
         if (RuntimeConfigStore.Names.Contains(id, StringComparer.Ordinal) || id == RuntimeConfigStore.PendingFile)
             return Path.Combine(layout.Config, id);
-        if (RuntimeConfigStore.IsJudgementTarget(id) && config.Read().Diagnostics.Any(issue => issue.FileName == id))
+        if (RuntimeConfigStore.IsJudgementTarget(id) && config.Read(true).Diagnostics.Any(issue => issue.FileName == id))
             return Path.Combine(layout.Judgements, id["judgements/".Length..]);
         throw new ControlRequestException(400, "local_resource_invalid");
     }
 
     private string Judgement(RuntimeLayout layout, Guid id)
     {
-        var filename = config.Read().Automation?.Scripts.FirstOrDefault(script => script.Id == id)?.Judgement.JudgementScriptPath;
+        var filename = config.Read(true).Automation?.Scripts.FirstOrDefault(script => script.Id == id)?.Judgement.JudgementScriptPath;
         if (filename is null || !RuntimeConfigStore.IsJudgementTarget("judgements/" + filename))
             throw new FileNotFoundException("local_resource_missing");
         return Path.Combine(layout.Judgements, filename);
@@ -101,7 +101,7 @@ internal sealed class RuntimeStorageControl(ControlAuthentication authority, Run
 
     private string RunDirectory(RuntimeLayout layout, Guid id, bool screenshots)
     {
-        using var connection = DatabaseConnections.Open(state.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(state.DatabasePath, readOnly: true, allowPooling: true);
         using var command = DatabaseConnections.Command(connection, null,
             "SELECT relative_path FROM history_runs WHERE run_id=$0;", id.ToString("D"));
         if (command.ExecuteScalar() is not string path || path.Split('/') is not ["data", "logs", "runs", var day, var run, "run.json"] ||

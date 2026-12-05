@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.Versioning;
@@ -18,9 +19,9 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -36,7 +37,7 @@ public sealed class RecordRetirementTests
         var source = fixture.Source; var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var registered = new OperationRecoveryStore(source.Database).ReadJournal(fixture.Receipt.JournalId);
         _ = new PlanReferenceClosure(source.Instance, new(), new(source.Instance, new()), source.Database)
-            .Read(registered, AttemptPreparedBinding.Reference(source.Instance, registered));
+            .Read(registered, AttemptPreparedBinding.Reference(source.Instance, registered), null);
         var before = fixture.Items.ToArray();
         var page = await RetireOverHttpAsync(fixture, before);
         var plan = fixture.Plan(page);
@@ -52,9 +53,9 @@ public sealed class RecordRetirementTests
         source.Lease.Dispose();
         using var reopened = InstanceLease.Acquire(source.Instance, new());
         var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "retirement-reopen"),
-            new JournalStartupAdmission(source.Instance, new()));
+            new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
         var saved = new LogCatalogReader(source.Instance, database)
-            .ReadPage(new(fixture.Receipt.Facts.RunId, fixture.Receipt.Facts.AttemptId));
+            .ReadPage(new(fixture.Receipt.Facts.RunId, fixture.Receipt.Facts.AttemptId, -1, 50));
         Assert.Equal(after, saved.Items.ToArray());
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(database).Read(fixture.Receipt.Facts.AttemptId));
         Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
@@ -67,9 +68,9 @@ public sealed class RecordRetirementTests
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
-        new RecordControl(authority, new(new RunRecordStore(source.Database), new AttemptHistoryReader(source.Database), fixture.Catalog,
+        new RecordControl(authority, new(new RunRecordStore(source.Database), new AttemptHistoryReader(source.Database, null), fixture.Catalog,
             fixture.Logs, new ImageCatalogReader(source.Instance, source.Database), fixture.Retirement), contracts).Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
@@ -113,15 +114,15 @@ public sealed class RecordRetirementTests
         fixture.Hooks.Base.Execute("CREATE TRIGGER main.fail_retirement BEFORE INSERT ON record_retired_contents BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
-            Assert.Throws<SqliteException>(() => fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId));
+            Assert.Throws<SqliteException>(() => fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
             Assert.Equal(commits, fixture.Source.Database.CommitSequence);
-            Assert.DoesNotContain(new OperationRecoveryStore(fixture.Source.Database).ReadHistory(), item => item.OperationId == operation);
+            Assert.DoesNotContain(new OperationRecoveryStore(fixture.Source.Database).ReadHistory(false, ""), item => item.OperationId == operation);
             foreach (var item in before)
                 using (var originalBytes = fixture.Logs.OpenOriginal(item.Key, item.SnapshotSha256))
                     Assert.Equal(item.RecordedBytes, originalBytes.Length);
         }
         finally { fixture.Hooks.Base.Execute("DROP TRIGGER main.fail_retirement;"); }
-        Assert.NotNull(fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId));
+        Assert.NotNull(fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
         fixture.RequireOriginalMetadata(original);
     }
 
@@ -135,7 +136,7 @@ public sealed class RecordRetirementTests
         var path = Path.Combine(fixture.Source.Instance.RuntimeRoot, "blobs", "content", part.Sha256 + ".bin");
         if (fault == "missing") File.Delete(path); else File.WriteAllText(path, "preserve-unknown");
         var original = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
-        Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId));
+        Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
         Assert.Contains(fixture.Items, current => current.Key == item.Key && current.ContentAvailability == RecordContentAvailability.Available);
         Assert.ThrowsAny<IOException>(() => fixture.Logs.OpenOriginal(item.Key, item.SnapshotSha256));
         if (fault == "tamper") Assert.Equal("preserve-unknown", File.ReadAllText(path));
@@ -149,7 +150,7 @@ public sealed class RecordRetirementTests
         var selected = fixture.Items[0];
         var description = fixture.Logs.Describe(selected.Key);
         using var held = fixture.Logs.OpenOriginal(selected.Key, selected.SnapshotSha256);
-        var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId));
+        var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
         fixture.WithCleanupRoot(page, root =>
         {
             var source = fixture.Source;
@@ -169,11 +170,11 @@ public sealed class RecordRetirementTests
             {
                 source.Lease.VerifyHeld(source.Instance);
                 Assert.True(root.IsActive); Assert.Equal(page.OperationId, root.OperationId);
-                var actual = writers.ObserveForCurrentExecutor(page.CleanupJournalId);
+                var actual = writers.ObserveForCurrentExecutor(page.CleanupJournalId, null);
                 return new(source.Instance.InstanceId, page.CleanupJournalId, actual.IsComplete, actual.State);
             }
             var session = new CleanupRecoverySession(source.Instance, page.CleanupJournalId, new(), source.Database, Observe,
-                payloadRoots: source.PayloadRoots);
+                payloadRoots: source.PayloadRoots, observer: null);
             Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Recover(isExplicitQuarantineRecovery: true));
             return true;
         });
@@ -191,7 +192,7 @@ public sealed class RecordRetirementTests
                 Identity: PhysicalObjectIdentity.Read(path));
         })).ToDictionary(part => part.Key);
         var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture",
-            fixture.Receipt.Facts.RunId, limit: 1));
+            fixture.Receipt.Facts.RunId, limit: 1, afterSha256: ""));
         Assert.Equal(1, page.Count);
         var selected = Assert.Single(fixture.Plan(page).Items).Blob.Sha256;
         Assert.Equal(page.LastSha256, selected);
@@ -227,7 +228,7 @@ public sealed class RecordRetirementTests
     public async Task RejectsChangedProofs(string fault)
     {
         using var fixture = await RecordRetirementFixture.CreateAsync();
-        var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId));
+        var page = Assert.IsType<ContentRetirementPage>(fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
         var original = new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var id = page.OperationId.ToString("D");
         fixture.Hooks.Base.Execute(fault switch
@@ -246,13 +247,13 @@ public sealed class RecordRetirementTests
     {
         using var fixture = await RecordRetirementFixture.CreateAsync();
         var operation = Guid.NewGuid();
-        Assert.NotNull(fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId));
+        Assert.NotNull(fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", fixture.Receipt.Facts.RunId, "", 128));
         var directory = Path.Combine(fixture.Source.Instance.RuntimeRoot, "blobs", "plans");
         var before = Directory.GetFiles(directory).Order(StringComparer.Ordinal).ToArray();
         Assert.Throws<NexusPipeline.Core.Operations.OperationConflictException>(() =>
-            fixture.Retirement.RetireLogsPage(operation, "other-subject", fixture.Receipt.Facts.RunId));
+            fixture.Retirement.RetireLogsPage(operation, "other-subject", fixture.Receipt.Facts.RunId, "", 128));
         Assert.Throws<NexusPipeline.Core.Operations.OperationConflictException>(() =>
-            fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", Guid.NewGuid()));
+            fixture.Retirement.RetireLogsPage(operation, "retirement-fixture", Guid.NewGuid(), "", 128));
         Assert.Equal(before, Directory.GetFiles(directory).Order(StringComparer.Ordinal).ToArray());
     }
 }

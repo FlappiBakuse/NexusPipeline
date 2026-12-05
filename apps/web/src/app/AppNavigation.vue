@@ -40,7 +40,7 @@ function visit(event: MouseEvent, page: AppRoute): void {
   if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   drawer.value = false;
-  void store.navigate(page);
+  void store.navigate(page, false);
 }
 function escapeDrawer(event: KeyboardEvent): void {
   if (drawer.value && event.key === 'Escape') {

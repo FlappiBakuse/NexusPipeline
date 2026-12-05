@@ -4,8 +4,8 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -36,7 +36,7 @@ public sealed class NotificationRuntimeTests
                 due.UtcTicks, operation.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
-        });
+        }, false);
         fixture.Runtime.Start();
         var received = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(12));
         Assert.InRange(received, due, due.AddSeconds(2));
@@ -61,7 +61,7 @@ public sealed class NotificationRuntimeTests
         var delivery = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery);
         using var state = source.Lease.OpenState().Open();
         Assert.Equal(NotificationDeliveryState.Queued, NotificationDispatchLedger.Read(state, null, delivery.Document.OperationId)!.State);
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.Equal(NotificationDeliveryState.Succeeded, NotificationDispatchLedger.Read(state, null, delivery.Document.OperationId)!.State);
         Assert.Single(sink.Requests);
     }
@@ -81,7 +81,7 @@ public sealed class NotificationRuntimeTests
             Tasks = [document.Tasks[0] with { Name = "Externally edited" }],
             Channels = [document.Channels[0] with { Configuration = document.Channels[0].Configuration with { TimeoutSeconds = 2 } }]
         };
-        File.WriteAllBytes(path, NexusPipeline.Platform.Storage.Settings.RuntimeConfigStore.Encode(changed));
+        File.WriteAllBytes(path, RuntimeDocumentFile.Encode(changed));
         var second = fixture.Enqueue();
         Assert.False(File.Exists(Path.Combine(source.Instance.RuntimeRoot, second.Delivery.RelativePath)));
         var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
@@ -93,8 +93,8 @@ public sealed class NotificationRuntimeTests
         File.WriteAllText(path, "[");
         Assert.ThrowsAny<IOException>(() => fixture.Enqueue());
         Assert.Equal("[", File.ReadAllText(path));
-        File.WriteAllBytes(path, NexusPipeline.Platform.Storage.Settings.RuntimeConfigStore.Encode(changed));
-        await fixture.Runtime.RunPassAsync();
+        File.WriteAllBytes(path, RuntimeDocumentFile.Encode(changed));
+        await fixture.Runtime.RunPassAsync(default);
         Assert.Equal(2, sink.Requests.Count);
         Assert.False(fixture.Runtime.HasPendingActivity);
     }
@@ -113,7 +113,7 @@ public sealed class NotificationRuntimeTests
         var accepted = fixture.Enqueue();
         var source = fixture.Base.Source;
         var operation = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(accepted.Delivery).Document.OperationId;
-        using var config = new RuntimeConfigStore(source.Instance);
+        using var config = new RuntimeConfigStore(source.Instance, true, null);
         config.Changed += source.Database.NotifyAdmissionChanged;
         var storage = new StorageAdmission(config, source.Database);
         fixture.Runtime.AutomaticAllowed = storage.AllowsNotifications;
@@ -121,7 +121,7 @@ public sealed class NotificationRuntimeTests
         var original = File.ReadAllBytes(path);
         File.WriteAllText(path, "[");
         Assert.False(storage.AllowsNotifications());
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         using (var state = source.Database.Open())
             Assert.Equal(NotificationDeliveryState.Queued, NotificationDispatchLedger.Read(state, null, operation)!.State);
         Assert.Empty(sink.Requests);
@@ -164,20 +164,20 @@ public sealed class NotificationRuntimeTests
         var source = fixture.Source;
         using var url = new SecretValue(sink.Address.AbsoluteUri);
         await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)],
-            terminalObserver: new NexusPipeline.Platform.Storage.Execution.ExecutionRecordProjection(source.Instance,
+            terminalObserver: new NexusPipeline.Platform.Execution.ExecutionRecordProjection(source.Instance,
                 source.Database, new(), source.Lease, new(source.Instance, source.Database, new())), readSnapshot: false);
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index,
             new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        runtime.InitializeStartup();
+        runtime.InitializeStartup(null);
         Assert.Equal(0, fixture.Count("notification_receipt_sources"));
         Assert.True(runtime.HasPendingActivity);
         Assert.Null(fixture.Base.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
-        await runtime.RunPassAsync();
+        await runtime.RunPassAsync(default);
         Assert.Equal(1, fixture.Count("notification_receipt_sources"));
         Assert.False(runtime.HasPendingActivity);
         Assert.Single(sink.Requests);
-        await runtime.RunPassAsync();
+        await runtime.RunPassAsync(default);
         Assert.Single(sink.Requests);
         Assert.True(fixture.Base.Index.Current.IsReady);
     }
@@ -197,11 +197,11 @@ public sealed class NotificationRuntimeTests
         var accepted = fixture.Enqueue();
         var session = Guid.NewGuid();
         Assert.Null(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit);
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.Single(sink.Requests);
         Assert.Equal(timeout, fixture.Runtime.HasPendingActivity);
         Assert.Equal(timeout, fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit is null);
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.Single(sink.Requests);
         Assert.Equal(0, fixture.Base.Count("attempt_receipts"));
         var snapshot = new NotificationDeliveryEvidence(fixture.Base.Source.Instance, fixture.Base.Source.Database, new()).Read(accepted.Delivery);
@@ -218,13 +218,13 @@ public sealed class NotificationRuntimeTests
         fixture.Base.Execute("CREATE TRIGGER main.fail_runtime_notify_result BEFORE UPDATE OF terminal_json ON notification_deliveries WHEN NEW.terminal_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try
         {
-            await fixture.Runtime.RunPassAsync();
+            await fixture.Runtime.RunPassAsync(default);
             Assert.True(fixture.Runtime.HasPendingActivity);
             Assert.Single(sink.Requests);
             Assert.Null(fixture.Base.Resources.TryAcquire(Guid.NewGuid(), [new("secrets:fields", ResourceClaimMode.Mutation)]).Lease);
         }
         finally { fixture.Base.Execute("DROP TRIGGER main.fail_runtime_notify_result;"); }
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Single(sink.Requests);
         Assert.NotNull(fixture.Base.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
     }
@@ -253,7 +253,7 @@ public sealed class NotificationRuntimeTests
         var path = source.Database.DatabasePath;
         var saved = new object[3];
         SQLitePCL.sqlite3 handle;
-        using (var connection = DatabaseConnections.Open(path, readOnly: true))
+        using (var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true))
         using (var command = DatabaseConnections.Command(connection, null,
             "SELECT operation_id,source_operation_id,state FROM main.notification_deliveries;"))
         using (var row = command.ExecuteReader())
@@ -263,7 +263,7 @@ public sealed class NotificationRuntimeTests
             Assert.False(row.Read());
         }
         fixture.Base.Execute("UPDATE main.notification_deliveries SET state='Sent';");
-        using (var connection = DatabaseConnections.Open(path, readOnly: true)) handle = connection.Handle!;
+        using (var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true)) handle = connection.Handle!;
 
         var restored = false;
         Exception? restoreError = null;
@@ -272,7 +272,7 @@ public sealed class NotificationRuntimeTests
             if (restored || restoreError is not null || !sql.StartsWith("BEGIN", StringComparison.Ordinal)) return;
             try
             {
-                using var writer = DatabaseConnections.Open(path, allowPooling: false);
+                using var writer = DatabaseConnections.Open(path, allowPooling: false, readOnly: false);
                 using var insert = DatabaseConnections.Command(writer, null,
                     "UPDATE main.notification_deliveries SET state=$2 WHERE operation_id=$0 AND source_operation_id=$1;", saved);
                 restored = insert.ExecuteNonQuery() == 1;
@@ -298,11 +298,11 @@ public sealed class NotificationRuntimeTests
         await using var fixture = new RuntimeFixture();
         await fixture.Save(sink.Address); _ = fixture.Enqueue();
         await fixture.Runtime.DisposeAsync();
-        fixture.Runtime = fixture.NewRuntime(); fixture.Runtime.InitializeStartup();
+        fixture.Runtime = fixture.NewRuntime(); fixture.Runtime.InitializeStartup(null);
         Assert.True(fixture.Runtime.HasPendingActivity);
         var session = Guid.NewGuid();
         Assert.Null(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit);
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.NotNull(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit);
         Assert.Single(sink.Requests);
     }
@@ -318,14 +318,14 @@ public sealed class NotificationRuntimeTests
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index,
             new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        runtime.InitializeStartup();
+        runtime.InitializeStartup(null);
         var session = Guid.NewGuid();
         using var url = new SecretValue(sink.Address.AbsoluteUri);
         await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)],
             terminalObserver: runtime, afterAccept: () => Assert.Null(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit));
         Assert.True(runtime.HasPendingActivity);
         Assert.Null(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit);
-        await runtime.RunPassAsync();
+        await runtime.RunPassAsync(default);
         Assert.Single(sink.Requests); Assert.False(runtime.HasPendingActivity);
         Assert.NotNull(fixture.Base.Lifecycle.RequestClose(session, Guid.NewGuid()).Permit);
         Assert.Equal(1, fixture.Count("run_records")); Assert.Equal(1, fixture.Count("attempt_receipts"));
@@ -335,7 +335,7 @@ public sealed class NotificationRuntimeTests
     public void RechecksRegistrationEpoch()
     {
         using var fixture = new ExecutionAdmissionFixture();
-        using var owner = new QueueActivityOwner(fixture.Resources);
+        using var owner = new QueueActivityOwner(fixture.Resources, null);
         using (var root = fixture.Resources.TryAcquire(Guid.NewGuid(), [new("notifications:queue", ResourceClaimMode.Mutation)]).Lease)
         { Assert.NotNull(root); owner.Ensure(root); }
         var epoch = Assert.IsType<long>(owner.ReadReleaseEpoch());
@@ -352,16 +352,16 @@ public sealed class NotificationRuntimeTests
         await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
         await using var fixture = new RuntimeFixture();
         await fixture.Save(sink.Address); var first = fixture.Enqueue();
-        await fixture.Runtime.RunPassAsync();
+        await fixture.Runtime.RunPassAsync(default);
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Single(sink.Requests);
         using (var historical = fixture.Base.Source.Lease.OpenState().Open())
         using (var corrupt = DatabaseConnections.Command(historical, null,
             "UPDATE notification_deliveries SET document_json=X'7B7D' WHERE sha256=$0;", first.Delivery.Sha256))
             Assert.Equal(1, corrupt.ExecuteNonQuery());
-        _ = fixture.Enqueue(); await fixture.Runtime.RunPassAsync();
+        _ = fixture.Enqueue(); await fixture.Runtime.RunPassAsync(default);
         Assert.False(fixture.Runtime.HasPendingActivity); Assert.Equal(2, sink.Requests.Count);
         await using var restart = fixture.NewRuntime();
-        restart.InitializeStartup();
+        restart.InitializeStartup(null);
         Assert.False(restart.HasPendingActivity);
         var source = fixture.Base.Source;
         Assert.Throws<IOException>(() => DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new()));
@@ -373,7 +373,7 @@ public sealed class NotificationRuntimeTests
         internal ExecutionAdmissionFixture Base { get; } = new();
         internal NotificationRuntime Runtime { get; set; }
         private readonly Guid _task = Guid.NewGuid();
-        internal RuntimeFixture() { Runtime = NewRuntime(); Runtime.InitializeStartup(); }
+        internal RuntimeFixture() { Runtime = NewRuntime(); Runtime.InitializeStartup(null); }
         internal NotificationRuntime NewRuntime()
         {
             var source = Base.Source;
@@ -383,12 +383,12 @@ public sealed class NotificationRuntimeTests
         internal async Task Save(Uri address)
         {
             var source = Base.Source;
-            var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new());
+            var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new(), null);
             using var url = new SecretValue(address.AbsoluteUri);
             _ = await catalog.SaveAsync(Guid.NewGuid(), "local:runtime-fixture", 0, _task, 0,
                 new("runtime task", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
                     TimeoutSeconds = 1, WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" }),
-                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
         }
         internal TaskTestAcceptance Enqueue()
         {

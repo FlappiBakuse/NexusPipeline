@@ -62,7 +62,7 @@ import { feedbackLayoutContract } from './feedback-layout-contract';
 import { automationPageContract } from './automation-page-contract';
 
 async function structural(): Promise<string[]> {
-  registerElements();
+  registerElements(customElements);
   paintedControls(fixture, assert);
   await localeContract(fixture, assert);
   desktopCaptionContract(fixture, assert);

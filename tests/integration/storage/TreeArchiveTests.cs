@@ -27,7 +27,7 @@ public sealed class TreeArchiveTests(ITestOutputHelper output)
         try
         {
             Console.SetError(captured);
-            using var profile = StartupProfile.Begin("protected-configuration-archive");
+            using var profile = StartupProfile.Begin("protected-configuration-archive", null);
             using (var scene = archive.CaptureProtected(source, parent, default, out var cold))
             {
                 Assert.Equal(new[] { "", "empty", "first.bin", "second.bin" }, cold.Snapshot.Entries.Select(entry => entry.RelativePath));
@@ -39,7 +39,7 @@ public sealed class TreeArchiveTests(ITestOutputHelper output)
                 Assert.Throws<IOException>(() => File.Open(firstFile, FileMode.Open, FileAccess.Write, FileShare.Read));
                 var unlisted = Path.Combine(source, "empty", "unlisted");
                 File.WriteAllText(unlisted, "external");
-                Assert.Throws<IOException>(() => scene.RequireNamespace());
+                Assert.Throws<IOException>(() => scene.RequireNamespace(default));
                 File.Delete(unlisted);
             }
             using var hit = archive.CaptureProtected(source, parent, default, out var archived);
@@ -92,7 +92,7 @@ public sealed class TreeArchiveTests(ITestOutputHelper output)
             try
             {
                 Console.SetError(captured);
-                using var profile = StartupProfile.Begin(phase);
+                using var profile = StartupProfile.Begin(phase, null);
                 using var scene = archive.CaptureProtected(source, parent, default, out snapshot);
             }
             finally { Console.SetError(stderr); }

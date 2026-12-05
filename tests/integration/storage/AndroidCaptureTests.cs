@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
@@ -7,10 +8,10 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -34,7 +35,7 @@ public sealed class AndroidCaptureTests
             var source = fixture.Source;
             var state = fixture.State;
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var item = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+            var item = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Captured, item.Outcome);
             Assert.Equal(3, item.Width);
             Assert.Equal(2, item.Height);
@@ -57,7 +58,7 @@ public sealed class AndroidCaptureTests
             {
                 using var bytes = new MemoryStream();
                 png.CopyTo(bytes);
-                Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(bytes, allowRgba: true));
+                Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(bytes, allowRgba: true, allowAncillary: false));
             }
             Assert.Equal(File.ReadAllBytes(Path.Combine(fixture.Directory, "fixture-screenshot.png")), File.ReadAllBytes(path));
             Assert.Empty(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
@@ -81,12 +82,12 @@ public sealed class AndroidCaptureTests
             Assert.All(state.AllJobs, job =>
             {
                 var closure = Assert.IsType<FrozenJobClosure>(closures.ReadForExecutionEvidence(state.Journal.JournalId,
-                    job.WriterId, job.JobName, job.SessionId));
+                    job.WriterId, job.JobName, job.SessionId, null));
                 Assert.NotEmpty(closure.Family);
                 Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             });
-            new TargetJobEvidence(source.Instance, source.Database, new()).RequireResolved(state.Latest.Root, state.Total, digest);
-            new AndroidControlEvidence(source.Instance, source.Database, new())
+            new TargetJobEvidence(source.Instance, source.Database, new(), null).RequireResolved(state.Latest.Root, state.Total, digest, null);
+            new AndroidControlEvidence(source.Instance, source.Database, new(), null)
                 .RequireStopped(state.Latest.Root, state.Total, digest, Assert.Single(state.Total.Steps).StepId);
         });
     }
@@ -105,7 +106,7 @@ public sealed class AndroidCaptureTests
             var receipt = await fixture.RunAsync();
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             var item = Assert.Single(new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database)
-                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Unavailable, item.Outcome); Assert.Null(item.Width); Assert.Null(item.Height);
             Assert.Null(item.ImageSha256);
             Assert.Null(Assert.Single(RunImageIndex.Read(fixture.Source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId)).RelativePath);
@@ -123,7 +124,7 @@ public sealed class AndroidCaptureTests
                 new(source.Instance, source.Database, new()));
             records.OnCommitted(receipt);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             var indexed = Assert.Single(RunImageIndex.Read(source.Instance, image.Key.RunId, image.Key.AttemptId));
             var path = RunImageIndex.PathFor(source.Instance, Assert.IsType<string>(indexed.RelativePath));
             var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease,
@@ -132,23 +133,23 @@ public sealed class AndroidCaptureTests
                 image.ImageSha256!, image.SizeBytes!.Value, RecordAssetKind.Screenshot)))
             {
                 using var content = Assert.IsType<NotificationAttachment>(open).OpenRead();
-                Assert.Equal(new CapturePngInfo(3, 2, 6), BoundedCapturePng.Verify(content, allowRgba: true));
-                Assert.Equal(image, Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)).Items));
+                Assert.Equal(new CapturePngInfo(3, 2, 6), BoundedCapturePng.Verify(content, allowRgba: true, allowAncillary: false));
+                Assert.Equal(image, Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items));
                 Assert.Equal("record_retirement_media_in_use", Assert.Throws<IOException>(() =>
-                    retirement.RetireImagesPage(Guid.NewGuid(), "generic-image-retirement", receipt.Facts.RunId)).Message);
+                    retirement.RetireImagesPage(Guid.NewGuid(), "generic-image-retirement", receipt.Facts.RunId, "", 128)).Message);
                 Assert.True(File.Exists(path));
             }
-            Assert.Null(retirement.RetireImagesPage(Guid.NewGuid(), "generic-image-retirement", receipt.Facts.RunId));
+            Assert.Null(retirement.RetireImagesPage(Guid.NewGuid(), "generic-image-retirement", receipt.Facts.RunId, "", 128));
             Assert.False(File.Exists(path));
-            Assert.Equal(RecordContentAvailability.Retired, Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)).Items).ContentAvailability);
+            Assert.Equal(RecordContentAvailability.Retired, Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items).ContentAvailability);
             Assert.Throws<RetiredContentException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
             records.OnCommitted(receipt);
             source.Lease.Dispose();
             using var reopened = InstanceLease.Acquire(source.Instance, new());
             var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "generic-image-reopen"),
-                new JournalStartupAdmission(source.Instance, new()));
+                new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
             var cold = new ImageCatalogReader(source.Instance, database);
-            Assert.Equal(RecordContentAvailability.Retired, Assert.Single(cold.ReadPage(new(image.Key.RunId, image.Key.AttemptId)).Items).ContentAvailability);
+            Assert.Equal(RecordContentAvailability.Retired, Assert.Single(cold.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items).ContentAvailability);
             Assert.Throws<RetiredContentException>(() => cold.OpenOriginal(image.Key, image.ResultSha256));
         });
     }
@@ -158,6 +159,6 @@ public sealed class AndroidCaptureTests
         var state = fixture.State;
         return Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId), null));
     }
 }

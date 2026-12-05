@@ -6,8 +6,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +21,7 @@ public sealed class WriterOutcomeTests
         using var fixture = new NativeWriterFixture(failAfterRootPublication: true);
         var input = File.ReadAllBytes(fixture.Target);
         Assert.Equal(0U, fixture.Scope.Job.GetAccounting().TotalProcesses);
-        Assert.Equal("fixture_root_published", Assert.Throws<IOException>(() => fixture.Writer.Start()).Message);
+        Assert.Equal("fixture_root_published", Assert.Throws<IOException>(() => fixture.Writer.Start(null)).Message);
         var root = Assert.IsType<ProcessIdentity>(fixture.Scope.Root);
         var command = Assert.IsType<ConfigurationEditorCommand>(fixture.Scope.Command);
         Assert.Equal(1, fixture.Observer.Calls); Assert.Equal(1, fixture.Scope.RootCalls);
@@ -41,7 +41,7 @@ public sealed class WriterOutcomeTests
         fixture.AssertStoppedFamily(fixture.Observer.Family);
         Assert.Equal("configuration_writer_start_outcome_unknown", (await Assert.ThrowsAsync<IOException>(
             () => fixture.Writer.StopAsync(TimeSpan.FromSeconds(10)))).Message);
-        Assert.Equal("configuration_editor_start_closed", Assert.Throws<IOException>(() => fixture.Writer.Start()).Message);
+        Assert.Equal("configuration_editor_start_closed", Assert.Throws<IOException>(() => fixture.Writer.Start(null)).Message);
         Assert.Equal("configuration_writer_not_started", Assert.Throws<IOException>(() => fixture.Writer.ElapsedSinceStart).Message);
         Assert.Equal(root, fixture.Scope.Root);
         Assert.Contains(root, fixture.Observer.Family);
@@ -55,7 +55,7 @@ public sealed class WriterOutcomeTests
     {
         using var fixture = new NativeWriterFixture(failAfterRootPublication: false);
         Assert.Equal(0U, fixture.Scope.Job.GetAccounting().TotalProcesses);
-        var started = fixture.Writer.Start();
+        var started = fixture.Writer.Start(null);
         Assert.Equal(fixture.Scope.ProcessScopeId, started.AttemptId);
         var report = await OwnedCrashProcess.ReadReportAsync(fixture.Report);
         Assert.Equal(started.ProcessId, report.GetProperty("processId").GetInt32());
@@ -82,7 +82,7 @@ public sealed class WriterOutcomeTests
         Assert.Equal(stopped.Closure.Root, repeated.Closure.Root);
         Assert.Equal(stopped.Closure.Family.ToArray(), repeated.Closure.Family.ToArray());
         Assert.Equal(elapsed, fixture.Writer.ElapsedSinceStart);
-        Assert.Equal("configuration_editor_start_closed", Assert.Throws<IOException>(() => fixture.Writer.Start()).Message);
+        Assert.Equal("configuration_editor_start_closed", Assert.Throws<IOException>(() => fixture.Writer.Start(null)).Message);
         Assert.Equal(1, fixture.Scope.ClosedCalls);
     }
 
@@ -110,7 +110,7 @@ public sealed class WriterOutcomeTests
                 var command = new ConfigurationEditorCommand(executable, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(executable))),
                     ["configuration-editor-writer", input, Report], root);
                 Scope = new(instance, command); Observer = new(Scope, failAfterRootPublication);
-                Writer = new(instance, _lease, Scope, Observer);
+                Writer = new(instance, _lease, Scope, Observer, false);
             }
             catch { _lease.Dispose(); throw; }
         }
@@ -151,7 +151,7 @@ public sealed class WriterOutcomeTests
         internal long? ClosedElapsedMilliseconds { get; private set; }
         internal FrozenJobClosure? Closed { get; private set; }
         internal BlobReference? Reference { get; private set; }
-        private JobClosureCodec Codec => new(instance, new());
+        private JobClosureCodec Codec => new(instance);
         private byte[]? _closureBytes;
 
         public void RequirePrepared() => PreparedCalls++;

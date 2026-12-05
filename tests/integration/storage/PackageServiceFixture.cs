@@ -7,10 +7,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -42,7 +41,7 @@ internal sealed class PackageServiceFixture : IAsyncDisposable
         var trust = trusted ? new ExtensionReleaseTrust(new Dictionary<string, byte[]> { ["fixture-only"] = owner.Signer.ExportSubjectPublicKeyInfo() },
             ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1) : null;
         Runtime = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources, owner.Index, new(), trust);
-        Runtime.ConfigurePorts(new(null, null, null, null, null, null));
+        Runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
         var signed = Package.Signed(); var archive = File.ReadAllBytes(Package.Archive);
         using var pointer = JsonDocument.Parse(signed.Pointer);
         var sources = new Dictionary<string, byte[]>(StringComparer.Ordinal)

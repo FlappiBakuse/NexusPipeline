@@ -3,7 +3,7 @@ import AdapterEditorPanel from '../../apps/web/src/pages/AdapterEditorPanel.vue'
 import { ControlClient } from '../../apps/web/src/control/client';
 import { createStore } from '../../apps/web/src/app/store';
 import type { ConfigurationOverview } from '../../apps/web/src/pages/adapter-contracts';
-import { configurationDrafts } from '../../apps/web/src/pages/configuration-drafts';
+import { configurationDrafts } from '../../apps/web/src/app/editor-drafts';
 import { draftFixture, settle } from './configuration-draft-fixture';
 
 export async function adapterFormContract(fixture: HTMLElement, check: (value: unknown, name: string) => void): Promise<void> {

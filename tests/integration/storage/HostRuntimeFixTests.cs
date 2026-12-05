@@ -6,9 +6,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Settings;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -25,19 +25,19 @@ public sealed class HostRuntimeFixTests
         await using var host = await ControlHttpFixture.StartAsync(async (instance, database, contracts, lease, index, resources) =>
         {
             path = Path.Combine(new RuntimeLayout(instance).Config, NotificationConfigDocument.FileName);
-            var service = new NotificationCatalogService(instance, database, lease, resources, index, contracts);
-            _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, id, 0, input, []);
+            var service = new NotificationCatalogService(instance, database, lease, resources, index, contracts, null);
+            _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, id, 0, input, [], default);
         });
         var opened = await ReadCatalog();
         var oldTask = Assert.Single(opened.Tasks);
-        var live = JsonSerializer.Deserialize<NotificationConfigDocument>(File.ReadAllBytes(path), RuntimeConfigStore.Json)!;
+        var live = JsonSerializer.Deserialize<NotificationConfigDocument>(File.ReadAllBytes(path), RuntimeDocumentFile.Json)!;
         var channel = Assert.Single(live.Channels);
         var changed = live with
         {
             Tasks = [Assert.Single(live.Tasks) with { IsEnabled = false }],
             Channels = [channel with { Configuration = channel.Configuration with { TimeoutSeconds = 42 } }]
         };
-        var edited = RuntimeConfigStore.Encode(changed);
+        var edited = RuntimeDocumentFile.Encode(changed);
         File.WriteAllBytes(path, edited);
 
         using var rejected = await Save(opened.Revision, oldTask.Revision, input with { Remark = "edited in old page" });

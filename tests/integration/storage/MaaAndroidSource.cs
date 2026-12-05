@@ -1,6 +1,6 @@
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using AutomationTarget = NexusPipeline.Core.Automation.AutomationTarget;
 
@@ -12,7 +12,7 @@ internal static class MaaAndroidSource
     {
         var directory = Path.Combine(source.Path, "android-tool"); Directory.CreateDirectory(directory);
         var executable = Environment.GetEnvironmentVariable("NEXUS_ANDROID_TOOL_FIXTURE_EXE") ?? throw new IOException("android_tool_fixture_missing");
-        var frozen = ExecutionHookImages.Capture(executable, runtime: true);
+        var frozen = ExecutionHookImages.Capture(executable, runtime: true, inputs: null);
         var image = Path.Combine(directory, Path.GetFileName(executable)); File.Copy(executable, image);
         foreach (var file in frozen.RuntimeFiles)
         {

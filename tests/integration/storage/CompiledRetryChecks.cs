@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Collections.Immutable;
@@ -6,9 +7,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -33,7 +34,7 @@ internal static class CompiledRetryChecks
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(catalog.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, state.Total.Steps.Single(), evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, state.Total.Steps.Single(), evidence.TaskAdapter!, 0, null);
         string[] expectedTasks = ["fixture:taskA", "fixture:taskB"];
         Assert.Equal(expectedTasks, observed.Observations.Select(item => item.TaskId).Order(StringComparer.Ordinal));
         Assert.Equal(expectedTasks, observed.CurrentObservations!.Value.Select(item => item.TaskId).Order(StringComparer.Ordinal));
@@ -124,16 +125,16 @@ internal static class CompiledRetryChecks
     {
         var reference = evidence.TaskAdapter!; var binding = evidence.Binding; var step = Assert.Single(state.Total.Steps);
         using var protection = blobs.OpenVerified(reference);
-        var expected = AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, step, reference);
+        var expected = AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, step, reference, 0, null);
         using var locked = new FileStream(Path.Combine(catalog.Instance.RuntimeRoot, reference.RelativePath),
             FileMode.Open, FileAccess.Read, FileShare.Read);
         locked.Lock(0, locked.Length);
         try
         {
-            var actual = AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, step, reference);
+            var actual = AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, step, reference, 0, null);
             Assert.Equal(expected.Observations.ToArray(), actual.Observations.ToArray());
             Assert.Throws<IOException>(() => AdapterObservationCodec.Read(blobs, binding with { AttemptId = Guid.NewGuid() },
-                evidence.RawOutput!, step, reference));
+                evidence.RawOutput!, step, reference, 0, null));
         }
         finally { locked.Unlock(0, locked.Length); }
     }
@@ -144,7 +145,7 @@ internal static class CompiledRetryChecks
         var step = Assert.Single(state.Total.Steps); var original = observed.Retry!;
         var chain = new List<(ExecutionAdapterObservation Value, BlobReference Artifact, RawOutputReference Raw)>();
         {
-            var previous = AdapterObservationCodec.Read(blobs, original.PreviousBinding, original.PreviousRaw, step, original.PreviousObservation);
+            var previous = AdapterObservationCodec.Read(blobs, original.PreviousBinding, original.PreviousRaw, step, original.PreviousObservation, 0, null);
             var reference = original.PreviousObservation; var raw = original.PreviousRaw;
             var tasks = step.Tasks.Select(TaskAdapterProtocol.ReadTask).ToImmutableArray();
             var failed = previous.Observations.Single(item => item.TaskId == "fixture:taskB");
@@ -157,7 +158,7 @@ internal static class CompiledRetryChecks
                 var retry = original with { PreviousBinding = previous.Binding, PreviousRaw = raw, PreviousObservation = reference, Selection = selection };
                 var next = AdapterObservationCodec.Write(blobs, binding, nextRaw, step,
                     AdapterRetryPolicy.Merge(tasks, previous.Observations, selection, fresh), previous.ProposedRetry, retry, fresh);
-                previous = AdapterObservationCodec.Read(blobs, binding, nextRaw, step, next);
+                previous = AdapterObservationCodec.Read(blobs, binding, nextRaw, step, next, 0, null);
                 reference = next; raw = nextRaw; chain.Add((previous, next, nextRaw));
             }
             long Allocated(int index)
@@ -165,7 +166,7 @@ internal static class CompiledRetryChecks
                 var before = GC.GetAllocatedBytesForCurrentThread();
                 var references = new List<BlobReference>(); var current = chain[index];
                 _ = AdapterObservationCodec.Read(blobs, current.Value.Binding, current.Raw, step, current.Artifact,
-                    references: references);
+                    references: references, depth: 0);
                 Assert.Contains(original.PreviousObservation, references);
                 return GC.GetAllocatedBytesForCurrentThread() - before;
             }
@@ -180,11 +181,11 @@ internal static class CompiledRetryChecks
             try
             {
                 File.WriteAllBytes(path, [1]);
-                Assert.Throws<IOException>(() => AdapterObservationCodec.Read(blobs, last.Value.Binding, last.Raw, step, last.Artifact));
+                Assert.Throws<IOException>(() => AdapterObservationCodec.Read(blobs, last.Value.Binding, last.Raw, step, last.Artifact, 0, null));
             }
             finally { File.WriteAllBytes(path, bytes); }
         }
-        Assert.Equal(last.Value.Observations.ToArray(), AdapterObservationCodec.Read(blobs, last.Value.Binding, last.Raw, step, last.Artifact).Observations.ToArray());
+        Assert.Equal(last.Value.Observations.ToArray(), AdapterObservationCodec.Read(blobs, last.Value.Binding, last.Raw, step, last.Artifact, 0, null).Observations.ToArray());
     }
 
     private static void RequireTamperRejection(ExtensionCatalogFixture catalog, AttemptWriterState state,
@@ -203,7 +204,7 @@ internal static class CompiledRetryChecks
         Assert.ThrowsAny<Exception>(() => AdapterObservationCodec.Write(blobs, binding, evidence.RawOutput!, step,
             observed.Observations, [], retry, null));
         var changedStep = step with { Tasks = step.Tasks.AsEnumerable().Reverse().ToArray() };
-        Assert.Throws<IOException>(() => AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, changedStep, evidence.TaskAdapter!));
+        Assert.Throws<IOException>(() => AdapterObservationCodec.Read(blobs, binding, evidence.RawOutput!, changedStep, evidence.TaskAdapter!, 0, null));
         using (var previous = blobs.OpenVerified(retry.PreviousObservation))
         {
             var changed = JsonNode.Parse(previous)!.AsObject();
@@ -213,12 +214,12 @@ internal static class CompiledRetryChecks
                 observed.Observations, [], retry with { PreviousObservation = changedReference }, observed.CurrentObservations));
         }
         Assert.Throws<IOException>(() => TaskRetryEvidence.RequireInvocation(catalog.Instance, new(), state.Total,
-            observed with { Retry = retry with { Selection = new(["fixture:taskB"], ["fixture:taskA", "fixture:taskB"]) } }));
+            observed with { Retry = retry with { Selection = new(["fixture:taskB"], ["fixture:taskA", "fixture:taskB"]) } }, null));
         var invocation = Assert.Single(ExecutionInvocationCodec.Read(state.Latest.Root, state.Total));
-        var child = invocation.ConfigurationPlans.Select(reference => new ConfigurationPlanCodec(catalog.Instance, new(), blobs)
+        var child = invocation.ConfigurationPlans.Select(reference => new ConfigurationPlanCodec(catalog.Instance, blobs)
             .ReadStructure(reference)).Single(plan => plan.RunState is { } reference &&
-                new RunStateCodec(catalog.Instance, new(), blobs).ReadStructure(reference).Source.Address.ResourceId == "account");
-        var saved = new RunStateCodec(catalog.Instance, new(), blobs).ReadStructure(child.RunState!);
+                new RunStateCodec(catalog.Instance, blobs).ReadStructure(reference).Source.Address.ResourceId == "account");
+        var saved = new RunStateCodec(catalog.Instance, blobs).ReadStructure(child.RunState!);
         var captured = Assert.Single(saved.Tasks);
         saved = saved with { Tasks = [captured with { Rule = captured.Rule with { SelectedIds = ["fixture:taskA", "fixture:taskB"] } }] };
         Assert.Throws<IOException>(() => RunConfigurationBinding.Require(saved, step.StepId, child.TargetPath, state.Attempt,

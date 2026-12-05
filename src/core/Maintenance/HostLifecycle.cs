@@ -74,9 +74,9 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
     }
 
     public IDisposable? TryEnterWrite(IReadOnlySet<string> resourceKeys)
-        => TryEnterWrite(resourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray());
+        => TryEnterWrite(resourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray(), default);
 
-    internal IDisposable? TryEnterWrite(IReadOnlyList<ResourceClaim> claims, Guid? operationId = null)
+    internal IDisposable? TryEnterWrite(IReadOnlyList<ResourceClaim> claims, Guid? operationId)
     {
         lock (_gate)
         {
@@ -196,7 +196,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         }
     }
 
-    public HostCompletionDrain? BeginCompletionDrain(Guid operationId, bool onlyWhenIdle = false, bool drainReferences = false)
+    public HostCompletionDrain? BeginCompletionDrain(Guid operationId, bool onlyWhenIdle, bool drainReferences)
     {
         if (operationId == Guid.Empty) throw new ArgumentException("completion_operation_required");
         if (drainReferences && !onlyWhenIdle) throw new ArgumentException("reference_drain_requires_idle_policy");
@@ -335,7 +335,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
     {
         if (runId == Guid.Empty || operation.OperationId == Guid.Empty || operation.Kind != "execution.start" ||
             request.Target is not QueueTarget) throw new ArgumentException("execution_queued_source_invalid");
-        request = ExecutionSelectionPolicy.FreezeRequest(request);
+        request = ExecutionSelectionPolicy.FreezeRequest(request, null);
         lock (_gate)
         {
             if (_acceptedRuns.TryGetValue(runId, out var existing))
@@ -358,7 +358,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
         lock (_gate)
         {
             if (!_acceptedRuns.TryGetValue(runId, out var run)) return null;
-            if (!ReferenceEquals(run.ResourceOwner, owner) || run.QueuedSource != new QueuedExecutionSource(operation, ExecutionSelectionPolicy.FreezeRequest(request)))
+            if (!ReferenceEquals(run.ResourceOwner, owner) || run.QueuedSource != new QueuedExecutionSource(operation, ExecutionSelectionPolicy.FreezeRequest(request, null)))
                 throw new IOException("execution_queued_source_mismatch");
             return run.IsQueued ? run : null;
         }
@@ -383,7 +383,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
 
     internal void RefreshQueuedRun(ResourceLeaseManager owner, AcceptedExecutionRun run, OperationIdentity operation, ExecutionSelectionRequest request)
     {
-        request = ExecutionSelectionPolicy.FreezeRequest(request);
+        request = ExecutionSelectionPolicy.FreezeRequest(request, null);
         lock (_gate)
         {
             if (!ReferenceEquals(run.ResourceOwner, owner) || !IsRunActive(run) || !run.IsQueued ||
@@ -398,7 +398,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
 
     internal void RequireAcceptedContinuation(AcceptedExecutionRun run, Guid operationId, string subject, ExecutionSelectionRequest request)
     {
-        request = ExecutionSelectionPolicy.FreezeRequest(request);
+        request = ExecutionSelectionPolicy.FreezeRequest(request, null);
         lock (_gate)
         {
             if (!IsRunActive(run)) throw new IOException("execution_run_inactive");
@@ -495,7 +495,7 @@ public sealed class HostLifecycle(IRecoveryIndex recovery, TimeProvider clock)
     private static bool Conflicts(IReadOnlyList<ResourceClaim> claims, string key, ResourceClaimMode held) =>
         claims.Any(claim => claim.ResourceKey == key && (claim.Mode == ResourceClaimMode.Mutation || held == ResourceClaimMode.Mutation));
 
-    public bool CanFinalizeAfterExit(Guid sessionId, Guid? permitId = null)
+    public bool CanFinalizeAfterExit(Guid sessionId, Guid? permitId)
     {
         lock (_gate)
         {
@@ -538,7 +538,7 @@ public sealed class AcceptedExecutionRun : IDisposable
     { _lifecycle = lifecycle; ResourceOwner = resourceOwner; RunId = runId; Claims = claims; }
 
     internal void BindQueue(OperationIdentity operation, ExecutionSelectionRequest request)
-    { QueuedSource = new(operation, ExecutionSelectionPolicy.FreezeRequest(request)); IsQueued = true; }
+    { QueuedSource = new(operation, ExecutionSelectionPolicy.FreezeRequest(request, null)); IsQueued = true; }
 
     internal void Promote(IReadOnlyList<ResourceClaim> claims)
     { Claims = claims; IsQueued = false; }

@@ -67,10 +67,11 @@ export async function surfaceDepthContract(check: (value: unknown, name: string)
       document.body.dataset.theme = mode;
       for (const tinted of [false, true]) {
         wallpaper.setAppearance(tinted ? { cardDark: '#17263d', cardLight: '#e9e3d5', cardOpacity: 0.72, secondaryTransparent: false } : null);
+        const wallpaperSuffix = tinted ? ' with wallpaper' : '';
         for (const [outer, inner] of [[main, primary], [modalPanel, secondary]] as const) {
           check([inner.field, inner.native, inner.switches, inner.empty].every(element =>
             color(inner.raised, element)[3] === 0 && color(outer, inner.raised, element).join() === color(outer).join()),
-            mode + ' nested cards and fields paint the outer surface color only once' + (tinted ? ' with wallpaper' : ''));
+            mode + ' nested cards and fields paint the outer surface color only once' + wallpaperSuffix);
         }
         if (tinted) check(Math.abs(color(main)[3]! - 184) <= 1 && color(modalPanel)[3] === 255,
           mode + ' the page tint is 72% while the independently painted modal stays opaque');

@@ -34,8 +34,8 @@ internal sealed class McpRecordTools(RecordUseCases records, RuntimeUseCases run
         var query = Query(arguments, Fields(name));
         object result = name switch
         {
-            "status" => runtime.Status(request),
-            "doctor" => runtime.Doctor(request),
+            "status" => runtime.Status(request, default, default),
+            "doctor" => runtime.Doctor(request, default),
             "records_list" => ReadRecords(request, query),
             "record_attempts" => records.Attempts(request, new(Id(query, "runId"),
                 query.Integer("afterOrdinal", 0), query.Integer("limit", 50))),
@@ -58,7 +58,7 @@ internal sealed class McpRecordTools(RecordUseCases records, RuntimeUseCases run
         if ((after is null) != (run is null)) throw Invalid();
         return records.Read(request, new(query.Integer("limit", 50), query.OptionalId("automationId"), query.OptionalId("userId"),
             query.Business("business"), after is null ? null : new(after.Value, run!.Value),
-            query.Utc("endedFromInclusive"), query.Utc("endedUntilExclusive")));
+            query.Utc("endedFromInclusive"), query.Utc("endedUntilExclusive"), default, global::NexusPipeline.Core.Records.RecordScope.All));
     }
     private static ControlCapability Capability(string name) => name switch
     {
@@ -88,7 +88,7 @@ internal sealed class McpRecordTools(RecordUseCases records, RuntimeUseCases run
                 JsonValueKind.Number => value.Value.GetRawText(),
                 _ => throw Invalid()
             });
-        var query = new ControlQueryValues(new QueryCollection(values), fields); query.Validate(); return query;
+        var query = new ControlQueryValues(new QueryCollection(values), fields); query.Validate(256); return query;
     }
     private static JsonElement Schema(string name)
     {

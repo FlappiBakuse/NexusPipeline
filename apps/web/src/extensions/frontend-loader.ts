@@ -6,8 +6,8 @@ import { ControlClient, arrayValue, boundedBytes, objectValue, stringValue } fro
 import type { MediaPool } from '../control/media-pool';
 import type { FrontendRegistry } from './frontend-registry';
 import { InstalledTransport } from './frontend-transport';
-import { abortable } from '../control/abortable';
-import { retryRead } from '../control/read-retry';
+import { abortable } from '../control/control-reads';
+import { retryRead } from '../control/client';
 
 interface InstalledModule {
   readonly activationId: string;

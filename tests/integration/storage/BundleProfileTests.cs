@@ -2,8 +2,8 @@ using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Versioning;
 using System.Text;
-using NexusPipeline.Platform.Storage.Archives;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -18,7 +18,7 @@ public sealed class BundleProfileTests
         UpdateBuildProfile.RequireBundle(input, "NexusPipeline.Host.dll", "test");
         input.Position = 0;
         Assert.Equal(File.ReadAllBytes(Path.ChangeExtension(Host(), ".dll")),
-            DotnetBundle.ReadAssembly(input, "NexusPipeline.Host.dll"));
+            DotnetBundle.ReadAssembly(input, "NexusPipeline.Host.dll", false));
     }
 
     [Theory]
@@ -44,14 +44,14 @@ public sealed class BundleProfileTests
     public void RejectsBundleData(string fault)
     {
         using var input = new MemoryStream(Bundle(fault));
-        Assert.Throws<IOException>(() => DotnetBundle.ReadAssembly(input, "NexusPipeline.Host.dll"));
+        Assert.Throws<IOException>(() => DotnetBundle.ReadAssembly(input, "NexusPipeline.Host.dll", false));
     }
 
     [Fact]
     public void RejectsMissingAssembly()
     {
         using var input = new MemoryStream(Bundle());
-        Assert.Throws<IOException>(() => DotnetBundle.ReadAssembly(input, "Unbound.dll"));
+        Assert.Throws<IOException>(() => DotnetBundle.ReadAssembly(input, "Unbound.dll", false));
     }
 
     [Theory]

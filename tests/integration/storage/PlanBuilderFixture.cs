@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using ExecutionTarget = NexusPipeline.Core.Execution.ExecutionTarget;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
@@ -9,11 +10,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -49,7 +51,7 @@ internal sealed class PlanBuilderFixture : IDisposable
         Root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "execution-builder-" + Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(Root, "runtime"));
         PayloadRoots = new(Path.Combine(Root, "host"), Path.Combine(Instance.RuntimeRoot, "extensions"));
-        Database = NexusStateDatabase.CreateFresh(Instance);
+        Database = NexusStateDatabase.CreateFresh(Instance, null);
         var main = Path.Combine(Root, "script"); var other = Path.Combine(Root, "other-script");
         var external = Path.Combine(Root, "external");
         Directory.CreateDirectory(main); Directory.CreateDirectory(other); Directory.CreateDirectory(external);
@@ -61,12 +63,12 @@ internal sealed class PlanBuilderFixture : IDisposable
         Lease = InstanceLease.Acquire(Instance, new());
         try
         {
-            var index = new StartupJournalRecovery(Instance, new(), Database, PayloadRoots).Recover(Lease);
+            var index = new StartupJournalRecovery(Instance, new(), Database, PayloadRoots, null).Recover(Lease);
             Resources = new(new(index, TimeProvider.System));
-            var service = new AutomationImportService(Instance, new(), Database, Lease, Resources, index);
+            var service = new AutomationImportService(Instance, new(), Database, Lease, Resources, index, null);
             var catalog = Seed(main, other, external, specialized, otherExtensionId);
             var roots = catalog.Roots.ToDictionary(item => item.Id, item => item.Path);
-            var bundle = new AutomationBundleCodec(new()).Encode(catalog, CreatedAt);
+            var bundle = new AutomationBundleCodec(new()).Encode(catalog, CreatedAt, default, null);
             var operation = Guid.NewGuid();
             if (catalog.Scripts.Any(script => script.Kind == AutomationKind.Specialized))
             {
@@ -77,10 +79,10 @@ internal sealed class PlanBuilderFixture : IDisposable
             else
             {
                 var preview = service.Preview(operation, bundle, roots, 0);
-                service.Apply(operation, "builder-fixture", bundle, roots, 0, preview.PreviewDigest, new Dictionary<Guid, string>());
+                service.Apply(operation, "builder-fixture", bundle, roots, 0, preview.PreviewDigest, new Dictionary<Guid, string>(), default);
             }
             if (saveConfigurations) SeedSavedConfigurations();
-            Builder = new(Instance, Database, new(), Lease, new(5, 6, 7));
+            Builder = new(Instance, Database, new(), Lease, new(5, 6, 7), null);
         }
         catch { Lease.Dispose(); throw; }
     }

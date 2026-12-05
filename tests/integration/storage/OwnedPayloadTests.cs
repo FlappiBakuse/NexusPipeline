@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -41,7 +42,7 @@ public sealed class OwnedPayloadTests
             .ReadJournal(accepted.JournalId).Phase);
         var effect = Assert.Single(new FileEffectOutbox(fixture.Package.Catalog.Database).Read(accepted.JournalId));
         Assert.Equal(("install-candidate", FileEffectState.Completed), (effect.StepId, effect.State));
-        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
         Assert.False(new HostSettingsStore(fixture.Package.Catalog.Database).Read().Values.Extensions.Single().Enabled);
@@ -135,9 +136,9 @@ public sealed class OwnedPayloadTests
     }
 
     private static ExtensionActivator Inventory(PayloadAcceptanceFixture fixture) => new(
-        fixture.Package.Catalog.Contracts, fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources);
+        fixture.Package.Catalog.Contracts, fixture.Package.Catalog.Lease, fixture.Package.Catalog.Resources, null);
     private static ExtensionPhysicalJournal Journal(PayloadAcceptanceFixture fixture, IPayloadPersistenceObserver? observer = null) =>
-        new(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database, fixture.Package.Catalog.Contracts, fixture.Roots, observer);
+        new(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database, fixture.Package.Catalog.Contracts, fixture.Roots, observer, null);
     private sealed class Observer(Action<PayloadPersistencePoint, long, JournalPhase> action) : IPayloadPersistenceObserver
     {
         public void Reached(PayloadPersistencePoint point, Guid journalId, long revision, JournalPhase phase) => action(point, revision, phase);

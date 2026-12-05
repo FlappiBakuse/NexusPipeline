@@ -4,8 +4,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -20,7 +20,7 @@ public sealed class ExecutionPublicationTests
     public async Task OrdersBusinessPublication(bool cancellationWins)
     {
         using var fixture = new StepWriterFixture("tail", judgement: new(AutomationJudgementLanguage.Keywords, ["ready"], [], null));
-        var source = fixture.Base.Source; var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var source = fixture.Base.Source; var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         using var observed = await ObserveRealOutput(fixture); var proof = observed.Proof;
         using var accepted = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
         var observer = new Observer(() =>
@@ -67,7 +67,7 @@ public sealed class ExecutionPublicationTests
     {
         using var fixture = new StepWriterFixture("tail", judgement: new(AutomationJudgementLanguage.Keywords, ["ready"], [], null));
         using var observed = await ObserveRealOutput(fixture); var proof = observed.Proof; var source = fixture.Base.Source;
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         var observer = new Observer(() =>
         {
             var before = new OperationStateStore(source.Instance, new()).Read(fixture.JournalId).Export();
@@ -140,15 +140,15 @@ public sealed class ExecutionPublicationTests
     {
         var source = fixture.Base.Source; var initial = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(initial.Latest.Root, Assert.Single(initial.Steps));
-        var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding);
-        var capture = new ProcessOutputCapture(fixture.Output, raw);
+        var raw = new RawOutputRecorder(source.Instance, RawOutputTestFile.PathFor(source.Instance, binding), binding, null, false, 67108864L, null, null, null, false);
+        var capture = new ProcessOutputCapture(fixture.Output, raw, 128, 4096);
         fixture.Scope.EnterApplying(); fixture.Writer.Start(fixture.Output);
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         Assert.True((await capture.DrainAsync(TimeSpan.FromSeconds(10))).IsComplete);
         _ = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         var artifact = await raw.Completion.WaitAsync(TimeSpan.FromSeconds(10));
         var factory = new StepEvidenceFactory(source.Instance, source.Database, new(), source.Lease);
-        var evidence = fixture.Writer.UseStepEvidence(binding, null, (root, code) => factory.CreateLive(binding, artifact, false, root, code));
+        var evidence = fixture.Writer.UseStepEvidence(binding, null, (root, code) => factory.CreateLive(binding, artifact, false, root, code, null, null, null, null, null));
         Assert.Equal(BusinessOutcome.Succeeded, evidence.Business); Assert.Equal(EngineOutcome.Failed, evidence.Engine);
         return new(new(StepEvidenceAuthority.Live(factory, binding, evidence, fixture.Writer, null)), raw);
     }

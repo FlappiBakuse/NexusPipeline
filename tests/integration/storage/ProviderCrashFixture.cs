@@ -4,7 +4,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -73,7 +73,7 @@ internal sealed class ProviderCrashFixture : IAsyncDisposable
         Root = evidence.GetProperty("root").Deserialize<ProcessIdentity>()!;
         Assert.Equal(Source.Instance.InstanceId, Binding.InstanceId); Assert.Equal(operation, Binding.ParentOperationId);
         Assert.Equal(Parent, Binding.ParentJournalId); Assert.Equal(Attempt, Binding.AttemptId);
-        Assert.Equal(Root, new StepEvidenceReader(Source.Instance, Source.Database, new()).Context(Binding).Root);
+        Assert.Equal(Root, new StepEvidenceReader(Source.Instance, Source.Database, new()).Context(Binding, "process").Root);
         Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(owner));
         if (point is "committed" or "retirementAccepted" or "retirementMaterialized") Assert.Equal(OriginalBytes, File.ReadAllBytes(Source.Configuration));
         else Assert.NotEqual(OriginalBytes, File.ReadAllBytes(Source.Configuration));

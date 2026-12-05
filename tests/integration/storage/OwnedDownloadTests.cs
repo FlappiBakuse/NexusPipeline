@@ -9,11 +9,11 @@ using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -56,7 +56,7 @@ public sealed class OwnedDownloadTests
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         var bytes = File.ReadAllBytes(ExtensionReceiptFiles.PackagePath(fixture.Instance, source.Archive));
         using var stop = new CancellationTokenSource();
         var body = new DownloadBodyFixture(bytes, fixture.Instance.RuntimeRoot, fault, stop);
@@ -65,10 +65,10 @@ public sealed class OwnedDownloadTests
             new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
             [new("https://assets.example.test/releases/download/")], 1, 1);
         await using var service = new HostUpdateService(fixture.Instance, fixture.Database, lease, resources, new(), fixture.Roots,
-            trust, () => new HttpClient(new DownloadHandler(body)));
+            trust, () => new HttpClient(new DownloadHandler(body)), null);
         var request = new HostUpdateRequest(Guid.NewGuid(), "download-fixture", source.Feed.Identity,
             source.HostVersion, source.Timing, source.Window);
-        var error = await Record.ExceptionAsync(() => service.PrepareAsync(request, stop.Token));
+        var error = await Record.ExceptionAsync(() => service.PrepareAsync(request, stop.Token, null));
         RequireTransferResult(body, fault, error, update: true);
         body.RequireReleased(resources);
         Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
@@ -123,20 +123,20 @@ public sealed class OwnedDownloadTests
         Assert.Equal(observed.GetProperty("identity").Deserialize<PhysicalObjectIdentity>(), PhysicalObjectIdentity.Read(path));
         Assert.False(Directory.Exists(Path.GetDirectoryName(observed.GetProperty("staging").GetString()!)));
         using var lease = InstanceLease.Acquire(instance, contracts);
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(instance, contracts, roots));
-        var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(instance, contracts, roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         var catalog = new ExtensionCatalogStore(instance, database, lease, resources, contracts, fixture.Catalog.Verifier);
-        var activator = new ExtensionActivator(contracts, lease, resources);
-        _ = new InstalledPortFactory(instance, database, lease, resources, activator, contracts, index, new(null, null, null, null, null, null));
+        var activator = new ExtensionActivator(contracts, lease, resources, null);
+        _ = new InstalledPortFactory(instance, database, lease, resources, activator, contracts, index, new(null, null, null, null, null, null, null, null, null, null));
         using var handler = new ExtensionWorkflowFixture.TransferHandler(File.ReadAllBytes(fixture.Archive), false);
         using var transport = new StoreHttpTransport(contracts, new(new Dictionary<string, byte[]> { ["fixture-only"] = fixture.Catalog.Signer.ExportSubjectPublicKeyInfo() },
             ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1, "0.18.0", "0.1.0"), () => new HttpClient(handler, false));
         var saved = catalog.ReadCached(ExtensionStoreChannel.Stable)!;
         var request = new ExtensionApplyRequest(PayloadAction.Install, "fixture-plugin", 0, new HostSettingsStore(database).Read().Revision,
             saved.Identity, saved.Entries.Single());
-        var result = await new ExtensionApplyWorkflow(instance, database, lease, contracts, roots, resources, index, catalog, activator, transport)
-            .RunAsync(Guid.NewGuid(), "local", request, _ => { }, default);
+        var result = await new ExtensionApplyWorkflow(instance, database, lease, contracts, roots, resources, index, catalog, activator, transport, null)
+            .RunAsync(Guid.NewGuid(), "local", request, _ => { }, default, null);
         Assert.True(result.Result!.IsInstalled); Assert.Equal(0, handler.Requests);
         await activator.StopAllAsync(TimeSpan.FromSeconds(5));
     }
@@ -196,7 +196,7 @@ public sealed class OwnedDownloadTests
         using var response = await client.GetAsync(server.Address, HttpCompletionOption.ResponseHeadersRead);
         var download = await OwnedExtensionDownload.Receive(fixture.Catalog.Instance, fixture.Catalog.Lease,
             fixture.Catalog.Resources, fixture.OperationId, entry,
-            (stream, token) => StoreResponseReader.Artifact(response, stream, entry.ArtifactBytes, entry.ArtifactSha256, token), default);
+            (stream, token) => StoreResponseReader.Artifact(response, stream, entry.ArtifactBytes, entry.ArtifactSha256, token, 268435456L, null), default);
         var path = download.ArchivePath;
         Assert.Equal(bytes, File.ReadAllBytes(path));
         Assert.Throws<IOException>(() => File.WriteAllBytes(path, "replacement"u8.ToArray()));
@@ -256,7 +256,7 @@ public sealed class OwnedDownloadTests
         var entry = fixture.Catalog.Store.ReadCached(ExtensionStoreChannel.Stable)!.Entries.Single();
         Directory.CreateDirectory(new RuntimeLayout(fixture.Catalog.Instance).Downloads);
         using var reference = fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(),
-            PhysicalResourceAdmission.Read(OperationDirectory(fixture), ResourceClaimMode.Reference)).Lease!;
+            PhysicalResourceAdmission.Read(OperationDirectory(fixture), ResourceClaimMode.Reference, true)).Lease!;
         Assert.NotNull(reference); var called = false;
         await Assert.ThrowsAnyAsync<IOException>(() => OwnedExtensionDownload.Receive(fixture.Catalog.Instance,
             fixture.Catalog.Lease, fixture.Catalog.Resources, fixture.OperationId, entry,

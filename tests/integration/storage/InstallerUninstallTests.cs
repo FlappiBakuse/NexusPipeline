@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -40,7 +40,7 @@ public sealed class InstallerUninstallTests
             var before = Directory.EnumerateFiles(state).Order(StringComparer.Ordinal).ToArray();
             Assert.Equal(main, before.Select(Path.GetFileName).Where(name => name!.EndsWith(".db", StringComparison.Ordinal)));
             var evidence = RuntimeFingerprint.CaptureFileEvidence(before);
-            var ready = new InstallerRuntimeAdmission(instance, new(), new(application, Path.Combine(runtime, "extensions"))).Open(lease, work);
+            var ready = new InstallerRuntimeAdmission(instance, new(), new(application, Path.Combine(runtime, "extensions"))).Open(lease, work, null);
             Assert.NotNull(ready);
             Assert.True(ready.Recovery.Current.IsReady);
             var after = Directory.EnumerateFiles(state).Order(StringComparer.Ordinal).ToArray();
@@ -152,8 +152,8 @@ public sealed class InstallerUninstallTests
         fixture.Startup.BeforeMutation = () => Assert.False(new HostSettingsStore(database).Read().Values.AutoStart);
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot);
-        using var config = new RuntimeConfigStore(fixture.Instance, watch: false);
-        Assert.Equal(saved.Values with { AutoStart = false }, config.Read().Settings);
+        using var config = new RuntimeConfigStore(fixture.Instance, watch: false, beforeCapture: null);
+        Assert.Equal(saved.Values with { AutoStart = false }, config.Read(true).Settings);
         Assert.False(Directory.Exists(new RuntimeLayout(fixture.Instance).State));
         Assert.Equal(1, fixture.Startup.Deletes); Assert.False(File.Exists(fixture.Startup.Path));
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));

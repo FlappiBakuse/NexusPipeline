@@ -107,12 +107,20 @@ async function cancelCompletion(): Promise<void> {
       : commands.state.error;
 }
 
-let clock: ReturnType<typeof setInterval> | undefined;
+let clock: ReturnType<typeof setTimeout> | undefined;
 let polling: ReturnType<typeof setInterval> | undefined;
+function updateClock(): void {
+  clearTimeout(clock);
+  if (!props.visible || document.hidden) return;
+  now.value = Date.now();
+  const remaining = Date.parse(completion.value?.notBeforeUtc ?? '') - now.value - clockOffset.value;
+  if (remaining > 0) clock = setTimeout(updateClock, remaining % 1000 || 1000);
+}
+watch([() => props.visible, () => completion.value?.notBeforeUtc, clockOffset], updateClock);
+document.addEventListener('visibilitychange', updateClock);
 watch(
   () => props.visible,
   (visible) => {
-    clearInterval(clock);
     clearInterval(polling);
     clearTimeout(refreshTimer); refreshTimer = undefined;
     completionOwner?.abort();
@@ -125,12 +133,10 @@ watch(
 watch(
   [() => props.visible, () => completion.value?.operationId, () => completion.value?.notBeforeUtc,
     () => completionError.value],
-  ([visible, operation, deadline, error]) => {
-    clearInterval(clock); clock = undefined;
+  ([visible, operation, , error]) => {
     clearInterval(polling); polling = undefined;
     if (!visible || (!operation && !error)) return;
-    now.value = Date.now();
-    if (deadline) clock = setInterval(() => { now.value = Date.now(); }, 1000);
+    // lint-allow: PERF_NO_FRONTEND_POLLING - reconcile pending completion and read failures when event delivery stalls, only while the notice is active
     polling = setInterval(() => { void readCompletion(); }, 5000);
   }
 );
@@ -144,7 +150,8 @@ watch(
   }
 );
 onBeforeUnmount(() => {
-  clearInterval(clock);
+  document.removeEventListener('visibilitychange', updateClock);
+  clearTimeout(clock);
   clearInterval(polling);
   clearTimeout(refreshTimer);
   completionOwner?.abort();

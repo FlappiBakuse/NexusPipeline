@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Text.Json;
@@ -7,10 +8,11 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -33,7 +35,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Assert.Equal(JournalPhase.Committed, Assert.Single(snapshot.Journals).Phase);
         Assert.Contains(snapshot.FileEffects, effect => effect.State == FileEffectState.Completed);
         Assert.Contains(snapshot.FileEffects, effect => effect.State == FileEffectState.NotExecuted);
-        Assert.Equal(FileCleanupResult.AlreadyCompleted, new FileCleanupRecovery(Open(fixture)).Recover());
+        Assert.Equal(FileCleanupResult.AlreadyCompleted, new FileCleanupRecovery(Open(fixture)).Recover(false));
     }
 
     [Theory(DisplayName = "A Complete Cleanup Records Its Transitions In SQLite")]
@@ -87,7 +89,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         var registry = new OperationRecoveryStore(fixture.Database);
         var before = Assert.Single(registry.ReadSnapshot().Journals);
         var handler = new CleanupRecoveryHandler(fixture.Instance, new(), fixture.Database,
-            id => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped));
+            id => new(fixture.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null);
         Assert.Equal(expected, handler.Prepare(before).Execute());
         var after = registry.ReadSnapshot();
         Assert.Equal(expected == JournalRecoveryResult.Quarantined ? JournalPhase.Quarantined : JournalPhase.Committed, Assert.Single(after.Journals).Phase);
@@ -108,9 +110,9 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         var fixture = Create(2);
         Accept(fixture);
         var observer = new InterruptAt(point, 2);
-        Assert.Throws<ControlledInterruption>(() => new FileCleanupRecovery(Open(fixture, observer)).Recover());
+        Assert.Throws<ControlledInterruption>(() => new FileCleanupRecovery(Open(fixture, observer)).Recover(false));
         Assert.True(observer.ReachedBoundary);
-        Assert.Equal(FileCleanupResult.NotExecuted, new FileCleanupRecovery(Open(fixture)).Recover());
+        Assert.Equal(FileCleanupResult.NotExecuted, new FileCleanupRecovery(Open(fixture)).Recover(false));
         Assert.All(fixture.Plan.Items, item => fixture.Blobs.Verify(item.Blob));
         Assert.All(new FileEffectOutbox(fixture.Database).Read(fixture.Plan.JournalId), effect => Assert.Equal(FileEffectState.NotExecuted, effect.State));
     }
@@ -147,7 +149,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         Accept(fixture);
         Assert.Throws<ControlledInterruption>(() => new FileCleanupRecovery(Open(fixture, new InterruptAt(CleanupPersistencePoint.SqlProjectionCommitted, 3))).Execute());
         new FileEffectOutbox(fixture.Database).Record(fixture.Plan.JournalId, fixture.Plan.Items[0].StepId,
-            FileEffectState.Started, FileEffectState.Completed, new string('f', 64));
+            FileEffectState.Started, FileEffectState.Completed, new string('f', 64), null);
         var before = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
         Assert.Throws<IOException>(() => Open(fixture));
         fixture.Blobs.Verify(fixture.Plan.Items[0].Blob);
@@ -159,7 +161,7 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var candidates = new List<BlobReference>();
         for (var index = 0; index < count; index++)
@@ -169,17 +171,17 @@ public sealed class CleanupJournalTests(ITestOutputHelper output)
             var entry = Assert.Single(new FileTreeScanner(SnapshotBudget.Default).Capture(source, default).Entries);
             candidates.Add(blobs.PersistContent(source, entry, default));
         }
-        var plan = new CleanupPlanCodec(instance, contracts, blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), candidates);
+        var plan = new CleanupPlanCodec(instance, contracts, blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), candidates);
         return new(instance, database, blobs, plan);
     }
 
     private static void Accept(Fixture fixture, ICleanupPersistenceObserver? observer = null) =>
-        new FileCleanupAcceptance(fixture.Instance, new(), fixture.Database, observer).Accept(
+        new FileCleanupAcceptance(fixture.Instance, new(), fixture.Database, observer, null).Accept(
             new(fixture.Plan.OperationId, "fixture-subject", new string('a', 64), "file.cleanup"), fixture.Plan, DateTimeOffset.UtcNow);
 
     private static CleanupRecoverySession Open(Fixture fixture, ICleanupPersistenceObserver? observer = null) =>
         new(fixture.Instance, fixture.Plan.JournalId, new(), fixture.Database,
-            () => new(fixture.Instance.InstanceId, fixture.Plan.JournalId, true, WriterState.Stopped), observer);
+            () => new(fixture.Instance.InstanceId, fixture.Plan.JournalId, true, WriterState.Stopped), observer, null);
 
     private static string[] Fingerprints(RuntimeInstance instance) => OperationStateFixture.Fingerprints(instance)
         .Concat(Directory.GetFiles(Path.Combine(instance.RuntimeRoot, "blobs"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)

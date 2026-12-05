@@ -4,10 +4,10 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -72,10 +72,10 @@ internal sealed class FileLogFixture : IAsyncDisposable
                     step.StepId, prepared, DateTimeOffset.UtcNow); sessionId = session;
             }
             Accepted.Prepared.ReleaseLogGuards();
-            Scope = new(Source.Instance, Source.Database, new(), Source.Lease, receipt.JournalId, step.StepId);
+            Scope = new(Source.Instance, Source.Database, new(), Source.Lease, receipt.JournalId, step.StepId, "process", default, null);
             if (sessionId is { } id) Controller = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Index, id, Subject,
-                Accepted.Prepared.Configurations[step.StepId], Scope, deferRegistration: true);
-            else Writer = new(Source.Instance, Source.Lease, Scope, deferRegistration: true);
+                Accepted.Prepared.Configurations[step.StepId], Scope, deferRegistration: true, payloadRoots: null, restorationObserver: null);
+            else Writer = new(Source.Instance, Source.Lease, Scope, deferRegistration: true, persistenceObserver: null);
         }
         catch { Base.Dispose(); throw; }
     }
@@ -90,11 +90,11 @@ internal sealed class FileLogFixture : IAsyncDisposable
         {
             Worker = new(Source.Instance, Source.Database, new(), Total, Binding, judgement,
                 () => StepResultAdmission.SuppressesLocalStop(Source.Database, state),
-                (request, token) => NexusPipeline.Platform.Execution.Judgement.JudgementNativeProbes.ObserveAsync(request, token));
+                (request, token) => NexusPipeline.Platform.Execution.Judgement.JudgementNativeProbes.ObserveAsync(request, token, null));
         }
         var allowance = rawBudget is null ? null : new BindingRawAllowance(rawBudget.Value, 0);
-        Collector = Writer is not null ? new(Source.Instance, Source.Database, new(), Source.Lease, Binding, Writer, judgement, Worker, allowance) :
-            new(Source.Instance, Source.Database, new(), Source.Lease, Binding, Controller!, judgement, Worker, allowance);
+        Collector = Writer is not null ? new(Source.Instance, Source.Database, new(), Source.Lease, Binding, Writer, judgement, Worker, allowance, null, null, null) :
+            new(Source.Instance, Source.Database, new(), Source.Lease, Binding, Controller!, judgement, Worker, allowance, null, null, null);
     }
 
     internal async Task Start()
@@ -109,7 +109,7 @@ internal sealed class FileLogFixture : IAsyncDisposable
     internal async Task WaitExit()
     {
         var timeout = TimeSpan.FromSeconds(_longOutput ? 120 : 20);
-        Assert.Equal(37, await (Writer is not null ? Writer.AwaitRootAsync(timeout) : Controller!.AwaitRootAsync(timeout)));
+        Assert.Equal(37, await (Writer is not null ? Writer.AwaitRootAsync(timeout, default) : Controller!.AwaitRootAsync(timeout, default)));
         await Collector.ObserveExitAsync();
     }
     private Exception? _collectionFailure;
@@ -132,7 +132,7 @@ internal sealed class FileLogFixture : IAsyncDisposable
         var drainTimeout = TimeSpan.FromSeconds(_longOutput ? 60 : 10);
         var stopped = Writer is not null ? await Writer.StopAsync(stopTimeout) : await Controller!.StopWriterAsync(stopTimeout);
         var proof = await Collector.CollectAsync(stopped, drainTimeout);
-        new AttemptTerminalStore(Source.Instance, Source.Database, new(), Source.Lease).RecordCollected(Binding.ParentJournalId, proof);
+        new AttemptTerminalStore(Source.Instance, Source.Database, new(), Source.Lease, null).RecordCollected(Binding.ParentJournalId, proof);
         _collected = true;
         var document = StepEvidenceCodec.Read(new(Source.Instance, new()), Binding, proof.Use(Binding, evidence => evidence).Artifact);
         Collector.Dispose(); return document;
@@ -140,24 +140,24 @@ internal sealed class FileLogFixture : IAsyncDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), Subject, Binding.ParentJournalId, Binding.ParentOperationId, Binding.RunId, Binding.AttemptId),
             Binding.ParentJournalId, DateTimeOffset.UtcNow);
     }
     internal async Task Complete(bool cancelled = false)
     {
         if (Controller is not null) await Controller.FinishAsync(Guid.NewGuid(), interrupted: cancelled);
-        var terminal = new AttemptTerminalStore(Source.Instance, Source.Database, new(), Source.Lease);
+        var terminal = new AttemptTerminalStore(Source.Instance, Source.Database, new(), Source.Lease, null);
         if (!cancelled) terminal.FreezeDispatch(Binding.ParentJournalId, interrupted: false);
         terminal.CloseUndispatched(Binding.ParentJournalId); terminal.MarkApplied(Binding.ParentJournalId);
         terminal.Commit(Binding.ParentJournalId, cancelled ? LifecycleOutcome.Cancelled : LifecycleOutcome.Completed,
-            cancelled ? DispatchIntentCodec.Reason : "execution_completed"); _completed = true;
+            cancelled ? DispatchIntentCodec.Reason : "execution_completed", null, null); _completed = true;
     }
     internal async Task<(RawOutputManifest Raw, string[] Lines)> Snapshot()
     {
         var blobs = new RuntimePayloadStore(Source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, Binding, await Collector.SnapshotOutputAsync());
-        var lines = new List<string>(); RawOutputReplay.Read(blobs, raw, lines.Add); return (raw, lines.ToArray());
+        var lines = new List<string>(); RawOutputReplay.Read(blobs, raw, lines.Add, false, null); return (raw, lines.ToArray());
     }
     internal async Task WaitLine(string expected)
     {

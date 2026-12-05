@@ -3,7 +3,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -23,14 +23,14 @@ internal sealed class SavedTaskFixture : IAsyncDisposable
     internal SavedTaskFixture()
     {
         var source = Base.Source;
-        Catalog = new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new());
+        Catalog = new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new(), null);
         Tests = new(source.Instance, source.Database, new(), source.Lease);
         _queueRoot = Base.Resources.TryAcquire(Guid.NewGuid(),
             [new("notifications:queue", ResourceClaimMode.Mutation)]).Lease ?? throw new IOException("fixture_queue_blocked");
         Queue = Base.Resources.RegisterNotificationQueue(_queueRoot);
         _queueRoot.Dispose();
         Sender = new(source.Instance, source.Database, new(), source.Lease,
-            new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()));
+            new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()), null, null);
     }
 
     internal async Task Save(Uri sink, bool enabled = true)
@@ -39,7 +39,7 @@ internal sealed class SavedTaskFixture : IAsyncDisposable
             WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" });
         using var url = new SecretValue(sink.AbsoluteUri);
         _ = await Catalog.SaveAsync(Guid.NewGuid(), "local:saved-test", 0, TaskId, 0, Input,
-            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+            [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
     }
 
     internal TaskTestAcceptance Enqueue(Guid operation, string subject = "local:saved-test")
@@ -54,7 +54,7 @@ internal sealed class SavedTaskFixture : IAsyncDisposable
         var snapshot = new NotificationDeliveryCodec(Base.Source.Instance).Read(saved.Delivery);
         using var root = Base.Resources.TryContinueQueue(Queue, snapshot.Document.OperationId).Lease;
         Assert.NotNull(root);
-        return await Sender.SendOwnedAsync(root, Base.Resources, saved.Delivery);
+        return await Sender.SendOwnedAsync(root, Base.Resources, saved.Delivery, default, null);
     }
 
     public async ValueTask DisposeAsync()

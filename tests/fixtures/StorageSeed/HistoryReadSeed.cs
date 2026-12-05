@@ -1,6 +1,7 @@
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Records;
 
 internal static class HistoryReadSeed
 {
@@ -26,5 +27,5 @@ internal static class HistoryReadSeed
     internal static CompletedRunRecord Record(int index) => new(Id("40000000", 1),
         Id("20000000", index < 90000 ? 1 : index - 89998), From.AddTicks(index), 120000,
         new(Id("10000000", index + 1), Id("30000000", index + 1), 1, EngineOutcome.Succeeded,
-            BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"));
+            BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_completed"), global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal);
 }

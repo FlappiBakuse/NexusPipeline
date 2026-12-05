@@ -17,7 +17,7 @@ public sealed class ObjectMoveTests
         Create(source, directory, "original");
         var identity = PhysicalObjectIdentity.Read(source);
         var move = Intent(source, target, directory);
-        PhysicalObjectMove.MoveVerified(move);
+        PhysicalObjectMove.MoveVerified(move, null);
         Assert.False(File.Exists(source) || Directory.Exists(source));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(target));
         Assert.Equal("original", File.ReadAllText(directory ? Path.Combine(target, "content.txt") : target));
@@ -31,7 +31,7 @@ public sealed class ObjectMoveTests
         var (source, target) = Paths();
         Create(source, directory, "source"); Create(target, directory, "destination");
         var sourceId = PhysicalObjectIdentity.Read(source); var targetId = PhysicalObjectIdentity.Read(target);
-        Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(Intent(source, target, directory)));
+        Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(Intent(source, target, directory), null));
         Assert.Equal(sourceId, PhysicalObjectIdentity.Read(source));
         Assert.Equal(targetId, PhysicalObjectIdentity.Read(target));
         Assert.Equal("source", File.ReadAllText(directory ? Path.Combine(source, "content.txt") : source));
@@ -55,7 +55,7 @@ public sealed class ObjectMoveTests
             "destination-parent" => move with { DestinationParent = wrong },
             _ => move with { Kind = FileObjectKind.Directory }
         };
-        Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(move));
+        Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(move, null));
         Assert.Equal("preserved", File.ReadAllText(source));
         Assert.False(File.Exists(target) || Directory.Exists(target));
     }
@@ -66,9 +66,9 @@ public sealed class ObjectMoveTests
         var (source, target) = Paths(); Create(source, false, "held");
         var move = Intent(source, target, false);
         using (new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(move));
+            Assert.Throws<IOException>(() => PhysicalObjectMove.MoveVerified(move, null));
         Assert.Equal("held", File.ReadAllText(source)); Assert.False(File.Exists(target));
-        PhysicalObjectMove.MoveVerified(move);
+        PhysicalObjectMove.MoveVerified(move, null);
         Assert.Equal("held", File.ReadAllText(target));
     }
 

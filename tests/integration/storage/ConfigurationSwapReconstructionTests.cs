@@ -4,8 +4,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -186,7 +186,7 @@ public sealed partial class ConfigurationSwapTests
         internal AppliedConfiguration()
         {
             NexusStateDatabase? database = null;
-            Site = Create("directory", "file", instance => database = NexusStateDatabase.CreateFresh(instance));
+            Site = Create("directory", "file", instance => database = NexusStateDatabase.CreateFresh(instance, null));
             _instance = new InstanceRoot(_contracts).OpenExisting(Site.RuntimeRoot);
             _lease = InstanceLease.Acquire(_instance, _contracts);
             Database = database!;
@@ -196,13 +196,13 @@ public sealed partial class ConfigurationSwapTests
             var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared,
                 1, reference.RelativePath, reference.Sha256, ["configuration:restoration-fixture"]);
             new OperationRecoveryStore(Database).AcceptPrepared(operation, registered,
-                ConfigurationFileEffects.Create(plan.JournalId, reference.Sha256), DateTimeOffset.UtcNow);
-            new ConfigurationEditExchange(_instance, Database, _contracts).Install(plan.JournalId);
+                ConfigurationFileEffects.Create(plan.JournalId, reference.Sha256), DateTimeOffset.UtcNow, null);
+            new ConfigurationEditExchange(_instance, Database, _contracts, null).Install(plan.JournalId, default);
             Before = Path.Combine(Path.GetDirectoryName(plan.TargetPath)!, ".nexus-" + plan.JournalId.ToString("D"), "before");
         }
 
         internal ConfigurationRecoveryResult Recover(IConfigurationPersistenceObserver? observer = null) =>
-            new ConfigurationEditExchange(_instance, Database, _contracts).Restore(Site.Plan.JournalId, observer);
+            new ConfigurationEditExchange(_instance, Database, _contracts, null).Restore(Site.Plan.JournalId, observer, null, null);
 
         internal JournalRecoveryResult RecoverAtStartup()
         {

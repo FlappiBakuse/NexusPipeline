@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -5,8 +6,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -131,9 +131,9 @@ public sealed class InstalledMetadataTests
             bound.Plan.Candidate with { OriginalObjects = bound.Physical[^1].Record.CandidateObjects });
     }
     private static ExtensionActivator Inventory(PayloadAcceptanceFixture f) =>
-        new(f.Package.Catalog.Contracts, f.Package.Catalog.Lease, f.Package.Catalog.Resources);
+        new(f.Package.Catalog.Contracts, f.Package.Catalog.Lease, f.Package.Catalog.Resources, null);
     private static ExtensionPhysicalJournal Physical(PayloadAcceptanceFixture f) =>
-        new(f.Package.Catalog.Instance, f.Package.Catalog.Database, f.Package.Catalog.Contracts, f.Roots);
+        new(f.Package.Catalog.Instance, f.Package.Catalog.Database, f.Package.Catalog.Contracts, f.Roots, null, null);
     private static ExtensionPayloadBinding Binding(PayloadAcceptanceFixture f) =>
         new(f.Package.Catalog.Instance, f.Package.Catalog.Database, f.Package.Catalog.Contracts, f.Roots);
 }

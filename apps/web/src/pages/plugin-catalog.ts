@@ -162,7 +162,7 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
       if (detailOwner === controller) detailLoading.value = false;
     }
   }
-  async function load(refresh = false, directory?: ExtensionDirectory): Promise<void> {
+  async function load(refresh: boolean, directory?: ExtensionDirectory): Promise<void> {
     if (!visible() || !current() || (refresh && !store.can('extensions.write'))) return;
     owner?.abort();
     const controller = new AbortController();
@@ -257,12 +257,12 @@ export function usePluginBrowser(store: AppStore, visible: () => boolean, local:
   watch(channel, () => {
     catalog.value = null;
     catalogDetails.clear();
-    if (visible()) void load();
+    if (visible()) void load(false);
   });
   watch(
     [visible, revision, () => store.state.preparationRevision],
     ([active]) => {
-      if (active) void load();
+      if (active) void load(false);
       else {
         owner?.abort();
         detailOwner?.abort();

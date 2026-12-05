@@ -2,7 +2,7 @@ namespace NexusPipeline.Core.Execution;
 
 public sealed class ExecutionAttemptCoordinator
 {
-    public async Task<AttemptReceipt> RunAsync(IExecutionAttemptSession session, CancellationToken hostStopping = default)
+    public async Task<AttemptReceipt> RunAsync(IExecutionAttemptSession session, CancellationToken hostStopping)
     {
         ArgumentNullException.ThrowIfNull(session);
         var stepIds = session.StepIds.ToArray();
@@ -24,19 +24,23 @@ public sealed class ExecutionAttemptCoordinator
                     {
                         session.PrepareNextStep(stepId);
                         stop = Stop(session, hostStopping);
-                        if (stop is not null) break;
-                        session.EnterEffect(stepId);
-                        stop = Validate(await session.ExecuteStepAsync(stepId, hostStopping).ConfigureAwait(false));
-                        if (stop is not null) break;
-                        await session.CollectStepAsync(stepId).ConfigureAwait(false);
-                        await session.RestoreStepAsync(stepId).ConfigureAwait(false);
-                        stop = Stop(session, hostStopping);
+                        stop ??= await ExecutePreparedAsync(stepId).ConfigureAwait(false);
                     } while (stop is null && await session.TryRetryAsync(stepId).ConfigureAwait(false));
                     if (stop is not null) break;
                 }
             }
             catch (OperationCanceledException) when (hostStopping.IsCancellationRequested)
             { stop = ExecutionStopReason.Interrupted; }
+
+            async ValueTask<ExecutionStopReason?> ExecutePreparedAsync(string stepId)
+            {
+                session.EnterEffect(stepId);
+                var reason = Validate(await session.ExecuteStepAsync(stepId, hostStopping).ConfigureAwait(false));
+                if (reason is not null) return reason;
+                await session.CollectStepAsync(stepId).ConfigureAwait(false);
+                await session.RestoreStepAsync(stepId).ConfigureAwait(false);
+                return Stop(session, hostStopping);
+            }
             stop ??= Stop(session, hostStopping) ?? ExecutionStopReason.Completed;
             session.FreezeDispatch(stop.Value);
             await session.CollectRemainingAsync().ConfigureAwait(false);

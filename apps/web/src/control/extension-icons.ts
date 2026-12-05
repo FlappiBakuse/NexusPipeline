@@ -1,8 +1,8 @@
 import { shallowReactive } from 'vue';
 import { boundedBytes, type ControlClient } from './client';
 import generic from '../assets/script-icons/generic.ico';
-import { abortable } from './abortable';
-import { retryRead } from './read-retry';
+import { abortable } from './control-reads';
+import { retryRead } from './client';
 import type { ExtensionState } from './extensions';
 
 type IconRevision = Pick<ExtensionState, 'extensionId' | 'installedRevision'>;
@@ -37,7 +37,9 @@ export function clearExtensionIcons(): void {
 }
 
 export async function prepareExtensionIcons(client: ControlClient, revisions: readonly IconRevision[], signal: AbortSignal,
-  ids: readonly string[] = revisions.map(item => item.extensionId)): Promise<void> {
+  ids: readonly string[] | undefined): Promise<void> {
+  if (ids === undefined) ids = revisions.map(item => item.extensionId);
+
   signal.throwIfAborted();
   const authority = client.authoritySignal;
   authority.throwIfAborted();

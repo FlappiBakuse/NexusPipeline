@@ -1,5 +1,5 @@
 import { NexusButtonElement, IconButton, NexusMenuElement, NexusSelectElement, Pager } from './action-elements.js';
-import { installValidationPresentation } from './validation-presentation.js';
+import { installValidationPresentation } from './element-base.js';
 import { NexusModalElement } from './modal-element.js';
 import { NexusSwitchElement, TextArea, NumberInput, NexusRangeElement, FilePicker, ColorPicker, TimePicker } from './input-elements.js';
 import { NexusTabsElement } from './tabs-element.js';
@@ -75,7 +75,7 @@ const elements = {
   'nexus-loading-state': LoadingState
 };
 
-export function registerElements(registry: CustomElementRegistry = customElements): void {
+export function registerElements(registry: CustomElementRegistry): void {
   installValidationPresentation(document);
   for (const [name, constructor] of Object.entries(elements)) {
     const existing = registry.get(name);

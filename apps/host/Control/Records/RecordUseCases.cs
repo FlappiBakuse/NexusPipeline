@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.Host.Control.Records;
 

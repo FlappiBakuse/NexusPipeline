@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { AppStore } from './store';
 import { locale, t } from './locale';
-import { interfaceSettings } from './interface-settings';
+import { interfaceSettings } from './settings-writes';
 import { desktop } from './desktop';
 
 export function useAppAppearance(store: AppStore) {

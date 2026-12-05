@@ -9,7 +9,7 @@ namespace NexusPipeline.Host.Control.Http;
 internal static class ControlRequestBody
 {
     internal const int MaximumBytes = StrictJson.MaximumBytes;
-    internal static async Task<ControlJsonBody> ReadAsync(HttpContext context, int maximum = MaximumBytes)
+    internal static async Task<ControlJsonBody> ReadAsync(HttpContext context, int maximum)
     {
         if (maximum is < 1 or > MaximumBytes) throw new ArgumentOutOfRangeException(nameof(maximum));
         if (context.Request.Headers.ContentEncoding.Count != 0) throw new ControlRequestException(415, "request_encoding_unsupported");
@@ -78,7 +78,7 @@ internal sealed class ControlJsonBody(JsonDocument document, byte[] owned) : IDi
 {
     internal JsonElement Root => document.RootElement;
     internal void RequireSchema(ContractReader contracts, string schemaName)
-        => contracts.RequireSchema(document, owned, schemaName);
+        => contracts.RequireSchema(document, owned, schemaName, null);
     public void Dispose()
     {
         document.Dispose();

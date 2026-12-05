@@ -54,7 +54,7 @@ public sealed class RgbCaptureTests
     public void RejectsInvalidEnvelopes(string mutation)
     {
         using var original = new MemoryStream();
-        PngScanlineEncoder.Write(original, 32, 24, (_, row) => row.AsSpan().Fill(83));
+        PngScanlineEncoder.Write(original, 32, 24, (_, row) => row.AsSpan().Fill(83), false);
         var bytes = original.ToArray(); var expectedWidth = 32;
         if (mutation == "dimensions") expectedWidth++;
         else if (mutation == "truncated") bytes = bytes[..^5];

@@ -23,7 +23,7 @@ public sealed class EffectCrashTests(ITestOutputHelper output)
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "effect-gate-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var digest = new string('a', 64);
         var journal = new RegisteredJournal(Guid.NewGuid(), Guid.NewGuid(), kind, JournalPhase.Prepared, 1,
             $"blobs/plans/{digest}.json", digest, ["fixture:gate-crash"]);
@@ -64,7 +64,7 @@ public sealed class EffectCrashTests(ITestOutputHelper output)
         Assert.Equal(readerIdentity.ProcessId, result.GetProperty("processId").GetInt32());
         var observed = result.GetProperty("gate").Deserialize<EffectGateSnapshot>()!;
         Assert.Equal(before, observed);
-        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reopen-diagnostics"));
+        var reopened = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reopen-diagnostics"), null, null);
         var registry = new OperationRecoveryStore(reopened);
         var durable = registry.ReadOperationJournal(journal.OperationId);
         Assert.Equal(journal.JournalId, durable.JournalId);

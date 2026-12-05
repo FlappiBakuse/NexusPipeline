@@ -4,15 +4,18 @@ using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
-using NexusPipeline.Platform.Storage.Secrets;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Settings;
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using NexusPipeline.Core.Configuration;
+using NexusPipeline.Host.Desktop;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Host.Lifecycle;
 
@@ -36,7 +39,7 @@ internal sealed class UpdateWindowSession : IAsyncDisposable
         HostUpdateChannel channel, UpdateWindowIntent window)
     {
         _updates = updates; _maintenance = maintenance; _channel = channel; _window = window;
-        _status = new(UpdateReleaseTrust.CurrentVersion, null, UpdateWindowPhase.Idle);
+        _status = new(UpdateReleaseTrust.CurrentVersion, null, UpdateWindowPhase.Idle, 0L, 0L, null);
         if (!updates.HasReleaseTrust)
         {
             _status = _status with { Phase = UpdateWindowPhase.Blocked, Reason = "maintenance_release_trust_unavailable" };
@@ -177,7 +180,7 @@ internal static class UpdateWindowHost
         StringComparer.OrdinalIgnoreCase.Equals(PhysicalPathPolicy.RuntimeProcessPath(), Path.Combine(root, ApplicationTree.HostEntry));
 
     internal static async Task ServeAsync(string root, HostUpdateService updates, HostMaintenanceController maintenance,
-        HostSettingsService settings, UpdateWindowIntent window, CancellationToken cancellation, int? caller = null)
+        HostSettingsService settings, UpdateWindowIntent window, CancellationToken cancellation, int? caller)
     {
         NamedPipeServerStream pipe;
         try { pipe = UpdateWindowPipe.Listen(root); }
@@ -243,7 +246,7 @@ internal static class UpdateWindowHost
             var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(root, Path.Combine(instance.RuntimeRoot, "extensions"));
-            var runtime = RuntimeReadiness.Verify(instance, contracts, lease, roots);
+            var runtime = RuntimeReadiness.Verify(instance, contracts, lease, roots, null);
             Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(roots.ExtensionPayloadRoot));
             var lifecycle = new HostLifecycle(runtime.Recovery, TimeProvider.System);
             var resources = new ResourceLeaseManager(lifecycle);
@@ -254,7 +257,7 @@ internal static class UpdateWindowHost
                 UpdateReleaseTrust.Configured(), network.CreateClient, () => settings.Read().Effective.Updates.SourceUrl);
             await using var app = WebApplication.CreateSlimBuilder().Build();
             await using var maintenance = new HostMaintenanceController(instance, runtime.Database, lease, contracts,
-                roots, lifecycle, resources, app.Lifetime, null, null);
+                roots, lifecycle, resources, app.Lifetime, null, null, null, null, null, null, 0, default, false);
             var mode = settings.Read().Effective.Desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser;
             await ServeAsync(root, updates, maintenance, settings, new(mode, true, "/"), app.Lifetime.ApplicationStopping, caller);
             return 0;
@@ -284,4 +287,59 @@ internal static class UpdateWindowHost
         }
         catch { image.Dispose(); throw; }
     }
+}
+
+internal sealed record ReadyRuntime(NexusStateDatabase Database, RecoveryIndex Recovery,
+    Platform.Notifications.NotificationStartupState? Notifications);
+
+internal static class RuntimeReadiness
+{
+    public static ReadyRuntime Verify(RuntimeInstance instance, ContractReader contracts, InstanceLease lease, PayloadApplyRoots roots,
+        Action<StartupStage>? reportProgress)
+    {
+        using var paths = DirectoryAttributeScope.Hold(instance);
+        using var identity = InstanceReadScope.Hold(instance, contracts);
+        using var executor = new Platform.Processes.ProcessIdentityScope(lease.ExecutorIdentity);
+        var trust = Platform.Maintenance.UpdateReleaseTrust.Configured();
+        reportProgress?.Invoke(StartupStage.CheckingDatabase);
+        var database = RuntimeStorage.Initialize(instance, lease);
+        reportProgress?.Invoke(StartupStage.RecoveringOperations);
+        var index = new StartupJournalRecovery(instance, contracts, database, roots, trust).Recover(lease);
+        Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
+            new Platform.Windows.StartupRegistrationEffects());
+        return new(database, index, null);
+    }
+}
+
+internal sealed class StorageAdmission(RuntimeConfigStore config, NexusStateDatabase state)
+{
+    internal bool AllowsAutomation() => AllowsAutomation(config.Read(refresh: false));
+    internal bool AllowsNotifications() => AllowsNotifications(config.Read(refresh: false));
+
+    internal object Read(bool localActions)
+    {
+        var snapshot = config.Read(true);
+        var recovery = state.Recovery;
+        var diagnostics = snapshot.Diagnostics.Concat(state.StorageDiagnostics).ToArray();
+        return new
+        {
+            mode = recovery.RequiresConfirmation ? "recovery" : diagnostics.Length > 0 ? "repair" : "ready",
+            configurationRevision = snapshot.Revision,
+            localActions,
+            diagnostics,
+            database = new { recovery.Reason, PreservedDatabase = localActions ? recovery.PreservedDatabase : null,
+                recovery.RequiresConfirmation, recovery.AcknowledgedAt },
+            automaticScheduling = AllowsAutomation(snapshot),
+            automaticNotifications = AllowsNotifications(snapshot)
+        };
+    }
+
+    private bool AllowsAutomation(RuntimeConfigSnapshot snapshot) =>
+        !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending &&
+        snapshot.Diagnostics.All(issue => issue.FileName is "interface.json" or "notifications.json");
+
+    private bool AllowsNotifications(RuntimeConfigSnapshot snapshot) =>
+        !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending && !snapshot.SettingsInvalid &&
+        !state.StorageDiagnostics.Any(issue => issue.Code == "secret_binding_manifest_unverified") &&
+        snapshot.Diagnostics.All(issue => issue.FileName != "notifications.json");
 }

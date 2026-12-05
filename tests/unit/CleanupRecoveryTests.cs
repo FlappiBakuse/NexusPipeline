@@ -10,11 +10,11 @@ public sealed class CleanupRecoveryTests
     public void RequiresUnenteredProof()
     {
         var session = new Session(Inspect(JournalPhase.Prepared));
-        Assert.Equal(FileCleanupResult.NotExecuted, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.NotExecuted, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["not-executed"], session.Events);
         session.Events.Clear();
         session.Inspection = session.Inspection with { CanProveNoEffects = false };
-        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["quarantine:cleanup_prepared_no_effect_unverified"], session.Events);
     }
 
@@ -36,7 +36,7 @@ public sealed class CleanupRecoveryTests
         {
             Items = [new("one", CleanupItemState.VerifiedUnreferenced), new("two", CleanupItemState.Unknown)]
         });
-        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["quarantine:cleanup_inventory_unverified"], session.Events);
     }
 
@@ -48,7 +48,7 @@ public sealed class CleanupRecoveryTests
             Items = [new("one", CleanupItemState.DeletedWithEvidence), new("two", CleanupItemState.VerifiedUnreferenced),
                 new("three", CleanupItemState.SkippedWithEvidence)]
         }) { Result = CleanupStepResult.SkippedReferenced };
-        Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["applying:False", "remove:two", "skip:two", "applied", "committed"], session.Events);
     }
 
@@ -70,7 +70,7 @@ public sealed class CleanupRecoveryTests
     {
         var session = new Session(Inspect(JournalPhase.Prepared) with { IsWriterObservationComplete = false, Writers = WriterState.Unknown });
         var cleanup = new FileCleanupRecovery(session);
-        Assert.Equal(FileCleanupResult.Quarantined, recover ? cleanup.Recover() : cleanup.Execute());
+        Assert.Equal(FileCleanupResult.Quarantined, recover ? cleanup.Recover(false) : cleanup.Execute());
         Assert.Equal(["quarantine:cleanup_writer_stop_unconfirmed"], session.Events);
     }
 
@@ -79,7 +79,7 @@ public sealed class CleanupRecoveryTests
     {
         var session = new Session(Inspect(JournalPhase.Quarantined));
         var cleanup = new FileCleanupRecovery(session);
-        Assert.Equal(FileCleanupResult.Quarantined, cleanup.Recover());
+        Assert.Equal(FileCleanupResult.Quarantined, cleanup.Recover(false));
         Assert.Empty(session.Events);
         Assert.Equal(FileCleanupResult.Cleaned, cleanup.Recover(isExplicitQuarantineRecovery: true));
         Assert.Equal(["applying:True", "remove:one", "applied", "committed"], session.Events);
@@ -89,11 +89,11 @@ public sealed class CleanupRecoveryTests
     public void RequiresTerminalItems()
     {
         var session = new Session(Inspect(JournalPhase.Applied));
-        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.Quarantined, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["quarantine:cleanup_applied_items_incomplete"], session.Events);
         session.Events.Clear();
         session.Inspection = session.Inspection with { Items = [new("one", CleanupItemState.DeletedWithEvidence)] };
-        Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["committed"], session.Events);
     }
 
@@ -101,11 +101,11 @@ public sealed class CleanupRecoveryTests
     public void KeepsCommittedDeletions()
     {
         var session = new Session(Inspect(JournalPhase.Committed) with { DatabaseAgrees = false, CanReconcileRecordedCommit = true });
-        Assert.Equal(FileCleanupResult.AlreadyCompleted, new FileCleanupRecovery(session).Recover());
+        Assert.Equal(FileCleanupResult.AlreadyCompleted, new FileCleanupRecovery(session).Recover(false));
         Assert.Equal(["reconcile"], session.Events);
         session.Events.Clear();
         session.Inspection = session.Inspection with { CanReconcileRecordedCommit = false };
-        Assert.Throws<InvalidOperationException>(() => new FileCleanupRecovery(session).Recover());
+        Assert.Throws<InvalidOperationException>(() => new FileCleanupRecovery(session).Recover(false));
         Assert.Empty(session.Events);
     }
 

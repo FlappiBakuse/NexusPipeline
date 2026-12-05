@@ -17,7 +17,7 @@ public sealed class ExtensionApplyTests
             ManifestSha256 = changed == "manifest" ? new string('d', 64) : current.Package.ManifestSha256
         };
         var error = Assert.Throws<ExtensionApplyException>(() => ExtensionApplyPolicy.Freeze(
-            new(ExtensionApplyAction.Upgrade, "fixture-plugin", 7, candidate), current, false, ExtensionObservedActivity.None));
+            new(ExtensionApplyAction.Upgrade, "fixture-plugin", 7, candidate), current, false, ExtensionObservedActivity.None, false));
         Assert.Equal("extension_same_version_content_changed", error.ReasonCode);
     }
 
@@ -29,7 +29,7 @@ public sealed class ExtensionApplyTests
         var original = upgrade ? Original() : null;
         var candidate = Package("0.5.1");
         var plan = ExtensionApplyPolicy.Freeze(new(upgrade ? ExtensionApplyAction.Upgrade : ExtensionApplyAction.Install,
-            "fixture-plugin", original?.Revision ?? 0, candidate), original, false, ExtensionObservedActivity.None);
+            "fixture-plugin", original?.Revision ?? 0, candidate), original, false, ExtensionObservedActivity.None, false);
         Assert.False(plan.MustActivateCandidate);
         Assert.False(plan.MustDeactivateExistingScope);
         var decision = ApplyCompletionPolicy.Decide(plan,
@@ -45,7 +45,7 @@ public sealed class ExtensionApplyTests
     public void ClosesObservedScopes(bool active)
     {
         var plan = ExtensionApplyPolicy.Freeze(new(ExtensionApplyAction.Remove, "fixture-plugin", 7, null),
-            Original(), true, active ? ExtensionObservedActivity.Active : ExtensionObservedActivity.None);
+            Original(), true, active ? ExtensionObservedActivity.Active : ExtensionObservedActivity.None, false);
         Assert.Equal(active, plan.MustDeactivateExistingScope); Assert.False(plan.MustActivateCandidate);
         var decision = ApplyCompletionPolicy.Decide(plan,
             new(ExtensionPayloadObservation.OwnedTargetRemoved, active ? ExtensionScopeClosure.Stopped : ExtensionScopeClosure.NotRequired,
@@ -65,7 +65,7 @@ public sealed class ExtensionApplyTests
         ExtensionApplyDisposition expected, bool isEnabled)
     {
         var plan = ExtensionApplyPolicy.Freeze(new(ExtensionApplyAction.Upgrade, "fixture-plugin", 7, Package("0.5.1")),
-            Original(), true, ExtensionObservedActivity.Active);
+            Original(), true, ExtensionObservedActivity.Active, false);
         var decision = ApplyCompletionPolicy.Decide(plan,
             new(ExtensionPayloadObservation.CandidateInstalled, ExtensionScopeClosure.Stopped, activation));
         Assert.Equal(expected, decision.Disposition);
@@ -79,7 +79,7 @@ public sealed class ExtensionApplyTests
     {
         var action = payload == ExtensionPayloadObservation.CandidateInstalled ? ExtensionApplyAction.Upgrade : ExtensionApplyAction.Remove;
         var plan = ExtensionApplyPolicy.Freeze(new(action, "fixture-plugin", 7, action == ExtensionApplyAction.Upgrade ? Package("0.5.1") : null),
-            Original(), false, ExtensionObservedActivity.Active);
+            Original(), false, ExtensionObservedActivity.Active, false);
         var decision = ApplyCompletionPolicy.Decide(plan,
             new(payload, ExtensionScopeClosure.Unknown, ExtensionActivationObservation.NotAttempted));
         Assert.Equal(ExtensionApplyDisposition.Unverified, decision.Disposition);
@@ -91,10 +91,10 @@ public sealed class ExtensionApplyTests
     {
         Assert.Equal("extension_activity_unverified", Assert.Throws<ExtensionApplyException>(() => ExtensionApplyPolicy.Freeze(
             new(ExtensionApplyAction.Upgrade, "fixture-plugin", 7, Package("0.5.1")), Original(), false,
-            ExtensionObservedActivity.Unknown)).ReasonCode);
+            ExtensionObservedActivity.Unknown, false)).ReasonCode);
         Assert.Equal("extension_installed_revision_conflict", Assert.Throws<ExtensionApplyException>(() => ExtensionApplyPolicy.Freeze(
             new(ExtensionApplyAction.Remove, "fixture-plugin", 6, null), Original(), false,
-            ExtensionObservedActivity.None)).ReasonCode);
+            ExtensionObservedActivity.None, false)).ReasonCode);
     }
 
     private static ExtensionPackageIdentity Package(string version = "0.5.0") =>
@@ -108,7 +108,7 @@ public sealed class ApplyPublicationTests
     public void DefersScopePublication()
     {
         var plan = ExtensionApplyPolicy.Freeze(new(ExtensionApplyAction.Install, "fixture-plugin", 0, Package()),
-            null, true, ExtensionObservedActivity.None);
+            null, true, ExtensionObservedActivity.None, false);
         var decision = ApplyCompletionPolicy.Decide(plan, new(ExtensionPayloadObservation.CandidateInstalled,
             ExtensionScopeClosure.NotRequired, ExtensionActivationObservation.PreparedForPublication));
         Assert.Equal(ExtensionApplyDisposition.WaitForPublication, decision.Disposition);
@@ -124,7 +124,7 @@ public sealed class ApplyPublicationTests
     {
         var original = new ExtensionInstalledRevision(4, true, Package());
         var plan = ExtensionApplyPolicy.Freeze(new(ExtensionApplyAction.Upgrade, "fixture-plugin", 4, Package()),
-            original, true, ExtensionObservedActivity.Active);
+            original, true, ExtensionObservedActivity.Active, false);
         var decision = ApplyCompletionPolicy.Decide(plan, new(ExtensionPayloadObservation.CandidateInstalled,
             ExtensionScopeClosure.Unknown, ExtensionActivationObservation.PreparedForPublication));
         Assert.Equal(ExtensionApplyDisposition.Unverified, decision.Disposition);
@@ -138,7 +138,7 @@ public sealed class ApplyPublicationTests
     {
         var original = new ExtensionInstalledRevision(4, true, Package());
         var plan = ExtensionApplyPolicy.Freeze(new(remove ? ExtensionApplyAction.Remove : ExtensionApplyAction.Upgrade,
-            "fixture-plugin", 4, remove ? null : Package()), original, false, ExtensionObservedActivity.None);
+            "fixture-plugin", 4, remove ? null : Package()), original, false, ExtensionObservedActivity.None, false);
         var decision = ApplyCompletionPolicy.Decide(plan, new(remove ? ExtensionPayloadObservation.OwnedTargetRemoved :
             ExtensionPayloadObservation.CandidateInstalled, ExtensionScopeClosure.NotRequired, ExtensionActivationObservation.PreparedForPublication));
         Assert.Equal(ExtensionApplyDisposition.Unverified, decision.Disposition); Assert.False(decision.IsEnabled);

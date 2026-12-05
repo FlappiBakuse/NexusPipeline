@@ -6,7 +6,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Media;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -29,7 +29,7 @@ public sealed class AndroidMediaTests
             var activation = new ExtensionActivation("live-fixture");
             using var registration = fixture.LiveMedia.Previews.Register(activation, "android", fixture.LiveMedia);
             activation.Publish();
-            var running = fixture.Consumer.RunNextAsync();
+            var running = fixture.Consumer.RunNextAsync(default);
             try
             {
                 await RequireMainAsync(fixture, running);
@@ -43,8 +43,8 @@ public sealed class AndroidMediaTests
                     await Assert.ThrowsAsync<Xunit.Sdk.DoesNotContainException>(witness.RequireNoPngAsync);
                 }
                 using var writes = new PreviewWriteWatch(fixture.Source.Instance.RuntimeRoot);
-                var first = await preview.CaptureAsync();
-                var second = await preview.CaptureAsync();
+                var first = await preview.CaptureAsync(default);
+                var second = await preview.CaptureAsync(default);
                 Assert.Equal(3, first.Width); Assert.Equal(2, first.Height);
                 var directory = fixture.ScreenshotDirectory ?? fixture.Directory;
                 var original = File.ReadAllBytes(Path.Combine(directory, "fixture-screenshot.png"));
@@ -62,7 +62,7 @@ public sealed class AndroidMediaTests
                 Assert.Equal(mumu ? 3 : 0, saved.Commands.Length);
                 var captured = ReadCaptures(directory);
                 Assert.Equal(3, captured);
-                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync().AsTask());
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync(default).AsTask());
                 fixture.VerifyOriginal(); Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
             }
             finally

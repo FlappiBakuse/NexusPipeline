@@ -1,6 +1,7 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,7 +20,7 @@ public sealed class CommittedRecognitionTests
             .ReadAllRevisions(fixture.Accepted.JournalId).Select(item => item.Export()).ToArray();
         var target = NexusPipeline.Platform.Storage.PhysicalObjectIdentity.Read(fixture.Target);
         var index = new StartupJournalRecovery(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts,
-            fixture.Package.Catalog.Database, fixture.Roots).Recover(fixture.Package.Catalog.Lease);
+            fixture.Package.Catalog.Database, fixture.Roots, null).Recover(fixture.Package.Catalog.Lease);
         Assert.True(index.Current.IsReady);
         Assert.Equal(target, NexusPipeline.Platform.Storage.PhysicalObjectIdentity.Read(fixture.Target));
         var after = new OperationStateStore(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Contracts)

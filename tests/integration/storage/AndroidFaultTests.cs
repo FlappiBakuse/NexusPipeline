@@ -4,8 +4,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -33,7 +33,7 @@ public sealed class AndroidFaultTests
             var source = fixture.Source;
             var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
             var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-                fixture.Base.Resources, fixture.Base.Index, accepted, observer);
+                fixture.Base.Resources, fixture.Base.Index, accepted, observer, null, null, null, null, null);
             Exception? original = null;
             try
             {
@@ -100,11 +100,11 @@ public sealed class AndroidFaultTests
             }
             projection.OnCommitted(receipt);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             if (fault == "dimensions")
             {
                 fixture.Base.Execute($"UPDATE main.execution_image_entries SET width=width+1 WHERE attempt_id='{receipt.Facts.AttemptId:D}';");
-                Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)));
+                Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
             }
             else if (fault == "source")
@@ -115,7 +115,7 @@ public sealed class AndroidFaultTests
                 File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(node));
                 try
                 {
-                    Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)));
+                    Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)));
                     Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
                 }
                 finally { File.WriteAllBytes(path, original); }

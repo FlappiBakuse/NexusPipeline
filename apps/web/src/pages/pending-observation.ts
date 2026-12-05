@@ -30,7 +30,7 @@ export function usePendingObservation(options: {
   let running = false, disposed = false, attempts = 0, lastRead = 0;
   const delays = [0, 250, 1000, 3000];
   const cancel = () => { clearTimeout(timer); timer = undefined; };
-  function refresh(event = false): void {
+  function refresh(event: boolean): void {
     cancel();
     const id = options.key();
     if (disposed || !id || !options.visible() || document.visibilityState === 'hidden') {
@@ -48,13 +48,14 @@ export function usePendingObservation(options: {
       attempts++;
       lastRead = Date.now();
       try { await options.read(); }
+      // lint-allow: LLM_NO_SILENT_CATCH - Retry the pending operation read at the next scheduled observation without replaying the write.
       catch { /* A failed read leaves the original operation pending for the next observation. */ }
-      finally { running = false; refresh(); }
+      finally { running = false; refresh(false); }
     }, Math.max(0, lastRead + delay - Date.now()));
   }
-  const resume = () => { attempts = 0; lastRead = 0; refresh(); };
+  const resume = () => { attempts = 0; lastRead = 0; refresh(false); };
   watch([options.key, options.visible, options.allowed], resume, { immediate: true });
-  watch(options.busy, () => refresh());
+  watch(options.busy, () => refresh(false));
   if (options.event) watch(options.event, () => refresh(true));
   onMounted(() => {
     document.addEventListener('visibilitychange', resume);

@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -42,8 +41,8 @@ internal sealed class MaintenanceStartupJob : IDisposable
     }
 
     internal OwnedWorkerIdentity Start(string executable, IReadOnlyList<string> arguments, string workingDirectory,
-        Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output = null,
-        MaintenanceStartupRole role = MaintenanceStartupRole.HelperBootstrap)
+        Guid instanceId, Guid attemptId, Action<OwnedWorkerIdentity> persistBeforeExecution, OwnedProcessOutput? output,
+        MaintenanceStartupRole role)
     {
         lock (_gate)
         {
@@ -181,19 +180,11 @@ internal sealed class MaintenanceStartupJob : IDisposable
             if (_root is null || identity != _rootIdentity || timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1)) throw Invalid();
             process = _root.Process;
         }
-        var elapsed = Stopwatch.StartNew();
-        while (elapsed.Elapsed < timeout)
-        {
-            var wait = JobNative.WaitForSingleObject(process, 0);
-            if (wait == 0)
-            {
-                if (!JobNative.GetExitCodeProcess(process, out var code)) throw Failure();
-                return unchecked((int)code);
-            }
-            if (wait != 258) throw Failure();
-            await Task.Delay(20).ConfigureAwait(false);
-        }
-        return null;
+        using var signal = new OwnedWorkerJob.RootProcessWait(process);
+        try { await signal.Exit.WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException) { return null; }
+        if (!JobNative.GetExitCodeProcess(process, out var code)) throw Failure();
+        return unchecked((int)code);
     }
 
     internal Task<bool> StopAsync(TimeSpan timeout)
@@ -228,15 +219,20 @@ internal sealed class MaintenanceStartupJob : IDisposable
         var count = GetAccounting().TotalProcesses;
         using var drain = new JobProcessDrain(_job, ActiveProcessIds(), retained);
         if (!JobNative.TerminateJobObject(_job, 1)) throw Failure();
-        var elapsed = Stopwatch.StartNew();
-        while (elapsed.Elapsed < timeout)
+        using var deadline = new CancellationTokenSource(timeout);
+        try
         {
-            var accounting = GetAccounting();
-            if (accounting.TotalProcesses != count || !drain.IsComplete) return false;
-            if (accounting.ActiveProcesses == 0 && ActiveProcessIds().Count == 0 && drain.AllSignaled) return true;
-            await Task.Delay(20).ConfigureAwait(false);
+            while (true)
+            {
+                var changed = _observer.FamilyChanged.Observe();
+                var accounting = GetAccounting();
+                if (accounting.TotalProcesses != count || !drain.IsComplete) return false;
+                if (accounting.ActiveProcesses == 0 && ActiveProcessIds().Count == 0 && drain.AllSignaled) return true;
+                if (!await drain.WaitForExitOrChangeAsync(changed, deadline.Token).ConfigureAwait(false))
+                    await changed.WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
         }
-        return false;
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return false; }
     }
 
     public void Dispose()

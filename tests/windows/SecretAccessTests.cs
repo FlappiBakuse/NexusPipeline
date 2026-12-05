@@ -11,7 +11,7 @@ public sealed class SecretAccessTests
     public void ProtectsCredentialIdentity()
     {
         using var fixture = SecretTestRuntime.Create();
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var query = connection.CreateCommand();
         query.CommandText = "SELECT ciphertext FROM main.secret_credential_key WHERE singleton=1;";
         Assert.InRange(Assert.IsType<byte[]>(query.ExecuteScalar()).Length, 33, 4096);

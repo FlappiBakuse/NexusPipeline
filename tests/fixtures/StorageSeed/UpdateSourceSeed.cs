@@ -6,9 +6,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -65,7 +65,7 @@ internal static class UpdateSourceSeed
             command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D"));
             if (command.ExecuteNonQuery() != 1) throw new IOException("fixture_feed_acceptance_failed");
             UpdateFeedRows.Accept(connection, transaction, saved, 1, identity.OperationId); return true;
-        });
+        }, false);
         var archive = blobs.PersistContent(zipPath, new("payload.zip", FileObjectKind.File, zipBytes.Length, Digest(zipBytes)), default);
         var source = new HostUpdateSource(UpdateSourceCodec.Format, 1, instance.InstanceId, plan.OperationId, plan.JournalId,
             saved, hostVersion, blobs.PersistPlan(manifest), archive, timing, window);

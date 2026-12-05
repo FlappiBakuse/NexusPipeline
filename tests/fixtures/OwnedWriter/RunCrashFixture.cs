@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -6,9 +7,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class RunCrashFixture
@@ -32,9 +33,9 @@ internal static class RunCrashFixture
             var owner = Guid.Parse(parent.OperationId); var instance = new InstanceRoot(new()).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "run-owner-diagnostics"),
-                new JournalStartupAdmission(instance, new()));
+                new JournalStartupAdmission(instance, new(), null, null, null), null);
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions"))).Recover(lease);
+                new(Path.GetDirectoryName(inputPath)!, Path.Combine(runtime, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var codec = new ExecutionPlanCodec(instance, new(), new(instance, new()));
             var reference = parent.ExecutionPlan;
@@ -43,13 +44,13 @@ internal static class RunCrashFixture
             var stepId = execution.Plan.ReadWire().Steps[0].StepId;
             using var root = resources.TryAcquire(owner, preparation.Claims(execution.Plan, stepId, request)).Lease
                 ?? throw new IOException("fixture_run_claims_rejected");
-            using var prepared = preparation.Prepare(root, owner, execution.Plan, stepId, request);
+            using var prepared = preparation.Prepare(root, owner, execution.Plan, stepId, request, default);
             var children = prepared.Use(items => items.Select(item => item.Reference).OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray());
             var expected = parent.ConfigurationPlans.Where(item => item.StepId == stepId)
                 .Select(item => new BlobReference(item.Plan.RelativePath, item.Plan.SizeBytes, item.Plan.Sha256))
                 .OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray();
             if (!children.SequenceEqual(expected)) throw new IOException("fixture_run_child_references_changed");
-            new RunAttemptAcceptance(instance, new(), database).Accept(new(owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
+            new RunAttemptAcceptance(instance, new(), database, null).Accept(new(owner, subject, new('b', 64), "fixture.run"), parent, DateTimeOffset.UtcNow);
             var store = new ConfigurationRunStore(instance, database, new()); var parentId = Guid.Parse(parent.JournalId);
             var session = store.Begin(ConfigurationRunStore.BeginIdentity(sessionId, subject, parentId, stepId, prepared), parentId, stepId, prepared, DateTimeOffset.UtcNow);
             if (point.StartsWith("intent-", StringComparison.Ordinal))
@@ -75,13 +76,13 @@ internal static class RunCrashFixture
         var registry = new OperationRecoveryStore(database);
         var parent = registry.ReadSnapshot().Journals.Single(item => item.JournalId == session.ParentJournalId);
         new JournalEffectGate(database).SealUnentered(parent, 1);
-        var exchange = new ConfigurationEditExchange(instance, database, new());
+        var exchange = new ConfigurationEditExchange(instance, database, new(), null);
         foreach (var resource in session.Resources)
             if (exchange.Restore(resource.JournalId) != ConfigurationRecoveryResult.NotExecuted)
                 throw new IOException("fixture_run_no_job_restoration_failed");
-        new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, new())), index).VerifyAndPublish();
-        ConfigurationRecoveryHolds.Publish(database, index);
-        var completion = new RunCompletionService(instance, database, new(), lease, resources, index);
+        new RecoveryCoordinator(registry, new OperationStateRecoveryEvidence(instance, new(instance, new()), null), index, null).VerifyAndPublish();
+        ConfigurationRecoveryHolds.Publish(database, index, null);
+        var completion = new RunCompletionService(instance, database, new(), lease, resources, index, null);
         if (point == "intent-fulfilled")
         {
             var result = completion.CompleteInterrupted(operationId, subject, session.SessionId);
@@ -126,8 +127,8 @@ internal static class RunCrashFixture
         ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children)
     {
         using var writer = new RunWriterProcess(instance, database, new(), lease, session.SessionId, subject);
-        var exchange = new ConfigurationEditExchange(instance, database, new());
-        foreach (var resource in session.Resources) exchange.Install(resource.JournalId);
+        var exchange = new ConfigurationEditExchange(instance, database, new(), null);
+        foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
         store.MarkRunning(session.SessionId, subject, 1);
         var root = writer.Start(); var ready = await WaitNativeAsync(nativeReport);
         if (root.ProcessId != ready.GetProperty("processId").GetInt32()) throw new IOException("fixture_run_root_unbound");
@@ -138,7 +139,7 @@ internal static class RunCrashFixture
         if (!stopped.WasExecuted) throw new IOException("fixture_run_was_not_executed");
         session = store.Read(session.SessionId, subject)!;
         if (session.ClosedElapsedMilliseconds is not >= 15000) throw new IOException("fixture_run_duration_not_due");
-        var recorder = new EditOutputRecorder(instance, database, new(), lease);
+        var recorder = new EditOutputRecorder(instance, database, new(), lease, null);
         foreach (var resource in session.Resources) recorder.Seal(resource.JournalId, stopped);
         if (point == "restored")
             foreach (var resource in session.Resources)

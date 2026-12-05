@@ -6,7 +6,7 @@ using Microsoft.Win32;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -28,8 +28,8 @@ public sealed class InstallerCheckpointTests
                 .Select(name => (name, key.GetValueKind(name), key.GetValue(name) as string)).ToArray();
         }
         var nativeBefore = ReadNativeRegistry();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        var created = store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        var created = store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         var prepared = store.Read(fixture.Application, transaction);
         Assert.Equal("prepared", prepared.Stage); Assert.Equal(created.TransactionId, prepared.TransactionId);
         Assert.Equal("installation", prepared.Scope);
@@ -75,8 +75,8 @@ public sealed class InstallerCheckpointTests
     public void RecordsMissingManager()
     {
         using var fixture = new InstallerMetadataFixture(seed: false); Directory.CreateDirectory(fixture.Application);
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        var created = store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        var created = store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         var original = InstallerSnapshotCodec.Decode(created.Before, fixture.Application);
         Assert.Null(original.Directories.Single(directory => directory.Role == "manager").Identity);
         Assert.Equal(created.ManagerIdentity, PhysicalObjectIdentity.Read(fixture.Paths.ManagerRoot));
@@ -87,8 +87,8 @@ public sealed class InstallerCheckpointTests
     public void RequiresStoppedWriters()
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         var path = Path.Combine(fixture.Paths.ManagerRoot, "metadata-checkpoint", "prepared.protected");
         var bytes = File.ReadAllBytes(path);
         Assert.Throws<IOException>(() => store.RequireStopped(fixture.Application, transaction));
@@ -103,9 +103,9 @@ public sealed class InstallerCheckpointTests
     public void RejectsForeignContext(string fault)
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        store.Create(fixture.Application, transaction, new('a', 64), Parent());
-        if (fault == "profile") store = new(fixture.Paths, "production");
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
+        if (fault == "profile") store = new(fixture.Paths, "production", "installation");
         if (fault == "scope") store = new(fixture.Paths, "test", "ownership");
         Assert.Throws<IOException>(() => store.Read(fault == "root" ? Path.Combine(fixture.Root, "other") : fixture.Application,
             fault == "transaction" ? Guid.NewGuid() : transaction));
@@ -123,8 +123,8 @@ public sealed class InstallerCheckpointTests
     public void PreservesUnknownCheckpoint(string fault)
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        var frame = store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        var frame = store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         var directory = Path.Combine(fixture.Paths.ManagerRoot, "metadata-checkpoint");
         var path = Path.Combine(directory, "prepared.protected");
         if (fault is "format" or "scope" or "numeric-string" or "extra")
@@ -135,7 +135,7 @@ public sealed class InstallerCheckpointTests
             if (fault == "numeric-string") value["version"] = "1";
             if (fault == "extra") value["foreign"] = true;
             File.WriteAllBytes(path, WindowsDataProtection.Transform(JsonSerializer.SerializeToUtf8Bytes(value),
-                Encoding.UTF8.GetBytes("nexus.installer.checkpoint/v1/1"), protect: true));
+                Encoding.UTF8.GetBytes("nexus.installer.checkpoint/v1/1"), protect: true, maximumOutputBytes: 1048576));
         }
         if (fault == "ciphertext") File.WriteAllBytes(path, [1, 2, 3]);
         if (fault == "member") File.WriteAllText(Path.Combine(directory, "foreign.txt"), "Retained foreign bytes");
@@ -156,8 +156,8 @@ public sealed class InstallerCheckpointTests
     public void BindsObservedFrame()
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         var observed = store.Observe(fixture.Application, transaction);
         var path = Path.Combine(fixture.Paths.ManagerRoot, "metadata-checkpoint", "observed.protected");
         var bytes = InstallerCheckpointCodec.Seal(observed with { ParentSha256 = new('b', 64) });
@@ -170,8 +170,8 @@ public sealed class InstallerCheckpointTests
     public void RejectsChangedObservation()
     {
         using var fixture = new InstallerMetadataFixture();
-        var store = new InstallerCheckpointStore(fixture.Paths, "test"); var transaction = Guid.NewGuid();
-        store.Create(fixture.Application, transaction, new('a', 64), Parent());
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation"); var transaction = Guid.NewGuid();
+        store.Create(fixture.Application, transaction, new('a', 64), Parent(), null, null, null);
         store.Observe(fixture.Application, transaction);
         File.WriteAllBytes(fixture.Engine, [1, 4, 7]);
         Assert.Throws<IOException>(() => store.Observe(fixture.Application, transaction));

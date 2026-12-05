@@ -1,12 +1,7 @@
 using Microsoft.Data.Sqlite;
-using System.Runtime.ExceptionServices;
-using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Core.Execution;
+using NexusPipeline.Platform.Processes;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -27,7 +22,7 @@ internal static class JournalResourceClaims
 
     internal static IReadOnlyDictionary<string, ResourceClaimMode> Read(NexusStateDatabase database, Guid journalId)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         return ReadInside(connection, transaction, journalId);
     }
@@ -35,7 +30,7 @@ internal static class JournalResourceClaims
     internal static IReadOnlyDictionary<string, ResourceClaimMode> ReadInside(SqliteConnection connection,
         SqliteTransaction transaction, Guid journalId) => ReadBatch(connection, transaction, [journalId])[journalId];
 
-    private static Dictionary<Guid, Dictionary<string, ResourceClaimMode>> ReadBatch(SqliteConnection connection,
+    internal static Dictionary<Guid, Dictionary<string, ResourceClaimMode>> ReadBatch(SqliteConnection connection,
         SqliteTransaction transaction, IReadOnlyList<Guid> journals)
     {
         if (journals.Count is < 1 or > 128 || journals.Distinct().Count() != journals.Count)
@@ -61,113 +56,43 @@ internal static class JournalResourceClaims
         }
         return result;
     }
+}
 
-    internal static void VerifyInventory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots? payloadRoots = null)
+internal static class JournalWriterPolicy
+{
+    internal static void Require(JournalWriter writer)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        VerifyScope(instance, database, contracts, OperationRecoveryStore.ReadHistoryInside(connection, transaction), payloadRoots);
-    }
-
-    internal static void VerifyScope(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        IEnumerable<RegisteredJournal> registered, PayloadApplyRoots? payloadRoots = null,
-        IReadOnlyDictionary<Guid, Dictionary<string, ResourceClaimMode>>? capturedClaims = null)
-    {
-        using var connection = capturedClaims is null ? DatabaseConnections.Open(database.DatabasePath, readOnly: true) : null;
-        using var transaction = connection is null ? null : DatabaseConnections.BeginRead(connection);
-        foreach (var batch in registered.Chunk(128))
-        {
-            var claims = capturedClaims ?? ReadBatch(connection!, transaction!, batch.Select(item => item.JournalId).ToArray());
-            VerifyBatch(instance, database, contracts, batch, journal => Verify(journal, claims[journal.JournalId]));
-        }
-
-        void Verify(RegisteredJournal journal, IReadOnlyDictionary<string, ResourceClaimMode> actual)
-        {
-            if (journal.Kind == JournalKind.RunAttempt)
-            {
-                VerifyAttempt(instance, database, contracts, journal, actual);
-                return;
-            }
-            if (journal.Kind == JournalKind.ExtensionApply)
-            {
-                var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
-                var reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
-                var payload = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadRegistered(reference, journal, out var source);
-                if (payload.ExtensionSource is null || source is null) throw new IOException("extension_payload_source_required");
-                if (source.Claims.Length != actual.Count || source.Claims.Any(claim =>
-                    !actual.TryGetValue(claim.ResourceKey, out var mode) || mode != claim.Mode))
-                    throw new IOException("journal_resource_claims_unbound");
-                return;
-            }
-            if (journal.Kind == JournalKind.FileCleanup)
-            {
-                var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
-                var cleanup = CleanupJournalBinding.ReadPlan(instance, contracts, journal, database, roots);
-                if (cleanup.ExtensionWork is null && actual.Count != 0) throw new IOException("journal_resource_claim_kind_invalid");
-                return;
-            }
-            if (journal.Kind is not (JournalKind.ConfigEdit or JournalKind.ConfigExchange))
-            {
-                if (actual.Count != 0) throw new IOException("journal_resource_claim_kind_invalid");
-                return;
-            }
-            var plan = new ConfigurationPlanCodec(instance, contracts, new(instance, contracts)).ReadStructure(
-                RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest));
-            var controlled = plan.Editor is not null || plan.Kind == JournalKind.ConfigExchange && plan.RunState is not null && plan.EditPolicy is not null && !plan.PhysicalClaims.IsDefaultOrEmpty;
-            var expected = !controlled ? new Dictionary<string, ResourceClaimMode>(StringComparer.Ordinal) :
-                journal.ResourceKeys.ToDictionary(key => key, key => key is "automation:definitions" or "runtime:payloads" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation, StringComparer.Ordinal);
-            foreach (var claim in plan.PhysicalClaims)
-            {
-                if (!expected.ContainsKey(claim.ResourceKey)) throw new IOException("configuration_physical_claims_unregistered");
-                expected[claim.ResourceKey] = claim.Mode;
-            }
-            if (expected.Count != actual.Count || expected.Any(item => !actual.TryGetValue(item.Key, out var mode) || mode != item.Value))
-                throw new IOException("journal_resource_claims_unbound");
-        }
-    }
-
-    private static void VerifyBatch(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        RegisteredJournal[] batch, Action<RegisteredJournal> verify)
-    {
-        ExceptionDispatchInfo? failure = null;
-        Parallel.ForEach(batch, new ParallelOptions { MaxDegreeOfParallelism = 4 },
-            () => new HistoryReadScope(instance, database, contracts),
-            (journal, loop, scope) =>
-            {
-                try { verify(journal); }
-                catch (Exception error)
-                {
-                    Interlocked.CompareExchange(ref failure, ExceptionDispatchInfo.Capture(error), null);
-                    loop.Stop();
-                }
-                return scope;
-            }, scope => scope.Dispose());
-        failure?.Throw();
-    }
-
-    internal static void VerifyAttempt(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        RegisteredJournal journal, IReadOnlyDictionary<string, ResourceClaimMode>? actual = null)
-    {
-        actual ??= Read(database, journal.JournalId);
-        var blobs = new RuntimePayloadStore(instance, contracts);
-        var reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
-        if (database.AttemptReads?.Find(journal.JournalId)?.ReadPlanMetadata(journal, reference) is { } owned)
-        {
-            VerifyAttempt(journal, owned.Plan, owned.Total, actual);
-            return;
-        }
-        using var bound = new AttemptPlanCodec(instance, contracts, blobs).ReadBound(reference);
-        VerifyAttempt(journal, bound.Plan, bound.Total, actual);
-    }
-
-    internal static void VerifyAttempt(RegisteredJournal journal, RunAttemptPlan attempt, ExecutionPlan total,
-        IReadOnlyDictionary<string, ResourceClaimMode> actual)
-    {
-        var claims = ExecutionPlanResources.Claims(total);
-        if (journal.Kind != JournalKind.RunAttempt || attempt.OperationId != journal.OperationId.ToString("D") ||
-            attempt.JournalId != journal.JournalId.ToString("D") || !claims.Select(claim => claim.ResourceKey).SequenceEqual(journal.ResourceKeys) ||
-            claims.Length != actual.Count || claims.Any(claim => !actual.TryGetValue(claim.ResourceKey, out var mode) || mode != claim.Mode))
-            throw new IOException("journal_resource_claims_unbound");
+        if (writer is null || writer.Process is not { } process || writer.WriterId == Guid.Empty || process.ProcessId < 1 ||
+            process.CreatedAtUtc.Kind != DateTimeKind.Utc || process.CreatedAtUtc.ToFileTimeUtc() < 1 ||
+            string.IsNullOrEmpty(process.UserSid) || !process.UserSid.StartsWith("S-1-", StringComparison.Ordinal) ||
+            process.UserSid.Length > 184 || process.UserSid.Contains('\0') || string.IsNullOrEmpty(process.ImagePath) ||
+            process.ImagePath.Length > 32767 || PhysicalPathPolicy.NormalizeSyntax(process.ImagePath) != process.ImagePath ||
+            !FileEffectRows.IsDigest(process.ImageSha256)) throw new IOException("journal_writer_identity_invalid");
     }
 }
 
+public sealed record JournalWriter(Guid WriterId, ProcessIdentity Process);
+public sealed record WriterStopObservation(bool IsComplete, WriterState State);
+
+internal static class JournalWriterRegistration
+{
+    private static readonly Lazy<JournalWriter> Current = new(() => OperatingSystem.IsWindows()
+        ? new(Guid.NewGuid(), ProcessIdentityReader.Read(Environment.ProcessId)) : throw new PlatformNotSupportedException());
+    internal static JournalWriter CurrentWriter => Current.Value;
+
+    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, Guid journalId, JournalWriter writer)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "INSERT INTO main.journal_writers VALUES($journal,$writer,$pid,$created,$path,$hash,$sid,$elevated);";
+        command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
+        command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));
+        command.Parameters.AddWithValue("$pid", writer.Process.ProcessId);
+        command.Parameters.AddWithValue("$created", writer.Process.CreatedAtUtc.ToFileTimeUtc());
+        command.Parameters.AddWithValue("$path", writer.Process.ImagePath);
+        command.Parameters.AddWithValue("$hash", writer.Process.ImageSha256);
+        command.Parameters.AddWithValue("$sid", writer.Process.UserSid);
+        command.Parameters.AddWithValue("$elevated", writer.Process.IsElevated ? 1 : 0);
+        command.ExecuteNonQuery();
+    }
+}

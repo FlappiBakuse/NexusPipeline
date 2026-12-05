@@ -1,5 +1,5 @@
 import { ControlClient, ControlFailure, objectValue } from '../../apps/web/src/control/client';
-import { retryRead } from '../../apps/web/src/control/read-retry';
+import { retryRead } from '../../apps/web/src/control/client';
 
 export async function readRetryContract(): Promise<string[]> {
   const checks: string[] = [];
@@ -17,8 +17,8 @@ export async function readRetryContract(): Promise<string[]> {
   const decoded = await retryRead(() => invalid.read(path, objectValue), signal).catch(error => error);
   check(decoded instanceof TypeError && requests === 1, 'a fixed decoder fault makes one read');
 
-  for (const failure of [new ControlFailure(409, 'resource_unavailable'),
-    new ControlFailure(500, 'control_request_failed'), new ControlFailure(503, 'write_outcome_unknown', undefined, 'operation', true)]) {
+  for (const failure of [new ControlFailure(409, 'resource_unavailable', undefined, undefined, false),
+    new ControlFailure(500, 'control_request_failed', undefined, undefined, false), new ControlFailure(503, 'write_outcome_unknown', undefined, 'operation', true)]) {
     requests = 0;
     const observed = await retryRead(async () => { requests++; throw failure; }, signal).catch(error => error);
     check(observed === failure && requests === 1, 'terminal read policy preserves ' + failure.code);
@@ -45,7 +45,7 @@ export async function readRetryContract(): Promise<string[]> {
   const owner = new AbortController();
   requests = 0;
   const abortReason = new Error('stop waiting');
-  const pending = retryRead(async () => { requests++; throw new ControlFailure(429, 'rate_limited'); }, owner.signal);
+  const pending = retryRead(async () => { requests++; throw new ControlFailure(429, 'rate_limited', undefined, undefined, false); }, owner.signal);
   await Promise.resolve();
   owner.abort(abortReason);
   check(await pending.catch(error => error) === abortReason && requests === 1,

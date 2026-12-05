@@ -1,6 +1,6 @@
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle, ControlAutomationChange } from '../control/wire.generated';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 import { prepareHooks, hookPathKey } from './hook-paths';
 import { objectValue } from '../control/client';
 
@@ -68,7 +68,7 @@ export function accountChanges(
   };
 }
 
-export function clearAccountDraft(store: AutomationStore, id: string, reason: 'cancel' | 'saved' = 'cancel'): void {
+export function clearAccountDraft(store: AutomationStore, id: string, reason: 'cancel' | 'saved'): void {
   const state = store.drafts.get(accountKey(store, id)) as AccountDraft | undefined;
   for (const binding of [...(state?.items || []), ...(state?.baseline || [])]) {
     store.drafts.delete(hookPathKey(store, binding.id));

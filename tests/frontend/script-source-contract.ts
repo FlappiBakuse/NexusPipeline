@@ -37,7 +37,7 @@ export async function scriptSourceContract(): Promise<string[]> {
     store.state.capabilities = { instanceId: 'source-fixture', hostVersion: '0.18.0',
       capabilities: mode === 'readonly' ? ['configuration.read', 'extensions.read']
         : ['configuration.read', 'extensions.read', 'automation.declare'] };
-    const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script')) as Script);
+    const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as Script);
     script.value.id = crypto.randomUUID(); script.value.extensionId = 'maaend'; script.value.kind = 'specialized';
     const paths = scriptPaths(store, script.value); paths.root = 'D:/source-fixture'; paths.executable = '';
     const mount = document.createElement('div'); document.body.append(mount);
@@ -95,7 +95,7 @@ export async function scriptSourceContract(): Promise<string[]> {
     const store = createStore(client);
     store.state.capabilities = { instanceId: 'source-fixture', hostVersion: '0.18.0',
       capabilities: ['configuration.read', 'extensions.read', 'automation.declare'] };
-    const script = ref({ ...initialValue(schemaAt('automation-script.schema.json#/$defs/script')) as Script,
+    const script = ref({ ...initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as Script,
       id: crypto.randomUUID(), extensionId: 'maaend', kind: 'specialized' } as Script);
     const paths = scriptPaths(store, script.value);
     paths.root = 'D:/source-fixture'; paths.executable = '';

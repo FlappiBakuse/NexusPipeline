@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace NexusPipeline.Host.Control.Events;
 
-internal sealed record ControlEventRevision(long Mutation, long Recovery, long Execution = 0, long Interface = 0, string Extensions = "",
-    bool InitialExtensionsPending = false, string Configuration = "");
+internal sealed record ControlEventRevision(long Mutation, long Recovery, long Execution, long Interface, string Extensions,
+    bool InitialExtensionsPending, string Configuration);
 internal sealed record ControlEventMessage(long Sequence, string Kind, string Frame);
 
 internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevision> readRevision, Func<object> readSnapshot)
@@ -54,7 +54,7 @@ internal sealed class ControlEventFeed(Guid instanceId, Func<ControlEventRevisio
         }
     }
 
-    internal IReadOnlyList<ControlEventMessage> Read(Guid stream, long after, bool capture = true)
+    internal IReadOnlyList<ControlEventMessage> Read(Guid stream, long after, bool capture)
     {
         lock (_gate)
         {

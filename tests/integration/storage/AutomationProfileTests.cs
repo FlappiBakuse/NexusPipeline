@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -5,8 +6,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,7 +27,7 @@ public sealed class AutomationProfileTests
             Users = [seed.Users[0] with { Notes = "Fixture notes\n第二行", Avatar = Avatar }, seed.Users[1]],
             Queues = [seed.Queues[0] with { ScheduleEnabled = false }] };
         fixture.Store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopened"));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "reopened"), null, null);
         var catalog = new AutomationDefinitionStore(reopened).Read();
         Assert.Equal(new[] { second.Id, first.Id }, catalog.Scripts.Select(item => item.Id));
         Assert.Equal(new[] { other.Id, original.Id }, catalog.Schedules.Select(item => item.Id));
@@ -35,7 +36,7 @@ public sealed class AutomationProfileTests
         Assert.False(catalog.Queues[0].ScheduleEnabled);
         var contracts = new ContractReader();
         var codec = new AutomationBundleCodec(contracts);
-        var export = codec.Encode(catalog, DateTimeOffset.UtcNow);
+        var export = codec.Encode(catalog, DateTimeOffset.UtcNow, default, null);
         using var exported = contracts.Read(export, "automation-bundle.schema.json");
         var wire = exported.RootElement;
         Assert.Equal("nexus.automation.bundle", wire.GetProperty("format").GetString());
@@ -83,7 +84,7 @@ public sealed class AutomationProfileTests
         var parsed = codec.Decode(Encoding.UTF8.GetBytes(incoming), new Dictionary<Guid, string> { [importedRoot] = chosenRoot }, 0);
         var import = AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture-import", parsed.Definitions);
         Assert.True(target.Store.Commit(import, parsed.Definitions, DateTimeOffset.UtcNow).IsNew);
-        var importedDatabase = NexusStateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"));
+        var importedDatabase = NexusStateDatabase.OpenExisting(target.Instance, Path.Combine(target.Root, "imported"), null, null);
         var imported = new AutomationDefinitionStore(importedDatabase).Read();
         Assert.Equal(new[]
         {
@@ -113,15 +114,15 @@ public sealed class AutomationProfileTests
         var before = fixture.Store.Read();
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "owned"),
-            new JournalStartupAdmission(fixture.Instance, new()), lease);
+            new JournalStartupAdmission(fixture.Instance, new(), null, null, null), lease);
         var migrated = new AutomationDefinitionStore(database).Read();
         Assert.Equal(before.Revision, migrated.Revision);
         Assert.Equal(before.Bindings.ToArray(), migrated.Bindings.ToArray());
         Assert.Equal(before.Scripts.Select(item => item.Id), migrated.Scripts.Select(item => item.Id));
         Assert.Equal(before.Users.ToArray(), migrated.Users.ToArray());
         Assert.True(migrated.Queues[0].ScheduleEnabled);
-        Assert.Equal(NexusPipeline.Platform.Serialization.BoundedJson.Serialize(before),
-            NexusPipeline.Platform.Serialization.BoundedJson.Serialize(migrated));
+        Assert.Equal(NexusPipeline.Platform.Serialization.BoundedJson.Serialize(before, null),
+            NexusPipeline.Platform.Serialization.BoundedJson.Serialize(migrated, null));
     }
 
     [Theory]
@@ -143,7 +144,7 @@ public sealed class AutomationProfileTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "profile-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         return new(root, instance, database, new(database));
     }
 

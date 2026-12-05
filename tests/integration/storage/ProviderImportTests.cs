@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -25,7 +26,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var script = catalog.Scripts.Single(item => item.Id == binding.ScriptId);
         var request = new ConfigurationImportRequest(Guid.NewGuid(), binding.Id, binding.Revision, script.Revision,
             resources.Select(resource => new ConfigurationImportResource(resource, 0)).ToImmutableArray());
-        Assert.Equal(resources.Length, Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow).Items.Length);
+        Assert.Equal(resources.Length, Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null).Items.Length);
         var profileRoot = new RuntimeLayout(source.Instance).Profiles;
         var upstream = script.ConfigurationPaths.Select(path =>
             Path.Combine(catalog.Roots.Single(item => item.Id == path.RootId).Path, path.RelativePath)).ToArray();
@@ -75,7 +76,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var original = File.ReadAllBytes(source.Configuration);
         var service = Service(fixture);
         var request = Request(before);
-        var result = service.Import("provider-import", request, DateTimeOffset.UtcNow);
+        var result = service.Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null);
         var saved = Assert.Single(result.Items).Saved;
         Assert.Equal(ProviderConfigurationPolicy.Contract("provider-fixture", "main", new("provider-main", 0, 1)), saved.Contract);
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
@@ -88,7 +89,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         Assert.Equal(1, after.FileCount);
         File.Delete(source.Configuration);
         await fixture.Scope.DisposeAsync();
-        Assert.False(service.Import("provider-import", request, DateTimeOffset.UtcNow).IsNew);
+        Assert.False(service.Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null).IsNew);
         Assert.Throws<IOException>(() => overview.Read(source.OtherBinding));
         Assert.Equal(3, missingQueries);
         Assert.Equal(4, savedQueries);
@@ -106,12 +107,12 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var original = File.ReadAllBytes(source.Configuration);
         var request = Request(before) with { Resources = [new(resource.ResourceId, resource.Revision)] };
         var service = Service(fixture);
-        var committed = service.Import("provider-import", request, DateTimeOffset.UtcNow);
+        var committed = service.Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null);
         Assert.Equal(2, Assert.Single(committed.Items).Saved.Revision);
         Assert.Equal(original, File.ReadAllBytes(source.Configuration));
         Assert.Equal(2, Assert.Single(overview.Read(source.OtherBinding).Resources).Revision);
         Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() =>
-            service.Import("provider-import", request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow)).Message);
+            service.Import("provider-import", request with { OperationId = Guid.NewGuid() }, DateTimeOffset.UtcNow, default, false, null, null)).Message);
     }
 
     [Theory]
@@ -139,8 +140,8 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         }
         if (reason == "revoked") await fixture.Scope.DisposeAsync();
         var bytes = File.ReadAllBytes(source.Configuration);
-        if (reason == "revoked") Assert.Throws<IOException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow));
-        else Assert.Throws<ConfigurationException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow));
+        if (reason == "revoked") Assert.Throws<IOException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
+        else Assert.Throws<ConfigurationException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration));
         var reader = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry);
@@ -158,7 +159,7 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var source = fixture.Source;
         var before = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry).Read(source.OtherBinding);
         var observer = new RevokeObserver(revokeAt, () => fixture.Scope.DisposeAsync().AsTask().GetAwaiter().GetResult());
-        Assert.Throws<IOException>(() => Service(fixture, observer).Import("provider-import", Request(before), DateTimeOffset.UtcNow));
+        Assert.Throws<IOException>(() => Service(fixture, observer).Import("provider-import", Request(before), DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Null(new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(new(source.OtherBinding, "provider-main")));
         Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
     }

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
@@ -5,12 +6,13 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -25,10 +27,10 @@ public sealed class RuntimeRecoveryTests
         var projection = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
             new(source.Instance, source.Database, new()));
         var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection);
+            fixture.Base.Resources, fixture.Base.Index, fixture.Base.Inbox, projection, null, null);
         fixture.Base.Execute("CREATE TRIGGER main.fixture_preparation_failure BEFORE INSERT ON configuration_run_sessions " +
             "BEGIN SELECT RAISE(ABORT, 'fixture_preparation_failure'); END;");
-        await Assert.ThrowsAsync<SqliteException>(() => consumer.RunNextAsync());
+        await Assert.ThrowsAsync<SqliteException>(() => consumer.RunNextAsync(default));
         var receipt = Assert.IsType<AttemptReceipt>(new AttemptReceiptStore(source.Database)
             .Read(Guid.Parse(fixture.State.Attempt.AttemptId)));
         Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
@@ -50,7 +52,7 @@ public sealed class RuntimeRecoveryTests
         {
             var owned = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
             using var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-                fixture.Base.Resources, fixture.Base.Index, owned);
+                fixture.Base.Resources, fixture.Base.Index, owned, null, null, null, null, null, null);
             session.PrepareConfigurationGroups();
             session.PrepareNextStep(session.StepIds[0]);
             if (enteredEffect) session.EnterEffect(session.StepIds[0]);
@@ -65,7 +67,7 @@ public sealed class RuntimeRecoveryTests
         else
         {
             fixture.Cancel();
-            receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         }
         var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
         Assert.True(finality.IsFinal(receipt));
@@ -84,7 +86,7 @@ public sealed class RuntimeRecoveryTests
         var original = PhysicalObjectIdentity.Read(source.Configuration); var bytes = File.ReadAllBytes(source.Configuration);
         var owned = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, owned);
+            fixture.Base.Resources, fixture.Base.Index, owned, null, null, null, null, null, null);
         session.PrepareConfigurationGroups();
         fixture.Cancel();
         var failingStep = session.StepIds[0];
@@ -130,15 +132,15 @@ public sealed class RuntimeRecoveryTests
         var source = fixture.Source;
         Assert.Equal(fixture.Accepted.JournalId, receipt.JournalId);
         Assert.Equal(fixture.Accepted.Acceptance.OperationId, receipt.OperationId);
-        Assert.Equal(receipt, Assert.Single(new AttemptHistoryReader(source.Database).ReadPage(new(receipt.Facts.RunId)).Items));
+        Assert.Equal(receipt, Assert.Single(new AttemptHistoryReader(source.Database, null).ReadPage(new(receipt.Facts.RunId, 0, 50)).Items));
         var records = new RunRecordStore(source.Database);
-        var group = Assert.Single(records.ReadPage(new()).Items);
+        var group = Assert.Single(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
         Assert.Equal(source.QueueId, group.AutomationId);
         Assert.Null(group.UserId);
         Assert.Equal(receipt.Facts, group.FinalAttempt);
         foreach (var user in new[] { source.UserA, source.UserB, source.UserC })
         {
-            var account = Assert.Single(records.ReadPage(new(UserId: user)).Items);
+            var account = Assert.Single(records.ReadPage(new(UserId: user, Limit: 50, AutomationId: default, Business: default, After: null, EndedFromInclusive: default, EndedUntilExclusive: default, Lifecycle: default, Scope: global::NexusPipeline.Core.Records.RecordScope.All)).Items);
             Assert.Equal(user, account.UserId);
             Assert.Equal(source.QueueId, account.AutomationId);
             Assert.Equal(receipt.Facts.RunId, account.FinalAttempt.RunId);
@@ -163,16 +165,16 @@ public sealed class RuntimeRecoveryTests
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "independent-native", change), change, DateTimeOffset.UtcNow);
         });
         var admission = fixture.Admission; var source = admission.Source;
-        var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, admission.Resources, admission.Index, admission.Inbox);
+        var consumer = new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, admission.Resources, admission.Index, admission.Inbox, null, null, null);
         var accepted = admission.Service.Start(Guid.NewGuid(), "independent-native", source.Request(new BindingTarget(source.OtherBinding)), DateTimeOffset.UtcNow);
         if (cancel)
         {
             var state = AttemptWriterState.Read(source.Instance, source.Database, new(), accepted.JournalId);
-            new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease).Cancel(
+            new ExecutionCancellationStore(source.Instance, source.Database, new(), source.Lease, null).Cancel(
                 ExecutionCancellationStore.Identity(Guid.NewGuid(), "independent-native", accepted.JournalId, state.Journal.OperationId,
                     Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), accepted.JournalId, DateTimeOffset.UtcNow);
         }
-        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await consumer.RunNextAsync(default));
         Assert.Equal(cancel ? LifecycleOutcome.Cancelled : LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(!cancel, File.Exists(marker)); Assert.True(admission.Index.Current.IsReady);
         Assert.False(Directory.Exists(fixture.JournalDirectory));
@@ -181,7 +183,7 @@ public sealed class RuntimeRecoveryTests
         Assert.Contains(admission.Index.Current.Isolations, item => item.JournalId == fixture.Edit.Resources[0].JournalId && item.ResourceKey == slot);
         Assert.Null(admission.Resources.TryAcquire(Guid.NewGuid(), [new(slot, ResourceClaimMode.Mutation)]).Lease);
         var snapshot = new OperationRecoveryStore(source.Database).ReadSnapshot();
-        Assert.Throws<IOException>(() => new OperationStateRecoveryEvidence(source.Instance, new(source.Instance, new())).VerifyAll(snapshot.Journals));
+        Assert.Throws<IOException>(() => new OperationStateRecoveryEvidence(source.Instance, new(source.Instance, new()), null).VerifyAll(snapshot.Journals));
         Assert.Empty(admission.Index.Current.SnapshotCompletions); Assert.Equal(0, consumer.PendingReconciliationCount);
     }
 }

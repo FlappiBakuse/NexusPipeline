@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Http.Features;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Extensions;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -143,7 +142,7 @@ internal sealed class ExtensionFrontendControl(ControlAuthentication authority, 
             var frontend = Current(extensionId, activationId);
             var capability = await frontend.CapabilityAsync(operation, context.RequestAborted);
             caller.Require(capability); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             ControlRequestBody.RequireMembers(body.Root, "operationId", "input");
             if (!body.Root.TryGetProperty("input", out var input)) throw new ControlRequestException(400, "request_shape_invalid");
             var operationId = body.Root.TryGetProperty("operationId", out var id) && id.ValueKind != JsonValueKind.Null ?
@@ -156,7 +155,7 @@ internal sealed class ExtensionFrontendControl(ControlAuthentication authority, 
                 var result = await frontend.InvokeAsync(operation, operationId, caller.SubjectId,
                     caller.Origin == ControlOrigin.Local, payload,
                     () => { caller.Require(capability); client?.RequireCurrent(); }, deadline.Token,
-                    clientId: client?.ClientId, clientLifetime: client?.Lifetime ?? default);
+                    clientId: client?.ClientId, clientLifetime: client?.Lifetime ?? default, contentType: "application/json", fileName: null);
                 return Results.Bytes(result.Content.ToArray(), result.ContentType);
             }
             finally { CryptographicOperations.ZeroMemory(payload); }

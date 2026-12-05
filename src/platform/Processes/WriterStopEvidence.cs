@@ -64,13 +64,11 @@ internal static class ProcessCreationProbe
                 try
                 {
                     var status = query(5, buffer, size, out var returned);
-                    if (status == unchecked((int)0xc0000004))
-                    {
-                        if (returned > 16 * 1024 * 1024) return false;
-                        size = Math.Max(size * 2, returned); continue;
-                    }
-                    return status == 0 && returned is >= 88 && returned <= size &&
-                        Read(buffer, returned, processId, originalCreation, selfCreation);
+                    if (status != unchecked((int)0xc0000004))
+                        return status == 0 && returned is >= 88 && returned <= size &&
+                            Read(buffer, returned, processId, originalCreation, selfCreation);
+                    if (returned > 16 * 1024 * 1024) return false;
+                    size = Math.Max(size * 2, returned);
                 }
                 finally { Marshal.FreeHGlobal(buffer); }
             }

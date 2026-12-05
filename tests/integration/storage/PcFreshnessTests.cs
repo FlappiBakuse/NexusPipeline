@@ -3,7 +3,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -47,7 +47,7 @@ public sealed class PcFreshnessTests(ITestOutputHelper output)
         try
         {
             Console.SetError(text);
-            using var profile = StartupProfile.Begin("pc-visible-readiness");
+            using var profile = StartupProfile.Begin("pc-visible-readiness", null);
             result = action();
         }
         finally { Console.SetError(stderr); }
@@ -64,7 +64,7 @@ public sealed class PcFreshnessTests(ITestOutputHelper output)
         var fixture = new PcStageFixture(hooks: false);
         await fixture.ExecuteAsync(async () =>
         {
-            await fixture.Consumer.RunNextAsync();
+            await fixture.Consumer.RunNextAsync(default);
             var state = fixture.State; var source = fixture.Source;
             var binding = Assert.Single(TargetJobCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256)).Binding;
             using var scope = new ExecutionSqlScope(source.Database);

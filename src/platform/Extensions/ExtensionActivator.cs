@@ -1,8 +1,8 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Extensibility.Lifecycle;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
@@ -33,7 +33,7 @@ public sealed partial class ExtensionActivator
 
     public ExtensionActivator(ContractReader reader) => _reader = reader;
     internal ExtensionActivator(ContractReader reader, InstanceLease lease, ResourceLeaseManager resources,
-        ExecutionProviderRegistry? providers = null)
+        ExecutionProviderRegistry? providers)
     {
         lease.VerifyHeld(lease.Instance);
         _reader = reader; _lease = lease; _resources = resources; _providers = providers;
@@ -92,7 +92,7 @@ public sealed partial class ExtensionActivator
                 throw new InvalidOperationException("extension_activation_conflict");
             existing?.Native.RequireNoResidency();
             var scope = new ExtensionScope(extensionId, Stopped);
-            var slot = new Slot(scope);
+            var slot = new Slot(scope, null);
             _slots[extensionId] = slot; return slot;
         }
     }
@@ -154,7 +154,7 @@ public sealed partial class ExtensionActivator
     }
 
     internal async ValueTask<ApplyReservation> ReserveForApplyAsync(ResourceOperationLease root, string extensionId,
-        CancellationToken acceptedCancellation, bool requireInactive = false)
+        CancellationToken acceptedCancellation, bool requireInactive)
     {
         if (_resources is null || _lease is null) throw new IOException("extension_scope_inventory_unavailable");
         _lease.VerifyHeld(_lease.Instance);
@@ -165,9 +165,9 @@ public sealed partial class ExtensionActivator
     }
 
     internal ValueTask<ApplyReservation> ReserveForApplyAsync(Guid operationId, string extensionId, CancellationToken cancellation) =>
-        ApplyReservation.PrepareAsync(this, operationId, extensionId, cancellation);
+        ApplyReservation.PrepareAsync(this, operationId, extensionId, cancellation, false);
 
-    private sealed class Slot(ExtensionScope? scope, InstalledNativeSlot? native = null)
+    private sealed class Slot(ExtensionScope? scope, InstalledNativeSlot? native)
     {
         internal readonly ExtensionScope? Scope = scope;
         internal readonly InstalledNativeSlot Native = native ?? new();
@@ -199,7 +199,7 @@ public sealed partial class ExtensionActivator
         { _cancellation = cancellation; _owner = owner; _slot = slot; _marker = marker; _operationId = operationId; _extensionId = extensionId; }
 
         internal static async ValueTask<ApplyReservation> PrepareAsync(ExtensionActivator owner, Guid operationId,
-            string extensionId, CancellationToken cancellation, bool requireInactive = false)
+            string extensionId, CancellationToken cancellation, bool requireInactive)
         {
             cancellation.ThrowIfCancellationRequested();
             if (operationId == Guid.Empty || owner._lease is null || owner._resources is null ||
@@ -521,6 +521,7 @@ internal static class ExtensionScopeShutdown
     private static async Task EndedAsync(Task actual)
     {
         try { await actual.ConfigureAwait(false); }
+        // lint-allow: LLM_NO_SILENT_CATCH - shutdown waits for the activation callback to settle and reports scope disposal failures separately
         catch { }
     }
 }

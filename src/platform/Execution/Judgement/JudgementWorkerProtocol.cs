@@ -7,7 +7,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
+using System.Buffers.Binary;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
 
@@ -42,9 +43,7 @@ internal sealed class JudgementInvocationFrame(JudgementWorkerInvocation invocat
     public void Dispose()
     {
         _disposed = true;
-        if (_bytes is not { } bytes) return;
         _bytes = null;
-        CryptographicOperations.ZeroMemory(bytes);
     }
 }
 
@@ -75,7 +74,7 @@ internal static class JudgementWorkerProtocol
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter<BusinessOutcome>(JsonNamingPolicy.CamelCase, false) }
+        Converters = { new CanonicalStringEnumConverter<BusinessOutcome>(JsonNamingPolicy.CamelCase) }
     };
 
     internal static int FrameLimit(Type type) => type == typeof(JudgementWorkerInvocation) || type == typeof(JudgementPythonRequest)
@@ -99,37 +98,11 @@ internal static class JudgementWorkerProtocol
         var strings = typeof(T) == typeof(JudgementWorkerInvocation) || typeof(T) == typeof(JudgementPythonRequest)
             ? MaximumLogBytes : typeof(T) == typeof(JudgementProbeReply) || typeof(T) == typeof(JudgementProbeExchange)
                 ? JudgementProbeProtocol.MaximumBodyStringBytes : StrictJson.MaximumStringBytes;
-        using var document = StrictJson.Parse(bytes, limit, strings);
+        using var document = StrictJson.Parse(bytes, limit, strings, false);
         return DecodeRoot<T>(document.RootElement);
     }
 
-    private static T DecodeRoot<T>(JsonElement root)
-    {
-        var value = root.Deserialize<T>(Options) ?? throw Invalid();
-        if (value is JudgementWorkerInvocation invocation)
-        {
-            var empty = JsonSerializer.SerializeToElement(new { });
-            var envelope = root.EnumerateObject().ToDictionary(property => property.Name,
-                property => property.Name == "input" ? empty : property.Value, StringComparer.Ordinal);
-            if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(envelope),
-                JsonSerializer.SerializeToElement(invocation with { Input = empty }, Options))) throw Invalid();
-        }
-        else if (value is JudgementProbeReply reply)
-        {
-            if (!JsonElement.DeepEquals(ProbeEnvelope(root), JsonSerializer.SerializeToElement(
-                reply with { Result = reply.Result.HasValue ? JsonSerializer.SerializeToElement(new { }) : null }, Options))) throw Invalid();
-        }
-        else if (value is JudgementProbeExchange exchange)
-        {
-            if (exchange.Request is null || exchange.Reply is null) throw Invalid();
-            var envelope = root.EnumerateObject().ToDictionary(property => property.Name,
-                property => property.Name == "reply" ? ProbeEnvelope(property.Value) : property.Value, StringComparer.Ordinal);
-            if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(envelope), JsonSerializer.SerializeToElement(
-                exchange with { Reply = exchange.Reply with { Result = exchange.Reply.Result.HasValue ? JsonSerializer.SerializeToElement(new { }) : null } }, Options))) throw Invalid();
-        }
-        else if (!JsonElement.DeepEquals(root, JsonSerializer.SerializeToElement(value, Options))) throw Invalid();
-        return value;
-    }
+    private static T DecodeRoot<T>(JsonElement root) => StrictJson.DecodeExact<T>(root, Options) ?? throw Invalid();
 
     internal static void Require(JudgementWorkerInitialization value)
     {
@@ -193,13 +166,6 @@ internal static class JudgementWorkerProtocol
         return output.Finish();
     }
 
-    private static JsonElement ProbeEnvelope(JsonElement root)
-    {
-        var empty = JsonSerializer.SerializeToElement(new { });
-        return JsonSerializer.SerializeToElement(root.EnumerateObject().ToDictionary(property => property.Name,
-            property => property.Name == "result" && property.Value.ValueKind != JsonValueKind.Null ? empty : property.Value, StringComparer.Ordinal));
-    }
-
     private static void RequireResult(BusinessJudgementResult result)
     {
         if (result.Outcome is not (BusinessOutcome.Unverified or BusinessOutcome.Succeeded or BusinessOutcome.Partial or BusinessOutcome.Failed) ||
@@ -241,4 +207,61 @@ internal static class JudgementWorkerProtocol
     private static bool Job(string? value) => value is { Length: 50 } && value.StartsWith("Local\\NexusWorker-", StringComparison.Ordinal) &&
         Guid.TryParseExact(value[18..], "N", out var id) && id != Guid.Empty && value[18..] == id.ToString("N");
     private static JsonException Invalid() => new("judgement_worker_protocol_unrecognized");
+}
+
+internal sealed class InputHashStream(int maximumBytes) : Stream
+{
+    private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    private long _written;
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => _written;
+    public override long Position { get => _written; set => throw new NotSupportedException(); }
+    internal string Finish() => Convert.ToHexStringLower(_hash.GetHashAndReset());
+    public override void Flush() { }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.Length > maximumBytes - _written) throw new JsonException("invalid_json_size");
+        _hash.AppendData(buffer); _written += buffer.Length;
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _hash.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+internal static class JudgementWorkerFraming
+{
+    internal static async Task<byte[]?> ReadAsync(Stream input, CancellationToken cancellationToken, int maximumBytes)
+    {
+        var prefix = new byte[4];
+        var read = await input.ReadAsync(prefix.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+        if (read == 0) return null;
+        try { await input.ReadExactlyAsync(prefix.AsMemory(1), cancellationToken).ConfigureAwait(false); }
+        catch (EndOfStreamException error) { throw new IOException("judgement_worker_frame_incomplete", error); }
+        var length = BinaryPrimitives.ReadInt32LittleEndian(prefix);
+        if (maximumBytes is < 1 or > JudgementWorkerProtocol.MaximumInvocationBytes || length < 1 || length > maximumBytes)
+            throw new IOException("judgement_worker_frame_size_invalid");
+        var bytes = new byte[length];
+        try { await input.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false); }
+        catch (EndOfStreamException error) { throw new IOException("judgement_worker_frame_incomplete", error); }
+        return bytes;
+    }
+
+    internal static async Task WriteAsync(Stream output, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken,
+        int maximumBytes)
+    {
+        if (maximumBytes is < 1 or > JudgementWorkerProtocol.MaximumInvocationBytes || bytes.Length < 1 || bytes.Length > maximumBytes)
+            throw new IOException("judgement_worker_frame_size_invalid");
+        var prefix = new byte[4]; BinaryPrimitives.WriteInt32LittleEndian(prefix, bytes.Length);
+        await output.WriteAsync(prefix, cancellationToken).ConfigureAwait(false);
+        await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

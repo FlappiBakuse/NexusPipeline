@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using System.Text.Json;
@@ -5,11 +6,11 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -62,8 +63,8 @@ internal sealed class ExtensionUpgradeFixture : IAsyncDisposable
             new("extension:fixture-plugin", ResourceClaimMode.Mutation),
             new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
             new("settings:host", ResourceClaimMode.Reference)
-        }.Concat(PhysicalResourceAdmission.Read(Original.Target)).Concat(PhysicalResourceAdmission.Read(
-            ExtensionWorkspacePath.For(Original.Target, Next.OperationId))));
+        }.Concat(PhysicalResourceAdmission.Read(Original.Target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
+            ExtensionWorkspacePath.For(Original.Target, Next.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
         Root = owner.Resources.TryAcquire(Next.OperationId, claims).Lease ?? throw new IOException("fixture_root_unavailable");
         VerifiedExtensionPackage.Candidate? candidate = null;
         if (action != PayloadAction.Remove)
@@ -72,13 +73,13 @@ internal sealed class ExtensionUpgradeFixture : IAsyncDisposable
         }
         Prepared = PreparedExtensionPayload.Prepare(owner.Instance, owner.Database, owner.Lease, owner.Resources,
             owner.Index, Root, action, "fixture-plugin", 1, new HostSettingsStore(owner.Database).Read().Revision,
-            candidate, Original.Roots, owner.Contracts, "local", default);
+            candidate, Original.Roots, owner.Contracts, "local", default, false, null, null);
     }
 
     internal PayloadAcceptanceResult Accept()
     {
         var owner = Original.Package.Catalog;
-        return Accepted = new PayloadApplyAcceptance(owner.Instance, owner.Contracts, owner.Database, Original.Roots)
+        return Accepted = new PayloadApplyAcceptance(owner.Instance, owner.Contracts, owner.Database, Original.Roots, null)
             .AcceptPrepared(Prepared!, DateTimeOffset.UtcNow);
     }
 
@@ -91,7 +92,7 @@ internal sealed class ExtensionUpgradeFixture : IAsyncDisposable
     {
         var owner = fixture.Package.Catalog;
         new RecoveryCoordinator(new OperationRecoveryStore(owner.Database),
-            new AdmissionPublicationEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots), owner.Index)
+            new AdmissionPublicationEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots, default), owner.Index, null)
             .VerifyAndPublish();
         ConfigurationRecoveryHolds.Publish(owner.Database, owner.Index, fixture.Roots);
     }

@@ -1,3 +1,5 @@
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -6,8 +8,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -109,7 +111,7 @@ public sealed class RunWriterTests
         var writers = new JournalWriterStore(source.Database);
         foreach (var resource in current.Resources)
         {
-            var observed = writers.ObserveForCurrentExecutor(resource.JournalId);
+            var observed = writers.ObserveForCurrentExecutor(resource.JournalId, null);
             Assert.True(observed.IsComplete); Assert.Equal(WriterState.Stopped, observed.State);
         }
         Assert.Throws<IOException>(() => fixture.Writer.Start());
@@ -130,7 +132,7 @@ public sealed class RunWriterTests
         var closures = new JobClosureStore(source.Instance, source.Database, new());
         using var process = System.Diagnostics.Process.GetCurrentProcess();
         foreach (var resource in fixture.Session.Resources)
-            Assert.Null(closures.Read(resource.JournalId, JournalWriterStore.CurrentWriter.WriterId,
+            Assert.Null(closures.Read(resource.JournalId, JournalWriterRegistration.CurrentWriter.WriterId,
                 fixture.Writer.JobName, process.SessionId));
         Assert.Throws<IOException>(() => fixture.Writer.Start());
         var stopped = await fixture.StopAsync(); Assert.True(stopped.WasExecuted);
@@ -149,7 +151,7 @@ public sealed class RunWriterTests
         var entry = output.Values.First().Entries.Single(item => item.Kind == FileObjectKind.File);
         var blob = new BlobReference($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
         var instance = fixture.Base.Source.Instance; var blobs = fixture.Base.Source.Blobs;
-        var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs).Capture(Guid.NewGuid(), Guid.NewGuid(), [blob]).Items);
+        var candidate = Assert.Single(new CleanupPlanCodec(instance, new(), blobs, null, null).Capture(Guid.NewGuid(), Guid.NewGuid(), [blob]).Items);
         blobs.Verify(blob);
     }
 

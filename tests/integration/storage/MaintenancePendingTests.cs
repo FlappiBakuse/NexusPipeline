@@ -3,9 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,7 +23,7 @@ public sealed class MaintenancePendingTests
         var error = new IOException("maintenance_helper_exited_before_ready", new InvalidOperationException(privateContent));
         MaintenanceDiagnostic.Record(instance, operation, "controller", "helper-ready", error,
             new UnauthorizedAccessException(privateContent), 23);
-        MaintenanceDiagnostic.Record(instance, operation, "controller", "helper-ready", error);
+        MaintenanceDiagnostic.Record(instance, operation, "controller", "helper-ready", error, null, default);
         var directory = Path.Combine(instance.RuntimeRoot, "data", "logs", "host");
         var file = Assert.Single(Directory.EnumerateFiles(directory, "maintenance-????-??-??.log"));
         var text = File.ReadAllText(file);
@@ -89,14 +88,14 @@ public sealed class MaintenancePendingTests
             var plan = fixture.Plan;
             OperationRecoveryStore.RegisterInside(connection, transaction,
                 new(plan.JournalId, plan.OperationId, JournalKind.UpdateApply, JournalPhase.Prepared, 1, row.Plan.RelativePath, row.Plan.Sha256, plan.ResourceKeys),
-                PayloadFileIntents.Create(plan, row.Plan.Sha256), JournalWriterStore.CurrentWriter);
+                PayloadFileIntents.Create(plan, row.Plan.Sha256), JournalWriterRegistration.CurrentWriter, default);
             return true;
-        });
+        }, false);
         using var lease = InstanceLease.Acquire(fixture.Instance, new()); var store = Store(fixture, lease);
         Assert.Throws<IOException>(() => store.Cancel(row.Identity.OperationId, row.Identity.SubjectId));
         var actual = store.Read(row.Identity.OperationId, row.Identity.SubjectId)!;
         Assert.Equal(HostUpdateState.Starting, actual.State); Assert.Equal(fixture.Plan.JournalId, actual.JournalId);
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal(handoff, MaintenanceOperationRows.ReadOwned(connection, transaction, row.Identity.OperationId, row.Identity.SubjectId)!.HandoffId);
         transaction.Commit();
@@ -107,15 +106,15 @@ public sealed class MaintenancePendingTests
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
         using var frozen = fixture.Codec.Freeze(fixture.Plan);
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         var identity = UpdateRequestIdentity.FromSource(source, "local");
         Assert.Throws<IOException>(() => fixture.Database.Write<bool>((connection, transaction) =>
         {
             OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow);
             MaintenanceOperationRows.InsertPending(connection, transaction, identity, frozen.Reference, fixture.Plan.MaintenanceSource!);
             throw new IOException("controlled-pending-failure");
-        }));
-        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        }, false));
+        using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadOwned(connection, transaction, identity.OperationId, identity.SubjectId));
         Assert.Empty(MaintenanceOperationRows.ReadAll(connection, transaction)); transaction.Commit();
@@ -126,7 +125,7 @@ public sealed class MaintenancePendingTests
     public void RequiresOwnerMetadata()
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         fixture.Database.Accept(UpdateRequestIdentity.FromSource(source, "local"), DateTimeOffset.UtcNow);
         Assert.Throws<IOException>(() => MaintenancePendingInventory.VerifyReadOnly(fixture.Instance, fixture.Database, new(), fixture.Roots));
     }
@@ -144,9 +143,9 @@ public sealed class MaintenancePendingTests
             var plan = fixture.Plan;
             OperationRecoveryStore.RegisterInside(connection, transaction,
                 new(plan.JournalId, plan.OperationId, JournalKind.UpdateApply, JournalPhase.Prepared, 1, row.Plan.RelativePath, row.Plan.Sha256, plan.ResourceKeys),
-                PayloadFileIntents.Create(plan, row.Plan.Sha256), JournalWriterStore.CurrentWriter);
+                PayloadFileIntents.Create(plan, row.Plan.Sha256), JournalWriterRegistration.CurrentWriter, default);
             return true;
-        });
+        }, false);
         var result = unknownWriter ? fixture.Recover(id => new(fixture.Instance.InstanceId, id, false, NexusPipeline.Core.Execution.WriterState.Unknown)) : fixture.Recover();
         Assert.Equal(unknownWriter ? JournalRecoveryResult.Quarantined : JournalRecoveryResult.NotExecuted, result);
         using var lease = InstanceLease.Acquire(fixture.Instance, new()); var store = Store(fixture, lease);
@@ -164,7 +163,7 @@ public sealed class MaintenancePendingTests
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
         _ = Seed(fixture);
         var blobs = new RuntimePayloadStore(fixture.Instance, new());
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         foreach (var content in fixture.Plan.Before.Contents.Concat(fixture.Plan.Candidate.Contents).Append(source.Archive))
             blobs.Verify(content);
         Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
@@ -180,13 +179,13 @@ public sealed class MaintenancePendingTests
     private static MaintenanceOperationRow Seed(PayloadTestFixture fixture)
     {
         using var frozen = fixture.Codec.Freeze(fixture.Plan);
-        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+        var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
         var identity = UpdateRequestIdentity.FromSource(source, "local");
         return fixture.Database.Write((connection, transaction) =>
         {
             OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow);
             MaintenanceOperationRows.InsertPending(connection, transaction, identity, frozen.Reference, fixture.Plan.MaintenanceSource!);
             return MaintenanceOperationRows.ReadOwned(connection, transaction, identity.OperationId, identity.SubjectId)!;
-        });
+        }, false);
     }
 }

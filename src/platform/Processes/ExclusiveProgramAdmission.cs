@@ -12,7 +12,7 @@ internal static class ExclusiveProgramAdmission
         new("upstream-program:" + Path.GetFileName(executable).ToLowerInvariant(), ResourceClaimMode.Mutation);
 
     [SupportedOSPlatform("windows")]
-    internal static void RequireStopped(string executable, bool inUserSession = false)
+    internal static void RequireStopped(string executable, bool inUserSession)
     {
         executable = Path.GetFullPath(executable);
         using var current = inUserSession ? Process.GetCurrentProcess() : null;
@@ -32,7 +32,8 @@ internal static class ExclusiveProgramAdmission
                     using var handle = JobNative.OpenProcess(0x1000, false, process.Id);
                     if (handle.IsInvalid) throw new IOException("upstream_program_stop_unconfirmed");
                     var actual = ProcessIdentityReader.ReadMetadata(handle, process.Id);
-                    if (inUserSession ? actual.UserSid == user : StringComparer.OrdinalIgnoreCase.Equals(actual.ImagePath, executable))
+                    if (inUserSession && actual.UserSid == user ||
+                        !inUserSession && StringComparer.OrdinalIgnoreCase.Equals(actual.ImagePath, executable))
                         throw new IOException("upstream_program_already_running");
                 }
                 catch (Win32Exception error) { throw new IOException("upstream_program_stop_unconfirmed", error); }

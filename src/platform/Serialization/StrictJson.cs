@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.Json;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
@@ -8,15 +11,54 @@ namespace NexusPipeline.Platform.Serialization;
 public static class StrictJson
 {
     private static readonly JsonSerializerOptions SourceJson = new() { Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
+    private static readonly JsonSerializerOptions FrozenOptions = new()
+    {
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> ExactOptions = new();
+
+    internal static T ReadFrozen<T>(ReadOnlyMemory<byte> bytes)
+    {
+        using var document = Parse(bytes);
+        return ReadFrozen<T>(document.RootElement);
+    }
+
+    internal static T ReadFrozen<T>(JsonElement value) =>
+        value.Deserialize<T>(FrozenOptions) ?? throw new JsonException("null_contract");
+
+    internal static T? DecodeExact<T>(JsonElement value, JsonSerializerOptions options) =>
+        value.Deserialize<T>(ExactOptions.GetValue(options, CreateExactOptions));
+
+    private static JsonSerializerOptions CreateExactOptions(JsonSerializerOptions options) => new(options)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        TypeInfoResolver = (options.TypeInfoResolver ?? new DefaultJsonTypeInfoResolver()).WithAddedModifier(RequireSerializedMembers)
+    };
+
+    private static void RequireSerializedMembers(JsonTypeInfo type)
+    {
+        foreach (var property in type.Properties)
+        {
+            if (property.Get is null || property.Set is null || property.ShouldSerialize is not null || property.IsExtensionData)
+                continue;
+            if (type.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingDefault ||
+                type.Options.DefaultIgnoreCondition == JsonIgnoreCondition.WhenWritingNull &&
+                    (!property.PropertyType.IsValueType || Nullable.GetUnderlyingType(property.PropertyType) is not null))
+                continue;
+            property.IsRequired = true;
+        }
+    }
+
     public const int MaximumBytes = 2 * 1024 * 1024;
     public const int MaximumDepth = 64;
     public const int MaximumStringBytes = 256 * 1024;
 
     public static JsonDocument Parse(ReadOnlyMemory<byte> bytes)
-        => Parse(bytes, MaximumBytes, MaximumStringBytes);
+        => Parse(bytes, MaximumBytes, MaximumStringBytes, false);
 
     internal static JsonDocument Parse(ReadOnlyMemory<byte> bytes, int maximumBytes, int maximumStringBytes,
-        bool preserveSyntaxLocation = false)
+        bool preserveSyntaxLocation)
     {
         if (maximumBytes is < 1 or > 32 * 1024 * 1024 || maximumStringBytes < 1 || maximumStringBytes > maximumBytes ||
             bytes.Length == 0 || bytes.Length > maximumBytes)
@@ -89,5 +131,32 @@ public static class StrictJson
     {
         if (Encoding.UTF8.GetByteCount(value) > maximumBytes)
             throw new JsonException("json_string_limit");
+    }
+}
+
+internal sealed class CanonicalStringEnumConverter(JsonNamingPolicy? namingPolicy) : JsonConverterFactory
+{
+    public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum;
+
+    public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+        (JsonConverter)Activator.CreateInstance(typeof(CanonicalStringEnumConverter<>).MakeGenericType(typeToConvert), namingPolicy)!;
+}
+
+internal sealed class CanonicalStringEnumConverter<T>(JsonNamingPolicy? namingPolicy) : JsonConverter<T> where T : struct, Enum
+{
+    private readonly Dictionary<string, T> _values = Enum.GetNames<T>().ToDictionary(
+        name => namingPolicy?.ConvertName(name) ?? name, Enum.Parse<T>, StringComparer.Ordinal);
+
+    public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String && _values.TryGetValue(reader.GetString()!, out var value))
+            return value;
+        throw new JsonException("invalid_enum_value");
+    }
+
+    public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options)
+    {
+        var name = Enum.GetName(value) ?? throw new JsonException("invalid_enum_value");
+        writer.WriteStringValue(namingPolicy?.ConvertName(name) ?? name);
     }
 }

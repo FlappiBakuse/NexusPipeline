@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class DocumentCrashFixture
@@ -15,22 +16,22 @@ internal static class DocumentCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = NexusStateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+                new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var operation = Guid.NewGuid(); var subject = Guid.NewGuid();
-            var service = new SecretDocumentService(instance, database, lease, resources, index, new());
+            var service = new SecretDocumentService(instance, database, lease, resources, index, new(), null, null);
             _ = service.WriteAsync(Guid.NewGuid(), "fixture:editor", "fixture-plugin", "tasks", 0,
-                "{\"formatVersion\":1,\"name\":\"before\"}"u8.ToArray(), [], () => { }, default).GetAwaiter().GetResult();
+                "{\"formatVersion\":1,\"name\":\"before\"}"u8.ToArray(), [], () => { }, default, null, null).GetAwaiter().GetResult();
             var edits = new[] { "cn", "os", "skland", "skport", "kuro", "tajiduo" }
                 .Select(field => new SecretDocumentEdit(subject, field, 0, SecretDisposition.Set, new SecretValue("synthetic-" + field))).ToArray();
             try
             {
-                service = new(instance, database, lease, resources, index, new(), new Observer(instance, operation, subject, point, report));
+                service = new(instance, database, lease, resources, index, new(), new Observer(instance, operation, subject, point, report), null);
                 _ = service.WriteAsync(operation, "fixture:editor", "fixture-plugin", "tasks", 1,
-                    "{\"formatVersion\":1,\"name\":\"after\"}"u8.ToArray(), edits, () => { }, default).GetAwaiter().GetResult();
+                    "{\"formatVersion\":1,\"name\":\"after\"}"u8.ToArray(), edits, () => { }, default, null, null).GetAwaiter().GetResult();
             }
             finally { foreach (var edit in edits) edit.Value?.Dispose(); }
             return 1;

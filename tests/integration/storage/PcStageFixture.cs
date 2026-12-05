@@ -6,8 +6,8 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -98,28 +98,33 @@ internal sealed class PcStageFixture : IDisposable
                 PreHook = hooks ? new(new(root.Id, Path.GetFileName(actual)), Hook("pre", false)) : null,
                 PostHook = hooks ? new(new(root.Id, Path.GetFileName(actual)), Hook("post", false)) : null
             };
+            ImmutableArray<string> gameArguments;
+            if (nativeWindow) gameArguments = windowArgs;
+            else if (targetMode == "launcher") gameArguments = ["--launch-child", GameImage, GameMarker, Nonce];
+            else if (gameCanExit && configuration && !hooks) gameArguments = [GameMarker, Nonce, Source.Configuration, GameExitSignal];
+            else if (gameCanExit) gameArguments = [GameMarker, Nonce, "-", GameExitSignal];
+            else if (configuration && !hooks) gameArguments = [GameMarker, Nonce, Source.Configuration];
+            else gameArguments = [GameMarker, Nonce];
             script = script with
             {
                 RootId = root.Id, Executable = new(root.Id, Path.GetFileName(actual)),
                 Arguments = Hook("main", mainWait), ConfigurationPaths = configuration ? script.ConfigurationPaths : [],
                 LogPaths = [], Limits = new(1, Math.Min(30, totalBudgetSeconds), totalBudgetSeconds), Judgement = new(AutomationJudgementLanguage.Keywords, ["done"], ["failed"], null),
                 Target = new(AutomationTargetKind.Pc, launch, targetMode == "timeout" ? 1 : 10, forceClose,
-                    new(launchPath, nativeWindow ? windowArgs : targetMode == "launcher" ? ["--launch-child", GameImage, GameMarker, Nonce] :
-                        gameCanExit ? [GameMarker, Nonce, configuration && !hooks ? Source.Configuration : "-", GameExitSignal] :
-                        configuration && !hooks ? [GameMarker, Nonce, Source.Configuration] : [GameMarker, Nonce], readyPath, nativeWindow ? AutomationPcReadiness.VisibleWindow : AutomationPcReadiness.Process), null)
+                    new(launchPath, gameArguments, readyPath, nativeWindow ? AutomationPcReadiness.VisibleWindow : AutomationPcReadiness.Process), null)
             };
             var changes = new AutomationChanges(catalog.Revision, new[] { root, targetRoot }.Concat(extra).ToImmutableArray(),
                 [script], [], [binding], [], [], []);
             Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
             if (external)
             {
-                _external = new(); _external.ObserveProcessIdentities(_ => { });
+                _external = new(); _external.ObserveProcessIdentities(_ => { }, null);
                 _external.Start(GameImage, nativeWindow ? windowArgs : [GameMarker, Nonce],
-                    gameDirectory, Guid.NewGuid(), Guid.NewGuid(), _ => { });
+                    gameDirectory, Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
                 AwaitGameAsync().GetAwaiter().GetResult();
             }
             LiveMedia = new(Source.Instance.InstanceId);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, configurationFactory: null);
             if (accept) Accept();
         }
         catch (Exception original)
@@ -141,7 +146,7 @@ internal sealed class PcStageFixture : IDisposable
 
     private static string CopyImage(string source, string directory)
     {
-        var image = ExecutionHookImages.Capture(source, runtime: true);
+        var image = ExecutionHookImages.Capture(source, runtime: true, inputs: null);
         var path = Path.Combine(directory, Path.GetFileName(source)); File.Copy(source, path);
         foreach (var file in image.RuntimeFiles)
         {
@@ -177,7 +182,7 @@ internal sealed class PcStageFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }
@@ -207,7 +212,7 @@ internal sealed class PcStageFixture : IDisposable
         if (target is null) return;
         var candidates = new List<ProcessIdentity>();
         if (TargetRootFacts.Read(Source.Database, target.Binding) is { } root) candidates.Add(root);
-        var evidence = new TargetJobEvidence(Source.Instance, Source.Database, new());
+        var evidence = new TargetJobEvidence(Source.Instance, Source.Database, new(), null);
         if (target.Stage == "retained") candidates.AddRange(evidence.Read<TargetRetainedDocument>(target.Evidence!).Native.Inventory.AllFamily);
         if (target.Stage == "retentionPrepared") candidates.AddRange(evidence.Read<TargetRetentionDocument>(target.Evidence!).Inventory.AllFamily);
         foreach (var identity in candidates.Distinct())

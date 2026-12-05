@@ -6,7 +6,7 @@ const path = require('node:path/win32');
 const { readProof, readSession, readClosePermit, readCloseRejection, readFrontend, readMode, responseText } = require('./proof-reader.cjs');
 const { installLoginBridge } = require('./native-login.cjs');
 
-function installNativeBridge(window, config, authorizedQuit, setLocale = () => {}, exitChanged = () => {}, tray) {
+function installNativeBridge(window, config, authorizedQuit, setLocale, exitChanged, tray) {
   let session;
   let generation = 0;
   let preparing;
@@ -57,7 +57,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     const current = generation;
     const challenge = crypto.randomUUID();
     const response = await fetch(new URL('control/v1/desktop/session?correlationId=' + challenge, config.address), { signal: AbortSignal.timeout(5000) });
-    const value = readSession(await responseText(response), config.verificationKey, config.instanceId, challenge);
+    const value = readSession(await responseText(response, false), config.verificationKey, config.instanceId, challenge);
     if (current !== generation) throw new Error('desktop_document_changed');
     session = value;
     return value;
@@ -77,7 +77,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     })().finally(() => { if (connecting === current) connecting = undefined; });
     return await current.work;
   }
-  async function prepareRenderer(reason = 'close') {
+  async function prepareRenderer(reason) {
     if (!window) return;
     if (preparing || window.isDestroyed() || window.webContents.isCrashed()) throw new Error('desktop_draft_preparation_unavailable');
     const token = crypto.randomUUID(), current = generation, target = window;
@@ -115,7 +115,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
   }
   async function consumePermit(text, request, preparedGeneration) {
     const current = preparedGeneration ?? generation;
-    const permit = readClosePermit(text, config.verificationKey, request);
+    const permit = readClosePermit(text, config.verificationKey, request, Date.now());
     if (preparedGeneration === undefined) await prepareRenderer('maintenance');
     if (current !== generation || Date.parse(permit.expiresAt) <= Date.now()) throw new Error('desktop_close_expired');
     await authorizedQuit();
@@ -131,7 +131,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     try {
       publishExit('preparing');
       const current = generation;
-      await prepareRenderer();
+      await prepareRenderer('close');
       publishExit('authorizing');
       await connect();
       if (current !== generation) throw new Error('desktop_document_changed');
@@ -142,7 +142,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
         signal: AbortSignal.any([stopping.signal, closeAuthorization.signal, AbortSignal.timeout(30000)]) });
       if (response.status === 409)
         throw new Error(readCloseRejection(await responseText(response, true), config.verificationKey, request));
-      await consumePermit(await responseText(response), request, current);
+      await consumePermit(await responseText(response, false), request, current);
     } catch (error) {
       failure = error.name === 'TimeoutError' ? 'desktop_close_pending' : error.message;
       throw error;
@@ -168,8 +168,8 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
         if (response.status === 204) await response.body?.cancel();
         else {
           stage = 'verify';
-          const text = await responseText(response);
-          const permit = readClosePermit(text, config.verificationKey, request);
+          const text = await responseText(response, false);
+          const permit = readClosePermit(text, config.verificationKey, request, Date.now());
           while (busy && !ended && Date.parse(permit.expiresAt) > Date.now())
             await new Promise(resolve => setTimeout(resolve, 50));
           if (ended || current !== generation) throw new Error('desktop_document_changed');
@@ -187,7 +187,11 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
         lastMaintenanceFailure = failure;
       }
     }
-    finally { if (acquired) busy = false; if (!ended) timer = setTimeout(pollMaintenance, 2000); }
+    finally {
+      if (acquired) busy = false;
+      // lint-allow: PERF_NO_FRONTEND_POLLING - desktop maintenance permits are pulled serially until bridge shutdown aborts the request and timer
+      if (!ended) timer = setTimeout(pollMaintenance, 2000);
+    }
   }
   frontend = installFrontendBridge(config, validateSender, connectWhenReady, () => generation);
   login = installLoginBridge(config, () => window, connectWhenReady, () => generation);
@@ -252,7 +256,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
       const request = { ...requestIdentity(crypto.randomUUID()), type: input.type, ...(input.url === undefined ? {} : { url: input.url }) };
       const response = await fetch(new URL('control/v1/desktop/authorize', config.address), { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal: AbortSignal.timeout(5000) });
-      const reply = readProof(await responseText(response), config.verificationKey, 'nexus.desktop.channel');
+      const reply = readProof(await responseText(response, false), config.verificationKey, 'nexus.desktop.channel');
       validateSender(event);
       if (current !== generation || ['instanceId', 'clientId', 'sessionId', 'correlationId'].some(key => reply[key] !== request[key]))
         throw new Error('desktop_reply_mismatch');
@@ -284,7 +288,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     if (busy) throw new Error('desktop_action_busy');
     busy = true;
     let failure;
-    try { publishExit('preparing'); await prepareRenderer(); return await change(); }
+    try { publishExit('preparing'); await prepareRenderer('close'); return await change(); }
     catch (error) { failure = error.message; throw error; }
     finally { busy = false; publishExit('idle', failure); }
   }
@@ -314,7 +318,7 @@ function installNativeBridge(window, config, authorizedQuit, setLocale = () => {
     const request = { ...requestIdentity(crypto.randomUUID()), format: 'nexus.desktop.mode', mode };
     const response = await fetch(new URL('control/v1/desktop/mode', config.address), { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal: AbortSignal.timeout(5000) });
-    readMode(await responseText(response), config.verificationKey, request);
+    readMode(await responseText(response, false), config.verificationKey, request);
   }
   return Object.freeze({ requestClose, changeWindow, publishMode, attachWindow, dispose, invalidate, reclaim,
     notifyHidden: () => window?.webContents.send('desktop.tray-hidden'), start: async () => {
@@ -330,12 +334,12 @@ function installFrontendBridge(config, validateSender, connect, generation) {
   let retiring = Promise.resolve();
   const identity = session => ({ format: 'nexus.desktop.frontend', version: 1, instanceId: session.instanceId,
     nativeClientId: session.clientId, sessionId: session.sessionId, correlationId: crypto.randomUUID() });
-  async function post(path, request, clientId, token, address = config.address) {
+  async function post(path, request, clientId, token, address) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers['X-Nexus-Frontend-Client'] = token;
     const response = await fetch(new URL(path, address), { method: 'POST', headers, body: JSON.stringify(request),
       redirect: 'error', signal: AbortSignal.timeout(5000) });
-    return readFrontend(await responseText(response), config.verificationKey, request, clientId);
+    return readFrontend(await responseText(response, false), config.verificationKey, request, clientId);
   }
   async function retire(clientId, { session, token, address }) {
     const request = { ...identity(session), frontendClientId: clientId };
@@ -358,7 +362,7 @@ function installFrontendBridge(config, validateSender, connect, generation) {
     const request = { ...identity(session), frontendClientId: input.clientId };
     const client = { session, token: input.token, address: config.address };
     try {
-      await post('control/v1/desktop/frontend/bind', request, input.clientId, input.token);
+      await post('control/v1/desktop/frontend/bind', request, input.clientId, input.token, config.address);
       if (current !== generation()) throw new Error('desktop_document_changed');
       validateSender(event); clients.set(input.clientId, client); return { clientId: input.clientId };
     } catch (error) {

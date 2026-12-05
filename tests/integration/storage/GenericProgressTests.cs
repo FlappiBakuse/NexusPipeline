@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -32,7 +32,7 @@ public sealed class GenericProgressTests
                 source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "generic-progress", change), change, DateTimeOffset.UtcNow);
             });
         var original = File.ReadAllBytes(fixture.Source.Configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(new[] { "0", "1" }, File.ReadAllLines(marker));

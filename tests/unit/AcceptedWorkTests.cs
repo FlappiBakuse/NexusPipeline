@@ -19,7 +19,7 @@ public sealed class AcceptedRunTests
         original.Dispose();
         using (var unrelated = resources.TryAcquire(Guid.NewGuid(), [new("config", ResourceClaimMode.Mutation)]).Lease)
             Assert.NotNull(unrelated);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid()); Assert.NotNull(drain);
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false); Assert.NotNull(drain);
         Assert.False(drain.TryReserve());
         Assert.Null(resources.TryAcquire(Guid.NewGuid(), [new("unrelated", ResourceClaimMode.Mutation)]).Lease);
         Assert.Null(resources.TryContinueRun(run, Guid.NewGuid(), [new("outside", ResourceClaimMode.Mutation)]).Lease);
@@ -65,7 +65,7 @@ public sealed class AcceptedQueueTests
         using var run = root.AcceptRun(resources, operation, Guid.NewGuid()); root.Dispose();
         using (var editable = resources.TryAcquire(Guid.NewGuid(), [new("execution:fixture", ResourceClaimMode.Mutation)]).Lease)
             Assert.NotNull(editable);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid()); Assert.NotNull(drain);
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false); Assert.NotNull(drain);
         using var queue = resources.RegisterNotificationQueue(run, Guid.NewGuid());
         run.Dispose(); Assert.False(drain.TryReserve());
         Assert.Null(resources.TryAcquire(Guid.NewGuid(), [new("notifications:catalog", ResourceClaimMode.Reference)]).Lease);
@@ -156,7 +156,7 @@ public sealed class QueuedRunTests
         var start = new OperationIdentity(Guid.NewGuid(), "host:scheduler", new string('a', 64), "execution.start");
         var request = new ExecutionSelectionRequest(new QueueTarget(Guid.NewGuid()), 1, 0);
         using var metadata = resources.TryAcquire(Guid.NewGuid(), [new("scheduling:state", ResourceClaimMode.Mutation)]).Lease!;
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid()); Assert.NotNull(drain);
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false); Assert.NotNull(drain);
         using var run = resources.RegisterQueuedRun(metadata, Guid.NewGuid(), start, request);
         Assert.False(drain.TryReserve());
         resources.ReportUncertainOwnership(metadata, "fixture_metadata_unknown"); metadata.Dispose(); run.Dispose();
@@ -175,7 +175,7 @@ public sealed class QueuedRunTests
         var repeated = resources.RegisterQueuedRun(metadata, runId, start, request);
         Assert.Equal(runId, repeated.RunId); Assert.True(repeated.IsActive); metadata.Dispose();
         using (var editable = resources.TryAcquire(Guid.NewGuid(), [new("script", ResourceClaimMode.Mutation)]).Lease) Assert.NotNull(editable);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid()); Assert.NotNull(drain); Assert.False(drain.TryReserve());
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false); Assert.NotNull(drain); Assert.False(drain.TryReserve());
         Assert.Null(resources.TryAcquire(Guid.NewGuid(), [new("script", ResourceClaimMode.Mutation)]).Lease);
         Assert.Null(resources.TryContinueRun(run, Guid.NewGuid(), [new("script", ResourceClaimMode.Mutation)]).Lease);
         using var first = resources.TryContinueRun(run, start.OperationId,

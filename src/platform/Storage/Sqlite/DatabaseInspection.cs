@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -57,7 +57,7 @@ public static class DatabaseInspector
         catch (SqliteException error) { throw new IOException("unrecognized_or_corrupt_database", error); }
     }
 
-    internal static void VerifyIdentity(SqliteConnection connection, Guid instanceId, SqliteTransaction? transaction = null)
+    internal static void VerifyIdentity(SqliteConnection connection, Guid instanceId, SqliteTransaction? transaction)
     {
         using var query = DatabaseConnections.Command(connection, transaction, "PRAGMA application_id;");
         if (!Equals(query.ExecuteScalar(), (long)NexusStateDatabase.ApplicationId))
@@ -71,7 +71,7 @@ public static class DatabaseInspector
             throw new IOException("state_database_instance_mismatch");
     }
 
-    internal static void VerifyIntegrity(SqliteConnection connection, SqliteTransaction? transaction = null)
+    internal static void VerifyIntegrity(SqliteConnection connection, SqliteTransaction? transaction)
     {
         using var command = DatabaseConnections.Command(connection, transaction, "PRAGMA quick_check;");
         if (!Equals(command.ExecuteScalar(), "ok")) throw new IOException("database_integrity_failure");
@@ -79,4 +79,35 @@ public static class DatabaseInspector
         using var rows = command.ExecuteReader();
         if (rows.Read()) throw new IOException("database_foreign_key_failure");
     }
+}
+
+[Flags]
+internal enum DatabaseDomain
+{
+    Runtime = 1, Automation = 2, Configuration = 4, Records = 8,
+    Notifications = 16, Extensions = 32, System = 64, Content = 128, All = 255
+}
+
+internal static class DatabaseLayout
+{
+    internal static readonly DatabaseDomain[] Domains = [DatabaseDomain.Runtime, DatabaseDomain.Automation,
+        DatabaseDomain.Configuration, DatabaseDomain.Records, DatabaseDomain.Notifications,
+        DatabaseDomain.Extensions, DatabaseDomain.System, DatabaseDomain.Content];
+
+    internal const string FileName = "nexus.db";
+
+    internal static string RuntimePath(RuntimeInstance instance) => RuntimePath(instance.RuntimeRoot);
+    internal static string RuntimePath(string runtimeRoot) => Path.Combine(runtimeRoot, "state", FileName);
+
+    internal static void RequireInstance(NexusStateDatabase database, RuntimeInstance instance)
+    {
+        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
+            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, RuntimePath(instance)))
+            throw new IOException("database_instance_unbound");
+    }
+}
+
+public interface IDatabaseStartupAdmission
+{
+    void Verify(DatabaseInspection inspection);
 }

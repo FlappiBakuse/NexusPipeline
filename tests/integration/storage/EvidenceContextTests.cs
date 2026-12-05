@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,16 +19,16 @@ public sealed class EvidenceContextTests
         var source = fixture.Base.Source;
         var initial = fixture.Scope.VerifyReadOnly();
         var binding = StepResultCodec.Binding(initial.Latest.Root, Assert.Single(initial.Steps));
-        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer);
+        using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, fixture.Writer, null, null, null, null, null, null);
         fixture.Scope.EnterApplying();
         var root = collector.Start();
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         await collector.ObserveExitAsync();
         var stopped = await fixture.Writer.StopAsync(TimeSpan.FromSeconds(10));
         fixture.AssertClosed(stopped, executed: true);
         Assert.Equal(root.ProcessId, stopped.Closure.Root!.ProcessId);
         var proof = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
-        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+        var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
         terminal.RecordCollected(fixture.JournalId, proof);
         var evidence = proof.Use(binding, value => value);
         Assert.Equal(EngineOutcome.Failed, evidence.Engine);
@@ -76,6 +76,6 @@ public sealed class EvidenceContextTests
             command.Parameters.AddWithValue("$value", replacement ?? checked(previous + 1));
             Assert.Equal(1, command.ExecuteNonQuery());
             return previous;
-        });
+        }, false);
     }
 }

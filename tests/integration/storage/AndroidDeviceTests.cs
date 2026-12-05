@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -65,7 +65,7 @@ public sealed class AndroidDeviceTests
     {
         var state = runtime.State; var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var closure = new JobClosureStore(runtime.Source.Instance, runtime.Source.Database, new()).ReadForExecutionEvidence(
-            result.Binding.ParentJournalId, result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId);
+            result.Binding.ParentJournalId, result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId, null);
         Assert.NotNull(closure);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         Assert.Equal(0, runtime.Base.Count("resource_isolations"));

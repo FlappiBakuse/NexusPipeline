@@ -2,11 +2,12 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -39,7 +40,7 @@ public sealed partial class ConfigurationSwapTests
         fixture.Swap.RetireCandidate(prepared, fixture.Stopped);
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
-        using (fixture.Swap.HoldRestored(prepared, fixture.Stopped))
+        using (fixture.Swap.HoldRestored(prepared, fixture.Stopped, false))
         {
             AssertOriginal(fixture);
             var original = plan.Before.Snapshot.Entries.FirstOrDefault(entry => entry.Kind == FileObjectKind.File);
@@ -52,7 +53,7 @@ public sealed partial class ConfigurationSwapTests
         if (plan.Before.Snapshot.Shape != FileObjectKind.Missing)
         {
             File.WriteAllText(Path.Combine(prepared.WorkPath, "before"), "unexpected backup");
-            Assert.Throws<IOException>(() => fixture.Swap.HoldRestored(prepared, fixture.Stopped));
+            Assert.Throws<IOException>(() => fixture.Swap.HoldRestored(prepared, fixture.Stopped, false));
         }
     }
 
@@ -71,7 +72,7 @@ public sealed partial class ConfigurationSwapTests
         var operation = new NexusPipeline.Core.Operations.OperationIdentity(plan.OperationId, "fixture:configuration", reference.Sha256, "configuration.exchange");
         new OperationRecoveryStore(database).AcceptPrepared(operation,
             new(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1,
-                reference.RelativePath, reference.Sha256, ["fixture:configuration"]), [], DateTimeOffset.UtcNow);
+                reference.RelativePath, reference.Sha256, ["fixture:configuration"]), [], DateTimeOffset.UtcNow, null);
         store.Create(JsonSerializer.SerializeToUtf8Bytes(new
         {
             format = "nexus.execution.journal", version = 1, instanceId = plan.InstanceId, journalId = plan.JournalId,
@@ -106,7 +107,7 @@ public sealed partial class ConfigurationSwapTests
         if (boundary is "after-install" or "after-retire") fixture.Swap.InstallCandidate(prepared, fixture.Stopped);
         if (boundary == "after-retire") fixture.Swap.RetireCandidate(prepared, fixture.Stopped);
         var restarted = new ConfigurationSwap(fixture.Scanner, fixture.Archive);
-        var codec = new ConfigurationWorkspaceCodec(new ContractReader());
+        var codec = new ConfigurationWorkspaceCodec();
         var identity = codec.Encode(prepared, reference.Sha256);
         prepared = codec.Decode(identity, fixture.Plans.Read(reference), reference.Sha256);
         restarted.RetireCandidate(prepared, fixture.Stopped);
@@ -243,7 +244,7 @@ public sealed partial class ConfigurationSwapTests
     {
         var fixture = Create("file", "directory");
         var prepared = fixture.Swap.Prepare(fixture.Plan, fixture.Stopped, CancellationToken.None);
-        var codec = new ConfigurationWorkspaceCodec(new ContractReader());
+        var codec = new ConfigurationWorkspaceCodec();
         var document = JsonNode.Parse(codec.Encode(prepared, new string('a', 64)).GetRawText())!.AsObject();
         if (fault == "instance") document["instanceId"] = Guid.NewGuid().ToString("D");
         if (fault == "journal") document["journalId"] = Guid.NewGuid().ToString("D");
@@ -283,7 +284,7 @@ public sealed partial class ConfigurationSwapTests
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(parent), archive.Capture(target, CancellationToken.None), archive.Capture(input, CancellationToken.None));
         return new(root, instance.RuntimeRoot, plan, new(instance.InstanceId, plan.JournalId, true, WriterState.Stopped),
-            scanner, archive, new(scanner, archive), new(instance, contracts, blobs));
+            scanner, archive, new(scanner, archive), new(instance, blobs));
     }
 
     private static void Prepare(string path, string shape, byte[] bytes)

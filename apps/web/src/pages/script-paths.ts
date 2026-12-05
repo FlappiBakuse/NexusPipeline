@@ -1,5 +1,5 @@
 import { createIdentity } from '../control/identity';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle, ControlAutomationChange } from '../control/wire.generated';
 
 type Script = AutomationBundle['scripts'][number];

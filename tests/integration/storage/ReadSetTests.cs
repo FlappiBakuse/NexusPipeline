@@ -1,7 +1,7 @@
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +21,7 @@ public sealed class ReadSetTests
             });
         var stamp = Stamp(fixture);
         using var prepared = fixture.Service.Preview("fixture", request, [stamp]);
-        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default);
         Assert.True(result.IsNew);
         var published = Assert.Single(result.Items).Saved;
         Assert.Equal(fixture.Main, published.Address); Assert.Equal(2, published.Revision);
@@ -58,10 +58,10 @@ public sealed class ReadSetTests
         {
             Assert.NotNull(holder);
             Assert.Equal("configuration_resource_conflict", Assert.Throws<ConfigurationException>(() =>
-                fixture.Service.Commit(prepared, DateTimeOffset.UtcNow)).Message);
+                fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default)).Message);
             AssertUnpublished(fixture, prepared, before);
         }
-        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default);
         Assert.True(result.IsNew);
         var saved = Assert.Single(result.Items).Saved;
         Assert.Equal(fixture.Main, saved.Address); Assert.Equal(2, saved.Revision);
@@ -95,7 +95,7 @@ public sealed class ReadSetTests
             fixture.Base.Save(new([new(fixture.Extra, 1, 1, current.Contract, current.Tree, ConfigurationUpdateKind.Manual)]));
         }
         var before = ReadSnapshots(fixture);
-        Assert.Equal("configuration_read_set_changed", Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow)).Message);
+        Assert.Equal("configuration_read_set_changed", Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default)).Message);
         AssertUnpublished(fixture, prepared, before);
     }
 
@@ -115,11 +115,11 @@ public sealed class ReadSetTests
         command.ExecuteNonQuery();
         try
         {
-            Assert.Equal("configuration_read_set_changed", Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow)).Message);
+            Assert.Equal("configuration_read_set_changed", Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default)).Message);
         }
         finally { command.CommandText = "DROP TRIGGER temp.fixture_read_race;"; command.ExecuteNonQuery(); }
         AssertUnpublished(fixture, prepared, before);
-        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default);
         Assert.True(result.IsNew); Assert.Equal(prepared.OperationId, result.OperationId);
         var saved = Assert.Single(result.Items).Saved;
         Assert.Equal(fixture.Main, saved.Address); Assert.Equal(2, saved.Revision);
@@ -133,15 +133,15 @@ public sealed class ReadSetTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid())[..2];
         var stamp = Stamp(fixture);
-        var original = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, readSet: [stamp]);
+        var original = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, readSet: [stamp], cancellationToken: default);
         var current = fixture.Base.Revisions.Read(fixture.Extra)!;
         fixture.Base.Save(new([new(fixture.Extra, 1, 1, current.Contract, current.Tree, ConfigurationUpdateKind.Manual)]));
-        var replay = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, readSet: [stamp]);
+        var replay = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, readSet: [stamp], cancellationToken: default);
         Assert.False(replay.IsNew); Assert.Equal(original.OperationId, replay.OperationId);
         AssertSnapshot(Assert.Single(original.Items).Saved, Assert.Single(replay.Items).Saved);
         Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow,
-            readSet: [stamp with { ExpectedRevision = 2 }]));
-        Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow));
+            readSet: [stamp with { ExpectedRevision = 2 }], cancellationToken: default));
+        Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null));
     }
 
     [Fact(DisplayName = "A Write Resource Can Also Be An Exact Read Dependency In The Same Preparation")]
@@ -153,7 +153,7 @@ public sealed class ReadSetTests
             .Select(entry => new ConfigurationReadStamp(fixture.Main, current.Revision, 1, current.Contract, entry.RelativePath, entry.Sha256!))
             .Append(Stamp(fixture)).ToArray();
         Assert.Equal(4, stamps.Length);
-        var result = fixture.Service.Apply("fixture", fixture.Request(Guid.NewGuid())[..2], DateTimeOffset.UtcNow, readSet: stamps);
+        var result = fixture.Service.Apply("fixture", fixture.Request(Guid.NewGuid())[..2], DateTimeOffset.UtcNow, readSet: stamps, cancellationToken: default);
         Assert.True(result.IsNew); Assert.Single(result.Items);
         Assert.Equal(2L, fixture.Base.Revisions.Read(fixture.Main)!.Revision);
         Assert.Equal(1L, fixture.Base.Revisions.Read(fixture.Extra)!.Revision);
@@ -179,7 +179,7 @@ public sealed class ReadSetTests
         using var prepared = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid())[..2], stamps);
         var before = ReadSnapshots(fixture);
         Assert.Equal("configuration_read_set_limit", Assert.Throws<ConfigurationException>(() =>
-            fixture.Service.Commit(prepared, DateTimeOffset.UtcNow)).Message);
+            fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default)).Message);
         AssertUnpublished(fixture, prepared, before);
         AssertSnapshot(saved, fixture.Base.Revisions.Read(saved.Address)!);
     }
@@ -193,7 +193,7 @@ public sealed class ReadSetTests
         var before = ReadSnapshots(fixture);
         var path = Path.Combine(fixture.Content, stamp.SourceSha256 + ".bin");
         File.WriteAllText(path, "corrupted-read-only-input");
-        Assert.Throws<IOException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow));
+        Assert.Throws<IOException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default));
         AssertUnpublished(fixture, prepared, before);
         Assert.Equal("corrupted-read-only-input", File.ReadAllText(path));
     }
@@ -213,7 +213,7 @@ public sealed class ReadSetTests
             observed.Add(point);
         });
         var service = new PatchBatchService(fixture.Base.Instance, fixture.Base.Database, new(), fixture.Lease, fixture.Resources, observer);
-        var result = service.Apply("fixture", fixture.Request(operation)[..2], DateTimeOffset.UtcNow, readSet: [stamp]);
+        var result = service.Apply("fixture", fixture.Request(operation)[..2], DateTimeOffset.UtcNow, readSet: [stamp], cancellationToken: default);
         Assert.True(result.IsNew);
         Assert.Contains(BatchPersistencePoint.OperationAccepted, observed);
         Assert.Contains(BatchPersistencePoint.TransactionCommitted, observed);

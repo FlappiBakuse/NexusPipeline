@@ -24,7 +24,7 @@ public sealed class AndroidBudgetTests(ITestOutputHelper testOutput)
             await WaitAsync(() => File.Exists(input.Marker) && observed.ContainsKey(root.ProcessId));
             Assert.True(observer.Drain(TimeSpan.FromSeconds(5))); Assert.Empty(observer.Failures);
             File.WriteAllText(input.Marker + ".release", "release");
-            Assert.Equal(37, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(15)));
+            Assert.Equal(37, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(15), default));
             await reads.WaitAsync(TimeSpan.FromSeconds(10));
             var inventory = job.CaptureTargetInventory();
             Assert.Equal(inventory.AllFamily.Length, budget.Count);
@@ -64,7 +64,7 @@ public sealed class AndroidBudgetTests(ITestOutputHelper testOutput)
             using var child = Process.GetProcessById(childId); _ = child.SafeHandle;
             File.WriteAllText(input.Marker + ".child.release", "release");
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(37, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(10)));
+            Assert.Equal(37, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(10), default));
             await reads.WaitAsync(TimeSpan.FromSeconds(10));
             var inventory = job.CaptureTargetInventory();
             Assert.Equal(inventory.AllFamily.Length, budget.Count);

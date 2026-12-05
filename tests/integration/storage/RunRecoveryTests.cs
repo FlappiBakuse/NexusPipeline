@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -8,9 +9,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -49,12 +50,12 @@ public sealed class RunRecoveryTests
         File.WriteAllBytes(Path.Combine(fixture.Source.Root, "run-recovery-owner-stopped.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new JournalStartupAdmission(instance, new()));
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "run-restart-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var store = new ConfigurationRunStore(instance, database, new()); var pending = store.Read(sessionId, ConfigurationRunFixture.Subject)!;
         AssertExactChildren(parent, fault, pending, instance);
         var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity, point);
         VerifyOriginals(originals, fixture, pending, backup: point == "sealed"); AssertSaved(fixture, 1, Initial);
-        var index = new StartupJournalRecovery(instance, new(), database, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+        var index = new StartupJournalRecovery(instance, new(), database, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         fixture.VerifyOriginal();
         var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.All(pending.Resources, resource => Assert.Equal(JournalPhase.Committed, Assert.Single(journals, item => item.JournalId == resource.JournalId).Phase));
@@ -66,7 +67,7 @@ public sealed class RunRecoveryTests
         Assert.Null(index.AuthorizeContinuation(RecoveryHoldOwner.ConfigurationOperations, fixture.Owner,
             pending.Resources.Select(resource => ConfigurationRevisionService.ResourceKey(resource.Address)).ToHashSet(StringComparer.Ordinal)));
         var manager = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var completion = new RunCompletionService(instance, database, new(), lease, manager, index); var operation = Guid.NewGuid();
+        var completion = new RunCompletionService(instance, database, new(), lease, manager, index, null); var operation = Guid.NewGuid();
         var result = completion.CompleteInterrupted(operation, ConfigurationRunFixture.Subject, sessionId);
         Assert.True(result.IsNew); Assert.Equal(ConfigurationRunPhase.Interrupted, result.Session.Phase);
         Assert.Equal(point == "no-job" ? 0 : pending.ClosedElapsedMilliseconds, result.Session.ClosedElapsedMilliseconds);
@@ -87,7 +88,7 @@ public sealed class RunRecoveryTests
     {
         RunAttemptPlan parent;
         using (var root = fixture.Acquire(fixture.Request))
-        using (var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request)) parent = fixture.Parent(prepared);
+        using (var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default)) parent = fixture.Parent(prepared);
         var input = Path.Combine(fixture.Source.Root, "run-recovery-input.json"); var report = input + ".fault";
         File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { runtimeRoot = fixture.Source.Instance.RuntimeRoot, request = fixture.Request,
             parent, sessionId, subject = ConfigurationRunFixture.Subject, point, nativeReport = fixture.NativeReport }));
@@ -138,7 +139,7 @@ public sealed class RunRecoveryTests
             common = closure;
             var physical = new OperationStateStore(instance, new()).Read(job.Journal);
             Assert.Equal(point == "sealed" ? JournalPhase.Applied : JournalPhase.Committed, physical.Phase);
-            var binding = ConfigurationJournalBinding.Read(instance, physical, new(), database);
+            var binding = ConfigurationJournalBinding.Read(instance, physical, new(), database, null);
             var output = binding.Prepared!.Plan.Candidate.Snapshot; Assert.Equal(Raw, fixture.Read(output));
             var entry = output.Entries.Single(item => item.Kind == FileObjectKind.File);
             raw = new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);

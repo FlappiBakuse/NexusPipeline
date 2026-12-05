@@ -6,25 +6,25 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Host.Control.Notifications;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.Host.Control.Runtime;
 
 [SupportedOSPlatform("windows")]
 internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionRuntimeConsumer execution, NotificationRuntime notifications,
-    HostAutomaticUpdates automaticUpdates, NexusPipeline.Platform.Storage.Scheduling.PersistentScheduleService scheduling,
+    HostAutomaticUpdates automaticUpdates, NexusPipeline.Platform.Scheduling.PersistentScheduleService scheduling,
     RecordHistoryRetention retention, RuntimeChecks checks, StorageAdmission storage)
 {
-    internal RuntimeDoctorReport Doctor(AuthenticatedControlRequest request, CancellationToken cancellation = default)
+    internal RuntimeDoctorReport Doctor(AuthenticatedControlRequest request, CancellationToken cancellation)
     {
         request.Require(ControlCapability.DoctorRead);
         return checks.Read(doctor.ReadSupport(cancellation), execution.FailureCode is null,
             scheduling.IsRunning && scheduling.FailureCode is null, automaticUpdates.Status.FailureCode is null);
     }
 
-    internal byte[] Support(AuthenticatedControlRequest request, CancellationToken cancellation = default)
+    internal byte[] Support(AuthenticatedControlRequest request, CancellationToken cancellation)
     {
         var report = Doctor(request, cancellation);
         using var buffer = new MemoryStream();
@@ -58,7 +58,7 @@ internal sealed class RuntimeUseCases(IRuntimeDoctor doctor, ExecutionRuntimeCon
         return buffer.ToArray();
     }
 
-    internal object Status(AuthenticatedControlRequest request, CancellationToken cancellation = default, int? currentWebPort = null)
+    internal object Status(AuthenticatedControlRequest request, CancellationToken cancellation, int? currentWebPort)
     {
         request.Require(ControlCapability.StatusRead);
         var report = doctor.ReadStatus(cancellation);

@@ -5,9 +5,10 @@ using Microsoft.Extensions.DependencyInjection;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -36,20 +37,20 @@ public sealed class TerminalPublicationTests
             var changes = new AutomationChanges(catalog.Revision, [], [], [], [], [queue], [], []);
             var identity = AutomationDefinitionStore.Identity(Guid.NewGuid(), "terminal-publication", changes);
             var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease,
-                fixture.Base.Resources, fixture.Base.Index);
+                fixture.Base.Resources, fixture.Base.Index, null);
             Assert.True(service.Change(identity, changes, DateTimeOffset.UtcNow).IsNew);
             Assert.False(service.Change(identity, changes, DateTimeOffset.UtcNow).IsNew);
             Assert.Equal(queue.Name, source.Definitions.Read().Queues.Single().Name);
         };
         if (terminal == "unstarted") fixture.Cancel();
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         if (terminal == "cancelled")
         {
             await fixture.Ready(".output-ready");
             var catalog = fixture.Source.Definitions.Read();
             var change = new AutomationChanges(catalog.Revision, [], [], [], [], [catalog.Queues.Single() with { Name = "Still running" }], [], []);
             var service = new AutomationDefinitionService(fixture.Source.Instance, new(), fixture.Source.Database,
-                fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index);
+                fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, null);
             var identity = AutomationDefinitionStore.Identity(Guid.NewGuid(), "terminal-publication", change);
             try
             {

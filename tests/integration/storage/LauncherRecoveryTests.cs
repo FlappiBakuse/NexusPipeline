@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
@@ -6,8 +7,8 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -30,9 +31,9 @@ public sealed class LauncherRecoveryTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Source.Root, "launcher-restart-diagnostics"),
-            new JournalStartupAdmission(instance, new()));
+            new JournalStartupAdmission(instance, new(), null, null, null), null);
         var recovery = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null);
         var index = recovery.Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         new RecoveryCompletionService(instance, database, new(), lease, resources, index).ReconcilePending();
@@ -65,7 +66,7 @@ public sealed class LauncherRecoveryTests
             var terminal = Assert.Single(ProviderTerminalCodec.Read(state.Latest.Root, state.Total));
             var control = new ProviderControlReader(instance, database, new()).Read(terminal.Binding, terminal.Artifact);
             var raw = Assert.Single(control.Archive.Parts);
-            Assert.Contains(raw, new PlanReferenceClosure(instance, new(), blobs, database).Read(state.Journal, parentPlan));
+            Assert.Contains(raw, new PlanReferenceClosure(instance, new(), blobs, database).Read(state.Journal, parentPlan, null));
             blobs.Verify(raw);
             using (var process = System.Diagnostics.Process.GetProcessById(fixture.LauncherRoot!.ProcessId))
             {

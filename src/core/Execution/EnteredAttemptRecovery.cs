@@ -30,7 +30,7 @@ public interface IEnteredRecoverySession
 
 public sealed class EnteredAttemptRecovery(IEnteredRecoverySession session)
 {
-    public JournalRecoveryResult Recover(bool isExplicitQuarantineRecovery = false)
+    public JournalRecoveryResult Recover(bool isExplicitQuarantineRecovery)
     {
         var initial = session.Inspect(); Validate(initial);
         if (initial.Phase == JournalPhase.Committed)

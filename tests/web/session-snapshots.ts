@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { ControlClient } from '../../apps/web/src/control/client';
 import { AppSession } from '../../apps/web/src/app/app-session';
-import { createHostState } from '../../apps/web/src/app/host-state';
+import { createHostState } from '../../apps/web/src/app/host-snapshots';
 import { HostSnapshots } from '../../apps/web/src/app/host-snapshots';
 
 const settle = async () => { for (let index = 0; index < 40; index++) await Promise.resolve(); };
@@ -9,7 +9,7 @@ const settle = async () => { for (let index = 0; index < 40; index++) await Prom
 export async function snapshotCases(): Promise<string[]> {
   const cases: string[] = [];
   for (const change of ['none', 'revision', 'stream', 'reconnect', 'authority', 'revocation', 'navigation-reconnect'] as const) {
-    const state = createHostState(), client = new ControlClient('http://127.0.0.1');
+    const state = createHostState(), client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
     let access = { instanceId: 'instance', hostVersion: '0.18.0', capabilities: ['status.read', 'operations.read'] };
     let snapshot = { instanceId: 'instance', streamId: 'stream', sequence: 1,
       state: { catalogRevision: 1, settingsRevision: 1, interfaceRevision: 1, mutationSequence: 1 } };
@@ -107,7 +107,7 @@ export async function snapshotCases(): Promise<string[]> {
 }
 
 async function overlappingReads(): Promise<string[]> {
-  const state = createHostState(), client = new ControlClient('http://127.0.0.1');
+  const state = createHostState(), client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
   const calls: { signal: AbortSignal; finish: (catalogRevision: number) => void }[] = [];
   client.read = (async (path: string, _decode: unknown, signal: AbortSignal) => {
     assert.equal(path, '/control/v1/automation');

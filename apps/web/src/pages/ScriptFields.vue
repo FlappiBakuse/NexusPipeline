@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import type { AutomationBundle } from '../control/wire.generated';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { desktop } from '../app/desktop';
 import { usePathPicker } from './editor-path-picker';
 import { t, registerMessages } from '../app/locale';

@@ -3,9 +3,9 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,7 +21,7 @@ public sealed class DeferredRegistrationTests
     {
         using var fixture = new ExecutionSequentialFixture(configuration: true); var source = fixture.Source;
         var runs = new ConfigurationRunStore(source.Instance, source.Database, new());
-        var exchange = new ConfigurationEditExchange(source.Instance, source.Database, new());
+        var exchange = new ConfigurationEditExchange(source.Instance, source.Database, new(), null);
         foreach (var id in fixture.Sessions.Values)
             foreach (var resource in runs.Read(id, ExecutionSequentialFixture.Subject)!.Resources) exchange.Materialize(resource.JournalId);
         var original = PhysicalObjectIdentity.Read(source.Configuration); var originalBytes = File.ReadAllBytes(source.Configuration);
@@ -30,7 +30,7 @@ public sealed class DeferredRegistrationTests
         var stopEvidence = new RunStopEvidence(source.Instance, source.Database, new());
         var scope = fixture.Scope(0);
         var controller = new ConfigurationRunController(source.Instance, source.Database, new(), source.Lease, fixture.Base.Index,
-            sessionId, ExecutionSequentialFixture.Subject, fixture.Accepted.Prepared.Configurations[stepId], scope, deferRegistration: true);
+            sessionId, ExecutionSequentialFixture.Subject, fixture.Accepted.Prepared.Configurations[stepId], scope, deferRegistration: true, payloadRoots: null, restorationObserver: null);
         Assert.Empty(fixture.State.Steps);
         Assert.True(stopEvidence.HasNoJobs(session));
         fixture.Base.Execute("CREATE TRIGGER main.fixture_child_registration BEFORE INSERT ON journal_writer_jobs " +
@@ -45,13 +45,13 @@ public sealed class DeferredRegistrationTests
             var job = Assert.Single(state.Steps);
             Assert.Equal(stepId, job.StepId);
             binding = StepResultCodec.Binding(state.Latest.Root, job);
-            Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding).Root);
+            Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding, "process").Root);
             var unregistered = runs.Read(sessionId, ExecutionSequentialFixture.Subject)!;
             Assert.True(stopEvidence.HasNoJobs(unregistered));
             Assert.Null(unregistered.PrimaryJobName);
             scope.RequirePrepared();
             Assert.Throws<IOException>(() => fixture.Scope(0));
-            Assert.Equal("configuration_writer_registration_incomplete", Assert.Throws<IOException>(() => controller.Start()).Message);
+            Assert.Equal("configuration_writer_registration_incomplete", Assert.Throws<IOException>(() => controller.Start(null)).Message);
             Assert.Equal(state.Latest.Export(), fixture.State.Latest.Export());
             Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
             Assert.Equal(originalBytes, File.ReadAllBytes(source.Configuration));
@@ -65,7 +65,7 @@ public sealed class DeferredRegistrationTests
             Assert.Equal(binding, StepResultCodec.Binding(afterRetry.Latest.Root, Assert.Single(afterRetry.Steps)));
         }
         StoppedConfigurationEditor stopped;
-        using (var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, controller))
+        using (var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, controller, null, null, null, null, null, null))
         {
             stopped = await controller.StopWriterAsync(TimeSpan.FromSeconds(10));
             var expectedJournals = retryRegistration ? session.Resources.Select(item => item.JournalId) :
@@ -74,7 +74,7 @@ public sealed class DeferredRegistrationTests
             _ = await collector.CollectAsync(stopped, TimeSpan.FromSeconds(10));
         }
         var closures = new JobClosureStore(source.Instance, source.Database, new());
-        var parentClosure = closures.ReadForExecutionEvidence(fixture.ParentId, binding.WriterId, binding.JobName, binding.SessionId);
+        var parentClosure = closures.ReadForExecutionEvidence(fixture.ParentId, binding.WriterId, binding.JobName, binding.SessionId, null);
         Assert.NotNull(parentClosure);
         Assert.Equal(binding.ParentOperationId, parentClosure.OperationId);
         AssertUnresumed(parentClosure);
@@ -96,19 +96,19 @@ public sealed class DeferredRegistrationTests
             foreach (var resource in runs.Read(id, ExecutionSequentialFixture.Subject)!.Resources)
                 Assert.NotEqual(ConfigurationRecoveryResult.Quarantined, exchange.Restore(resource.JournalId));
         new RecoveryCoordinator(new OperationRecoveryStore(source.Database),
-            new SnapshotCompletionEvidence(source.Instance, source.Database, new()), fixture.Base.Index).VerifyAndPublish();
+            new SnapshotCompletionEvidence(source.Instance, source.Database, new(), null), fixture.Base.Index, null).VerifyAndPublish();
         foreach (var (id, runSession) in fixture.Sessions)
         {
             if (id == stepId && retryRegistration) await controller.FinishAsync(Guid.NewGuid(), interrupted: true);
-            else new RunCompletionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index)
+            else new RunCompletionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index, null)
                 .CompleteOwnedInterrupted(Guid.NewGuid(), ExecutionSequentialFixture.Subject, runSession, fixture.Accepted.Prepared.Configurations[id]);
         }
         if (!retryRegistration) controller.ReleaseUnregisteredAfterCompletion();
         controller.Dispose();
-        var receipt = fixture.Terminal.CommitPreparedStop(fixture.ParentId, LifecycleOutcome.Interrupted, DispatchIntentCodec.InterruptionReason);
+        var receipt = fixture.Terminal.CommitPreparedStop(fixture.ParentId, LifecycleOutcome.Interrupted, DispatchIntentCodec.InterruptionReason, null, null);
         AssertInterrupted(fixture.State, receipt);
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(binding.AttemptId));
-        Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding).Root);
+        Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding, "process").Root);
         Assert.False(File.Exists(fixture.Marker + ".output-ready"));
         Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration)); Assert.Equal(originalBytes, File.ReadAllBytes(source.Configuration));
     }
@@ -123,16 +123,16 @@ public sealed class DeferredRegistrationTests
             "BEGIN SELECT RAISE(ABORT,'fixture_runtime_child_registration'); END;");
         try
         {
-            var failure = await Assert.ThrowsAsync<SqliteException>(() => fixture.Consumer.RunNextAsync());
+            var failure = await Assert.ThrowsAsync<SqliteException>(() => fixture.Consumer.RunNextAsync(default));
             Assert.Contains("fixture_runtime_child_registration", failure.Message, StringComparison.Ordinal);
         }
         finally { fixture.Base.Execute("DROP TRIGGER main.fixture_runtime_child_registration;"); }
         var state = fixture.State; var job = Assert.Single(state.Steps);
         var binding = StepResultCodec.Binding(state.Latest.Root, job);
-        Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding).Root);
+        Assert.Null(new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding, "process").Root);
         Assert.False(File.Exists(fixture.Marker + ".output-ready"));
         var closure = new JobClosureStore(source.Instance, source.Database, new()).ReadForExecutionEvidence(
-            fixture.Accepted.JournalId, job.WriterId, job.JobName, job.SessionId);
+            fixture.Accepted.JournalId, job.WriterId, job.JobName, job.SessionId, null);
         Assert.NotNull(closure);
         Assert.Equal(binding.ParentOperationId, closure.OperationId);
         AssertUnresumed(closure);

@@ -7,9 +7,8 @@ using CoreProviderDeclaration = NexusPipeline.Core.Execution.ExecutionProviderDe
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Execution.Judgement;
 
 namespace NexusPipeline.Platform.Extensions;
@@ -112,7 +111,7 @@ internal sealed class VerifiedProviderPackage
     {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(package.Root, relative));
         if (string.Equals(Path.GetFileName(path), "powershell.exe", StringComparison.OrdinalIgnoreCase))
-            return ExecutionHookImages.Capture(path, runtime: true);
+            return ExecutionHookImages.Capture(path, runtime: true, inputs: null);
         var files = package.Files.ToDictionary(item => Path.GetFullPath(Path.Combine(package.Root, item.RelativePath)), StringComparer.OrdinalIgnoreCase);
         VerifiedPackageFile Find(string requested)
         {

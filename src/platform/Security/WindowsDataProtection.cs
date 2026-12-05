@@ -1,13 +1,16 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Security;
 
 [SupportedOSPlatform("windows")]
 internal static class WindowsDataProtection
 {
-    internal static byte[] Transform(byte[] input, byte[] entropy, bool protect, int maximumOutputBytes = 1048576)
+    internal static byte[] Transform(byte[] input, byte[] entropy, bool protect, int maximumOutputBytes)
     {
         if (maximumOutputBytes is < 1 or > 5 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(maximumOutputBytes));
         var data = Allocate(input);
@@ -72,4 +75,23 @@ internal static class WindowsDataProtection
         nint reserved, nint prompt, uint flags, out DataBlob output);
     [DllImport("kernel32.dll")]
     private static extern nint LocalFree(nint memory);
+}
+
+[SupportedOSPlatform("windows")]
+internal static class WindowsSecretDirectory
+{
+    internal static void Initialize(RuntimeInstance instance)
+    {
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "secrets"));
+        Directory.CreateDirectory(path);
+        using var held = StableDirectoryLease.Acquire(path);
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new IOException("secret_directory_user_unavailable");
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var sid in new[] { user, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) })
+            security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(path).SetAccessControl(security);
+    }
 }

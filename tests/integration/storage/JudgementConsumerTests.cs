@@ -6,11 +6,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -40,7 +41,7 @@ public sealed class JudgementConsumerTests
             configured = Secrets(runtime).ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostProxyPassword(runtime.Source.Instance.InstanceId),
                 0, SecretDisposition.Set, value, default).GetAwaiter().GetResult();
         });
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         var state = fixture.State;
         Assert.Equal(new SecretFieldReference(configured!.Revision, configured.SecretId),
@@ -70,7 +71,7 @@ public sealed class JudgementConsumerTests
         var script = "function nexusJudge(input) { nexus.probes.httpGet({url:'" + server.Address +
             "',timeoutMs:15000}); return {outcome:'succeeded',reason:'late observation must not win'}; }";
         using var fixture = new JudgementIntegrationFixture(AutomationJudgementLanguage.JavaScript, script, mode: "wait");
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         AttemptReceipt receipt;
         try
         {
@@ -121,7 +122,7 @@ def nexus_judge(input):
     return {'outcome':'succeeded','reason':'actual frozen HTTP'}
 """;
         using var fixture = new JudgementIntegrationFixture(language, script);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         var state = fixture.State;

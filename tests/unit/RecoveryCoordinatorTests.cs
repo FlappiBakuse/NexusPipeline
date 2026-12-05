@@ -154,7 +154,7 @@ public sealed class RecoveryCoordinatorTests
             var journals = Enum.GetValues<JournalKind>().Select(kind => new RegisteredJournal(Guid.NewGuid(), Guid.NewGuid(), kind,
                 JournalPhase.Prepared, 1, $"blobs/plans/{digest}.json", digest, ["fixture:" + kind])).ToArray();
             _state = new(1, false, journals, journals.Select(item => new ResourceIsolation(item.ResourceKeys[0], item.JournalId, "recovery_pending")).ToArray(), []);
-            Coordinator = new(this, this, Index);
+            Coordinator = new(this, this, Index, null);
             Handlers = Enum.GetValues<JournalKind>().Select(kind => (IJournalRecoveryHandler)new Handler(this, kind)).ToArray();
         }
 

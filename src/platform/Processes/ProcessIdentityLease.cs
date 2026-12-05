@@ -26,6 +26,7 @@ internal sealed class ProcessIdentityLease : IDisposable
         if (expected is not null && (!StringComparer.OrdinalIgnoreCase.Equals(path, expected.Path) ||
             _length != expected.SizeBytes || _identity != expected.Identity)) throw new IOException("process_image_identity_changed");
         using var timing = StartupProfile.Measure("process.image-hash");
+        // lint-allow: PERF_SHA256_HOT_PATH_GUARD - Preserve the executable digest used by protected image bindings and persisted maintenance evidence.
         _sha256 = Convert.ToHexStringLower(SHA256.HashData(image));
         if (expected is not null && _sha256 != expected.Sha256) throw new IOException("process_image_identity_changed");
     }

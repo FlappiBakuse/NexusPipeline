@@ -18,7 +18,7 @@ public sealed record ExecutionTargetComposition(ExecutionStepFact Primary, Targe
 public static class TargetFactsPolicy
 {
     public static ExecutionTargetComposition Compose(ExecutionStepFact primary, TargetExecutionFact target,
-        IReadOnlyList<TargetCommandFact>? commands = null, TargetCleanupFact? cleanup = null)
+        IReadOnlyList<TargetCommandFact>? commands, TargetCleanupFact? cleanup)
     {
         ArgumentNullException.ThrowIfNull(primary); ArgumentNullException.ThrowIfNull(target);
         cleanup ??= new(TargetCleanupOutcome.NotRequired, "execution_target_cleanup_not_required");
@@ -88,4 +88,20 @@ public static class TargetFactsPolicy
     private static bool Reason(string? value) => value is { Length: >= 1 and <= 80 } &&
         value.All(character => character is >= 'a' and <= 'z' or >= '0' and <= '9' or '_');
     private static ArgumentException Invalid() => new("execution_target_facts_invalid");
+}
+
+public enum TargetCommandKind { Effect, ReadOnlyProbe }
+public enum TargetCommandObservation { Unverified, Complete, ExpectedOffline, Incomplete, Contradictory, OwnedHandoff }
+public enum TargetCleanupOutcome { NotRequired, Completed, Failed, Unverified }
+public enum TargetCleanupVerification { None, Application, DeviceOffline }
+
+public sealed record TargetCleanupFact(TargetCleanupOutcome Outcome, string ReasonCode)
+{
+    public TargetCleanupVerification Verification { get; init; }
+    public ImmutableArray<Guid> ConfirmationCommands { get; init; } = [];
+}
+public sealed record TargetCommandFact(Guid CommandId, int Sequence, EngineOutcome Engine, string ReasonCode)
+{
+    public TargetCommandKind Kind { get; init; } = TargetCommandKind.Effect;
+    public TargetCommandObservation Observation { get; init; }
 }

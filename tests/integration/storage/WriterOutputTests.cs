@@ -11,10 +11,10 @@ public sealed class WriterOutputTests
     public async Task CollectsExitedRoot()
     {
         using var fixture = new StepWriterFixture("tail");
-        var capture = new ProcessOutputCapture(fixture.Output);
+        var capture = new ProcessOutputCapture(fixture.Output, 128, 4096);
         var lines = Collect(capture);
         fixture.Scope.EnterApplying(); var root = fixture.Writer.Start(fixture.Output);
-        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(37, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         var drained = await capture.DrainAsync(TimeSpan.FromSeconds(10));
         Assert.True(drained.IsComplete);
         var observed = await lines.WaitAsync(TimeSpan.FromSeconds(10));
@@ -32,9 +32,9 @@ public sealed class WriterOutputTests
     public async Task KeepsLivingChildren()
     {
         using var fixture = new StepWriterFixture("child-root");
-        var capture = new ProcessOutputCapture(fixture.Output); var lines = Collect(capture);
+        var capture = new ProcessOutputCapture(fixture.Output, 128, 4096); var lines = Collect(capture);
         fixture.Scope.EnterApplying(); var root = fixture.Writer.Start(fixture.Output);
-        Assert.Equal(0, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, await fixture.Writer.AwaitRootAsync(TimeSpan.FromSeconds(10), default));
         var pending = await capture.DrainAsync(TimeSpan.FromMilliseconds(100));
         Assert.True(pending.DeadlineExceeded); Assert.False(pending.IsComplete);
         Assert.Equal(0, fixture.Base.Count("journal_writer_job_closures"));

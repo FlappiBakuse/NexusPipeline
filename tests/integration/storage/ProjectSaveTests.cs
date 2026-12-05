@@ -3,9 +3,9 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
@@ -29,7 +29,7 @@ public sealed class ProjectSaveTests
                 revoked = true;
                 Assert.Throws<UnauthorizedAccessException>(current);
                 return ValueTask.FromResult(true);
-            }, default);
+            }, default, null, null);
         Assert.True(result);
     }
 
@@ -48,7 +48,7 @@ public sealed class ProjectSaveTests
         var prepared = BlobReference.Content(Convert.ToHexStringLower(SHA256.HashData(selectionBytes)), selectionBytes.Length);
         var payloads = new RuntimePayloadRows(project.Catalog.Instance);
         var address = ProjectChoiceStore.Address(binding);
-        var fields = new SecretFieldStore(project.Catalog.Instance, project.Catalog.Database);
+        var fields = new SecretFieldStore(project.Catalog.Instance, project.Catalog.Database, null);
         var field = new SecretFieldKey("fixture-plugin", binding, "input-fixture");
 
         Assert.Null(payloads.Find(prepared));
@@ -67,7 +67,7 @@ public sealed class ProjectSaveTests
         Assert.Null(project.Revisions.Read(address));
         Assert.Equal(0, (await fields.GetStateAsync(field, default)).Revision);
         Assert.Null(fixture.Secrets.ReadCommit(operation, "fixture-plugin", "editor"));
-        using (var connection = DatabaseConnections.Open(project.Catalog.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(project.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT count(*) FROM main.operations WHERE operation_id=$id;";
@@ -135,12 +135,12 @@ public sealed class ProjectSaveTests
         }
         else
         {
-            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand(); command.CommandText = "SELECT operation_kind,status FROM main.operations WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$id", operation.ToString("D")); using var row = command.ExecuteReader();
             Assert.True(row.Read()); Assert.Equal("extension.document.write", row.GetString(0));
             Assert.Equal("completed", row.GetString(1));
-            Assert.Equal(stage == "committed" ? 1 : 0, (await new SecretFieldStore(catalog.Instance, catalog.Database)
+            Assert.Equal(stage == "committed" ? 1 : 0, (await new SecretFieldStore(catalog.Instance, catalog.Database, null)
                 .GetStateAsync(new("fixture-plugin", project.Binding, "input-fixture"), default)).Revision);
         }
     }
@@ -202,7 +202,7 @@ internal sealed class ProjectSaveFixture : IAsyncDisposable
         _ = await consumer.Session().ApplyAsync(consumer.Prepared, default);
         consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
         var catalog = Project.Catalog;
-        Secrets = new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, observer);
+        Secrets = new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, observer, null);
         Service = Reopen();
     }
 

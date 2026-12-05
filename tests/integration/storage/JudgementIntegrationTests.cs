@@ -7,8 +7,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
 using Xunit;
@@ -24,7 +24,7 @@ public sealed class JudgementIntegrationTests
     public async Task CollectsFinalDecision(AutomationJudgementLanguage language)
     {
         using var fixture = new JudgementIntegrationFixture(language, FinalScript(language));
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = fixture.State; Assert.Single(state.Steps);
@@ -47,7 +47,7 @@ public sealed class JudgementIntegrationTests
     {
         using var fixture = new JudgementIntegrationFixture(AutomationJudgementLanguage.JavaScript,
             "function nexusJudge(value) { return {outcome:'failed',reason:'actual script failure'}; }", mode: "wait");
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(BusinessOutcome.Failed, receipt.Facts.Business); Assert.Equal(EngineOutcome.Unknown, receipt.Facts.Engine);
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
         var state = fixture.State; var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
@@ -75,7 +75,7 @@ public sealed class JudgementIntegrationTests
                 return {'outcome':'succeeded','reason':'too late'}
             """;
         using var fixture = new JudgementIntegrationFixture(language, script, mode: "wait");
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         AttemptReceipt receipt;
         Dictionary<string, KernelProcessIdentity[]> living;
         try
@@ -127,7 +127,7 @@ public sealed class JudgementIntegrationTests
     {
         using var fixture = new JudgementIntegrationFixture(AutomationJudgementLanguage.JavaScript,
             "function nexusJudge(value) { return {outcome:value.isFinal?'succeeded':'unverified',reason:'actual final'}; }", configuration: true);
-        _ = await fixture.Consumer.RunNextAsync();
+        _ = await fixture.Consumer.RunNextAsync(default);
         var source = fixture.Source;
         var state = fixture.State;
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
@@ -143,7 +143,7 @@ public sealed class JudgementIntegrationTests
     {
         var store = new JobClosureStore(source.Instance, source.Database, new());
         var values = state.Jobs.Select(job => Assert.IsType<FrozenJobClosure>(store.ReadForExecutionEvidence(state.Journal.JournalId,
-            job.WriterId, job.JobName, job.SessionId))).ToArray();
+            job.WriterId, job.JobName, job.SessionId, null))).ToArray();
         Assert.Single(values);
         foreach (var closure in values)
         {

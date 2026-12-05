@@ -12,7 +12,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Emulation;
+using NexusPipeline.Platform.Emulation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -86,7 +86,7 @@ public sealed class EmulatorControlTests
         var source = fixture.Runtime.Source; var catalog = source.Definitions.Read();
         var builder = WebApplication.CreateSlimBuilder(); builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, source.Settings.Read, null!, TimeProvider.System);
+        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, source.Settings.Read, null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync); new EmulatorControl(authority, fixture.Emulators, new()).Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();

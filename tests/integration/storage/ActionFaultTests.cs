@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Windows;
 using Xunit;
@@ -115,7 +115,7 @@ public sealed class ActionFaultTests
             var saved = Assert.IsType<string>(command.ExecuteScalar());
             UpdateTransition(connection, transaction, "{}");
             return saved;
-        });
+        }, false);
         try
         {
             clock.Advance(TimeSpan.FromSeconds(60));
@@ -128,7 +128,7 @@ public sealed class ActionFaultTests
         }
         finally
         {
-            database.Write((connection, transaction) => { UpdateTransition(connection, transaction, original); return true; });
+            database.Write((connection, transaction) => { UpdateTransition(connection, transaction, original); return true; }, false);
         }
 
         void UpdateTransition(SqliteConnection connection, SqliteTransaction transaction, string json)
@@ -141,7 +141,7 @@ public sealed class ActionFaultTests
 
     private static long EffectEntries(CompletionActionFixture fixture)
     {
-        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM main.completion_action_transitions WHERE json_extract(snapshot_json,'$.phase')='Entered';";
         return (long)command.ExecuteScalar()!;

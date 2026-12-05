@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -42,7 +42,7 @@ public sealed class InstallerBackupTests
         var directory = Path.Combine(fixture.Paths.ManagerRoot, "metadata-checkpoint", "before");
         foreach (var file in originals.Take(count))
             PhysicalObjectMove.MoveVerified(new(file.Source, file.ParentIdentity, file.Identity,
-                Path.Combine(directory, file.BackupName), frame.BackupIdentity, FileObjectKind.File));
+                Path.Combine(directory, file.BackupName), frame.BackupIdentity, FileObjectKind.File), null);
         Assert.Equal(originals.Take(count).Select(file => file.BackupName).Order(StringComparer.Ordinal),
             Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         backup.Preposition(fixture.Application, frame.TransactionId);
@@ -122,8 +122,8 @@ public sealed class InstallerBackupTests
         var observed = ProcessSnapshotProbe.Capture(Environment.ProcessId, "", default);
         Assert.False(observed.Truncated);
         var setup = ProcessIdentityReader.Read(Assert.Single(observed.Processes).Ppid);
-        var store = new InstallerCheckpointStore(fixture.Paths, "test");
-        var frame = store.Create(fixture.Application, Guid.NewGuid(), new('a', 64), setup);
+        var store = new InstallerCheckpointStore(fixture.Paths, "test", "installation");
+        var frame = store.Create(fixture.Application, Guid.NewGuid(), new('a', 64), setup, null, null, null);
         return (store, new(fixture.Paths, store), frame);
     }
 }

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { attemptTitle } from './history-format';
 import { readHistoryLog, type HistoryTranscript } from './history-log';
 import VirtualHistoryList from '../components/VirtualHistoryList.vue';
 import { t } from '../app/locale';
 import ScriptLogPanel from '../components/ScriptLogPanel.vue';
-import { needsLogSeparator, scriptLogRoleLabels, scriptLogRoles, type ScriptLogSelection } from '../components/script-log-roles';
+import { needsLogSeparator, scriptLogRoleLabels, scriptLogRoles, type ScriptLogSelection } from '../control/live-log-tail';
 import type { HistoryLog } from './attempt-resources';
 const props = withDefaults(
   defineProps<{

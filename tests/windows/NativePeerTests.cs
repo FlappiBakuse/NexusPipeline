@@ -50,7 +50,7 @@ public sealed class NativePeerTests
         using var job = new OwnedWorkerJob();
         var identity = job.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!,
             ["tcp-client", ((IPEndPoint)listener.LocalEndpoint).Port.ToString(), Path.Combine(root, "ready.json"), "1"], root,
-            Guid.NewGuid(), Guid.NewGuid(), observed => File.WriteAllText(Path.Combine(root, "identity.json"), JsonSerializer.Serialize(observed)));
+            Guid.NewGuid(), Guid.NewGuid(), observed => File.WriteAllText(Path.Combine(root, "identity.json"), JsonSerializer.Serialize(observed)), null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
         var client = (IPEndPoint)connection.Client.RemoteEndPoint!;
@@ -103,7 +103,7 @@ public sealed class NativePeerTests
                 using var file = new FileStream(Path.Combine(root, "identity.json"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
                 file.Write(JsonSerializer.SerializeToUtf8Bytes(identity));
                 file.Flush(flushToDisk: true);
-            });
+            }, null);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
         using var reader = new StreamReader(connection.GetStream());

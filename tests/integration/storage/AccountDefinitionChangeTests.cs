@@ -8,8 +8,8 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -29,36 +29,36 @@ public sealed class AccountDefinitionChangeTests
         var edits = Rename(catalog, account);
         var operations = fixture.Count("operations");
         var command = new AutomationControlChange(Guid.NewGuid(), edits);
-        Assert.Throws<UnauthorizedAccessException>(() => cases.Change(Caller(ControlOrigin.Mcp), command));
+        Assert.Throws<UnauthorizedAccessException>(() => cases.Change(Caller(ControlOrigin.Mcp), command, null, null));
         Assert.Throws<AutomationConflictException>(() => cases.Change(Caller(), command with
-            { Changes = edits with { ExpectedCatalogRevision = catalog.Revision - 1 } }));
+            { Changes = edits with { ExpectedCatalogRevision = catalog.Revision - 1 } }, null, null));
         Assert.Throws<AutomationConflictException>(() => cases.Change(Caller(), command with
-            { Changes = edits with { Users = [edits.Users[0] with { Revision = 0 }] } }));
+            { Changes = edits with { Users = [edits.Users[0] with { Revision = 0 }] } }, null, null));
 
         var invalidSelection = edits.Users[0] with { BindingOverrides = account.BindingOverrides with
             { Notification = account.BindingOverrides.Notification with { NotificationTaskIds = [Guid.Empty] } } };
-        Assert.Throws<NotificationTaskException>(() => cases.Change(Caller(), command with { Changes = edits with { Users = [invalidSelection] } }));
+        Assert.Throws<NotificationTaskException>(() => cases.Change(Caller(), command with { Changes = edits with { Users = [invalidSelection] } }, null, null));
 
         var scripts = Path.Combine(new RuntimeLayout(source.Instance).Config, "scripts.json");
         var original = File.ReadAllBytes(scripts);
         File.WriteAllText(scripts, "[");
-        try { Assert.Throws<IOException>(() => cases.Change(Caller(), command)); }
+        try { Assert.Throws<IOException>(() => cases.Change(Caller(), command, null, null)); }
         finally { File.WriteAllBytes(scripts, original); }
         fixture.Execute("CREATE TRIGGER main.fixture_rename_failure BEFORE INSERT ON automation_mutations BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        try { Assert.Throws<SqliteException>(() => cases.Change(Caller(), command)); }
+        try { Assert.Throws<SqliteException>(() => cases.Change(Caller(), command, null, null)); }
         finally { fixture.Execute("DROP TRIGGER main.fixture_rename_failure;"); }
         Assert.Equal(operations, fixture.Count("operations"));
         Assert.Equal(catalog.Revision, source.Definitions.ReadRevision());
         Assert.Equal(account.Name, source.Definitions.Read().Users.Single(item => item.Id == account.Id).Name);
 
-        var reply = JsonSerializer.SerializeToElement(cases.Change(Caller(), command), JsonSerializerOptions.Web);
+        var reply = JsonSerializer.SerializeToElement(cases.Change(Caller(), command, null, null), JsonSerializerOptions.Web);
         var saved = source.Definitions.Read();
         Assert.True(reply.GetProperty("isNew").GetBoolean());
         Assert.Equal(catalog.Revision + 1, saved.Revision);
         Assert.Equal(("Renamed account", account.Revision + 1), saved.Users.Where(item => item.Id == account.Id)
             .Select(item => (item.Name, item.Revision)).Single());
         Assert.Equal(catalog.Bindings.Select(item => (item.Id, item.Revision)), saved.Bindings.Select(item => (item.Id, item.Revision)));
-        Assert.False(JsonSerializer.SerializeToElement(cases.Change(Caller(), command), JsonSerializerOptions.Web).GetProperty("isNew").GetBoolean());
+        Assert.False(JsonSerializer.SerializeToElement(cases.Change(Caller(), command, null, null), JsonSerializerOptions.Web).GetProperty("isNew").GetBoolean());
         Assert.Equal(operations + 1, fixture.Count("operations"));
     }
 
@@ -80,7 +80,7 @@ public sealed class AccountDefinitionChangeTests
         script = catalog.Scripts.Single(item => item.Id == binding.ScriptId);
         var selected = new BindingScriptSource("account-test", script.RootId, script.Executable,
             script.Arguments, script.ConfigurationPaths, script.LogPaths);
-        var change = BindingConfigurationSource.Change(source.Instance, new(), binding, script, selected, null);
+        var change = BindingConfigurationSource.Change(source.Instance, new(), binding, script, selected, null, 0L);
         var revisions = new ConfigurationRevisionStore(source.Instance, source.Database, new());
         _ = revisions.Commit(ConfigurationRevisionStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
         var current = source.Definitions.Read();
@@ -99,7 +99,7 @@ public sealed class AccountDefinitionChangeTests
         try
         {
             var command = new AutomationControlChange(Guid.NewGuid(), Rename(current, current.Users.Single(item => item.Id == binding.UserId)));
-            _ = cases.Change(Caller(), command);
+            _ = cases.Change(Caller(), command, null, null);
             Assert.Equal("account-test", source.Definitions.Read().Bindings.Single(item => item.Id == binding.Id).Source?.CandidateId);
         }
         finally { File.WriteAllBytes(receipt, content); }
@@ -109,7 +109,7 @@ public sealed class AccountDefinitionChangeTests
     {
         var source = fixture.Source;
         return new(new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease,
-            fixture.Resources, fixture.Index), new(new()));
+            fixture.Resources, fixture.Index, null), new(new()));
     }
 
     private static AuthenticatedControlRequest Caller(ControlOrigin origin = ControlOrigin.Remote) =>

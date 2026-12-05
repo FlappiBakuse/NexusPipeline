@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -5,9 +6,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -25,7 +26,7 @@ public sealed class BatchStoreTests
         Assert.True(result.IsNew);
         Assert.All(result.Items, item => Assert.True(item.IsNew));
         Assert.Equal(new[] { "extra", "main" }, result.Items.Select(item => item.Saved.Address.ResourceId).Order(StringComparer.Ordinal));
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         var store = new ConfigurationRevisionStore(fixture.Instance, reopened, new());
         var savedMain = Assert.IsType<ConfigurationRevision>(store.Read(main.Address));
         var savedExtra = Assert.IsType<ConfigurationRevision>(store.Read(extra.Address));
@@ -98,7 +99,7 @@ public sealed class BatchStoreTests
         fixture.Save(newer);
         foreach (var item in batch.Changes)
             File.Delete(Path.Combine(fixture.Instance.RuntimeRoot, ContentReference(item).RelativePath));
-        var reopened = new ConfigurationBatchStore(fixture.Instance, fixture.Database, new());
+        var reopened = new ConfigurationBatchStore(fixture.Instance, fixture.Database, new(), null);
         var reversed = new ConfigurationRevisionBatch([batch.Changes[1], batch.Changes[0]]);
         var replay = Assert.IsType<ConfigurationBatchResult>(
             reopened.Lookup(ConfigurationBatchStore.Identity(identity.OperationId, "fixture", reversed), reversed));
@@ -227,9 +228,9 @@ public sealed class BatchStoreTests
         var operation = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
         using var instanceLease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(instanceLease);
+            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
-        var service = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), instanceLease, new(lifecycle));
+        var service = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), instanceLease, new(lifecycle), null);
         Assert.True(service.Save(operation, batch, DateTimeOffset.UtcNow).IsNew);
         Assert.NotNull(lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
         var replay = service.Save(operation, batch, DateTimeOffset.UtcNow);
@@ -251,7 +252,7 @@ public sealed class BatchStoreTests
         ConfigurationRevisionBatch batch = new([fixture.Capture("main", "main"), fixture.Capture("extra", "extra")]);
         using var instanceLease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(instanceLease);
+            new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var resources = new ResourceLeaseManager(lifecycle);
         var key = held == "definitions" ? "automation:definitions" : held == "blobs" ? "runtime:payloads" :
@@ -259,7 +260,7 @@ public sealed class BatchStoreTests
         using var conflicting = key is null ? null : resources.TryAcquire(Guid.NewGuid(), [new(key, ResourceClaimMode.Mutation)]).Lease;
         if (held == "recovery") index.BlockUnknown("fixture_unknown");
         if (held == "closing") lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
-        var service = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), instanceLease, resources);
+        var service = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), instanceLease, resources, null);
         var identity = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
         Assert.Throws<ConfigurationException>(() => service.Save(identity, batch, DateTimeOffset.UtcNow));
         Assert.All(batch.Changes, change => Assert.Null(fixture.Revisions.Read(change.Address)));

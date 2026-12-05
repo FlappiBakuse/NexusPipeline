@@ -1,12 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.StorageTests;
 
@@ -23,14 +25,14 @@ public sealed class PayloadSourceTests
         using var frozen = codec.Freeze(fixture.Plan);
         var loaded = codec.Read(frozen.Reference);
         Assert.Equal(fixture.SourceReference, loaded.ExtensionSource);
-        var source = fixture.SourceCodec.ReadMetadata(loaded.ExtensionSource!);
+        var source = fixture.SourceCodec.ReadMetadata(loaded.ExtensionSource!, null);
         Assert.Equal(fixture.Source.SettingsRevision, source.SettingsRevision);
         Assert.False(source.DesiredEnabled);
         fixture.SourceCodec.RequireFrozenBinding(source, loaded);
         Assert.Contains(fixture.Source.Package!.Archive,
-            NexusPipeline.Platform.Storage.Extensions.PayloadSourceCodec.References(source));
+            NexusPipeline.Platform.Extensions.PayloadSourceCodec.References(source, true));
         Assert.False(Directory.Exists(fixture.Plan.TargetPath));
-        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
     }
@@ -42,12 +44,12 @@ public sealed class PayloadSourceTests
         var path = Path.Combine(fixture.Package.Catalog.Instance.RuntimeRoot, fixture.Source.Package!.Archive.RelativePath);
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            var metadata = fixture.SourceCodec.ReadMetadata(fixture.SourceReference);
+            var metadata = fixture.SourceCodec.ReadMetadata(fixture.SourceReference, null);
             fixture.SourceCodec.RequireFrozenBinding(metadata, fixture.Plan);
             Assert.False(metadata.DesiredEnabled);
             Assert.Throws<IOException>(() => fixture.RequireContents(metadata));
         }
-        fixture.RequireContents(fixture.SourceCodec.ReadMetadata(fixture.SourceReference));
+        fixture.RequireContents(fixture.SourceCodec.ReadMetadata(fixture.SourceReference, null));
     }
 
     [Theory(DisplayName = "Strict Private Source Shape Does Not Admit Unknown Or Incomplete Metadata")]
@@ -68,8 +70,8 @@ public sealed class PayloadSourceTests
         }
         var reference = fixture.Package.Blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(node));
         if (fault is "unknown-member" or "missing-settings")
-            Assert.Throws<JsonException>(() => fixture.SourceCodec.ReadMetadata(reference));
-        else Assert.Throws<IOException>(() => fixture.SourceCodec.ReadMetadata(reference));
+            Assert.Throws<JsonException>(() => fixture.SourceCodec.ReadMetadata(reference, null));
+        else Assert.Throws<IOException>(() => fixture.SourceCodec.ReadMetadata(reference, null));
         Assert.False(Directory.Exists(fixture.Plan.TargetPath));
     }
 
@@ -92,7 +94,7 @@ public sealed class PayloadSourceTests
             default: node["instanceId"] = Guid.NewGuid(); break;
         }
         var reference = fixture.Package.Blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(node));
-        Assert.Throws<IOException>(() => fixture.RequireContents(fixture.SourceCodec.ReadMetadata(reference)));
+        Assert.Throws<IOException>(() => fixture.RequireContents(fixture.SourceCodec.ReadMetadata(reference, null)));
         Assert.False(Directory.Exists(fixture.Plan.TargetPath));
     }
 
@@ -115,7 +117,7 @@ public sealed class PayloadSourceTests
         {
             File.WriteAllBytes(path, changed);
             Assert.Throws<IOException>(() => codec.ReadStructure(frozen.Reference, out _));
-            Assert.Throws<IOException>(() => fixture.SourceCodec.ReadMetadata(fixture.SourceReference));
+            Assert.Throws<IOException>(() => fixture.SourceCodec.ReadMetadata(fixture.SourceReference, null));
             Assert.Equal(changed, File.ReadAllBytes(path));
         }
         finally { File.WriteAllBytes(path, bytes); }

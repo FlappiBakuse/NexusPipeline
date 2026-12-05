@@ -6,8 +6,8 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 using Target = NexusPipeline.Core.Automation.AutomationTarget;
 
@@ -43,7 +43,7 @@ public sealed class MuMuInputsTests
         Assert.False(File.Exists(fixture.Marker + ".started"));
         var before = fixture.Base.Counts();
         Assert.Throws<IOException>(() => ExecutionTargetInputs.Capture(target,
-            new Dictionary<Guid, AutomationRoot> { [root.Id] = root }, new(source.Instance, new()), source.Instance.InstanceId));
+            new Dictionary<Guid, AutomationRoot> { [root.Id] = root }, new(source.Instance, new()), source.Instance.InstanceId, null, null, null));
         Assert.Equal(before, fixture.Base.Counts());
         Assert.False(File.Exists(fixture.Marker + ".started"));
     }
@@ -56,11 +56,11 @@ public sealed class MuMuInputsTests
         var managerFiles = Directory.GetFiles(managerDirectory, "*", SearchOption.AllDirectories)
             .Where(path => path != Path.Combine(managerDirectory, "mumu-discovery-fixture.json")).ToArray();
         using var discovery = fixture.Prepare();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         var (root, definition) = Definition(fixture, configured: true);
         var source = fixture.Base.Source;
         var frozen = ExecutionTargetInputs.Capture(definition, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
-            new(source.Instance, new()), source.Instance.InstanceId, discovery)!;
+            new(source.Instance, new()), source.Instance.InstanceId, discovery, null, null)!;
         var paired = Assert.IsType<ExecutionValuesInterpreterImage>(frozen.Android!.ScreenshotTool);
         Assert.NotEqual(fixture.Manager, paired.Path); Assert.NotEmpty(paired.RuntimeFiles);
         Assert.NotEqual(PhysicalObjectIdentity.Read(fixture.Manager), PhysicalObjectIdentity.Read(paired.Path));
@@ -88,7 +88,7 @@ public sealed class MuMuInputsTests
         var runtimeNames = new[] { name + ".dll", name + ".runtimeconfig.json", name + ".deps.json", "Microsoft.Windows.SDK.NET.dll" };
         Assert.All(runtimeNames, artifact => Assert.Contains(Path.Combine(managerDirectory, artifact), expectedPaths));
         foreach (var assetPath in expectedPaths)
-            Assert.All(PhysicalResourceAdmission.Read(assetPath, ResourceClaimMode.Reference), claim => Assert.Contains(claim, claims));
+            Assert.All(PhysicalResourceAdmission.Read(assetPath, ResourceClaimMode.Reference, true), claim => Assert.Contains(claim, claims));
         discovery.Dispose();
         var held = new List<IDisposable>();
         try
@@ -129,7 +129,7 @@ public sealed class MuMuInputsTests
     {
         using var fixture = new MuMuDiscoveryFixture();
         using var discovery = fixture.Prepare();
-        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+        await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
         var (root, definition) = Definition(fixture, configured: true);
         var wire = AutomationTargetCodec.ToWire(definition)!;
         wire = wire with { Android = wire.Android! with { Driver = "genericAdb" } };
@@ -137,7 +137,7 @@ public sealed class MuMuInputsTests
         Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(wire), "automation-target.schema.json"));
         var source = fixture.Base.Source;
         var frozen = ExecutionTargetInputs.Capture(definition, new Dictionary<Guid, AutomationRoot> { [root.Id] = root },
-            new(source.Instance, new()), source.Instance.InstanceId, discovery)!;
+            new(source.Instance, new()), source.Instance.InstanceId, discovery, null, null)!;
         frozen = frozen with { Android = frozen.Android! with { Driver = "genericAdb", Mapping = null } };
         Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(frozen), "execution-target.schema.json"));
         Assert.NotNull(definition.Android!.ScreenshotTool);
@@ -149,7 +149,7 @@ public sealed class MuMuInputsTests
         string? screenshot = null;
         if (configured)
         {
-            var image = ExecutionHookImages.Capture(fixture.Manager, runtime: true);
+            var image = ExecutionHookImages.Capture(fixture.Manager, runtime: true, inputs: null);
             var directory = Path.Combine(root.Path, "paired screenshot 独立");
             Directory.CreateDirectory(directory);
             var target = Path.Combine(directory, Path.GetFileName(fixture.Manager));

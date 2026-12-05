@@ -3,7 +3,7 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Serialization.Protocol;
-using NexusPipeline.Platform.Storage.Emulation;
+using NexusPipeline.Platform.Emulation;
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -15,8 +15,8 @@ internal sealed class EmulatorControl(ControlAuthentication authority, EmulatorT
         app.MapPost("/control/v1/automation/emulators/discover", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationRead);
-            var query = new ControlQueryValues(context.Request.Query); query.Validate();
-            using var body = await ControlRequestBody.ReadAsync(context);
+            var query = new ControlQueryValues(context.Request.Query); query.Validate(256);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-emulator-discover.schema.json");
             var value = System.Text.Json.JsonSerializer.Deserialize<ControlEmulatorDiscover>(body.Root.GetRawText())
                 ?? throw new ControlRequestException(400, "emulator_request_invalid");

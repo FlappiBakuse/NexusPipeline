@@ -16,33 +16,33 @@ public sealed class RecoveryRulesTests
     [InlineData(JournalKind.AssetPrepare)]
     public void RequiresUnenteredEvidence(JournalKind kind)
     {
-        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed));
+        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, null, false));
         var proof = new NoEffectEvidence(true, false, false, false);
-        Assert.True(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof));
-        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasStartedWriter = true }));
-        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasExternalWrites = true }));
-        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasUnknownBytes = true }));
-        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasCompleteInventory = false }));
+        Assert.True(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof, false));
+        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasStartedWriter = true }, false));
+        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasExternalWrites = true }, false));
+        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasUnknownBytes = true }, false));
+        Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, proof with { HasCompleteInventory = false }, false));
     }
 
     [Fact(DisplayName = "Cleanup Cannot Pretend To Rollback And Configuration Cannot Commit Before Restoration")]
     public void RequiresRestoredEffects()
     {
-        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.FileCleanup, JournalPhase.Applied, JournalPhase.Reverting));
-        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Applied, JournalPhase.Committed));
-        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Applied, JournalPhase.Reverting));
-        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Reverted, JournalPhase.Committed));
-        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.RunAttempt, JournalPhase.Committed, JournalPhase.Applying));
+        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.FileCleanup, JournalPhase.Applied, JournalPhase.Reverting, null, false));
+        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Applied, JournalPhase.Committed, null, false));
+        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Applied, JournalPhase.Reverting, null, false));
+        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Reverted, JournalPhase.Committed, null, false));
+        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.RunAttempt, JournalPhase.Committed, JournalPhase.Applying, null, false));
     }
 
     [Fact(DisplayName = "Quarantined Resources Require Verified Evidence And Their Specific Recovery Path")]
     public void RequiresExplicitRecovery()
     {
-        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Reverting));
-        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Reverting, hasVerifiedRecoveryEvidence: true));
-        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Applying, hasVerifiedRecoveryEvidence: true));
-        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.FileCleanup, JournalPhase.Quarantined, JournalPhase.Applying, hasVerifiedRecoveryEvidence: true));
-        Assert.False(JournalTransitionPolicy.CanMove((JournalKind)99, JournalPhase.Prepared, JournalPhase.Applying));
+        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Reverting, null, false));
+        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Reverting, hasVerifiedRecoveryEvidence: true, noEffect: null));
+        Assert.False(JournalTransitionPolicy.CanMove(JournalKind.ConfigExchange, JournalPhase.Quarantined, JournalPhase.Applying, hasVerifiedRecoveryEvidence: true, noEffect: null));
+        Assert.True(JournalTransitionPolicy.CanMove(JournalKind.FileCleanup, JournalPhase.Quarantined, JournalPhase.Applying, hasVerifiedRecoveryEvidence: true, noEffect: null));
+        Assert.False(JournalTransitionPolicy.CanMove((JournalKind)99, JournalPhase.Prepared, JournalPhase.Applying, null, false));
     }
 
     [Fact(DisplayName = "Interruption Does Not Invent Business Success Or Restore While Writers Are Unknown")]

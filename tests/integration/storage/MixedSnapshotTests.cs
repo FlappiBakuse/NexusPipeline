@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -5,12 +6,13 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.TestFixtures;
 using Xunit;
 using static NexusPipeline.StorageTests.InitialRecoveryTests;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.StorageTests;
 
@@ -23,7 +25,7 @@ public sealed class MixedSnapshotTests
         var fixture = MixedRecoveryFixture.Create(false);
         var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "credential");
         var secretOperation = Guid.NewGuid();
-        var sourceFields = new SecretFieldStore(fixture.Attempt.Instance, fixture.Attempt.Database);
+        var sourceFields = new SecretFieldStore(fixture.Attempt.Instance, fixture.Attempt.Database, null);
         const string canary = "six-kind-snapshot-secret-018";
         SecretFieldStatus sourceSecret;
         using (var secret = new SecretValue(canary))
@@ -41,7 +43,7 @@ public sealed class MixedSnapshotTests
         var restored = FixtureInstanceSnapshot.Restore(artifact, Path.Combine(fixture.Attempt.Root, "restored-runtime"), files);
         Assert.Equal(fixture.Attempt.Instance.InstanceId, restored.InstanceId);
         using var restoredLease = InstanceLease.Acquire(restored, new());
-        var database = NexusStateDatabase.OpenExisting(restored, Path.Combine(fixture.Attempt.Root, "restored-diagnostics"));
+        var database = NexusStateDatabase.OpenExisting(restored, Path.Combine(fixture.Attempt.Root, "restored-diagnostics"), null, null);
         var registry = new OperationRecoveryStore(database);
         var before = AssertInventory(registry, sourceSnapshot);
         var receipts = new AttemptReceiptStore(database);
@@ -51,7 +53,7 @@ public sealed class MixedSnapshotTests
         var recoveredFixture = fixture with { Attempt = fixture.Attempt with { Source = restoredSource, Database = database }, Registry = registry };
         var evidence = new OperationStateRecoveryEvidence(restored, new(restored, new()), database);
         var index = new RecoveryIndex();
-        var results = new RecoveryCoordinator(registry, evidence, index).RecoverAndPublish(evidence, recoveredFixture.Handlers());
+        var results = new RecoveryCoordinator(registry, evidence, index, null).RecoverAndPublish(evidence, recoveredFixture.Handlers());
         var prepared = before.Journals.Where(journal => journal.Phase == JournalPhase.Prepared).ToArray();
         Assert.Equal(new[] { JournalKind.ConfigExchange, JournalKind.ConfigEdit, JournalKind.FileCleanup,
             JournalKind.RunAttempt, JournalKind.UpdateApply, JournalKind.ExtensionApply }.Order(), prepared.Select(item => item.Kind).Order());
@@ -73,7 +75,7 @@ public sealed class MixedSnapshotTests
         Assert.Equal(attemptId, receipt.Facts.AttemptId);
         Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery);
-        var restoredFields = new SecretFieldStore(restored, database);
+        var restoredFields = new SecretFieldStore(restored, database, null);
         Assert.Equal(sourceSecret, await restoredFields.GetStateAsync(key, default));
         using (var material = await restoredFields.ReadAsync(key, default)) material.Use(chars => Assert.True(chars.SequenceEqual(canary)));
         using (var replay = new SecretValue(canary))
@@ -123,7 +125,7 @@ public sealed class MixedSnapshotTests
         Assert.Equal(JournalPhase.Quarantined, journal.Phase);
         Assert.Equal("cleanup_prepared_no_effect_unverified", journal.Root.GetProperty("receipts").EnumerateArray().Last().GetProperty("detailCode").GetString());
         var reference = new BlobReference(journal.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, journal.PlanPath)).Length, journal.PlanDigest);
-        foreach (var item in new CleanupPlanCodec(instance, new(), blobs).Read(reference).Items)
+        foreach (var item in new CleanupPlanCodec(instance, new(), blobs, null, null).Read(reference).Items)
         {
             blobs.Verify(item.Blob);
             Assert.NotEqual(item.Identity, PhysicalObjectIdentity.Read(Path.Combine(instance.RuntimeRoot, item.Blob.RelativePath)));

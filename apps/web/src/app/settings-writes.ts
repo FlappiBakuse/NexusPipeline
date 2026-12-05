@@ -1,7 +1,9 @@
 import { reactive } from 'vue';
 import { ControlFailure } from '../control/client';
 import { createIdentity } from '../control/identity';
-import { copyDraft } from './draft-copy';
+import { copyDraft } from './editor-drafts';
+import type { AppStore } from './store';
+import type { InterfaceValues } from '../control/interface';
 
 export type SettingsSnapshot<T> = { revision: number; values: T };
 type SettingsSubmission<T> = SettingsSnapshot<T> & { id: string };
@@ -134,7 +136,10 @@ export class SettingsWrites<T extends object> {
       try {
         const saved = await this.port.inspect(this.state.pending);
         if (saved) { this.accept(saved); return; }
-      } catch { /* A failed read does not authorize another write. */ }
+      } catch {
+        this.state.error = '设置结果待确认，请稍后查看。';
+        return;
+      }
     }
     this.state.error = '设置结果待确认，请稍后查看。';
   }
@@ -145,4 +150,33 @@ export class SettingsWrites<T extends object> {
     this.work = this.inspect().finally(() => { this.work = undefined; this.state.busy = false; });
     await this.work;
   }
+}
+
+const owners = new WeakMap<AppStore, Map<string, SettingsWrites<InterfaceValues>>>();
+
+export function interfaceSettings(store: AppStore): SettingsWrites<InterfaceValues> {
+  const instance = store.state.capabilities!.instanceId;
+  let instances = owners.get(store);
+  if (!instances) {
+    instances = new Map(); owners.set(store, instances);
+    store.editors.signal.addEventListener('abort', () => instances!.clear(), { once: true });
+  }
+  for (const key of instances.keys()) if (key !== instance) instances.delete(key);
+  let owner = instances.get(instance);
+  if (!owner) {
+    const current = () => {
+      if (store.state.capabilities?.instanceId !== instance) throw new Error('control_instance_changed');
+      return store.state.interface!;
+    };
+    owner = new SettingsWrites({ current, signal: store.editors.signal,
+      write: value => store.saveInterface(value.values, value.revision, value.id),
+      read: () => store.inspectInterface(),
+      inspect: async () => {
+        const latest = await store.inspectInterface();
+        return store.interfaceChange.pending ? undefined : latest;
+      } });
+    instances.set(instance, owner);
+  }
+  owner.observe(store.state.interface!);
+  return owner;
 }

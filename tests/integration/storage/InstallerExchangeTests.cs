@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -144,14 +144,14 @@ public sealed class InstallerExchangeTests
     {
         using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
         var payload = Payload(fixture);
-        var before = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths);
+        var before = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation");
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         var frame = PublishFrame(fixture, payload, published, observed: false);
         fixture.Product.Owner.CancelTransition(frame.Root, frame.TransactionId, Work(fixture));
         var snapshot = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
         Assert.True(frame.OwnedSource!.Application.Entries.SequenceEqual(snapshot.Entries));
         Assert.True(frame.OwnedSource.ApplicationObjects.SequenceEqual(PhysicalTreeIdentity.Capture(frame.Root, snapshot)));
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(frame.Root, fixture.Product.Paths)));
+        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(frame.Root, fixture.Product.Paths, "installation")));
         Assert.False(Directory.Exists(fixture.Product.Checkpoint));
         Assert.False(Directory.Exists(InstallerPayloadTree.Workspace(frame)));
     }
@@ -168,11 +168,11 @@ public sealed class InstallerExchangeTests
         var payload = Payload(fixture);
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         var frame = PublishFrame(fixture, payload, published: true, observed: true);
-        new InstallerCheckpointStore(fixture.Product.Paths, "test").CommitTransition(frame);
+        new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").CommitTransition(frame, false);
         var original = InstallerApplicationObjects.Tree(frame.OwnedSource!.Application, frame.OwnedSource.ApplicationObjects);
         foreach (var name in ApplicationTree.Roots.Take(removed))
             InstallerApplicationObjects.DeleteRemaining(Path.Combine(InstallerPayloadTree.Workspace(frame), name),
-                frame.PayloadIdentity!, ApplicationTree.Slice(original, name));
+                frame.PayloadIdentity!, ApplicationTree.Slice(original, name, null));
         fixture.Product.Owner.ApplyTransition(frame.Root, frame.TransactionId, payload, Work(fixture));
         var snapshot = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
         Assert.True(frame.TargetApplication!.Snapshot.Entries.SequenceEqual(snapshot.Entries));
@@ -190,7 +190,7 @@ public sealed class InstallerExchangeTests
         var identity = fixture.Identity with { ManifestSha256 = frame.ManifestSha256 };
         var publication = new InstallerIdentityPublication(fixture.Product.Paths);
         var target = publication.Stage(frame, identity, before);
-        var store = new InstallerCheckpointStore(fixture.Product.Paths, "test");
+        var store = new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation");
         frame = store.Plan(frame.Root, frame.TransactionId, target);
         if (published) publication.Publish(frame);
         return observed ? store.Observe(frame.Root, frame.TransactionId) : frame;
@@ -199,8 +199,8 @@ public sealed class InstallerExchangeTests
     internal static InstallerCheckpoint Freeze(InstallerOwnedTests.OwnedFixture fixture, string payload)
     {
         var frame = Preserve(fixture);
-        var target = new InstallerTargetTree(frame).Stage(payload);
-        return new InstallerCheckpointStore(fixture.Product.Paths, "test").FreezeTarget(frame.Root, frame.TransactionId, target);
+        var target = new InstallerTargetTree(frame).Stage(payload, null);
+        return new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").FreezeTarget(frame.Root, frame.TransactionId, target);
     }
 
     internal static InstallerCheckpoint Preserve(InstallerOwnedTests.OwnedFixture fixture)
@@ -208,7 +208,7 @@ public sealed class InstallerExchangeTests
         _ = fixture.Product.Owner.BeginTransition(fixture.Product.Application, fixture.Product.Transaction,
             fixture.Product.Target, InstallerRetainedFixture.Parent(), Work(fixture));
         fixture.Product.Owner.PreserveTransition(fixture.Product.Application, fixture.Product.Transaction, Work(fixture));
-        return new InstallerCheckpointStore(fixture.Product.Paths, "test").Read(fixture.Product.Application, fixture.Product.Transaction);
+        return new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").Read(fixture.Product.Application, fixture.Product.Transaction);
     }
 
     internal static void MoveTargets(InstallerCheckpoint frame, int count)
@@ -219,7 +219,7 @@ public sealed class InstallerExchangeTests
         foreach (var name in ApplicationTree.Roots.Take(count))
             PhysicalObjectMove.MoveVerified(new(Path.Combine(directory, name), parent,
                 target.Objects.Single(item => item.RelativePath == name).Identity, Path.Combine(frame.Root, name),
-                frame.OwnedSource!.Identity.RootIdentity, name == "resources" ? FileObjectKind.Directory : FileObjectKind.File));
+                frame.OwnedSource!.Identity.RootIdentity, name == "resources" ? FileObjectKind.Directory : FileObjectKind.File), null);
     }
 
     internal static string Payload(InstallerOwnedTests.OwnedFixture fixture)

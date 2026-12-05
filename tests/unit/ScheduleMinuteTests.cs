@@ -13,7 +13,7 @@ public sealed class ScheduleMinuteTests
     [Fact(DisplayName = "A Stale Watermark Selects Only The Current Minute And Never Backfills The Missed One")]
     public void SelectsCurrentMinute()
     {
-        var scan = ScheduleMinutePolicy.Scan(Instance, Catalog(localMinute: 183), new(1, Minute(Now.AddHours(-3))), Now);
+        var scan = ScheduleMinutePolicy.Scan(Instance, Catalog(localMinute: 183), new(1, Minute(Now.AddHours(-3))), Now, null);
         Assert.Empty(scan.Occurrences);
         Assert.Equal(Minute(Now), scan.HighestUtcMinute);
     }
@@ -21,10 +21,10 @@ public sealed class ScheduleMinuteTests
     [Fact(DisplayName = "A Repeated Tick And Wall Clock Rollback Cannot Reduce The Durable Watermark")]
     public void KeepsDurableWatermark()
     {
-        var first = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(0, null), Now);
+        var first = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(0, null), Now, null);
         Assert.Single(first.Occurrences);
-        var repeated = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(1, first.HighestUtcMinute), Now.AddSeconds(10));
-        var rolledBack = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(1, first.HighestUtcMinute), Now.AddHours(-1));
+        var repeated = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(1, first.HighestUtcMinute), Now.AddSeconds(10), null);
+        var rolledBack = ScheduleMinutePolicy.Scan(Instance, Catalog(), new(1, first.HighestUtcMinute), Now.AddHours(-1), null);
         Assert.Empty(repeated.Occurrences); Assert.Empty(rolledBack.Occurrences);
         Assert.Equal(first.HighestUtcMinute, rolledBack.HighestUtcMinute);
     }
@@ -33,9 +33,9 @@ public sealed class ScheduleMinuteTests
     public void KeepsOccurrenceIdentity()
     {
         var catalog = Catalog();
-        var first = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now).Occurrences);
+        var first = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now, null).Occurrences);
         var changed = catalog with { Revision = 2, Schedules = [catalog.Schedules[0] with { Revision = 2 }] };
-        var second = Assert.Single(ScheduleMinutePolicy.Scan(Instance, changed, new(0, null), Now).Occurrences);
+        var second = Assert.Single(ScheduleMinutePolicy.Scan(Instance, changed, new(0, null), Now, null).Occurrences);
         Assert.Equal(first.OccurrenceId, second.OccurrenceId); Assert.Equal(first.RunId, second.RunId);
         Assert.Equal(first.StartOperationId, second.StartOperationId);
         Assert.NotEqual(second.RunId, second.StartOperationId); Assert.NotEqual(first.ScheduleRevision, second.ScheduleRevision);
@@ -48,7 +48,7 @@ public sealed class ScheduleMinuteTests
     {
         var catalog = Catalog(enabled: enabled);
         if (emptyQueue) catalog = catalog with { Queues = [catalog.Queues[0] with { ScriptIds = [] }] };
-        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now).Occurrences);
+        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now, null).Occurrences);
     }
 
     [Fact(DisplayName = "Repeated Daylight Saving Local Minutes Have The Same Identity")]
@@ -57,8 +57,8 @@ public sealed class ScheduleMinuteTests
         var catalog = Catalog(localMinute: 90, zone: "America/New_York", days: [0]);
         var firstTime = new DateTimeOffset(2026, 11, 1, 5, 30, 0, TimeSpan.Zero);
         var secondTime = firstTime.AddHours(1);
-        var first = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), firstTime).Occurrences);
-        var second = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(1, Minute(firstTime)), secondTime).Occurrences);
+        var first = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), firstTime, null).Occurrences);
+        var second = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(1, Minute(firstTime)), secondTime, null).Occurrences);
         Assert.Equal(first.OccurrenceId, second.OccurrenceId); Assert.Equal(first.RunId, second.RunId);
         Assert.NotEqual(first.TriggerUtcMinute, second.TriggerUtcMinute);
     }
@@ -95,13 +95,13 @@ public sealed class ScheduleMinuteTests
         var catalog = Catalog(); var first = catalog.Schedules[0];
         var overlapping = first with { Id = Guid.NewGuid(), Weekdays = [3, 4] };
         catalog = catalog with { Schedules = [first, overlapping] };
-        var one = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now).Occurrences);
+        var one = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now, null).Occurrences);
         var secondQueue = catalog.Queues[0] with { Id = Guid.NewGuid(), Name = "Independent", Order = 1 };
         catalog = catalog with { Queues = catalog.Queues.Add(secondQueue),
             Schedules = catalog.Schedules.Add(first with { Id = Guid.NewGuid(), QueueId = secondQueue.Id }) };
         Assert.Equal(new[] { first.QueueId, secondQueue.Id }.Order(),
-            ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now).Occurrences.Select(item => item.QueueId).Order());
-        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, catalog, new(1, one.TriggerUtcMinute), Now).Occurrences);
+            ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now, null).Occurrences.Select(item => item.QueueId).Order());
+        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, catalog, new(1, one.TriggerUtcMinute), Now, null).Occurrences);
     }
 
     private static long Minute(DateTimeOffset value) => value.ToUnixTimeSeconds() / 60;
@@ -109,16 +109,16 @@ public sealed class ScheduleMinuteTests
     public void PreservesDisabledTimers()
     {
         var catalog = Catalog();
-        var frozen = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now).Occurrences);
+        var frozen = Assert.Single(ScheduleMinutePolicy.Scan(Instance, catalog, new(0, null), Now, null).Occurrences);
         var paused = catalog with { Revision = 2, Queues = [catalog.Queues[0] with { Revision = 2, ScheduleEnabled = false }] };
-        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, paused, new(0, null), Now).Occurrences);
+        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, paused, new(0, null), Now, null).Occurrences);
         Assert.Null(ScheduleMinutePolicy.Upcoming(paused, Now, TimeSpan.FromMinutes(5)));
         Assert.Equal("execution_schedule_cancelled", Assert.Throws<NexusPipeline.Core.Execution.ExecutionSelectionException>(
             () => ScheduledSourcePolicy.RequireCurrent(frozen, paused)).Message);
         var resumed = paused with { Revision = 3, Queues = [paused.Queues[0] with { Revision = 3, ScheduleEnabled = true }] };
-        Assert.Equal(frozen.OccurrenceId, Assert.Single(ScheduleMinutePolicy.Scan(Instance, resumed, new(0, null), Now).Occurrences).OccurrenceId);
+        Assert.Equal(frozen.OccurrenceId, Assert.Single(ScheduleMinutePolicy.Scan(Instance, resumed, new(0, null), Now, null).Occurrences).OccurrenceId);
         var timerDisabled = resumed with { Schedules = [resumed.Schedules[0] with { IsEnabled = false }] };
-        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, timerDisabled, new(0, null), Now).Occurrences);
+        Assert.Empty(ScheduleMinutePolicy.Scan(Instance, timerDisabled, new(0, null), Now, null).Occurrences);
     }
 
     [Fact]

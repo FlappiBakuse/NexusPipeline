@@ -5,7 +5,7 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Windows;
 using Xunit;
@@ -29,7 +29,7 @@ public sealed class ActionDispositionTests(ITestOutputHelper output)
         var candidates = new CompletionCandidateStore(database, source.Lease, intents, Guid.NewGuid(), clock);
         var candidate = Assert.IsType<BoundCompletionIntent>(candidates.Accept(receipt));
         var store = new CompletionActionStore(database, source.Lease, candidates, intents, fixture.Approval, clock,
-            new(database, source.Lease, fixture.Base.Resources, fixture.Base.Lifecycle));
+            new(database, source.Lease, fixture.Base.Resources, fixture.Base.Lifecycle, null));
         store.BeginPending();
         var operation = Assert.IsType<Guid>(store.PendingOperationId);
         using var prepared = Assert.IsAssignableFrom<IPreparedCompletionAction>(
@@ -64,7 +64,7 @@ public sealed class ActionDispositionTests(ITestOutputHelper output)
         try
         {
             Console.SetError(capture);
-            using var profile = StartupProfile.Begin("completion-authorized-read-test");
+            using var profile = StartupProfile.Begin("completion-authorized-read-test", null);
             using var process = Process.GetCurrentProcess();
             var cpuBefore = process.TotalProcessorTime;
             var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);

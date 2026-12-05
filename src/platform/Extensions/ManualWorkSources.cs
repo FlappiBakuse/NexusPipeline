@@ -47,7 +47,8 @@ internal static class ManualWorkSources
     {
         var saved = await handler.ReadTaskAsync(taskId, cancellation).ConfigureAwait(false);
         if (saved is null) return null;
-        var wire = reader.Read<WireTask>(BoundedJson.Serialize(saved), "manual-work-task.schema.json");
+        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the manual-work task returned by the plugin callback.
+        var wire = reader.Read<WireTask>(BoundedJson.Serialize(saved, null), "manual-work-task.schema.json");
         var result = new Core.Scheduling.ManualWorkTask(Guid.ParseExact(wire.TaskId, "D"), wire.Revision, wire.IsEnabled,
             wire.TimeZoneId, checked((int)wire.TimeoutSeconds), wire.NotificationTaskIds.Select(Guid.Parse).ToImmutableArray(),
             wire.ScheduledTaskIds.Select(Guid.Parse).ToImmutableArray());
@@ -59,11 +60,11 @@ internal static class ManualWorkSources
     private static async ValueTask<ScheduledBusinessResult> ExecuteAsync(IManualWorkHandler handler, ContractReader reader,
         ManualInvocation invocation, CancellationToken cancellation)
     {
-        var wire = reader.Read<ManualWorkInvocation>(BoundedJson.Serialize(new ManualWorkInvocation
+        var wire = new ManualWorkInvocation
         {
             Format = "nexus.manual.work-invocation", Version = 1,
             Invocation = ScheduledInvocationWire.ToWire(invocation.Invocation), TaskRevision = invocation.TaskRevision
-        }), "manual-work-invocation.schema.json");
+        };
         var result = await handler.ExecuteManualAsync(wire, cancellation).ConfigureAwait(false)
             ?? throw new System.Text.Json.JsonException("manual_work_result_missing");
         return ScheduleRegistrationPort.Source.ReadResult(invocation.Invocation, result, reader);

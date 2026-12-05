@@ -16,7 +16,7 @@ internal sealed class MaintenanceStartupOrigin : IDisposable
     private readonly MaintenanceJobQuery? _currentJob;
     private bool _disposed;
 
-    private MaintenanceStartupOrigin(SafeKernelHandle process, ProcessIdentity identity, MaintenanceJobQuery? currentJob = null)
+    private MaintenanceStartupOrigin(SafeKernelHandle process, ProcessIdentity identity, MaintenanceJobQuery? currentJob)
     {
         _process = process;
         _identity = identity;
@@ -29,7 +29,7 @@ internal sealed class MaintenanceStartupOrigin : IDisposable
         if (process.IsInvalid) { process.Dispose(); throw Failure(); }
         try
         {
-            var result = new MaintenanceStartupOrigin(process, ProcessIdentityReader.Read(process, Environment.ProcessId));
+            var result = new MaintenanceStartupOrigin(process, ProcessIdentityReader.Read(process, Environment.ProcessId), null);
             result.RequireCurrent();
             return result;
         }

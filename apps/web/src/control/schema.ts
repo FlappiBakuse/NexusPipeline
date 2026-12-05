@@ -21,7 +21,7 @@ type Schema = {
   uniqueItems?: boolean;
 };
 const all = documents as unknown as Record<string, Schema>;
-export function schemaAt(reference: string, document = ''): Schema {
+export function schemaAt(reference: string, document: string): Schema {
   const [name, pointer] = reference.split('#');
   let node: unknown = all[name || document];
   for (const segment of (pointer || '').split('/').filter(Boolean)) {
@@ -62,7 +62,7 @@ export function initialValue(schema: Schema): unknown {
   return '';
 }
 
-export function matchesSchema(value: unknown, schema: Schema, depth = 0): boolean {
+export function matchesSchema(value: unknown, schema: Schema, depth: number): boolean {
   if (depth > 64) return false;
   if (schema.const !== undefined && value !== schema.const) return false;
   if (schema.enum && !schema.enum.includes(value)) return false;

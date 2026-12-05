@@ -4,8 +4,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -97,7 +97,7 @@ public sealed class CaptureFaultTests
             Assert.NotNull(artifact); Assert.NotNull(png);
             originalPng = File.ReadAllBytes(ContentPath(fixture, png!));
             Assert.ThrowsAny<IOException>(() => new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
-                .OpenCaptured(saved.State.Binding, artifact!));
+                .OpenCaptured(saved.State.Binding, artifact!, default));
             if (replacePriorBytes)
             {
                 originalRevision = File.ReadAllBytes(revisionPath);
@@ -122,7 +122,7 @@ public sealed class CaptureFaultTests
                 var ahead = fixture.State;
                 Assert.Equal(ahead.Journal.Revision + 1, ahead.Latest.Revision);
                 Assert.ThrowsAny<IOException>(() => new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
-                    .OpenCaptured(ReadCapture(fixture).State.Binding, artifact!));
+                    .OpenCaptured(ReadCapture(fixture).State.Binding, artifact!, default));
                 var operations = fixture.Base.Count("operations");
                 var rejection = Assert.Throws<IOException>(() => fixture.Cancel());
                 Assert.Equal("execution_cancel_parent_unavailable", rejection.Message);
@@ -140,12 +140,12 @@ public sealed class CaptureFaultTests
             fixture.Source.Lease.PublishExecution(() =>
             {
                 ExecutionAttemptProjection.Synchronize(fixture.Source.Instance, fixture.Source.Database, new(),
-                    AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Accepted.JournalId));
+                    AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Accepted.JournalId), false, null, null, null);
             });
             var projected = ReadCapture(fixture);
             Assert.Equal(artifact, projected.State.Result);
             using (var opened = new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
-                .OpenCaptured(projected.State.Binding, artifact!))
+                .OpenCaptured(projected.State.Binding, artifact!, default))
                 Assert.Equal(png!.SizeBytes, opened.Length);
             fixture.Cancel();
             session.FreezeDispatch(ExecutionStopReason.Cancelled);
@@ -214,7 +214,7 @@ public sealed class CaptureFaultTests
         var source = fixture.Source;
         var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, accepted, observer);
+            fixture.Base.Resources, fixture.Base.Index, accepted, observer, null, null, null, null, null);
         Exception? original = null;
         try { await body(session, accepted); }
         catch (Exception error) { original = error; }
@@ -238,7 +238,7 @@ public sealed class CaptureFaultTests
             : fixture.State;
         return Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
             .ReadMetadata(state.Journal, state.Attempt, state.Total,
-                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId)));
+                new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId), null));
     }
 
     private static string ContentPath(PcStageFixture fixture, BlobReference reference) =>

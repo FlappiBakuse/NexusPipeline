@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -55,14 +55,14 @@ public sealed class InstallerShortcutTests
         Directory.CreateDirectory(paths.GroupRoot);
         var path = Path.Combine(paths.GroupRoot, "NexusPipeline.lnk");
         Create(path, target, "");
-        var expected = InstallerMetadataInventory.Capture(application, paths);
+        var expected = InstallerMetadataInventory.Capture(application, paths, "installation");
         if (mode == "arguments") Create(path, target, "--unexpected");
         if (mode == "object") { File.Move(path, path + ".old"); File.Copy(path + ".old", path); }
         var bytes = File.ReadAllBytes(path);
         var identity = PhysicalObjectIdentity.Read(path);
         using var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (mode == "current") Assert.True(InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, paths)));
-        else Assert.Throws<IOException>(() => InstallerMetadataInventory.CaptureFrozen(expected, paths));
+        if (mode == "current") Assert.True(InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, paths, "installation")));
+        else Assert.Throws<IOException>(() => InstallerMetadataInventory.CaptureFrozen(expected, paths, "installation"));
         Assert.Equal(bytes, File.ReadAllBytes(path));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
     }

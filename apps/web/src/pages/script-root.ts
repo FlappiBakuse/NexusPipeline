@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { objectValue } from '../control/client';
 import { t } from '../app/locale';
 import { scriptRootValid } from './script-paths';

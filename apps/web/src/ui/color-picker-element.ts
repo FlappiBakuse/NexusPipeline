@@ -2,7 +2,7 @@ import { createIdentity } from '../control/identity';
 import { NexusElement, elementAttributes } from './element-base.js';
 import { controlStyles } from './control-styles.js';
 import dropdownMotion from './dropdown-motion.css?inline';
-import { orientDropdown } from './dropdown-origin.js';
+import { orientDropdown } from './floating-element.js';
 
 const styles =
   controlStyles + dropdownMotion +

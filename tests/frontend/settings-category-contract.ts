@@ -11,7 +11,7 @@ import theme from '../../apps/web/src/styles/theme.css?inline';
 import uiTheme from '../../apps/web/src/ui/theme.css?inline';
 
 export async function settingsCategoryContract(fixture: HTMLElement, check: (value: unknown, name: string) => void): Promise<void> {
-  const store = createStore(new ControlClient());
+  const store = createStore(new ControlClient(location.origin, globalThis.fetch.bind(globalThis)));
   store.state.capabilities = { instanceId: 'settings-fixture', hostVersion: '0.18.0', capabilities: [] };
   store.state.interface = { revision: 0, operationId: '', values: { theme: 'dark', locale: 'zh-CN',
     dashboardCards: ['status'], pinnedSettings: ['remote'], collapsedSettings: ['remote'] } };
@@ -79,9 +79,9 @@ export async function settingsCategoryContract(fixture: HTMLElement, check: (val
 }
 
 async function wallpaperCardFrame(fixture: HTMLElement, check: (value: unknown, name: string) => void) {
-  const store = createStore(new ControlClient());
+  const store = createStore(new ControlClient(location.origin, globalThis.fetch.bind(globalThis)));
   store.state.capabilities = { instanceId: 'wallpaper-fixture', hostVersion: '0.18.0', capabilities: [] };
-  const values = initialValue(schemaAt('control-host-settings.schema.json#/properties/values')) as ControlHostSettingsValues;
+  const values = initialValue(schemaAt('control-host-settings.schema.json#/properties/values', '')) as ControlHostSettingsValues;
   store.state.settings = { saved: { revision: 1, values }, effective: values, restartReasons: [] };
   store.state.interface = { revision: 1, operationId: '', values: { theme: 'dark', locale: 'zh-CN',
     dashboardCards: [], pinnedSettings: [], collapsedSettings: [] } };

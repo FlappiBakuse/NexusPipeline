@@ -60,7 +60,7 @@ export class Pager extends NexusElement {
     }
     const controls = this.root.querySelector('.controls')!;
     controls.replaceChildren();
-    const button = (target: number, label: string, disabled = false) => {
+    const button = (target: number, label: string, disabled: boolean) => {
       const control = document.createElement('button');
       control.type = 'button';
       control.dataset.page = String(target);
@@ -81,7 +81,7 @@ export class Pager extends NexusElement {
         gap.textContent = '…';
         controls.append(gap);
       }
-      const control = button(number, String(number));
+      const control = button(number, String(number), false);
       if (number === page) control.setAttribute('aria-current', 'page');
       controls.append(control);
       previous = number;

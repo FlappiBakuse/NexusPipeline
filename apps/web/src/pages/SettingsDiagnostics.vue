@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { enumValue, integerValue, objectValue, stringValue } from '../control/client';
-import { BlobDownloads } from '../control/blob-downloads';
+import { BlobDownloads } from '../control/media-pool';
 import { registerMessages, t } from '../app/locale';
 import OpenStorageResource from '../components/OpenStorageResource.vue';
 import { diagnosticCopy, diagnosticPresentation, diagnosticStatuses, diagnosticTones, type DiagnosticCheck } from './diagnostic-copy';
@@ -161,12 +161,12 @@ function stopExporting(): void {
 }
 watch(() => props.visible, visible => {
   if (!visible) { stopReading(); stopExporting(); }
-  else if (!report.value) void read();
+  else if (!report.value) void read(false);
 }, { immediate: true });
 watch(canRead, allowed => { if (!allowed) stopExporting(); });
 onBeforeUnmount(() => { stopReading(); stopExporting(); });
 
-async function read(refreshStorage = false): Promise<void> {
+async function read(refreshStorage: boolean): Promise<void> {
   if (!props.visible || busy.value || !canRead.value) return;
   const current = new AbortController();
   owner = current;

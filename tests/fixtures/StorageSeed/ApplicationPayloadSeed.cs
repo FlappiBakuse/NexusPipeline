@@ -4,8 +4,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Maintenance;
-using UpdateRecipe = NexusPipeline.Platform.Storage.Maintenance.UpdateRecipe;
+using NexusPipeline.Platform.Maintenance;
+using UpdateRecipe = NexusPipeline.Platform.Maintenance.UpdateRecipe;
 
 namespace NexusPipeline.StorageTests;
 

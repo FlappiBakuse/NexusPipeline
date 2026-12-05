@@ -6,7 +6,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.Installer;
 
@@ -34,7 +34,7 @@ internal static class UninstallLaunch
 #else
             const string profile = "production";
 #endif
-            using var hold = new InstallerUninstallation(InstallerPaths.Current(), profile).HoldEngine(root, worker);
+            using var hold = new InstallerUninstallation(InstallerPaths.Current(), profile, null).HoldEngine(root, worker);
             Console.WriteLine("ready"); Console.Out.Flush();
             admitted = true;
             await peer.WaitForExitAsync(deadline.Token);

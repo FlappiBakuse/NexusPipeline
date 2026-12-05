@@ -2,8 +2,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 using System.Runtime.Versioning;
 using System.Text.Json;
 
@@ -11,7 +11,7 @@ namespace NexusPipeline.Host.Control.Configuration;
 
 [SupportedOSPlatform("windows")]
 internal sealed class ProjectUseCases(ProjectCompilationService compilation, ProjectPreviewService previews, ContractReader contracts,
-    ScriptProjectService? scripts = null)
+    ScriptProjectService? scripts)
 {
     internal readonly struct Command
     {
@@ -33,8 +33,8 @@ internal sealed class ProjectUseCases(ProjectCompilationService compilation, Pro
     internal Command Validate(string action, JsonElement body) => Command.Read(contracts, action, body);
 
     internal async ValueTask<object> ExecuteAsync(AuthenticatedControlRequest request, Command command, CancellationToken cancellation,
-        Action? requireOwner = null, string? previewSubject = null, CancellationToken ownerLifetime = default,
-        ProjectBindingDraft? bindingDraft = null, BindingDrafts? drafts = null)
+        Action? requireOwner, string? previewSubject, CancellationToken ownerLifetime,
+        ProjectBindingDraft? bindingDraft, BindingDrafts? drafts)
     {
         var action = command.Action;
         var body = command.Body;
@@ -62,7 +62,7 @@ internal sealed class ProjectUseCases(ProjectCompilationService compilation, Pro
                     .ExecuteAsync(request, action, body, subject, Current, cancellation, ownerLifetime);
             if (action == "context")
             {
-                var context = compilation.ReadContext(Id(body, "bindingId"), Current);
+                var context = compilation.ReadContext(Id(body, "bindingId"), Current, null, true, null);
                 if (context.ProtectedInputs.Count > 0) request.Require(ControlCapability.SecretStatus);
                 return context;
             }
@@ -103,7 +103,7 @@ internal sealed class ProjectUseCases(ProjectCompilationService compilation, Pro
         var id = Id(body, "operationId"); var binding = Id(body, "bindingId");
         var revision = body.GetProperty("expectedBindingRevision").GetInt64(); var extension = body.GetProperty("extensionId").GetString()!;
         var provider = body.TryGetProperty("providerId", out var named) ? named.GetString()! :
-            compilation.ReadContext(binding, current, readSelection: false).ProviderId;
+            compilation.ReadContext(binding, current, readSelection: false, requiredProvider: null, draft: null).ProviderId;
         var expected = body.GetProperty("expectedSelectionRevision").GetInt64();
         var outcome = body.TryGetProperty("finish", out var finish) && finish.GetBoolean()
             ? await compilation.FinishAsync(id, request.SubjectId, binding, revision, expected, extension, provider,
@@ -125,7 +125,7 @@ internal sealed class ProjectUseCases(ProjectCompilationService compilation, Pro
     private static Guid Id(JsonElement body, string name) => ControlRequestBody.Uuid(body.GetProperty(name));
 
     internal ProjectEditorContext ReadContext(AuthenticatedControlRequest request, Guid bindingId, string requiredProvider, Action current,
-        bool readSelection = true, ProjectBindingDraft? draft = null)
+        bool readSelection, ProjectBindingDraft? draft)
     {
         request.Require(ControlCapability.ConfigurationRead); current();
         try
@@ -146,19 +146,19 @@ internal sealed class ScriptProjectCommands(ScriptProjectService scripts, Projec
         string subject, Action current, CancellationToken cancellation, CancellationToken ownerLifetime)
     {
         var script = ControlRequestBody.Uuid(body.GetProperty("scriptId"));
-        if (action == "context") return scripts.ReadContext(script, current);
+        if (action == "context") return scripts.ReadContext(script, current, null);
         var revision = body.GetProperty("expectedScriptRevision").GetInt64();
         var extension = body.GetProperty("extensionId").GetString()!;
         if (action == "discover") return await scripts.DiscoverAsync(script, revision, extension, body.GetProperty("selection"), current, cancellation);
         if (action == "preview")
         {
             var selection = body.TryGetProperty("selection", out var draft) ? draft :
-                scripts.ReadContext(script, current).Selection ?? throw new IOException("project_selection_required");
+                scripts.ReadContext(script, current, null).Selection ?? throw new IOException("project_selection_required");
             return await previews.PrepareScriptAsync(scripts, subject, script, revision, extension, selection, current, cancellation, ownerLifetime);
         }
         var operation = ControlRequestBody.Uuid(body.GetProperty("operationId"));
         var expected = body.GetProperty("expectedSelectionRevision").GetInt64();
-        var provider = body.TryGetProperty("providerId", out var named) ? named.GetString()! : scripts.ReadContext(script, current).ProviderId;
+        var provider = body.TryGetProperty("providerId", out var named) ? named.GetString()! : scripts.ReadContext(script, current, null).ProviderId;
         if (action == "result")
         {
             var result = scripts.ReadAccepted(operation, request.SubjectId, script, revision, expected, extension, provider, body.GetProperty("selection"), current);

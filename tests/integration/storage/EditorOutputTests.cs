@@ -1,3 +1,5 @@
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -5,8 +7,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using System.Collections.Immutable;
@@ -223,7 +225,7 @@ public sealed class EditorOutputTests
         await fixture.WriteAsync(fixture.Edit.Request.Targets.Select(target => (object)new { target = target.TargetPath, kind = "file", value = "edited-unrestored" }).ToArray());
         var stopped = await fixture.Editor.StopAsync(TimeSpan.FromSeconds(5)); fixture.Editor.Dispose();
         var journalId = fixture.Edit.Session.Resources[0].JournalId;
-        using (var connection = DatabaseConnections.Open(fixture.Edit.Base.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(fixture.Edit.Base.Database.DatabasePath, false, true))
         {
             using var corrupt = DatabaseConnections.Command(connection, null,
                 "UPDATE main.journal_writer_job_closures SET closure_json=zeroblob(plan_size) WHERE journal_id=$journal AND plan_digest=$digest;");
@@ -245,7 +247,7 @@ public sealed class EditorOutputTests
         var writers = new JournalWriterStore(fixture.Base.Database);
         foreach (var resource in fixture.Session.Resources)
         {
-            var observed = writers.ObserveForCurrentExecutor(resource.JournalId);
+            var observed = writers.ObserveForCurrentExecutor(resource.JournalId, null);
             Assert.True(observed.IsComplete); Assert.Equal(WriterState.Stopped, observed.State);
         }
         Assert.Equal(ConfigurationEditPhase.Prepared, fixture.Store.Read(fixture.SessionId, "fixture")!.Phase);
@@ -264,7 +266,7 @@ public sealed class EditorOutputTests
         var image = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(image)));
         Assert.Equal("configuration_editor_start_closed", Assert.Throws<IOException>(() => first.Start(image, hash, [], edit.Base.Root)).Message);
-        var recorder = new EditOutputRecorder(edit.Base.Instance, edit.Base.Database, new(), lease);
+        var recorder = new EditOutputRecorder(edit.Base.Instance, edit.Base.Database, new(), lease, null);
         foreach (var resource in edit.Session.Resources) recorder.Seal(resource.JournalId, stopped);
         edit.RestoreAll(); edit.VerifyOriginals();
         AssertStoredClosure(edit, stopped, []);
@@ -306,7 +308,7 @@ internal sealed class EditorOutputFixture : IDisposable
         Edit = new(writePolicy: policy ?? new([""], [FileObjectKind.Missing, FileObjectKind.File, FileObjectKind.Directory]), directorySnapshot: directorySnapshot);
         Lease = InstanceLease.Acquire(Edit.Base.Instance, new());
         Editor = new(Edit.Base.Instance, Edit.Base.Database, new(), Lease, Edit.SessionId, "fixture");
-        Recorder = new(Edit.Base.Instance, Edit.Base.Database, new(), Lease);
+        Recorder = new(Edit.Base.Instance, Edit.Base.Database, new(), Lease, null);
         Edit.InstallAll();
     }
 

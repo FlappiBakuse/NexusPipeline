@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
@@ -6,8 +7,8 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Windows;
 using NexusPipeline.Testing;
@@ -26,7 +27,7 @@ public sealed class SettingsStartupTests
         byte[] changed = [2, 4, 6, 8]; File.WriteAllBytes(executable, changed);
         var effects = new DeclaredImageEffects();
         var service = HostStartupSettings.CreateForInstallation(fixture.Instance, fixture.Database, fixture.Lease,
-            fixture.Resources, fixture.Index, executable, effects, expected);
+            fixture.Resources, fixture.Index, executable, effects, expected, null, null);
         Assert.False(service.Read().Saved.Values.AutoStart);
         var change = new HostSettingsChange(0, HostSettings.Default with { AutoStart = true });
         var result = service.Save(Identity(change), change, DateTimeOffset.UtcNow);
@@ -138,9 +139,9 @@ public sealed class SettingsStartupTests
         var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
         Assert.Contains(before, member => member.StartsWith("system.db:", StringComparison.Ordinal));
         Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-            System.IO.Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
+            System.IO.Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
         Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System));
-        using var connection = DatabaseConnections.Open(path, readOnly: true);
+        using var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true);
         Assert.Equal(result.StartupEffect, StartupIntentRows.Read(connection, null, operation.OperationId, fixture.Instance.InstanceId)!.Status);
         Assert.Equal(task, PhysicalObjectIdentity.Read(fixture.Effects.Path));
         Assert.Equal(taskBytes, File.ReadAllBytes(fixture.Effects.Path));
@@ -190,14 +191,14 @@ public sealed class SettingsStartupTests
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             Root = System.IO.Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "startup-settings-" + Guid.NewGuid().ToString("N"));
             Instance = new InstanceRoot(new()).OpenOrCreate(System.IO.Path.Combine(Root, "runtime"));
-            Database = NexusStateDatabase.CreateFresh(Instance);
+            Database = NexusStateDatabase.CreateFresh(Instance, null);
             Lease = InstanceLease.Acquire(Instance, new());
-            Index = new StartupJournalRecovery(Instance, new(), Database, new(Root, System.IO.Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+            Index = new StartupJournalRecovery(Instance, new(), Database, new(Root, System.IO.Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
             Lifecycle = new(Index, TimeProvider.System);
             Resources = new(Lifecycle);
             Effects = new(System.IO.Path.Combine(Root, "controlled-task.xml"));
             var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
-            Service = HostStartupSettings.CreateForInstallation(Instance, Database, Lease, Resources, Index, executable, Effects);
+            Service = HostStartupSettings.CreateForInstallation(Instance, Database, Lease, Resources, Index, executable, Effects, null, null, null);
         }
         public void Dispose() => Lease.Dispose();
     }

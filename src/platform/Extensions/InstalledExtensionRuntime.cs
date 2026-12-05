@@ -2,7 +2,6 @@ using NexusPipeline.Extensibility.Frontend;
 using NexusPipeline.Extensibility.Lifecycle;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Extensions;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -59,7 +58,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
 
     private InstalledExtensionRuntime(PreparedExtensionActivation source, ExtensionScope scope, IDisposable files, InstalledNativeSlot nativeSlot, InstalledNativeSource nativeSource,
         PackageLoadContext? context, ConstructorInfo? entry, ExtensionActivationContext? activationContext,
-        TaskAdapterExecutor? adapter, ExecutionProviderRegistry? providers, InstalledExtensionConsumption? adapterConsumption = null)
+        TaskAdapterExecutor? adapter, ExecutionProviderRegistry? providers, InstalledExtensionConsumption? adapterConsumption)
     {
         _source = source; _scope = scope; _files = files; _nativeSlot = nativeSlot; _nativeSource = nativeSource;
         _context = context; _entry = entry; _activationContext = activationContext; _adapter = adapter; _providers = providers; _adapterConsumption = adapterConsumption;
@@ -149,7 +148,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
             using var use = consumption.Begin();
             var result = await callback(adapter, use.RequireCurrent).ConfigureAwait(false);
             use.RequireCurrent(); return result;
-        });
+        }, null, default, default, null, default, false, null);
     }
 
     internal TaskAdapterExecutor RequireAdapter()

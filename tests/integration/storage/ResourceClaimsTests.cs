@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
@@ -6,10 +7,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -69,7 +70,7 @@ public sealed class ResourceClaimsTests
         var (manager, index) = Ready(fixture);
         using var running = Assert.IsType<ResourceOperationLease>(manager.TryAcquire(Guid.NewGuid(),
             ExecutionPlanResources.Claims(draft.ReadPlan()!.ReadWire())).Lease);
-        using var controller = new ConfigurationEditController(fixture.Instance, fixture.Database, new(), fixture.Lease, manager, index);
+        using var controller = new ConfigurationEditController(fixture.Instance, fixture.Database, new(), fixture.Lease, manager, index, null, null);
         var request = new ConfigurationEditRequest(1, [new(new(fixture.OtherBinding, "main"), 0,
             new(1, new('a', 64), null, false), fixture.Configuration)
             { WritePolicy = new([""], [FileObjectKind.File]) }])
@@ -129,7 +130,7 @@ public sealed class ResourceClaimsTests
         Execute(fixture.Database, sql);
         var before = DatabaseBytes(fixture.Database); var site = TreeBytes(fixture.Configuration.TargetPath);
         Assert.Equal("journal_resource_claims_unbound", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
-            Path.Combine(fixture.Root, "claims-diagnostic"), new JournalStartupAdmission(fixture.Instance, new()))).Message);
+            Path.Combine(fixture.Root, "claims-diagnostic"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
         AssertDatabaseBytes(fixture.Database, before); Assert.Equal(site, TreeBytes(fixture.Configuration.TargetPath));
         Assert.True(Directory.Exists(Path.Combine(fixture.Root, "claims-diagnostic")));
     }
@@ -156,7 +157,7 @@ public sealed class ResourceClaimsTests
     {
         using var fixture = new ConfigurationRunFixture();
         using var root = fixture.Acquire(fixture.Request);
-        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request);
+        using var prepared = fixture.Preparation.Prepare(root, fixture.Owner, fixture.Execution.Plan, fixture.StepId, fixture.Request, default);
         var parent = fixture.Parent(prepared); var accepted = fixture.Accept(parent);
         var store = new ConfigurationRunStore(fixture.Source.Instance, fixture.Source.Database, new());
         var identity = ConfigurationRunStore.BeginIdentity(Guid.NewGuid(), ConfigurationRunFixture.Subject,
@@ -176,7 +177,7 @@ public sealed class ResourceClaimsTests
             Assert.Equal(totalBytes, fixture.Source.Codec.Read(fixture.Execution.Reference).Export());
             var codec = new AttemptPlanCodec(fixture.Source.Instance, new(), fixture.Source.Blobs);
             Assert.Equal(parent.OperationId, codec.Read(accepted.Plan).ReadWire().OperationId);
-            JournalResourceClaims.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new());
+            JournalClaimInventory.VerifyInventory(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var replay = fixture.Accept(parent);
             Assert.False(replay.Acceptance.IsNew); Assert.Equal(accepted.Plan, replay.Plan);
             Assert.Equal(modes, ReadClaims(fixture.Source.Database, Guid.Parse(parent.JournalId)));
@@ -216,7 +217,7 @@ public sealed class ResourceClaimsTests
         };
         var candidate = change == "candidate" ? fixture.Plan with { AttemptOrdinal = 2 } : fixture.Plan;
         var before = RuntimeState(fixture); var commits = fixture.Database.CommitSequence;
-        Assert.Throws<OperationConflictException>(() => new RunAttemptAcceptance(fixture.Instance, new(), fixture.Database)
+        Assert.Throws<OperationConflictException>(() => new RunAttemptAcceptance(fixture.Instance, new(), fixture.Database, null)
             .Accept(operation, candidate, DateTimeOffset.UtcNow));
         var after = RuntimeState(fixture);
         Assert.Equal(before.RowsAndFiles, after.RowsAndFiles);
@@ -256,7 +257,7 @@ public sealed class ResourceClaimsTests
     private static (ResourceLeaseManager Manager, RecoveryIndex Index) Ready(PlanBuilderFixture fixture)
     {
         var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
-            new(Path.Combine(fixture.Root, "host"), Path.Combine(fixture.Instance.RuntimeRoot, "extensions"))).Recover(fixture.Lease);
+            new(Path.Combine(fixture.Root, "host"), Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(fixture.Lease);
         return (new(new(index, TimeProvider.System)), index);
     }
 

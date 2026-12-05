@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import type { RecordRow } from '../control/models';
 import { historyAttempts, historyDisplay, type HistoryAttempt, type HistoryDisplay } from '../control/records';
 import { executionRun, type ActiveStep, type ActiveRun } from '../control/execution';

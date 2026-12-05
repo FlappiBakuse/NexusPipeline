@@ -37,7 +37,7 @@ public sealed class JudgementFilesTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "judgement-file-kernel-" + Guid.NewGuid().ToString("N"));
         var selected = Path.Combine(root, "selected"); var outside = Path.Combine(root, "outside");
         Directory.CreateDirectory(Path.Combine(selected, "local")); Directory.CreateDirectory(outside);
-        using var scope = PhysicalDirectoryHandle.Open(selected);
+        using var scope = PhysicalDirectoryHandle.Open(selected, null);
         using var local = scope.AcquireDirectory("local");
         ControlledJunction.Create(Path.Combine(selected, "linked"), outside);
         Assert.Throws<IOException>(() => scope.AcquireDirectory("linked"));

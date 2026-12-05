@@ -51,8 +51,7 @@ public sealed class ScheduleRegistrationPort : IScheduleRegistrationPort
             var context = new ScheduledPlannedInvocation { Format = "nexus.schedule.planned-invocation", Version = 1,
                 Invocation = ScheduledInvocationWire.ToWire(invocation.Invocation), PlansRevision = invocation.PlansRevision,
                 TaskRevision = invocation.TaskRevision, OwnerTaskId = invocation.OwnerTaskId?.ToString("D") };
-            var frozen = reader.Read<ScheduledPlannedInvocation>(BoundedJson.Serialize(context), "scheduled-planned-invocation.schema.json");
-            var result = await handler.ExecutePlannedAsync(frozen, cancellationToken).ConfigureAwait(false)
+            var result = await handler.ExecutePlannedAsync(context, cancellationToken).ConfigureAwait(false)
                 ?? throw new JsonException("scheduled_work_result_missing");
             return Source.ReadResult(invocation.Invocation, result, reader);
         }
@@ -61,8 +60,9 @@ public sealed class ScheduleRegistrationPort : IScheduleRegistrationPort
         {
             var saved = await handler.ReadPlansAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new JsonException("scheduled_plans_missing");
+            // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate scheduled-work plans received from a plugin callback.
             var wire = reader.Read<NexusPipeline.Extensibility.Protocol.ScheduledWorkPlans>(
-                BoundedJson.Serialize(saved), "scheduled-work-plans.schema.json");
+                BoundedJson.Serialize(saved, null), "scheduled-work-plans.schema.json");
             var result = new NexusPipeline.Core.Scheduling.ScheduledWorkPlans(wire.Revision, wire.Tasks.Select(task =>
                 new WorkTaskPlan(Guid.ParseExact(task.TaskId, "D"), task.Revision, task.IsEnabled, task.TimeZoneId,
                     task.Weekdays.Select(day => checked((int)day)).ToImmutableArray(), checked((int)task.LocalMinute),
@@ -89,7 +89,9 @@ public sealed class ScheduleRegistrationPort : IScheduleRegistrationPort
         internal static ScheduledBusinessResult ReadResult(FrozenScheduledInvocation invocation, ScheduledWorkResult result, ContractReader reader)
         {
             var request = ScheduledInvocationWire.ToWire(invocation);
+            // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the plugin's scheduled-work result before binding it to the invocation.
             var validated = reader.Read<ScheduledWorkResult>(JsonSerializer.SerializeToUtf8Bytes(result), "scheduled-work-result.schema.json");
+            // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Bind the scheduled worker response to its original invocation.
             if (!JsonElement.DeepEquals(JsonSerializer.SerializeToElement(request), JsonSerializer.SerializeToElement(validated.Invocation)))
                 throw new JsonException("scheduled_work_result_invocation_unbound");
             return new(Enum.Parse<BusinessOutcome>(validated.BusinessOutcome, true), validated.ReasonCode);

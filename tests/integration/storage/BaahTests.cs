@@ -3,8 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -21,7 +21,7 @@ public sealed class BaahTests
         await fixture.InstallAsync();
         var accepted = fixture.Service.Start(Guid.NewGuid(), "baah-restart",
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(fixture.Original, File.ReadAllBytes(fixture.Configuration));
         var attempts = File.ReadAllLines(fixture.Log + ".attempts");
@@ -41,8 +41,8 @@ public sealed class BaahTests
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var states = invocation.ConfigurationPlans.Select(reference =>
-            new NexusPipeline.Platform.Storage.Journals.ConfigurationPlanCodec(fixture.Source.Instance, new(), blobs).ReadStructure(reference))
-            .Select(plan => new RunStateCodec(fixture.Source.Instance, new(), blobs).ReadStructure(plan.RunState!))
+            new NexusPipeline.Platform.Configuration.ConfigurationPlanCodec(fixture.Source.Instance, blobs).ReadStructure(reference))
+            .Select(plan => new RunStateCodec(fixture.Source.Instance, blobs).ReadStructure(plan.RunState!))
             .ToDictionary(item => item.Source.Address);
         var auxiliary = Assert.Single(states.Values, item => item.Source.Address.ResourceId == "software-config");
         Assert.Empty(auxiliary.Tasks); Assert.NotNull(auxiliary.InputReference);
@@ -51,7 +51,7 @@ public sealed class BaahTests
         Assert.Throws<IOException>(() => PreparedRetryOrigin.RequireSaved(fixture.Source.Instance, fixture.Source.Database, new(),
             state.Attempt, state.Total, result.Binding.StepId, states));
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, Assert.Single(state.Total.Steps), evidence.TaskAdapter!, 0, null);
         Assert.All(observed.Observations.Where(item => item.TaskId is "baah:0/1/咖啡馆" or "baah:0/2/邮件"),
             item => Assert.Equal(AdapterObservationState.Succeeded, item.State));
         ConfigurationRunInventory.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());

@@ -28,13 +28,13 @@ internal sealed class ControlJsonBuffer(int capacity, Func<Exception> invalidSiz
     private int _written;
     internal ReadOnlyMemory<byte> Written => _bytes.AsMemory(0, _written);
 
-    public Memory<byte> GetMemory(int sizeHint = 0)
+    public Memory<byte> GetMemory(int sizeHint)
     {
         if (sizeHint < 0 || Math.Max(1, sizeHint) > capacity - _written) throw invalidSize();
         return _bytes.AsMemory(_written, capacity - _written);
     }
 
-    public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+    public Span<byte> GetSpan(int sizeHint) => GetMemory(sizeHint).Span;
 
     public void Advance(int count)
     {

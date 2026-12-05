@@ -4,8 +4,8 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,7 +26,7 @@ public sealed class WindowRuntimeTests
             var source = fixture.Source;
             var original = File.ReadAllBytes(source.Configuration);
             var identity = PhysicalObjectIdentity.Read(source.Configuration);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
             Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
@@ -36,7 +36,7 @@ public sealed class WindowRuntimeTests
             Assert.Empty(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             var main = Assert.Single(state.Jobs);
             var closure = Assert.IsType<FrozenJobClosure>(new JobClosureStore(source.Instance, source.Database, new())
-                .ReadForExecutionEvidence(state.Journal.JournalId, main.WriterId, main.JobName, main.SessionId));
+                .ReadForExecutionEvidence(state.Journal.JournalId, main.WriterId, main.JobName, main.SessionId, null));
             Assert.All(closure.Family, process =>
             {
                 Assert.Empty(process.ImageSha256);
@@ -55,7 +55,7 @@ public sealed class WindowRuntimeTests
         var fixture = new PcStageFixture(launch: false, external: true, hooks: false, nativeWindow: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             ReadCapture(fixture, receipt);
             var state = fixture.State;
@@ -72,7 +72,7 @@ public sealed class WindowRuntimeTests
         var fixture = new PcStageFixture(hooks: false, nativeWindow: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var captured = ReadCapture(fixture, receipt);
             var source = fixture.Source;
             var reader = new ImageCatalogReader(source.Instance, source.Database);
@@ -80,7 +80,7 @@ public sealed class WindowRuntimeTests
             var key = captured.Item.Key;
             using (var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                Assert.Equal(captured.Item, Assert.Single(reader.ReadPage(new(key.RunId, key.AttemptId)).Items));
+                Assert.Equal(captured.Item, Assert.Single(reader.ReadPage(new(key.RunId, key.AttemptId, -1, 50)).Items));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(key, captured.Item.ResultSha256));
             }
             using var original = reader.OpenOriginal(key, captured.Item.ResultSha256);

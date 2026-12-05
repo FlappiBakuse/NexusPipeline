@@ -8,9 +8,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -129,7 +129,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
             transaction.Commit();
         }
 
-        using (var write = DatabaseConnections.Open(database.DatabasePath))
+        using (var write = DatabaseConnections.Open(database.DatabasePath, false, true))
         {
             using (var transaction = write.BeginTransaction())
             {
@@ -187,7 +187,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
                 "UPDATE main.operations SET request_digest=$0 WHERE operation_id=$1;", value, operation);
             Assert.Equal(1, command.ExecuteNonQuery());
             return true;
-        });
+        }, false);
     }
 
     [Theory(DisplayName = "The Declared Launcher Lives In A Separate Domain Only After The Actual Worker Terminal And Complete Stop")]
@@ -341,7 +341,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
         File.Delete(fixture.Package.Worker); File.Delete(fixture.Package.Launcher!);
         Assert.Equal(expected, evidence.RequireAll(fixture.State, verifyContents: true));
         var closure = new PlanReferenceClosure(fixture.Source.Instance, new(), new(fixture.Source.Instance, new()), fixture.Source.Database)
-            .Read(state.Journal, fixture.Accepted.Plan);
+            .Read(state.Journal, fixture.Accepted.Plan, null);
         Assert.All(expected, reference =>
         {
             if (reference.RelativePath.StartsWith("blobs/content/", StringComparison.Ordinal))
@@ -358,7 +358,7 @@ public sealed class ProviderLauncherTests(ITestOutputHelper output)
     {
         var state = fixture.State; var main = Assert.Single(state.Steps);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(state.Journal.JournalId, main.WriterId, main.JobName, main.SessionId);
+            .ReadForExecutionEvidence(state.Journal.JournalId, main.WriterId, main.JobName, main.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.NotNull(closure.Root);
         Assert.Contains(closure.Root, closure.Family);
         Assert.Equal(closure.Family.Length, closure.Family.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count());

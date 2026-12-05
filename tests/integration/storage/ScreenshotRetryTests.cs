@@ -8,10 +8,11 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -89,7 +90,7 @@ public sealed class ScreenshotRetryTests
         else
         {
             Assert.Equal(1, receipts[0].Facts.Ordinal);
-            using var connection = DatabaseConnections.Open(database!.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(database!.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT reason_code FROM main.execution_retry_outcomes";
             Assert.Equal("retry_budget_unknown", command.ExecuteScalar());

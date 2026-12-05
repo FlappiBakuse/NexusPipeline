@@ -4,12 +4,13 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -29,7 +30,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
         {
             _ = fixture.Base.Service.Start(Guid.NewGuid(), ExecutionHooksFixture.Subject,
                 source.Request(new BindingTarget(source.BindingA)), DateTimeOffset.UtcNow);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             records.OnCommitted(receipt); return receipt;
         }
         var first = await Run(); var unrelated = await Run();
@@ -40,10 +41,10 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
             : "DELETE FROM main.journal_resource_claims WHERE journal_id='" + id + "'; DELETE FROM main.journal_resources WHERE journal_id='" + id + "';");
         var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease,
             fixture.Base.Resources, fixture.Base.Index);
-        Assert.NotNull(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", first.Facts.RunId));
+        Assert.NotNull(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", first.Facts.RunId, "", 128));
         fixture.Base.Execute("UPDATE main.operation_journals SET phase='applying' WHERE journal_id='" + id + "';");
         var commits = source.Database.CommitSequence;
-        var rejected = Record.Exception(() => retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", first.Facts.RunId));
+        var rejected = Record.Exception(() => retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", first.Facts.RunId, "", 128));
         if (damage == "path") Assert.Equal("recovery_registry_journal_invalid", Assert.IsType<InvalidOperationException>(rejected).Message);
         else Assert.Equal("recovery_registry_resource_limit", Assert.IsType<IOException>(rejected).Message);
         Assert.Equal(commits, source.Database.CommitSequence);
@@ -63,7 +64,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
             "' WHERE journal_id='" + fixture.Receipt.JournalId.ToString("D") + "';");
         Assert.ThrowsAny<IOException>(() => reader.CaptureMetadata(fixture.Receipt.Facts.RunId));
         var commits = source.Database.CommitSequence;
-        Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", fixture.Receipt.Facts.RunId));
+        Assert.ThrowsAny<IOException>(() => fixture.Retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", fixture.Receipt.Facts.RunId, "", 128));
         Assert.Equal(commits, source.Database.CommitSequence);
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
         Assert.Equal(journalBytes, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
@@ -82,7 +83,7 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
         var state = fixture.State;
         var job = Assert.Single(state.Jobs, item => item.Role == "process");
         var closure = new JobClosureStore(source.Instance, source.Database, new()).ReadForExecutionEvidence(
-            fixture.Binding.ParentJournalId, job.WriterId, job.JobName, job.SessionId);
+            fixture.Binding.ParentJournalId, job.WriterId, job.JobName, job.SessionId, null);
         Assert.NotNull(closure);
         Assert.All(closure!.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         var blobs = new RuntimePayloadStore(source.Instance, new());
@@ -109,10 +110,10 @@ public sealed class RetirementScopeTests(ITestOutputHelper output)
             artifacts = family.Attempts.Sum(item => item.Artifacts.Length) }));
         var ready = new RecoveryCoordinator(new OperationRecoveryStore(source.Database),
             new SnapshotCompletionEvidence(source.Instance, source.Database, new(),
-                new(AppContext.BaseDirectory, Path.Combine(source.Instance.RuntimeRoot, "extensions"))), fixture.Base.Index).VerifyAndPublish();
+                new(AppContext.BaseDirectory, Path.Combine(source.Instance.RuntimeRoot, "extensions"))), fixture.Base.Index, null).VerifyAndPublish();
         Assert.True(ready.IsReady);
         var retirement = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
-        Assert.Null(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", receipt.Facts.RunId));
+        Assert.Null(retirement.RetireLogsPage(Guid.NewGuid(), "retirement-local-read", receipt.Facts.RunId, "", 128));
         Assert.Equal(checkpoint, Assert.Single(LogBaselineCodec.Read(source.Instance, job.FileLogBaseline!, fixture.Binding.ParentJournalId,
             fixture.Binding.StepId, fixture.Binding.JobName, Assert.Single(fixture.Total.Steps).LogTargets).Candidates,
             candidate => candidate.Path == fixture.LogPath).Checkpoint);

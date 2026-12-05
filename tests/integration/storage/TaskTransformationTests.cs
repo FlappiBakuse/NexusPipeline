@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -30,21 +30,21 @@ public sealed class TaskTransformationTests
             .Replace("[false,true,false]", "[false,false,true]", StringComparison.Ordinal);
         using var fixture = new Fixture(original);
         var rule = Rule(shape, syntax);
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule], default);
         Assert.True(captured[0].Initial.Values["A"]);
         Assert.False(captured[0].Initial.Values["B"]);
-        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured);
+        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured, default, null);
         Assert.Equal(2, fixture.Reads);
         Assert.NotEqual(original, fixture.Read(selected));
         var progressTree = fixture.Tree(progress);
         Assert.NotEqual(fixture.Source.Tree.Entries[0].Sha256, progressTree.Entries[0].Sha256);
-        var restored = fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progressTree);
+        var restored = fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progressTree, default);
         Assert.Equal(4, fixture.Reads);
         Assert.Equal(Encoding.UTF8.GetBytes(expected), fixture.ReadBytes(restored));
         Assert.Equal(original, fixture.Read(fixture.Source.Tree));
         Assert.Equal(progress, fixture.Read(progressTree));
         Assert.Equal(Encoding.UTF8.GetBytes(original), File.ReadAllBytes(fixture.ExternalPath));
-        Assert.Equal(restored.Entries, fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, restored).Entries);
+        Assert.Equal(restored.Entries, fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, restored, default).Entries);
     }
 
     [Fact(DisplayName = "Empty Selected Ids Explicitly Disable Every Authorized Task Without Changing Other Tasks")]
@@ -52,10 +52,10 @@ public sealed class TaskTransformationTests
     {
         using var fixture = new Fixture("{\"tasks\":{\"A\":true,\"B\":true,\"other\":true}}");
         var rule = Rule("map", ConfigurationSyntax.Json) with { SelectedIds = [] };
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule]);
-        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule], default);
+        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured, default, null);
         Assert.Equal("{\"tasks\":{\"A\":false,\"B\":false,\"other\":true}}", fixture.Read(selected));
-        Assert.Equal(fixture.Source.Tree.Entries, fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, selected).Entries);
+        Assert.Equal(fixture.Source.Tree.Entries, fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, selected, default).Entries);
     }
 
     [Fact(DisplayName = "A Partly Completed Task Gets Its Remaining Count And Restores The Original Count Alongside Progress")]
@@ -65,15 +65,15 @@ public sealed class TaskTransformationTests
         const string selected = "{\"tasks\":{\"A\":false,\"B\":true},\"counts\":{\"B\":2},\"progress\":1}";
         using var fixture = new Fixture(original);
         var rule = Rule("map", ConfigurationSyntax.Json) with { Repetitions = [new("B", Selector("counts", "B"), 3, 2)] };
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule]);
-        var candidate = fixture.Transform.Select(fixture.Operation, fixture.Source, captured);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule], default);
+        var candidate = fixture.Transform.Select(fixture.Operation, fixture.Source, captured, default, null);
         Assert.Equal(selected, fixture.Read(candidate));
-        fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate);
+        fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate, default, null);
         var progress = fixture.Tree(selected.Replace("\"progress\":1", "\"progress\":4", StringComparison.Ordinal));
         Assert.Equal(original.Replace("\"progress\":1", "\"progress\":4", StringComparison.Ordinal),
-            fixture.Read(fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progress)));
+            fixture.Read(fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progress, default)));
         Assert.Throws<ConfigurationException>(() => fixture.Transform.Capture(fixture.Operation, fixture.Source,
-            [rule with { Repetitions = [rule.Repetitions[0] with { OriginalCount = 4 }] }]));
+            [rule with { Repetitions = [rule.Repetitions[0] with { OriginalCount = 4 }] }], default));
     }
 
     [Theory(DisplayName = "Normalization Reuses A Protected Validation Only When Document Bytes Match")]
@@ -85,7 +85,7 @@ public sealed class TaskTransformationTests
         var progress = fixture.Tree(changesTask
             ? "{\"tasks\":{\"A\":false,\"B\":false},\"count\":7}"
             : "{\"tasks\":{\"A\":true,\"B\":false},\"count\":7}");
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)], default);
         var policy = new EditWritePolicy([""], [FileObjectKind.File]) { Documents = [new("", ConfigurationSyntax.Json, true)] };
         var rawPath = Path.Combine(fixture.Instance.RuntimeRoot, "blobs/content", progress.Entries.Single().Sha256 + ".bin");
         var stderr = Console.Error;
@@ -94,12 +94,12 @@ public sealed class TaskTransformationTests
         try
         {
             Console.SetError(profileOutput);
-            using var profile = StartupProfile.Begin("configuration-validation");
+            using var profile = StartupProfile.Begin("configuration-validation", null);
             normalized = new ConfigurationContentValidation(fixture.Blobs).RequireTransformed(fixture.Operation, fixture.Source.Address,
                 fixture.Source.Revision, policy, progress, raw =>
                 {
                     Assert.Throws<IOException>(() => File.Open(rawPath, FileMode.Open, FileAccess.Write, FileShare.Read));
-                    return fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, raw);
+                    return fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, raw, default);
                 });
         }
         finally { Console.SetError(stderr); }
@@ -120,7 +120,7 @@ public sealed class TaskTransformationTests
     public void RejectsForgedFacts(string change)
     {
         using var fixture = new Fixture("{\"tasks\":{\"A\":true,\"B\":false},\"other\":{\"A\":true,\"B\":false}}");
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)], default);
         var initial = captured[0].Initial;
         initial = change switch
         {
@@ -133,7 +133,7 @@ public sealed class TaskTransformationTests
         };
         var before = fixture.ContentFiles();
         Assert.Throws<ConfigurationException>(() => fixture.Transform.Select(fixture.Operation, fixture.Source,
-            [captured[0] with { Initial = initial }]));
+            [captured[0] with { Initial = initial }], default, null));
         Assert.Equal(before, fixture.ContentFiles());
     }
 
@@ -141,10 +141,10 @@ public sealed class TaskTransformationTests
     public void AcceptsEquivalentDeclarations()
     {
         using var fixture = new Fixture("{\"tasks\":{\"A\":true,\"B\":false}}");
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)], default);
         var item = captured[0] with { Initial = captured[0].Initial with { Declaration = Rule("map", ConfigurationSyntax.Json).Declaration } };
-        fixture.Transform.ValidateInitial(fixture.Operation, fixture.Source, [item]);
-        Assert.Equal("{\"tasks\":{\"A\":false,\"B\":true}}", fixture.Read(fixture.Transform.Select(fixture.Operation, fixture.Source, [item])));
+        fixture.Transform.ValidateInitial(fixture.Operation, fixture.Source, [item], default);
+        Assert.Equal("{\"tasks\":{\"A\":false,\"B\":true}}", fixture.Read(fixture.Transform.Select(fixture.Operation, fixture.Source, [item], default, null)));
     }
 
     [Theory(DisplayName = "Selected Tree Validation Never Publishes Content When Accepting Or Rejecting A Candidate")]
@@ -153,12 +153,12 @@ public sealed class TaskTransformationTests
     public void ValidatesWithoutPublication(bool matching)
     {
         using var fixture = new Fixture("{\"tasks\":{\"A\":true,\"B\":false}}");
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [Rule("map", ConfigurationSyntax.Json)], default);
         var candidate = matching ? fixture.Tree("{\"tasks\":{\"A\":false,\"B\":true}}") : fixture.Source.Tree;
         var before = fixture.ContentFiles();
-        if (matching) fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate);
+        if (matching) fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate, default, null);
         else Assert.Equal("configuration_run_selected_tasks_changed", Assert.Throws<ConfigurationException>(() =>
-            fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate)).Message);
+            fixture.Transform.ValidateSelected(fixture.Operation, fixture.Source, captured, candidate, default, null)).Message);
         Assert.Equal(before, fixture.ContentFiles());
     }
 
@@ -171,10 +171,10 @@ public sealed class TaskTransformationTests
         var source = fixture.Source with { Tree = new(FileObjectKind.Directory,
             [new("", FileObjectKind.Directory, 0, null), sourceFile, other]) };
         var rule = Rule("map", ConfigurationSyntax.Json) with { RelativePath = "tasks.json" };
-        var captured = fixture.Transform.Capture(fixture.Operation, source, [rule]);
+        var captured = fixture.Transform.Capture(fixture.Operation, source, [rule], default);
         var current = fixture.Tree("{\"tasks\":{\"A\":false,\"B\":true,\"new\":true},\"count\":49}").Entries.Single() with { RelativePath = "tasks.json" };
         var progress = source.Tree with { Entries = [source.Tree.Entries[0], current, other] };
-        var restored = fixture.Transform.Restore(fixture.Operation, source, captured, progress);
+        var restored = fixture.Transform.Restore(fixture.Operation, source, captured, progress, default);
         Assert.Equal(other, restored.Entries.Single(entry => entry.RelativePath == "other.bin"));
         Assert.Equal("{\"tasks\":{\"A\":true,\"B\":false,\"new\":true},\"count\":49}", fixture.Read(restored, "tasks.json"));
     }
@@ -185,13 +185,13 @@ public sealed class TaskTransformationTests
         using var fixture = new Fixture("{\"tasks\":{\"A\":true,\"B\":false}}");
         var rule = Rule("map", ConfigurationSyntax.Json);
         var denied = rule with { Access = rule.Access with { Write = [new(Selector("tasks", "A"), false)] } };
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [denied]);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [denied], default);
         var progress = fixture.Tree("{\"tasks\":{\"A\":false,\"B\":true}}");
         var before = fixture.ContentFiles();
-        Assert.Throws<ConfigurationException>(() => fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progress));
+        Assert.Throws<ConfigurationException>(() => fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, progress, default));
         Assert.Equal(before, fixture.ContentFiles());
         Assert.Throws<ConfigurationException>(() => fixture.Transform.Capture(fixture.Operation, fixture.Source,
-            [rule with { Access = rule.Access with { Protected = [Selector("tasks", "B")] } }]));
+            [rule with { Access = rule.Access with { Protected = [Selector("tasks", "B")] } }], default));
     }
 
     [Theory(DisplayName = "Explicit Task Projections Restore Original Switches While Retaining Current Progress Bytes")]
@@ -207,15 +207,15 @@ public sealed class TaskTransformationTests
         var declaration = new ConfigurationTaskDeclaration(new ConfigurationSelectorTasks(
             [new("plugin:root", Selector("root_enable")), new("plugin:leaf", Selector("nested", "leaf_enable"))]), ["plugin:root", "plugin:leaf"]);
         var rule = Rule("map", syntax) with { Declaration = declaration, SelectedIds = ["plugin:leaf"] };
-        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule]);
-        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured);
+        var captured = fixture.Transform.Capture(fixture.Operation, fixture.Source, [rule], default);
+        var selected = fixture.Transform.Select(fixture.Operation, fixture.Source, captured, default, null);
         Assert.Equal(original.Replace("root_enable\":true", "root_enable\":false", StringComparison.Ordinal)
             .Replace("leaf_enable\":false", "leaf_enable\":true", StringComparison.Ordinal), fixture.Read(selected));
         var reconstructed = declaration with { Source = new ConfigurationSelectorTasks(
             [new("plugin:leaf", Selector("nested", "leaf_enable")), new("plugin:root", Selector("root_enable"))]) };
         captured = [captured[0] with { Initial = captured[0].Initial with { Declaration = reconstructed } }];
-        fixture.Transform.ValidateInitial(fixture.Operation, fixture.Source, captured);
-        var restored = fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, fixture.Tree(progress));
+        fixture.Transform.ValidateInitial(fixture.Operation, fixture.Source, captured, default);
+        var restored = fixture.Transform.Restore(fixture.Operation, fixture.Source, captured, fixture.Tree(progress), default);
         Assert.Equal(progress.Replace("root_enable\":false", "root_enable\":true", StringComparison.Ordinal)
             .Replace("leaf_enable\":true", "leaf_enable\":false", StringComparison.Ordinal), fixture.Read(restored));
         Assert.Equal(Encoding.UTF8.GetBytes(original), File.ReadAllBytes(fixture.ExternalPath));

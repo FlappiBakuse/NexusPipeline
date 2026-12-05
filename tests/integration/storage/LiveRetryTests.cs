@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -20,8 +20,8 @@ public sealed class LiveRetryTests
         var source = fixture.Source;
         var step = accepted.Prepared.Total.Plan.ReadWire().Steps.Single();
         var scope = new StepWriterScope(source.Instance, source.Database, new(), source.Lease,
-            accepted.Receipt.JournalId, step.StepId, provider: accepted.Prepared.Providers[step.StepId]);
-        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope);
+            accepted.Receipt.JournalId, step.StepId, provider: accepted.Prepared.Providers[step.StepId], role: "process", judgementOwnerId: default);
+        using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, null, false);
         try
         {
             scope.EnterApplying();
@@ -37,7 +37,7 @@ public sealed class LiveRetryTests
             else
                 Assert.Throws<IOException>(() => LiveHookEvidence.Require(
                     source.Database, fixture.Base.Resources, fixture.Base.Index, accepted, state));
-            Assert.Equal(bytes, new NexusPipeline.Platform.Storage.Journals.OperationStateStore(source.Instance, new())
+            Assert.Equal(bytes, new NexusPipeline.Platform.Storage.Recovery.OperationStateStore(source.Instance, new())
                 .Read(accepted.Receipt.JournalId).Export());
         }
         finally { _ = await writer.StopAsync(TimeSpan.FromSeconds(15)); }

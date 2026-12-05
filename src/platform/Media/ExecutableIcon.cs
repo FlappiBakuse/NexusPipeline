@@ -31,7 +31,7 @@ internal static class ExecutableIcon
 
     private static byte[]? ReadHeld(string root, string path, string relative)
     {
-        var directories = new List<PhysicalDirectoryHandle> { PhysicalDirectoryHandle.Open(root) };
+        var directories = new List<PhysicalDirectoryHandle> { PhysicalDirectoryHandle.Open(root, null) };
         try
         {
             var components = relative.Split('/');

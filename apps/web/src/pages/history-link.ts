@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import type { NavigationStore } from '../app/store-ports';
+import type { NavigationStore } from '../app/store';
 import type { RecordRow } from '../control/models';
 import { recordRow } from '../control/records';
 
@@ -30,7 +30,7 @@ export class HistoryLink {
     window.removeEventListener('hashchange', this.locationChanged);
   }
 
-  select(row: RecordRow, attempt = '', fromLink = false): void {
+  select(row: RecordRow, attempt: string, fromLink: boolean): void {
     if (!fromLink) this.abort();
     this.selected.value = row;
     this.attemptId.value = attempt;

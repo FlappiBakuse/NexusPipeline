@@ -1,13 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -26,8 +27,8 @@ public sealed class RestoredHistoryTests
         var stopped = await fixture.StopAsync(); Assert.True(stopped.CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
-            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
-        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
+        var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
         var reader = new ExtensionPayloadBinding(fixture.Instance, database, new(), fixture.Roots);
         var before = reader.Read(fixture.JournalId, fixture.Plan);
@@ -35,9 +36,9 @@ public sealed class RestoredHistoryTests
         var physical = before.History.Select(item => item.Export()).ToArray();
         var effects = new FileEffectOutbox(database).Read(fixture.JournalId).ToArray();
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var activator = new ExtensionActivator(new(), lease, resources);
+        var activator = new ExtensionActivator(new(), lease, resources, null);
         _ = new InstalledPortFactory(fixture.Instance, database, lease, resources, activator, new(), index,
-            new(null, null, null, null, null, null));
+            new(null, null, null, null, null, null, null, null, null, null));
         try
         {
             var result = await ApplyNext(fixture, database, lease, resources, index, activator, hadInstalledVersion);
@@ -51,11 +52,11 @@ public sealed class RestoredHistoryTests
         Assert.Equal(physical.Length, after.History.Length);
         for (var i = 0; i < physical.Length; i++) Assert.Equal(physical[i], after.History[i].Export());
         Assert.Equal(effects, new FileEffectOutbox(database).Read(fixture.JournalId));
-        var ready = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots).Recover(lease);
+        var ready = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         Assert.True(ready.Current.IsReady);
         var again = reader.Read(fixture.JournalId, fixture.Plan);
         Assert.Equal(before.Latest.Export(), again.Latest.Export());
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Equal(hadInstalledVersion ? 2 : 1,
             ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
@@ -78,17 +79,17 @@ public sealed class RestoredHistoryTests
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
             new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", claimMode)
-        }.Concat(PhysicalResourceAdmission.Read(target))
-            .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, package.OperationId))));
+        }.Concat(PhysicalResourceAdmission.Read(target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true))
+            .Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, package.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
         using var root = resources.TryAcquire(package.OperationId, claims).Lease ?? throw new IOException("fixture_root_blocked");
         using var verified = VerifiedExtensionPackage.Prepare(catalog, NexusPipeline.Core.Extensions.ExtensionStoreChannel.Stable,
             package.OperationId, root, "fixture-plugin", package.Archive, new(), default);
         var candidate = verified.CaptureCandidate(root, new(fixture.Instance, new()), default);
         using var prepared = PreparedExtensionPayload.Prepare(fixture.Instance, database, lease, resources, index, root,
             upgrade ? PayloadAction.Upgrade : PayloadAction.Install, "fixture-plugin", upgrade ? 1 : 0,
-            settings.Revision, candidate, fixture.Roots, new(), "local", default);
-        _ = new PayloadApplyAcceptance(fixture.Instance, new(), database, fixture.Roots).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
-        return await new PayloadApplySession(fixture.Instance, database, lease, new(), fixture.Roots, activator)
+            settings.Revision, candidate, fixture.Roots, new(), "local", default, false, null, null);
+        _ = new PayloadApplyAcceptance(fixture.Instance, new(), database, fixture.Roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
+        return await new PayloadApplySession(fixture.Instance, database, lease, new(), fixture.Roots, activator, null)
             .ApplyAsync(prepared, default);
     }
 }

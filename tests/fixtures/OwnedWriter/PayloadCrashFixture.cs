@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class PayloadCrashFixture
@@ -30,7 +31,7 @@ internal static class PayloadCrashFixture
             var instance = new InstanceRoot(contracts).OpenExisting(runtime);
             using var lease = InstanceLease.Acquire(instance, contracts);
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"),
-                new JournalStartupAdmission(instance, contracts, roots));
+                new JournalStartupAdmission(instance, contracts, roots, null, null), null);
             var observer = new Observer(point, revision, report);
             if (mode == "accept-extension")
             {
@@ -53,7 +54,7 @@ internal static class PayloadCrashFixture
                     VerifyStopped(input, instance.InstanceId, id, plan.OperationId);
                     var actual = ownership.Observe(id);
                     return new(instance.InstanceId, id, actual.IsComplete, actual.State);
-                }, observer, ownership, lease);
+                }, observer, ownership, lease, null);
                 using var work = handler.Prepare(registered);
                 using var executing = ownership.Begin(new OperationRecoveryStore(database).ReadSnapshot().Journals);
                 result = work.Execute();

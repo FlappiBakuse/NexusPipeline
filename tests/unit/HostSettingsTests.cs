@@ -9,7 +9,7 @@ public sealed class HostSettingsTests
     public void PreservesEffectiveServices()
     {
         var before = HostSettings.Default;
-        var state = new HostSettingsRuntime(new(0, before), new(before.Desktop.Mode, before.Service, before.Updates.PluginSource));
+        var state = new HostSettingsRuntime(new(0, before), new(before.Desktop.Mode, before.Service, before.Updates.PluginSource, default));
         var saved = new HostSettingsSnapshot(1, before with { LogLevel = HostLogLevel.Fatal, HistoryRetentionDays = 30,
             Desktop = before.Desktop with { Mode = DesktopMode.Browser }, Service = before.Service with { WebPort = 60000 },
             Updates = before.Updates with { PluginSource = PluginSourceChannel.Develop } });

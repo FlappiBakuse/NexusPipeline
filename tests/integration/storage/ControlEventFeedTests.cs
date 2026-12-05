@@ -23,8 +23,8 @@ public sealed class ControlEventFeedTests
     {
         var instance = Guid.NewGuid();
         long revision = 0;
-        var feed = new ControlEventFeed(instance, () => new(Interlocked.Read(ref revision), 0), () => new { revision });
-        var authority = new ControlAuthentication(instance, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var feed = new ControlEventFeed(instance, () => new(Interlocked.Read(ref revision), 0, 0L, 0L, "", false, ""), () => new { revision });
+        var authority = new ControlAuthentication(instance, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
@@ -75,14 +75,14 @@ public sealed class ControlEventFeedTests
         var current = first;
         var revision = 1L;
         var instance = Guid.NewGuid();
-        var feed = new ControlEventFeed(instance, () => new(revision, 0), () => current);
+        var feed = new ControlEventFeed(instance, () => new(revision, 0, 0L, 0L, "", false, ""), () => current);
 
         var snapshot = JsonSerializer.SerializeToElement(feed.Snapshot(), JsonSerializerOptions.Web);
         var stream = snapshot.GetProperty("streamId").GetGuid();
         var sequence = snapshot.GetProperty("sequence").GetInt64();
         var state = snapshot.GetProperty("state");
         Assert.Equal(4096, System.Text.Encoding.UTF8.GetByteCount(state.GetRawText()));
-        var message = Assert.Single(feed.Read(stream, sequence - 1));
+        var message = Assert.Single(feed.Read(stream, sequence - 1, true));
         Assert.Equal(sequence, message.Sequence);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(message.Frame) > 4096);
         using (var frame = JsonDocument.Parse(message.Frame.Split('\n')[1][6..]))
@@ -91,14 +91,14 @@ public sealed class ControlEventFeedTests
             Assert.Equal(instance, frame.RootElement.GetProperty("instanceId").GetGuid());
             Assert.Equal("state", frame.RootElement.GetProperty("kind").GetString());
         }
-        Assert.Empty(feed.Read(stream, sequence));
+        Assert.Empty(feed.Read(stream, sequence, true));
         Assert.Equal(state.GetRawText(), JsonSerializer.SerializeToElement(feed.Snapshot(), JsonSerializerOptions.Web).GetProperty("state").GetRawText());
         Assert.Equal(1, first.Reads);
 
         revision++; current = new(new string('x', payloadLength + 1));
         Assert.Equal("control_event_snapshot_limit", Assert.Throws<IOException>(() => feed.Snapshot()).Message);
         revision++; current = new("second\n值");
-        var next = Assert.Single(feed.Read(stream, sequence));
+        var next = Assert.Single(feed.Read(stream, sequence, true));
         Assert.Equal(sequence + 1, next.Sequence);
         using var nextFrame = JsonDocument.Parse(next.Frame.Split('\n')[1][6..]);
         Assert.Equal("second\n值", nextFrame.RootElement.GetProperty("data").GetProperty("label").GetString());

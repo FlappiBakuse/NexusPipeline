@@ -22,7 +22,7 @@ public sealed class RuntimeCheckTests
         { Target = new(AutomationTargetKind.Android, false, 1, false, null,
             new(AutomationAndroidDriver.GenericAdb, tool, canary, "fixture.package", [])) };
         var catalog = AutomationCatalog.Empty with { Roots = [new(source, 1, canary, AutomationRootKind.External, root)], Scripts = [script] };
-        var extension = new DiagnosticExtension("fixture-extension", "0.5.0", "managed-code");
+        var extension = new DiagnosticExtension("fixture-extension", "0.5.0", "managed-code", default, default, default);
         var details = new RuntimeDiagnosticDetails(Environment.Version.ToString(), "X64", "ready", 0, 0, 1, 1, 0, [])
         { Extensions = [extension], OpenConfigurationCount = 1, PendingUpdateCount = 1, PendingExtensionCount = 1 };
         var report = new RuntimeDoctorReport("nexus.runtime.diagnostic", 1, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow,

@@ -8,10 +8,10 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,11 +26,11 @@ public sealed class ImageCatalogTests
         var fixture = new PcStageFixture(hooks: false, nativeWindow: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var source = fixture.Source;
             var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var row = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+            var row = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Captured, row.Outcome);
             Assert.Equal(receipt.Facts.AttemptId, row.Key.AttemptId);
             Assert.NotNull(row.ImageSha256); Assert.NotNull(row.RootSha256);
@@ -39,13 +39,13 @@ public sealed class ImageCatalogTests
             var path = RunImageIndex.PathFor(source.Instance, indexed.RelativePath!);
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
+                Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items));
                 new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
                     new(source.Instance, source.Database, new())).OnCommitted(receipt);
-                Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items));
+                Assert.Equal(row, Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items));
                 Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(row.Key, row.ResultSha256));
                 Assert.Equal(1, fixture.Base.Count("run_images"));
-                using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+                using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
                 using var transaction = connection.BeginTransaction(deferred: true);
                 var published = Assert.IsType<RecordAsset>(NotificationReceiptAssets.ReadPublished(connection, transaction, receipt.Facts.RunId));
                 Assert.Equal(row.ImageSha256, published.Sha256); Assert.Equal(row.SizeBytes, published.SizeBytes);
@@ -72,9 +72,9 @@ public sealed class ImageCatalogTests
         var fixture = new PcStageFixture(hooks: false, nativeWindow: true);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var source = fixture.Source;
-            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
             var row = Assert.Single(reader.ReadPage(query).Items);
             if (fault == "entry")
@@ -113,16 +113,16 @@ public sealed class ImageCatalogTests
             new(source.Instance, source.Database, new()));
         records.OnCommitted(first);
         var reader = new ImageCatalogReader(source.Instance, source.Database);
-        Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId)).Items);
+        Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId, -1, 50)).Items);
         Assert.Equal(1, fixture.Base.Count("attempt_receipts")); Assert.Equal(0, fixture.Base.Count("run_records"));
-        var retries = new ExecutionRetryService(source.Instance, source.Database, new(), source.Lease, fixture.Service);
+        var retries = new ExecutionRetryService(source.Instance, source.Database, new(), source.Lease, fixture.Service, null, null, null, null);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         _ = retries.Start(pending, DateTimeOffset.UtcNow);
-        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         records.OnCommitted(second);
         Assert.Equal(first.Facts.RunId, second.Facts.RunId); Assert.NotEqual(first.Facts.AttemptId, second.Facts.AttemptId);
-        Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId)).Items);
-        Assert.Empty(reader.ReadPage(new(second.Facts.RunId, second.Facts.AttemptId)).Items);
+        Assert.Empty(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId, -1, 50)).Items);
+        Assert.Empty(reader.ReadPage(new(second.Facts.RunId, second.Facts.AttemptId, -1, 50)).Items);
         Assert.Equal(2, fixture.Base.Count("attempt_receipts"));
         Assert.Equal(1, fixture.Base.Count("run_records"));
         Assert.Equal(first, new AttemptReceiptStore(source.Database).Read(first.Facts.AttemptId));
@@ -137,27 +137,27 @@ public sealed class ImageCatalogTests
         {
             var source = fixture.Source; var task = Guid.NewGuid();
             var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease,
-                fixture.Base.Resources, fixture.Base.Index, new());
+                fixture.Base.Resources, fixture.Base.Index, new(), null);
             using var url = new SecretValue(new Uri(sink.Address, "hook").AbsoluteUri);
             var channel = NotificationChannelConfiguration.Default with { WebhookKind = NotificationWebhookKind.Generic,
                 ScreenshotEnabled = true, WebhookTemplate = "{\"image\":{imageBase64},\"text\":{text}}" };
             await catalog.SaveAsync(Guid.NewGuid(), "local:image-catalog", 0, task, 0,
                 new("actual captured image", "", NotificationTaskKind.Webhook, true, channel),
-                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
+                [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)], default);
             var definitions = source.Definitions.Read();
             var binding = definitions.Bindings.Single(value => value.Id == source.BindingA) with { NotifyEnabled = true, NotificationTaskIds = [task] };
             var changes = new AutomationChanges(definitions.Revision, [], [], [], [binding], [], [], []);
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), PcStageFixture.Subject, changes), changes, DateTimeOffset.UtcNow);
             _ = fixture.Base.Service.Start(Guid.NewGuid(), PcStageFixture.Subject,
                 source.Request(new BindingTarget(source.BindingA)), DateTimeOffset.UtcNow);
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
             var image = Assert.Single(new ImageCatalogReader(source.Instance, source.Database)
-                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId)).Items);
+                .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             new ExecutionNotificationRegistration(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
             BlobReference sourceReference;
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true))
+            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
             using (var transaction = connection.BeginTransaction(deferred: true))
             {
                 sourceReference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
@@ -167,15 +167,15 @@ public sealed class ImageCatalogTests
                 transaction.Commit();
             }
             var delivery = new NotificationDeliveryService(source.Instance, source.Database, new(), source.Lease);
-            Assert.Equal(1, delivery.MaterializePending());
+            Assert.Equal(1, delivery.MaterializePending(64));
             await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
                 new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
-                NotificationWebhookEndpoints.LocalSink(sink.Address));
-            var reference = Assert.Single(sender.ReadQueuedForSource(sourceReference));
+                NotificationWebhookEndpoints.LocalSink(sink.Address), null);
+            var reference = Assert.Single(sender.ReadQueuedForSource(sourceReference, default, 4));
             var saved = new NotificationDeliveryCodec(source.Instance).Read(reference);
             using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
             Assert.NotNull(root);
-            Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root, fixture.Base.Resources, reference));
+            Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root, fixture.Base.Resources, reference, default, null));
             var request = Assert.Single(sink.Requests);
             var indexed = Assert.Single(RunImageIndex.Read(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId));
             var bytes = File.ReadAllBytes(RunImageIndex.PathFor(source.Instance, indexed.RelativePath!));

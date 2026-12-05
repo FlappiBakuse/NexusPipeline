@@ -10,13 +10,13 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -93,7 +93,7 @@ public sealed class MaaWorkerTests
             ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
                 catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
             var secrets = protectedInput ? new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, catalog.Contracts) : null;
+                catalog.Resources, catalog.Index, catalog.Contracts, null, null) : null;
             var projects = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(),
                 provider.Roots, provider.Activator, secrets);
             var choice = JsonSerializer.SerializeToElement(new { InterfacePath = "assets/interface.json", ClientKind = "mxu", Language = "zh_cn",
@@ -110,7 +110,7 @@ public sealed class MaaWorkerTests
                     using var content = new RuntimePayloadStore(catalog.Instance, catalog.Contracts).OpenVerified(index.Content);
                     using var bundle = JsonDocument.Parse(content);
                     return ValueTask.FromResult(bundle.RootElement.GetProperty("compilationFingerprint").GetString()!);
-                }, default);
+                }, default, null, null);
                 var field = "input-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint + "/GlobalOptions\0Coordinate\0Y")));
                 var edited = JsonNode.Parse(choice.GetRawText())!.AsObject();
                 edited["Profile"] = new JsonObject { ["GlobalOptions"] = new JsonObject
@@ -119,20 +119,20 @@ public sealed class MaaWorkerTests
                 edits = [new(new(field, 0, SecretDisposition.Set), coordinate)];
             }
             var loadStarted = DateTime.UtcNow;
-            _ = await projects.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, edits);
+            _ = await projects.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, edits, null);
             var installed = new ExtensionInstalledEvidence(catalog.Instance, catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
             var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
                 provider.Activator, new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
             if (!initialize)
             {
                 var discovery = await adapters.DiscoverAsync("fixture", new(Guid.NewGuid(), project.Binding, 1, "maas", installed.Metadata.Revision,
-                    [new("account", preparation ? 3 : 2, "")]), default);
+                    [new("account", preparation ? 3 : 2, "")], default), default, null);
                 Assert.Equal(preparation ? 3 : 2, discovery.Tasks.Length); Assert.NotEqual(discovery.Tasks[0].TaskId, discovery.Tasks[1].TaskId);
             }
             var inbox = new ExecutionAdmissionInbox();
             var admission = new ExecutionAdmissionService(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources, catalog.Index,
                 inbox, new(15, 15, 15), payloadRoots: provider.Roots,
-                judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null), providers: providers);
+                judgementRuntime: new(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!, null), providers: providers, observer: null);
             admission.ConfigureTaskAdapters(adapters);
             var definitions = new AutomationDefinitionStore(catalog.Database).Read(); var settings = new HostSettingsStore(catalog.Database).Read();
             var operation = Guid.NewGuid();
@@ -142,7 +142,7 @@ public sealed class MaaWorkerTests
             Assert.False(duplicate.Acceptance.IsNew);
             Assert.Equal(accepted.JournalId, duplicate.JournalId); Assert.Equal(accepted.Plan, duplicate.Plan);
             var runtime = new ExecutionRuntimeConsumer(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources, catalog.Index, inbox,
-                liveMedia: new ExecutionLiveMedia(catalog.Instance.InstanceId)); runtime.ConfigureTaskAdapters(adapters);
+                liveMedia: new ExecutionLiveMedia(catalog.Instance.InstanceId), terminalObserver: null, configurationFactory: null); runtime.ConfigureTaskAdapters(adapters);
             using var stopping = new CancellationTokenSource();
             var running = runtime.RunNextAsync(stopping.Token);
             if (cancel) await MaaInitializationSource.CancelWhenStarted(catalog, accepted.JournalId, marker + ".initialized", running);
@@ -161,7 +161,7 @@ public sealed class MaaWorkerTests
             }
             var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
             var closure = new JobClosureStore(catalog.Instance, catalog.Database, new()).ReadForExecutionEvidence(result.Binding.ParentJournalId,
-                result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId);
+                result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId, null);
             Assert.NotNull(closure); Assert.True(closure.WasExecuted);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             if (cancel || interrupt) Assert.Contains(closure.Family, member => Path.GetFileName(member.ImagePath) == "run.exe");
@@ -188,8 +188,8 @@ public sealed class MaaWorkerTests
                 Assert.Empty(ExecutionBindingSuccesses.Today(catalog.Database, DateTimeOffset.UtcNow));
                 var finality = new ExecutionRunFinality(catalog.Instance, catalog.Database, new());
                 var records = new ExecutionRecordProjection(catalog.Instance, catalog.Database, new(), catalog.Lease, finality);
-                records.OnCommitted(receipt); records.ReconcileStopped(receipt); Assert.Null(records.ReconcileStoppedPage());
-                using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true);
+                records.OnCommitted(receipt); records.ReconcileStopped(receipt); Assert.Null(records.ReconcileStoppedPage(default, 64));
+                using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
                 using var command = connection.CreateCommand(); command.CommandText = "SELECT count(*) FROM main.run_records;";
                 Assert.Equal(0L, command.ExecuteScalar());
             }

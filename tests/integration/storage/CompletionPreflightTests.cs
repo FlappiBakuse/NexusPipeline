@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -24,11 +25,11 @@ public sealed class CompletionPreflightTests
         var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
         using var lease = InstanceLease.Acquire(instance, new());
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
-            Path.Combine(fixture.Run.Source.Root, "intent-rejected-diagnostics"), new JournalStartupAdmission(instance, new())));
+            Path.Combine(fixture.Run.Source.Root, "intent-rejected-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null));
         Assert.Contains("configuration_snapshot_completion", error.Message, StringComparison.Ordinal);
         Assert.Equal(before, fixture.PersistentBytes());
         var recovery = new StartupJournalRecovery(instance, new(), fixture.Run.Source.Database,
-            new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")));
+            new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null);
         Assert.Throws<IOException>(() => recovery.Recover(lease));
         Assert.Equal(before, fixture.PersistentBytes()); fixture.Run.VerifyOriginal();
     }
@@ -49,10 +50,10 @@ public sealed class CompletionPreflightTests
             var instance = new InstanceRoot(new()).OpenExisting(fixture.Run.Source.Instance.RuntimeRoot);
             using var lease = InstanceLease.Acquire(instance, new());
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(fixture.Run.Source.Root, "intent-valid-diagnostics"),
-                new JournalStartupAdmission(instance, new()));
+                new JournalStartupAdmission(instance, new(), null, null, null), null);
             Assert.Equal(before, fixture.PersistentBytes());
             var index = new StartupJournalRecovery(instance, new(), database,
-                new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+                new(fixture.Run.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var session = new ConfigurationRunStore(instance, database, new()).Read(fixture.SessionId, ConfigurationRunFixture.Subject)!;
             var parent = Assert.Single(new OperationRecoveryStore(database).ReadSnapshot().Journals, item => item.JournalId == fixture.ParentId);
             Assert.Equal(JournalPhase.Prepared, parent.Phase); Assert.Equal(2, parent.Revision);
@@ -60,7 +61,7 @@ public sealed class CompletionPreflightTests
             Assert.Equal(point == "intent-fulfilled" ? 0 : 1, index.Current.SnapshotCompletions.Length);
             if (point != "intent-fulfilled") Assert.Equal(fixture.CompletionId, Assert.Single(index.Current.SnapshotCompletions).CompletionOperationId);
             var manager = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-            var completion = new RunCompletionService(instance, database, new(), lease, manager, index);
+            var completion = new RunCompletionService(instance, database, new(), lease, manager, index, null);
             var result = completion.CompleteInterrupted(fixture.CompletionId, ConfigurationRunFixture.Subject, fixture.SessionId);
             Assert.Equal(point != "intent-fulfilled", result.IsNew); Assert.Equal(ConfigurationRunPhase.Interrupted, result.Session.Phase);
             Assert.Equal(fixture.CompletionId, result.Session.CompletionOperationId);

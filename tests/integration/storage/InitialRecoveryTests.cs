@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -6,9 +7,10 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -20,7 +22,7 @@ public sealed class InitialRecoveryTests
         var fixture = Create();
         var identity = PhysicalObjectIdentity.Read(fixture.Target);
         var before = Fingerprints(fixture.Instance.RuntimeRoot);
-        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals, null);
         evidence.VerifyRecognizedAll([fixture.Registered]);
         var work = fixture.Handler.Prepare(fixture.Registered);
         Assert.Equal(before, Fingerprints(fixture.Instance.RuntimeRoot));
@@ -95,7 +97,7 @@ public sealed class InitialRecoveryTests
         var directory = Path.Combine(fixture.Instance.RuntimeRoot, "journals", fixture.Registered.JournalId.ToString("D"));
         Directory.CreateDirectory(directory);
         var identity = PhysicalObjectIdentity.Read(directory);
-        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals);
+        var evidence = new OperationStateRecoveryEvidence(fixture.Instance, fixture.Journals, null);
         Assert.Equal("journal_history_limit_or_missing", Assert.Throws<IOException>(() => evidence.VerifyRecognizedAll([fixture.Registered])).Message);
         Assert.Equal("journal_history_limit_or_missing", Assert.Throws<IOException>(() => fixture.Handler.Prepare(fixture.Registered)).Message);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(directory));
@@ -115,7 +117,7 @@ public sealed class InitialRecoveryTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var blobs = new RuntimePayloadStore(instance, contracts);
         var target = Path.Combine(root, "target.config");
         var candidate = Path.Combine(root, "input.config");
@@ -125,7 +127,7 @@ public sealed class InitialRecoveryTests
         var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenConfigurationExchange(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(root), archive.Capture(target, CancellationToken.None), archive.Capture(candidate, CancellationToken.None));
-        using var preparedPlan = new ConfigurationPlanCodec(instance, contracts, blobs).Freeze(plan);
+        using var preparedPlan = new ConfigurationPlanCodec(instance, blobs).Freeze(plan);
         var reference = preparedPlan.Reference;
         if (fault is "unknown-version" or "unbound-operation")
         {
@@ -138,10 +140,10 @@ public sealed class InitialRecoveryTests
             reference.RelativePath, reference.Sha256, ["configuration:fixture"]);
         var registry = new OperationRecoveryStore(database);
         registry.AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "configuration.exchange"), registered,
-            [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, reference.Sha256, null)], DateTimeOffset.UtcNow);
-        if (fault == "started-effect") new FileEffectOutbox(database).Record(plan.JournalId, "install-candidate", FileEffectState.Pending, FileEffectState.Started, new string('d', 64));
+            [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, reference.Sha256, null)], DateTimeOffset.UtcNow, null);
+        if (fault == "started-effect") new FileEffectOutbox(database).Record(plan.JournalId, "install-candidate", FileEffectState.Pending, FileEffectState.Started, new string('d', 64), null);
         var handler = new ConfigurationRecoveryHandler(instance, contracts, database, plan.Kind,
-            id => new(instance.InstanceId, id, !unknownWriters, unknownWriters ? WriterState.Unknown : WriterState.Stopped));
+            id => new(instance.InstanceId, id, !unknownWriters, unknownWriters ? WriterState.Unknown : WriterState.Stopped), null);
         return new(instance, registered, registry, new(instance, contracts), new(database), handler, target);
     }
 

@@ -5,6 +5,7 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -22,14 +23,14 @@ public sealed class AssetStoreTests
         fixture.Store.AttachVerified(image);
         fixture.Store.AttachVerified(image with { Kind = RecordAssetKind.Attachment });
         fixture.Store.AttachVerified(image with { RunId = second.FinalAttempt.RunId });
-        var page = fixture.Store.ReadForRun(image.RunId, limit: 1);
+        var page = fixture.Store.ReadForRun(image.RunId, limit: 1, after: null);
         Assert.Equal(image, Assert.Single(page.Items));
         Assert.NotNull(page.Next);
         var final = fixture.Store.ReadForRun(image.RunId, page.Next, 1);
         Assert.Equal(RecordAssetKind.Attachment, Assert.Single(final.Items).Kind);
         Assert.Null(final.Next);
         Assert.Equal(image with { RunId = second.FinalAttempt.RunId },
-            Assert.Single(fixture.Store.ReadForRun(second.FinalAttempt.RunId).Items));
+            Assert.Single(fixture.Store.ReadForRun(second.FinalAttempt.RunId, null, 50).Items));
     }
 
     [Theory(DisplayName = "Unverified Assets Cannot Publish Dangling Or Cross Instance Relations")]
@@ -54,7 +55,7 @@ public sealed class AssetStoreTests
             else Assert.Throws<IOException>(attach);
         }
         finally { writer?.Dispose(); }
-        Assert.Empty(fixture.Store.ReadForRun(record.FinalAttempt.RunId).Items);
+        Assert.Empty(fixture.Store.ReadForRun(record.FinalAttempt.RunId, null, 50).Items);
         if (fault == "corrupt-blob") Assert.Equal("unknown bytes preserve", File.ReadAllText(path));
     }
 

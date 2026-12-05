@@ -5,15 +5,15 @@ using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Notifications;
-using NexusPipeline.Platform.Storage.Emulation;
+using NexusPipeline.Platform.Emulation;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Serialization.Protocol;
 
 namespace NexusPipeline.Host.Control.Mcp;
 
 [SupportedOSPlatform("windows")]
-internal sealed class McpAutomationTools(AutomationUseCases automation, EmulatorTargetService? emulators = null,
-    ContractReader? contracts = null, SourceUseCases? sources = null)
+internal sealed class McpAutomationTools(AutomationUseCases automation, EmulatorTargetService? emulators,
+    ContractReader? contracts, SourceUseCases? sources)
 {
     internal IReadOnlyList<McpToolDescription> List(AuthenticatedControlRequest request) =>
         Array.AsReadOnly(new[] { "automation_list", "scheduling_list" }.Concat(emulators is null ? [] : new[] { "emulator_discover" })

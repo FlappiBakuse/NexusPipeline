@@ -4,9 +4,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -59,7 +59,7 @@ public sealed class QueueOccurrenceTests
             source.Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "repeated-fixture", changes), changes, DateTimeOffset.UtcNow);
         });
         var original = File.ReadAllBytes(fixture.Source.Configuration);
-        Assert.NotNull(await fixture.Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(45)));
+        Assert.NotNull(await fixture.Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(45)));
         var state = fixture.State;
         Assert.Equal(2, state.Total.Steps.Count); Assert.Equal(2, state.Steps.Length);
         Assert.Equal(state.Total.Steps[0].BindingId, state.Total.Steps[1].BindingId);
@@ -123,7 +123,7 @@ public sealed class QueueOccurrenceTests
             source.Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "repeated-cancel", changes), changes, DateTimeOffset.UtcNow);
         });
         var original = File.ReadAllBytes(fixture.Source.Configuration);
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         OwnedWorkerRoot observed;
         AttemptReceipt receipt;
         try
@@ -160,7 +160,7 @@ public sealed class QueueOccurrenceTests
         using var bytes = new MemoryStream();
         foreach (var part in output.Parts.Where(part => part.FileSourceId is null && part.Source == source))
         {
-            bytes.Write(RunLogFile.Read(blobs.Instance, part.Content));
+            bytes.Write(RunLogFile.Read(blobs.Instance, part.Content, default));
         }
         return bytes.ToArray();
     }

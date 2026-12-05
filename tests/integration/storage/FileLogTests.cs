@@ -1,12 +1,13 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -32,7 +33,7 @@ public sealed class FileLogTests
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
         Assert.True(raw.IsComplete); Assert.NotEmpty(raw.FileSources); Assert.NotNull(raw.FileLogBaseline);
-        var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add));
+        var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add, false, null));
         Assert.DoesNotContain("old-file-success", lines); Assert.DoesNotContain("pipe-success", lines);
         var expectedFileLine = mode == "split" ? "file-中文🙂-failure" : "file-failure";
         Assert.Contains(expectedFileLine, lines);
@@ -79,7 +80,7 @@ public sealed class FileLogTests
         await fixture.Ready(".second"); await fixture.WaitLine("second"); File.WriteAllText(fixture.Marker + ".ack-second", "go");
         await fixture.WaitExit(); var document = await fixture.Collect();
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new()); var raw = RawOutputCodec.Read(blobs, fixture.Binding, document.RawOutput!);
-        var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add));
+        var lines = new List<string>(); Assert.True(RawOutputReplay.Read(blobs, raw, lines.Add, false, null));
         Assert.Equal(new[] { "first", "second", "file-failure" }, lines);
         Assert.Equal(2, raw.FileSources.Select(epoch => epoch.Identity).Distinct().Count());
         Assert.All(raw.FileSources, epoch => Assert.NotNull(epoch.EndOffset)); await fixture.Complete();
@@ -127,10 +128,10 @@ public sealed class FileLogTests
         using var accepted = fixture.Take(receipt.Acceptance.OperationId);
         var plan = accepted.Prepared.Total.Plan.ReadWire();
         var step = Assert.Single(plan.Steps).StepId;
-        var store = new NexusPipeline.Platform.Storage.Records.RunDiagnosticStore(source.Instance, source.Database);
+        var store = new NexusPipeline.Platform.Records.RunDiagnosticStore(source.Instance, source.Database);
         var journal = receipt.JournalId;
-        store.Record(journal, step, null, "configuration", "sync_failed", new IOException());
-        store.Record(journal, step, null, "configuration", "restore_failed", new IOException());
+        store.Record(journal, step, null, "configuration", "sync_failed", new IOException(), default);
+        store.Record(journal, step, null, "configuration", "restore_failed", new IOException(), default);
         var root = Path.Combine(source.Instance.RuntimeRoot, "data", "logs", "runs");
         var path = Assert.Single(Directory.EnumerateFiles(root, "diagnostics.jsonl", SearchOption.AllDirectories));
         Assert.EndsWith(Guid.Parse(plan.RunId).ToString("N")[..8], Path.GetFileName(Path.GetDirectoryName(path)));
@@ -167,7 +168,7 @@ public sealed class FileLogTests
         var raw = RawOutputCodec.Read(new(fixture.Source.Instance, new()), fixture.Binding, document.RawOutput!);
         Assert.Equal("execution_log_read_failed", raw.FailureCode);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new()).ReadForExecutionEvidence(
-            fixture.Binding.ParentJournalId, fixture.Binding.WriterId, fixture.Binding.JobName, fixture.Binding.SessionId)!;
+            fixture.Binding.ParentJournalId, fixture.Binding.WriterId, fixture.Binding.JobName, fixture.Binding.SessionId, null)!;
         Assert.All(closure.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));
         await fixture.Complete();
     }
@@ -197,7 +198,7 @@ public sealed class FileLogTests
         Assert.Equal(BusinessOutcome.Failed, document.Business);
         var raw = RawOutputCodec.Read(new(source.Instance, new()), fixture.Binding, document.RawOutput!);
         var lines = new List<string>();
-        Assert.True(RawOutputReplay.Read(new(source.Instance, new()), raw, lines.Add));
+        Assert.True(RawOutputReplay.Read(new(source.Instance, new()), raw, lines.Add, false, null));
         Assert.Contains("file-failure", lines);
         Assert.DoesNotContain("old-file-success", lines);
         Assert.DoesNotContain("pipe-success", lines);
@@ -242,5 +243,5 @@ public sealed class FileLogTests
         await fixture.Start(); await fixture.WaitExit(); await fixture.Collect(); await fixture.Complete();
     }
 
-    private static byte[] Read(RuntimePayloadStore blobs, RunLogSliceFile content) => RunLogFile.Read(blobs.Instance, content);
+    private static byte[] Read(RuntimePayloadStore blobs, RunLogSliceFile content) => RunLogFile.Read(blobs.Instance, content, default);
 }

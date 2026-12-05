@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.Platform.Media;
 
@@ -24,17 +24,15 @@ public static class MuMuCaptureWorker
                 count++;
                 if (command.Reply.Completion != "natural-root-exit-and-eof-before-stop" || command.Reply.ExitCode != 0)
                 { outcome = "unavailable"; reason = "execution_capture_helper_failed"; break; }
-                if (sequence != 2)
+                if (sequence == 2) continue;
+                try
                 {
-                    try
-                    {
-                        var utf8 = new UTF8Encoding(false, true);
-                        if (!string.IsNullOrWhiteSpace(utf8.GetString(command.StandardError))) throw MuMuCaptureProtocol.Invalid();
-                        MuMuInfoParser.RequireCaptureMapping(utf8.GetString(command.StandardOutput), request.Index, request.Endpoint);
-                    }
-                    catch (Exception error) when (error is IOException or System.Text.Json.JsonException or DecoderFallbackException)
-                    { outcome = "unavailable"; reason = "execution_capture_mapping_unverified"; break; }
+                    var utf8 = new UTF8Encoding(false, true);
+                    if (!string.IsNullOrWhiteSpace(utf8.GetString(command.StandardError))) throw MuMuCaptureProtocol.Invalid();
+                    MuMuInfoParser.RequireCaptureMapping(utf8.GetString(command.StandardOutput), request.Index, request.Endpoint);
                 }
+                catch (Exception error) when (error is IOException or System.Text.Json.JsonException or DecoderFallbackException)
+                { outcome = "unavailable"; reason = "execution_capture_mapping_unverified"; break; }
             }
             deadline.Token.ThrowIfCancellationRequested();
             await MuMuCaptureProtocol.WriteAsync(output, new MuMuCaptureCompleted(MuMuCaptureProtocol.CompletedFormat, 1,

@@ -1,5 +1,5 @@
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -40,11 +40,11 @@ public sealed class DefinitionServiceTests
             [new(Guid.Parse(asset.AssetId), asset.PackagePath, asset.Content.SizeBytes, asset.Content.Sha256)]);
         var changes = Remove(catalog);
         service.Change(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
-        var importer = new AutomationImportService(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index);
+        var importer = new AutomationImportService(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index, null);
         var operation = Guid.NewGuid();
         var roots = catalog.Roots.ToDictionary(value => value.Id, value => value.Path);
         var preview = importer.Preview(operation, input, roots, 2);
-        var error = Assert.Throws<AutomationDefinitionException>(() => importer.Apply(operation, "fixture", input, roots, 2, preview.PreviewDigest, new Dictionary<Guid, string>()));
+        var error = Assert.Throws<AutomationDefinitionException>(() => importer.Apply(operation, "fixture", input, roots, 2, preview.PreviewDigest, new Dictionary<Guid, string>(), default));
         Assert.Equal("automation_host_unavailable", error.Message);
         Assert.Empty(service.Read().Scripts);
         Assert.Equal(2, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals.Count);
@@ -79,7 +79,7 @@ public sealed class DefinitionServiceTests
     }
 
     private static AutomationDefinitionService Service(AssetPreparationFixture fixture) =>
-        new(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index);
+        new(fixture.Instance, new(), fixture.Database, fixture.InstanceLease, fixture.ResourceManager, fixture.Index, null);
     private static AutomationChanges Remove(AutomationCatalog catalog) => new(catalog.Revision, [], [], [], [], [], [],
         [new(AutomationDefinitionKind.Script, catalog.Scripts[0].Id, catalog.Scripts[0].Revision)]);
 }

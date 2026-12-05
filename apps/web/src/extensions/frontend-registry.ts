@@ -12,7 +12,7 @@ import {
   type SurfaceContext,
   type SurfaceId
 } from '@nexuspipeline/extension-sdk';
-import { abortable } from '../control/abortable';
+import { abortable } from '../control/control-reads';
 import { SurfaceSession } from './surface-session.js';
 import { EditorDraftStore } from '../app/editor-drafts';
 
@@ -53,8 +53,11 @@ export class FrontendRegistry {
   }
   private readonly listeners = new Set<(extensionId: string) => void>();
 
-  constructor(private readonly environment: FrontendEnvironment,
-    private readonly drafts = new EditorDraftStore(error => this.report(error))) {}
+  private readonly drafts: EditorDraftStore;
+
+  constructor(private readonly environment: FrontendEnvironment, drafts: EditorDraftStore | undefined) {
+    this.drafts = drafts ?? new EditorDraftStore(error => this.report(error));
+  }
 
   refreshLocale(): void {
     for (const owner of this.active.values()) {
@@ -231,7 +234,7 @@ export class FrontendRegistry {
     const candidate = document.createElement('div');
     const targets: Record<string, string> = { 'automation.script.editor': 'scripts',
       'automation.global.editor': 'users', 'automation.binding.editor': 'bindings', 'automation.queue.editor': 'queues' };
-    const drafts = this.drafts.target(context.instanceId, targets[context.surfaceId] || context.surfaceId, context.entityId)
+    const drafts = this.drafts.target(context.instanceId, targets[context.surfaceId] || context.surfaceId, context.entityId ?? '')
       .child('extension/' + extensionId).child(context.surfaceId);
     const session = new SurfaceSession(candidate, context, scope, drafts);
     const signals = [this.preparationSignal, signal].filter((value): value is AbortSignal => !!value);

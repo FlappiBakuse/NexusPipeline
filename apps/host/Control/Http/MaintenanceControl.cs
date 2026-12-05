@@ -3,7 +3,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 
@@ -31,9 +31,9 @@ internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpd
         app.MapPost("/control/v1/maintenance/prepare", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context);
+            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-maintenance-prepare.schema.json");
-            return Results.Json(await updates.PrepareAsync(Parse(body.Root, request.SubjectId), context.RequestAborted),
+            return Results.Json(await updates.PrepareAsync(Parse(body.Root, request.SubjectId), context.RequestAborted, null),
                 NotificationUseCases.Json, statusCode: 202);
         });
     }
@@ -78,9 +78,9 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
                     NotificationUseCases.Json, statusCode: 202);
             }
             catch (IOException error) when (error.Message == "maintenance_handoff_unavailable")
-            { return ControlErrors.Reported(409, "host_restart_unavailable", "restart", error, operation); }
+            { return ControlErrors.Reported(409, "host_restart_unavailable", "restart", error, operation, default); }
             catch (System.ComponentModel.Win32Exception error)
-            { return ControlErrors.Reported(409, "host_restart_unavailable", "restart-listener", error, operation); }
+            { return ControlErrors.Reported(409, "host_restart_unavailable", "restart-listener", error, operation, default); }
         });
         app.MapGet("/control/v1/maintenance/restart/{operationId}", (HttpContext context, string operationId) =>
         {
@@ -115,7 +115,7 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
             if (context.Request.ContentLength is not (null or 0) || context.Request.Headers.TransferEncoding.Count != 0)
                 throw new ControlRequestException(400, "request_body_invalid");
             var id = ControlQueryValues.Id(operationId);
-            var value = action == "start" ? await maintenance.StartAsync(id, request.SubjectId, context.RequestAborted)
+            var value = action == "start" ? await maintenance.StartAsync(id, request.SubjectId, context.RequestAborted, null)
                 : maintenance.Cancel(id, request.SubjectId);
             return value is null ? Results.NotFound() : Results.Json(value, NotificationUseCases.Json,
                 statusCode: action == "start" ? 202 : 200);

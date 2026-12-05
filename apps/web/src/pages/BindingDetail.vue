@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { t } from '../app/locale';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
 import { accountKey, discardBindingCandidate, type AccountDraft } from './account-draft';
 import BindingIdentity from './BindingIdentity.vue';

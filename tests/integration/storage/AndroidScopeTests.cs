@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -17,7 +17,7 @@ public sealed class AndroidScopeTests
     {
         using var fixture = new AndroidRuntimeFixture(launch: false, forceClose: false);
         var source = fixture.Source; var total = fixture.State.Total;
-        var reader = new AndroidControlEvidence(source.Instance, source.Database, new(), new(total));
+        var reader = new AndroidControlEvidence(source.Instance, source.Database, new(), new(total, null));
         var document = new AndroidControlPlan(AndroidControlCodec.ControlPlanFormat, 1,
             source.Instance.InstanceId, fixture.Accepted.JournalId, Guid.NewGuid(), Guid.NewGuid(), "fixture-step", new string('a', 64),
             AndroidControlCapacity.Derive(Assert.Single(total.Steps)));

@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -19,7 +19,7 @@ public sealed class AutomationImportTests
         var source = Create(populate: true);
         var target = Create(populate: false);
         var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
         var roots = SelectedRoots(catalog, target.Root, "selected");
         var before = Fingerprints(target.Instance.RuntimeRoot);
         var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
@@ -48,7 +48,7 @@ public sealed class AutomationImportTests
         var target = Create(populate: false);
         var catalog = source.Store.Read();
         var script = catalog.Scripts.Single();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, script.Id);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, script.Id, null);
         var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
         var firstOperation = Guid.NewGuid();
         var firstRoots = SelectedRoots(catalog, target.Root, "first");
@@ -68,7 +68,7 @@ public sealed class AutomationImportTests
         Assert.Equal(2, target.Store.Read().Scripts.Length);
         Assert.Empty(target.Store.Read().Users);
         Assert.Empty(target.Store.Read().Bindings);
-        var exported = new AutomationBundleCodec(new()).Encode(target.Store.Read(), DateTimeOffset.UtcNow);
+        var exported = new AutomationBundleCodec(new()).Encode(target.Store.Read(), DateTimeOffset.UtcNow, default, null);
         using var checkedIds = new ContractReader().Read(exported, "automation-bundle.schema.json");
     }
 
@@ -78,7 +78,7 @@ public sealed class AutomationImportTests
         var source = Create(populate: true);
         var target = Create(populate: false);
         var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
         var roots = SelectedRoots(catalog, target.Root, "selected");
         var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
         var operation = Guid.NewGuid();
@@ -104,7 +104,7 @@ public sealed class AutomationImportTests
         var source = Create(populate: true);
         var target = Create(populate: false);
         var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
         var roots = SelectedRoots(catalog, target.Root, "selected");
         var previewer = new AutomationImportPreviewer(target.Instance, new(), target.Database);
         Assert.True(previewer.Preview(Guid.NewGuid(), bytes, roots, 0).CanApply);
@@ -129,7 +129,7 @@ public sealed class AutomationImportTests
         var source = Create(populate: true);
         var target = Create(populate: false);
         var catalog = source.Store.Read();
-        var document = JsonNode.Parse(new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, catalog.Scripts.Single().Id))!;
+        var document = JsonNode.Parse(new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, catalog.Scripts.Single().Id, null))!;
         document["scripts"]![0]!["executable"]!["relative"] = path;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document);
         var roots = SelectedRoots(catalog, target.Root, "selected");
@@ -146,7 +146,7 @@ public sealed class AutomationImportTests
         var source = Create(populate: true);
         var target = Create(populate: false);
         var catalog = source.Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, default, null);
         var roots = SelectedRoots(catalog, target.Root, "selected");
         File.Delete(Path.Combine(roots.Single().Value, "run.exe"));
         var preview = new AutomationImportPreviewer(target.Instance, new(), target.Database).Preview(Guid.NewGuid(), bytes, roots, 0);
@@ -170,7 +170,7 @@ public sealed class AutomationImportTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-import-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var store = new AutomationDefinitionStore(database);
         if (populate)
         {

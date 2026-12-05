@@ -23,7 +23,7 @@ public sealed class ExecutionSelectionTests
         if (reason == "execution_daily_success_limit")
         {
             Assert.Equal(reason, selection.ReasonCode);
-            Assert.Equal(reason, ExecutionSelectionPolicy.Explain(selection, []).ReasonCode);
+            Assert.Equal(reason, ExecutionSelectionPolicy.Explain(selection, [], false).ReasonCode);
         }
     }
 
@@ -125,7 +125,7 @@ public sealed class ExecutionSelectionTests
             Assert.Single(selection.DisabledQueueBindings));
         Assert.DoesNotContain(selection.SourceRevisions, item => item.EntityId == fixture.OtherBinding);
         Assert.Equal(AutomationCompletionAction.Hibernate, selection.CompletionAction);
-        var explanation = ExecutionSelectionPolicy.Explain(selection, ExecutionSelectionFixture.Ready(selection));
+        var explanation = ExecutionSelectionPolicy.Explain(selection, ExecutionSelectionFixture.Ready(selection), false);
         Assert.All(explanation.Items, item => Assert.Equal(ExecutionExplanationDisposition.Runnable, item.Disposition));
         Assert.Equal("execution_no_enabled_bindings", explanation.Groups.Single(group => group.ScriptId == fixture.OtherScriptId).ReasonCode);
         Assert.Equal(selection.Items.Select(item => item.Binding.Id), explanation.Items.Select(item => item.Source.Binding.Id));
@@ -153,7 +153,7 @@ public sealed class ExecutionSelectionTests
         var readiness = selection.Items.Select(item => item.Ordinal == 4
             ? new ExecutionItemReadiness(item, false, "execution_fixture_not_ready")
             : new(item, true, ExecutionSelectionPolicy.InputsVerified)).ToImmutableArray();
-        var explanation = ExecutionSelectionPolicy.Explain(selection, readiness);
+        var explanation = ExecutionSelectionPolicy.Explain(selection, readiness, false);
         Assert.Equal(ExecutionExplanationDisposition.Runnable, explanation.Items[3].Disposition);
         Assert.Equal(ExecutionExplanationDisposition.Skipped, explanation.Items[7].Disposition);
         Assert.Equal(new[] { ExecutionSelectionPolicy.InputsVerified, ExecutionSelectionPolicy.InputsVerified,
@@ -195,7 +195,7 @@ public sealed class ExecutionSelectionTests
             "binding" => new BindingTarget(fixture.BindingB), "script-user" => new ScriptUserTarget(fixture.ScriptId, fixture.UserB),
             "script" => new ScriptTarget(fixture.ScriptId), _ => new QueueTarget(fixture.QueueId)
         };
-        var selection = fixture.Select(target, catalog); var explanation = ExecutionSelectionPolicy.Explain(selection, []);
+        var selection = fixture.Select(target, catalog); var explanation = ExecutionSelectionPolicy.Explain(selection, [], false);
         if (kind == "queue")
         {
             Assert.Empty(selection.Items);
@@ -223,7 +223,7 @@ public sealed class ExecutionSelectionTests
         var catalog = fixture.Catalog with { Bindings = [], Queues = [fixture.Catalog.Queues[0] with { ScriptIds = [] }] };
         ExecutionTarget target = kind switch { "script" => new ScriptTarget(fixture.ScriptId),
             "script-user" => new ScriptUserTarget(fixture.ScriptId, fixture.UserB), _ => new QueueTarget(fixture.QueueId) };
-        var selection = fixture.Select(target, catalog); var explanation = ExecutionSelectionPolicy.Explain(selection, []);
+        var selection = fixture.Select(target, catalog); var explanation = ExecutionSelectionPolicy.Explain(selection, [], false);
         Assert.Empty(selection.Items); Assert.Empty(explanation.Items); Assert.False(explanation.HasRunnable);
         Assert.Equal(kind == "queue" ? "execution_queue_empty" : "execution_no_enabled_bindings", explanation.ReasonCode);
         Assert.NotEmpty(selection.SourceRevisions);
@@ -244,7 +244,7 @@ public sealed class ExecutionSelectionTests
             "script-user-script" => new ScriptUserTarget(unknown, fixture.UserA), "script-user-user" => new ScriptUserTarget(fixture.ScriptId, unknown),
             _ => new QueueTarget(unknown)
         };
-        var selection = fixture.Select(target); var result = ExecutionSelectionPolicy.Explain(selection, []);
+        var selection = fixture.Select(target); var result = ExecutionSelectionPolicy.Explain(selection, [], false);
         Assert.Equal(reason, selection.ReasonCode); Assert.Equal(reason, result.ReasonCode);
         Assert.Empty(selection.Items); Assert.False(result.HasRunnable);
     }
@@ -278,7 +278,7 @@ public sealed class ExecutionSelectionTests
         var request = new ExecutionSelectionRequest(new BindingTarget(fixture.BindingA), catalogChanged ? fixture.Catalog.Revision - 1 : fixture.Catalog.Revision,
             catalogChanged ? fixture.Settings.Revision : fixture.Settings.Revision + 1);
         Assert.Equal(catalogChanged ? "execution_catalog_revision_conflict" : "execution_settings_revision_conflict",
-            Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Select(fixture.Catalog, fixture.Settings, request)).Message);
+            Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Select(fixture.Catalog, fixture.Settings, request, null)).Message);
     }
 
     [Fact(DisplayName = "Initial Settings Revision Zero And All Referenced Root Revisions Remain Real Selection Inputs")]
@@ -293,8 +293,8 @@ public sealed class ExecutionSelectionTests
         Assert.Contains(new ExecutionSelectionRevision(AutomationDefinitionKind.Script, item.Script.Id, item.Script.Revision), item.SourceRevisions);
         Assert.Contains(new ExecutionSelectionRevision(AutomationDefinitionKind.User, item.User.Id, item.User.Revision), item.SourceRevisions);
         Assert.All(item.Roots, root => Assert.Contains(new ExecutionSelectionRevision(AutomationDefinitionKind.Root, root.Id, root.Revision), item.SourceRevisions));
-        Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Explain(selection, []));
-        var explanation = ExecutionSelectionPolicy.Explain(selection, ExecutionSelectionFixture.Ready(selection));
+        Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Explain(selection, [], false));
+        var explanation = ExecutionSelectionPolicy.Explain(selection, ExecutionSelectionFixture.Ready(selection), false);
         Assert.True(explanation.HasRunnable); Assert.Equal(ExecutionExplanationDisposition.Runnable, Assert.Single(explanation.Items).Disposition);
     }
 
@@ -308,7 +308,7 @@ public sealed class ExecutionSelectionTests
         var settings = fixture.Settings with { Values = fixture.Settings.Values with { Extensions = preference == "absent" ? [] : [new("fixture-extension", preference == "enabled")] } };
         var selection = fixture.Select(new BindingTarget(fixture.BindingA), catalog, settings);
         ImmutableArray<ExecutionItemReadiness> readiness = preference == "disabled" ? [] : [new(selection.Items[0], false, "execution_provider_unavailable")];
-        var explanation = ExecutionSelectionPolicy.Explain(selection, readiness);
+        var explanation = ExecutionSelectionPolicy.Explain(selection, readiness, false);
         Assert.False(explanation.HasRunnable); Assert.Equal(preference != "disabled", explanation.HasBlockedItems);
         Assert.Equal(preference == "disabled" ? "execution_extension_disabled" : "execution_provider_unavailable", explanation.Items[0].ReasonCode);
         Assert.Equal(preference == "disabled" ? ExecutionExplanationDisposition.Skipped : ExecutionExplanationDisposition.Blocked, explanation.Items[0].Disposition);
@@ -346,7 +346,7 @@ public sealed class ExecutionSelectionTests
             "true-unavailable" => [ready[0] with { ReasonCode = "execution_provider_unavailable" }, ready[1], ready[2]],
             "null-readiness" => [null!, ready[1], ready[2]], _ => [ready[0] with { Item = null! }, ready[1], ready[2]]
         };
-        Assert.Equal("execution_readiness_unbound", Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Explain(selection, invalid)).Message);
+        Assert.Equal("execution_readiness_unbound", Assert.Throws<ExecutionSelectionException>(() => ExecutionSelectionPolicy.Explain(selection, invalid, false)).Message);
     }
 
     [Fact(DisplayName = "Out Of Order Readiness Does Not Reorder Items Or Erase Independent Blocked Reasons")]
@@ -355,7 +355,7 @@ public sealed class ExecutionSelectionTests
         var fixture = new ExecutionSelectionFixture(); var selection = fixture.Select(new ScriptTarget(fixture.ScriptId));
         var ready = ExecutionSelectionFixture.Ready(selection).Reverse().ToArray();
         ready[1] = ready[1] with { IsReady = false, ReasonCode = "execution_image_changed" };
-        var explanation = ExecutionSelectionPolicy.Explain(selection, ready.ToImmutableArray());
+        var explanation = ExecutionSelectionPolicy.Explain(selection, ready.ToImmutableArray(), false);
         Assert.Equal(selection.Items.ToArray(), explanation.Items.Select(item => item.Source));
         Assert.True(explanation.HasRunnable); Assert.True(explanation.HasBlockedItems);
         Assert.Equal("execution_has_runnable_items", explanation.ReasonCode);

@@ -72,13 +72,13 @@ export async function editorDirectoryCases(): Promise<string[]> {
 
     store.state.events = { mutationSequence: 3, extensionGeneration: 'before-prefetch' };
     store.state.page = 'notifications';
-    assert.deepEqual(await preparePages(store, fresh.signal, () => {}, true), { failures: [], revoked: 0 });
+    assert.deepEqual(await preparePages(store, fresh.signal, () => {}, true, new Set<string>()), { failures: [], revoked: 0 });
     assert.equal(notices, 8);
     assert.equal((await notification()).revision, 8);
     assert.equal(notices, 8);
 
     store.state.events = { ...store.state.events, mutationSequence: 4 };
-    await preparePages(store, fresh.signal, () => {}, true);
+    await preparePages(store, fresh.signal, () => {}, true, new Set<string>());
     assert.equal(notices, 9);
     store.state.events = { ...store.state.events, mutationSequence: 5 };
     assert.equal((await notification()).revision, 10);

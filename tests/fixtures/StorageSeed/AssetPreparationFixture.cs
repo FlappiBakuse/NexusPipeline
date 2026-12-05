@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Automation;
@@ -5,8 +6,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -19,7 +20,7 @@ internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Inst
     {
         var root = selectedRoot ?? Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "asset-execution-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var changes = AutomationDefinitionSeed.Create(root);
         var definitions = AutomationEdits.Apply(AutomationCatalog.Empty, changes);
         var expectedRevision = 0L;
@@ -45,7 +46,7 @@ internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Inst
             attachments.Add(asset);
             selected.Add(asset.Id, path);
         }
-        var input = new AutomationBundleCodec(new()).Encode(definitions, DateTimeOffset.UtcNow, selectedAttachments: attachments);
+        var input = new AutomationBundleCodec(new()).Encode(definitions, DateTimeOffset.UtcNow, selectedAttachments: attachments, templateScriptId: default);
         var operationId = Guid.NewGuid();
         var preview = new AutomationImportPreviewer(instance, new(), database).Preview(operationId, input,
             definitions.Roots.ToDictionary(value => value.Id, value => value.Path), expectedRevision);
@@ -53,7 +54,7 @@ internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Inst
         var sources = new AssetPreparationSources(prepared.Plan, selected);
         var instanceLease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(instanceLease);
+        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(instanceLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System);
         var manager = new ResourceLeaseManager(lifecycle);
         var admission = manager.TryAcquire(operationId, prepared.Plan.ReadWire().ResourceKeys.Select(value => new ResourceClaim(value, ResourceClaimMode.Mutation)).ToArray());
@@ -62,7 +63,7 @@ internal sealed record AssetPreparationFixture(string Root, RuntimeInstance Inst
     }
 
     internal AutomationImportResult Execute(IAssetPreparationObserver? observer = null) =>
-        new AssetPreparationExecutor(Instance, new(), Database, Index, observer).Execute(Operation, Prepared, Sources, InstanceLease, Resources);
+        new AssetPreparationExecutor(Instance, new(), Database, Index, observer).Execute(Operation, Prepared, Sources, InstanceLease, Resources, default);
 
     public void Dispose()
     {

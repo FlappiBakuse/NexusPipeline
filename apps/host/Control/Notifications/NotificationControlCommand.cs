@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Notifications;
+using NexusPipeline.Platform.Notifications;
 
 namespace NexusPipeline.Host.Control.Notifications;
 

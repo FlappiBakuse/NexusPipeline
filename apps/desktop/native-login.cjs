@@ -15,7 +15,7 @@ function installLoginBridge(config, parent, connect, generation) {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), redirect: 'error',
       signal: request.type === 'poll' ? AbortSignal.any([stopping.signal, AbortSignal.timeout(30000)]) :
         AbortSignal.timeout(request.type === 'candidate' ? 60000 : 5000) });
-    return readLogin(await responseText(response), config.verificationKey, request);
+    return readLogin(await responseText(response, false), config.verificationKey, request);
   }
   async function complete(state, status, values) {
     const request = { ...identity(state.session), type: 'complete', captureId: state.offer.captureId, nonce: state.offer.nonce, status, values };
@@ -69,7 +69,10 @@ function installLoginBridge(config, parent, connect, generation) {
         lastPollFailure = failure;
       }
       for (const state of active.values()) if (state.window) void state.window.cancel();
-    } finally { if (!ended) timer = setTimeout(() => { polling = poll(); }, 500); }
+    } finally {
+      // lint-allow: PERF_NO_FRONTEND_POLLING - the desktop bridge pulls login offers serially until disposal aborts the request and timer
+      if (!ended) timer = setTimeout(() => { polling = poll(); }, 500);
+    }
   }
   function invalidate() { for (const state of active.values()) if (state.window) void state.window.cancel(); }
   return Object.freeze({ start: async () => { if (!polling) polling = poll(); }, invalidate,

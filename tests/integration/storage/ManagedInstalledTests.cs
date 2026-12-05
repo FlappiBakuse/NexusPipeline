@@ -2,10 +2,10 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Media;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Scheduling;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Security;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -22,7 +22,7 @@ public sealed class ManagedInstalledTests
         await execution.ExecuteAsync(async () =>
         {
             using var installed = new InstallRuntimeFixture(catalog: execution.Base.CreateCatalog(),
-                portDependencies: new(null, null, null, execution.LiveMedia.Previews, execution.LiveMedia, execution.LiveMedia),
+                portDependencies: new(null, null, null, execution.LiveMedia.Previews, execution.LiveMedia, execution.LiveMedia, null, null, null, null),
                 payloadRoots: new(AppContext.BaseDirectory, Path.Combine(execution.Source.Instance.RuntimeRoot, "extensions")),
                 originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
             try
@@ -40,7 +40,7 @@ public sealed class ManagedInstalledTests
                 Assert.Throws<UnauthorizedAccessException>(() => execution.LiveMedia.OpenPreview(
                     PcStageFixture.Subject, context, "live-screenshot", "current-task"));
                 var original = File.ReadAllBytes(execution.Source.Configuration);
-                var running = execution.Consumer.RunNextAsync();
+                var running = execution.Consumer.RunNextAsync(default);
                 try
                 {
                     await execution.AwaitMainAsync();
@@ -49,11 +49,11 @@ public sealed class ManagedInstalledTests
                         "another-server-subject", context, "live-screenshot", "current-task"));
                     Assert.Throws<UnauthorizedAccessException>(() => execution.LiveMedia.OpenPreview(
                         PcStageFixture.Subject, new(context.InstanceId, context.RunId, Guid.NewGuid()), "live-screenshot", "current-task"));
-                    var first = await preview.CaptureAsync(); var second = await preview.CaptureAsync();
+                    var first = await preview.CaptureAsync(default); var second = await preview.CaptureAsync(default);
                     Assert.True(first.Width > 0 && first.Height is > 0 and <= 360); Assert.True(second.SizeBytes >= 33);
                     Assert.True(second.CapturedAt >= first.CapturedAt);
                     await preview.DisposeAsync();
-                    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync().AsTask());
+                    await Assert.ThrowsAsync<UnauthorizedAccessException>(() => preview.CaptureAsync(default).AsTask());
                     await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10));
                     Assert.Empty(installed.Activator.ReadPublishedScopes()); RequireReleased(installed);
                     Assert.Throws<InvalidOperationException>(() => execution.LiveMedia.OpenPreview(
@@ -80,13 +80,13 @@ public sealed class ManagedInstalledTests
         using var inputs = new BuiltExtensionInputs("game-checkin", "NEXUS_PACKAGED_CHECKIN_RECEIPT");
         using var execution = new ExecutionAdmissionFixture(); var source = execution.Source;
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
-            execution.Lifecycle, execution.Index, execution.Service);
+            execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new());
         var secretPolicy = new SecretAccessPolicy(source.Instance, source.Database, source.Lease, execution.Resources);
         using var http = new CheckInHttp(200);
         using var installed = new InstallRuntimeFixture(managedMode: "formal-game-checkin",
             catalog: execution.CreateCatalog(), packageArchive: inputs.Archive,
-            portDependencies: new(schedules, secrets, secretPolicy, null, null, null, () => new HttpClient(http, disposeHandler: false)),
+            portDependencies: new(schedules, secrets, secretPolicy, null, null, null, () => new HttpClient(http, disposeHandler: false), null, null, null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes);
         try
         {

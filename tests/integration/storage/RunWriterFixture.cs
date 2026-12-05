@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -27,14 +27,14 @@ internal sealed class RunWriterFixture : IAsyncDisposable
             ? resource with { Target = resource.Target with { WritePolicy = resource.Target.WritePolicy! with { WritableRoots = ["tasks.json"] } } }
             : resource).ToImmutableArray() };
         Root = Base.Acquire(request);
-        Prepared = Base.Preparation.Prepare(Root, Base.Owner, Base.Execution.Plan, Base.StepId, request);
+        Prepared = Base.Preparation.Prepare(Root, Base.Owner, Base.Execution.Plan, Base.StepId, request, default);
         var parent = Base.Parent(Prepared); Base.Accept(parent);
         var store = new ConfigurationRunStore(Base.Source.Instance, Base.Source.Database, new());
         var id = Guid.NewGuid();
         Session = store.Begin(ConfigurationRunStore.BeginIdentity(id, ConfigurationRunFixture.Subject, Guid.Parse(parent.JournalId), Base.StepId, Prepared),
             Guid.Parse(parent.JournalId), Base.StepId, Prepared, DateTimeOffset.UtcNow);
         Writer = new(Base.Source.Instance, Base.Source.Database, new(), Base.Lease, id, ConfigurationRunFixture.Subject);
-        Recorder = new(Base.Source.Instance, Base.Source.Database, new(), Base.Lease);
+        Recorder = new(Base.Source.Instance, Base.Source.Database, new(), Base.Lease, null);
         if (install)
         {
             foreach (var resource in Session.Resources) Base.Install(resource.JournalId);

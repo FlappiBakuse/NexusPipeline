@@ -5,9 +5,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -61,7 +61,7 @@ public sealed class MaaEditorTests
             ConfigurationRevisionStore.Identity(Guid.NewGuid(), "maa-editor", saved), saved, DateTimeOffset.UtcNow);
         var contracts = new ContractReader();
         using var controller = new ConfigurationEditController(source.Instance, source.Database, contracts, source.Lease,
-            fixture.Resources, fixture.Index, activator: installed.Activator);
+            fixture.Resources, fixture.Index, activator: installed.Activator, observer: null);
         var native = new NativeEditorService(source.Instance, source.Database, contracts, source.Lease, fixture.Resources, controller);
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, fixture.Resources, contracts,
             source.PayloadRoots, installed.Activator);

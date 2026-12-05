@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import type { AttemptFacts, AttemptTiming } from '../control/records';
 import type { ActiveRun } from '../control/execution';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';

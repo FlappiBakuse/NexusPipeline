@@ -296,7 +296,7 @@ export async function runControlContract(): Promise<string[]> {
     && httpFailure.code === 'revision_conflict' && httpFailure.correlationId === 'correlation-a',
   'HTTP failures retain the stable code and correlation identity', checks);
 
-  const browserClient = new ControlClient();
+  const browserClient = new ControlClient(location.origin, globalThis.fetch.bind(globalThis));
   const browserResponse = await browserClient.read('/control/v1/status', objectValue);
   assert(browserResponse.fixture === 'native-window-fetch',
     'the default ControlClient fetch works with the real browser window receiver', checks);

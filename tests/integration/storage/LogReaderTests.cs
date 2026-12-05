@@ -2,8 +2,8 @@ using System.Runtime.Versioning;
 using System.Text;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -18,7 +18,7 @@ public sealed class LogReaderTests
     public async Task KeepsCommittedRoles(bool configuration)
     {
         using var fixture = new ExecutionHooksFixture(configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var step = Assert.Single(fixture.State.Total.Steps).StepId;
@@ -52,10 +52,10 @@ public sealed class LogReaderTests
     public async Task StreamsPinnedParts()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "history-log-stream");
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
-        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId);
+        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId, global::NexusPipeline.Core.Records.RunLogRole.Main);
         var description = reader.Describe(key);
         Assert.True(description.IsComplete); Assert.True(description.RecordedBytes > 65536);
         var tail = reader.ReadTail(key, 257);
@@ -97,10 +97,10 @@ public sealed class LogReaderTests
     public async Task RejectsForeignSelections(string fault)
     {
         using var fixture = new ExecutionHooksFixture(false);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Index(fixture.Source, receipt);
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
-        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId);
+        var key = new RunLogKey(receipt.Facts.RunId, receipt.Facts.AttemptId, fixture.State.Total.Steps[0].StepId, global::NexusPipeline.Core.Records.RunLogRole.Main);
         var description = reader.Describe(key);
         var request = fault switch
         {
@@ -129,7 +129,7 @@ public sealed class LogReaderTests
     {
         await using var fixture = new FileLogFixture(mode);
         fixture.Prepare(); await fixture.Start(); await fixture.WaitExit(); _ = await fixture.Collect(); await fixture.Complete();
-        var key = new RunLogKey(fixture.Binding.RunId, fixture.Binding.AttemptId, fixture.Binding.StepId);
+        var key = new RunLogKey(fixture.Binding.RunId, fixture.Binding.AttemptId, fixture.Binding.StepId, global::NexusPipeline.Core.Records.RunLogRole.Main);
         Index(fixture.Source, Assert.IsType<AttemptReceipt>(new AttemptReceiptStore(fixture.Source.Database).Read(key.AttemptId)));
         var reader = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());
         var description = reader.Describe(key);

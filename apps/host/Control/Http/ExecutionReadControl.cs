@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Host.Control.Notifications;
 
 namespace NexusPipeline.Host.Control.Http;
@@ -15,7 +15,7 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
         app.MapGet("/control/v1/execution/active", (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.StatusRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             return Results.Json(new { revision = execution.ProgressRevision, items = execution.ReadActive(request.SubjectId) }, NotificationUseCases.Json);
         });
         const string route = "/control/v1/execution/runs/{runId}/attempts/{attemptId}/logs/{stepId}/{role}/events";
@@ -25,7 +25,7 @@ internal sealed class ExecutionReadControl(ControlAuthentication authority, Exec
     private async Task StreamAsync(HttpContext context, string runId, string attemptId, string stepId, string role)
     {
         var request = authority.Require(context, ControlCapability.LogsRead);
-        new ControlQueryValues(context.Request.Query).Validate();
+        new ControlQueryValues(context.Request.Query).Validate(256);
         if (stepId.Length is < 1 or > 120 || stepId.Any(value => !char.IsAsciiLetterOrDigit(value) && value is not ('-' or '_' or '.')))
             throw new ControlRequestException(400, "query_invalid");
         var key = new RunLogKey(ControlQueryValues.Id(runId), ControlQueryValues.Id(attemptId), stepId, ControlQueryValues.Role(role));

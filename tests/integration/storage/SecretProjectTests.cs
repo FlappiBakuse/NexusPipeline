@@ -5,9 +5,9 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using static NexusPipeline.StorageTests.SecretDocumentTests;
@@ -24,7 +24,7 @@ public sealed class SecretProjectTests
     public async Task PublishesAtomicChoice()
     {
         using var project = new ProjectSourceFixture(); var fixture = project.Catalog;
-        var fields = new SecretFieldStore(fixture.Instance, fixture.Database);
+        var fields = new SecretFieldStore(fixture.Instance, fixture.Database, null);
         var key = new SecretFieldKey("fixture-plugin", project.Binding, Field);
         var name = ProjectChoicePublication.Name(project.Binding);
         var operation = Guid.NewGuid();
@@ -39,7 +39,7 @@ public sealed class SecretProjectTests
         using var choice = Choice(project, 0); using var material = new SecretValue(PrivateValue);
         var changes = new[] { new SecretDocumentEdit(project.Binding, Field, 0, SecretDisposition.Set, material) };
         var committed = await service.WriteAsync(operation, "editor", "fixture-plugin", name, 0,
-            choice.Bytes, changes, () => { }, default, projectChoice: choice.Publication);
+            choice.Bytes, changes, () => { }, default, projectChoice: choice.Publication, execution: null);
         Assert.Equal(ExpectedCommit(operation, 1, choice.Bytes), committed);
         AssertChoice(project, choice);
         AssertDocument(fixture, name, 1, choice.Bytes);
@@ -62,14 +62,14 @@ public sealed class SecretProjectTests
             .VerifyReplayAsync(service, operation, [new(new(Field, 0, SecretDisposition.Set), wrong)], () => { }, default).AsTask());
         using var second = Choice(project, 1);
         await service.WriteAsync(Guid.NewGuid(), "editor", "fixture-plugin", name, 1,
-            second.Bytes, [new(project.Binding, Field, 1, SecretDisposition.Keep, null)], () => { }, default, projectChoice: second.Publication);
+            second.Bytes, [new(project.Binding, Field, 1, SecretDisposition.Keep, null)], () => { }, default, projectChoice: second.Publication, execution: null);
         AssertChoice(project, second);
         AssertDocument(fixture, name, 2, second.Bytes);
         Assert.Equal(state, await fields.GetStateAsync(key, default));
         using (var kept = fields.ReadProjectInput(key, frozen)) kept.Use(text => Assert.True(text.SequenceEqual(PrivateValue)));
         using var third = Choice(project, 2);
         await service.WriteAsync(Guid.NewGuid(), "editor", "fixture-plugin", name, 2,
-            third.Bytes, [new(project.Binding, Field, 1, SecretDisposition.Clear, null)], () => { }, default, projectChoice: third.Publication);
+            third.Bytes, [new(project.Binding, Field, 1, SecretDisposition.Clear, null)], () => { }, default, projectChoice: third.Publication, execution: null);
         Assert.Equal(committed with { IsNew = false }, service.ReadCommit(operation, "fixture-plugin", "editor"));
         AssertChoice(project, third);
         AssertDocument(fixture, name, 3, third.Bytes);
@@ -77,7 +77,7 @@ public sealed class SecretProjectTests
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() => fields.ReadProjectInput(key, frozen)).Message);
         new SecretDocumentInventory(fixture.Instance, fixture.Database, fixture.Contracts).Verify();
         Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "blobs")));
-        using var payloadConnection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+        using var payloadConnection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var payloadQuery = payloadConnection.CreateCommand();
         payloadQuery.CommandText = "SELECT bytes FROM main.runtime_payloads;";
         using var payloads = payloadQuery.ExecuteReader();
@@ -96,11 +96,11 @@ public sealed class SecretProjectTests
         using var material = new SecretValue(PrivateValue); var operation = Guid.NewGuid();
         var name = ProjectChoicePublication.Name(project.Binding);
         var conflict = await Assert.ThrowsAsync<ConfigurationException>(() => Service(fixture).WriteAsync(operation, "editor", "fixture-plugin", name,
-            0, existing.Bytes, [new(project.Binding, Field, 0, SecretDisposition.Set, material)], () => { }, default, projectChoice: existing.Publication).AsTask());
+            0, existing.Bytes, [new(project.Binding, Field, 0, SecretDisposition.Set, material)], () => { }, default, projectChoice: existing.Publication, execution: null).AsTask());
         Assert.Equal("configuration_revision_conflict", conflict.Message);
         Assert.Null(ReadPublication(fixture, operation));
         Assert.Null(ReadDocument(fixture, name));
-        var fields = new SecretFieldStore(fixture.Instance, fixture.Database);
+        var fields = new SecretFieldStore(fixture.Instance, fixture.Database, null);
         Assert.Equal(new SecretFieldStatus(0, null, false, false), await fields.GetStateAsync(new("fixture-plugin", project.Binding, Field), default));
         AssertChoice(project, existing);
     }
@@ -116,18 +116,18 @@ public sealed class SecretProjectTests
         var changes = new[] { new SecretDocumentEdit(project.Binding, Field, 0, SecretDisposition.Set, material) };
         void Current() { if (revoked) throw new UnauthorizedAccessException("fixture_revoked"); }
         Assert.Equal("fixture_revoked", (await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.WriteAsync(operation, "editor", "fixture-plugin",
-            name, 0, choice.Bytes, changes, Current, default, projectChoice: choice.Publication).AsTask())).Message);
+            name, 0, choice.Bytes, changes, Current, default, projectChoice: choice.Publication, execution: null).AsTask())).Message);
         Assert.Null(project.Revisions.Read(ProjectChoiceStore.Address(project.Binding)));
         Assert.Null(ReadDocument(fixture, name));
         Assert.Null(service.ReadCommit(operation, "fixture-plugin", "editor"));
-        var fields = new SecretFieldStore(fixture.Instance, fixture.Database);
+        var fields = new SecretFieldStore(fixture.Instance, fixture.Database, null);
         var key = new SecretFieldKey("fixture-plugin", project.Binding, Field);
         var unpublished = new SecretFieldStatus(0, null, false, false);
         Assert.Equal(unpublished, await fields.GetStateAsync(key, default));
         Assert.Null(ReadPublication(fixture, operation));
         service = Service(fixture);
         var committed = await service.WriteAsync(operation, "editor", "fixture-plugin",
-            name, 0, choice.Bytes, changes, () => { }, default, projectChoice: choice.Publication);
+            name, 0, choice.Bytes, changes, () => { }, default, projectChoice: choice.Publication, execution: null);
         Assert.Equal(committed with { IsNew = false }, service.ReadCommit(operation, "fixture-plugin", "editor"));
         Assert.Equal(1, (await fields.GetStateAsync(key, default)).Revision);
         AssertChoice(project, choice);
@@ -150,7 +150,7 @@ public sealed class SecretProjectTests
     }
 
     private static SecretDocumentService Service(ExtensionCatalogFixture fixture, ISecretPreparationObserver? observer = null) =>
-        new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, fixture.Contracts, observer);
+        new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, fixture.Contracts, observer, null);
 
     private static PreparedChoice Choice(ProjectSourceFixture project, long revision)
     {

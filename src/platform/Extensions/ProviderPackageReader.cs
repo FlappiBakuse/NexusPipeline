@@ -30,7 +30,7 @@ internal static class ProviderPackageReader
         if (archiveStream.Length is < 1 or > MaximumPackageBytes) throw new IOException("execution_provider_package_size_invalid");
         var archive = Capture(archivePath, Path.GetFileName(archivePath), archiveStream);
         archiveStream.Position = 0;
-        using var package = ExtensionPackageArchive.Open(archiveStream);
+        using var package = ExtensionPackageArchive.Open(archiveStream, default);
         var entries = package.Files.ToDictionary(file => file.RelativePath, StringComparer.OrdinalIgnoreCase);
         var names = Enumerate(root, held);
         if (!entries.Keys.OrderBy(value => value, StringComparer.Ordinal).SequenceEqual(names, StringComparer.Ordinal) ||
@@ -84,7 +84,7 @@ internal static class ProviderPackageReader
 
     internal static FileStream OpenRead(string path, List<IDisposable> held)
     {
-        using var parent = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!);
+        using var parent = PhysicalDirectoryHandle.Open(Path.GetDirectoryName(path)!, null);
         var handle = parent.OpenFile(Path.GetFileName(path), write: false);
         FileStream input;
         try { input = new FileStream(handle, FileAccess.Read); }

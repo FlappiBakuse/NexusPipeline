@@ -32,6 +32,7 @@ internal sealed class StoreHttpTransport : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         using var client = CreateClient();
         var pointer = await Metadata(client, _trust.PointerUrl(channel), timeout.Token);
+        // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate the remote store pointer before using its URLs to fetch catalog evidence.
         var hint = _contracts.Read<StorePointer>(pointer, "store-pointer.schema.json");
         var expected = channel switch
         { ExtensionStoreChannel.Stable => "stable", ExtensionStoreChannel.Develop => "develop", _ => throw Invalid() };
@@ -65,7 +66,7 @@ internal sealed class StoreHttpTransport : IDisposable
                 _trust.RequireArtifactUrl(current.AbsoluteUri);
                 continue;
             }
-            await StoreResponseReader.Artifact(response, destination, entry.ArtifactBytes, entry.ArtifactSha256, timeout.Token);
+            await StoreResponseReader.Artifact(response, destination, entry.ArtifactBytes, entry.ArtifactSha256, timeout.Token, 268435456L, null);
             return;
         }
     }

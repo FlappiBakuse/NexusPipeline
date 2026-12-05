@@ -1,8 +1,8 @@
 import { watch } from 'vue';
-import { abortable } from '../control/abortable';
+import { abortable } from '../control/control-reads';
 import { clearExtensionIcons, prepareExtensionIcons } from '../control/extension-icons';
 import { extensionList } from '../control/extensions';
-import { retryRead } from '../control/read-retry';
+import { retryRead } from '../control/client';
 import { clearGenericScriptIcons, prepareGenericScriptIcons } from '../control/script-icons';
 import type { AutomationBundle } from '../control/wire.generated';
 import type { AppRoute } from './navigation';
@@ -64,7 +64,7 @@ export function startScriptIconPreparation(store: AppStore) {
       if (visible.length) void prepareExtensionIcons(store.client, installed, session, visible).catch(() => {});
       await abortable(first, signal);
     } catch {
-      // Invalid or unavailable icons leave the row's usual fallback visible.
+      return;
     } finally {
       if (!signal.aborted) ready();
     }

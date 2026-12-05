@@ -16,15 +16,15 @@ public sealed class NativeClientBinding : IDisposable
     private readonly object _gate = new();
     private bool _disposed;
 
-    public NativeClientBinding(int trustedProcessId) : this(trustedProcessId, null) { }
+    public NativeClientBinding(int trustedProcessId) : this(trustedProcessId, null, null) { }
 
-    public NativeClientBinding(ProcessIdentity trustedIdentity) : this(trustedIdentity.ProcessId, trustedIdentity) { }
+    public NativeClientBinding(ProcessIdentity trustedIdentity) : this(trustedIdentity.ProcessId, trustedIdentity, null) { }
 
     // A successful registration takes ownership; failed registration leaves the caller's protection intact.
     internal NativeClientBinding(ProcessIdentity trustedIdentity, ProcessIdentityLease protectedImage)
         : this(trustedIdentity.ProcessId, trustedIdentity, protectedImage) { }
 
-    private NativeClientBinding(int trustedProcessId, ProcessIdentity? trustedIdentity, ProcessIdentityLease? protectedImage = null)
+    private NativeClientBinding(int trustedProcessId, ProcessIdentity? trustedIdentity, ProcessIdentityLease? protectedImage)
     {
         if (trustedProcessId <= 0) throw new ArgumentOutOfRangeException(nameof(trustedIdentity));
         _process = JobNative.OpenProcess(0x101000, false, trustedProcessId);

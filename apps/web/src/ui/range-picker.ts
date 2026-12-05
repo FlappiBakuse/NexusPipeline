@@ -3,7 +3,7 @@ import type { DateRange } from '@nexuspipeline/extension-sdk';
 import { NexusElement, elementAttributes } from './element-base.js';
 import { controlStyles } from './control-styles.js';
 import dropdownMotion from './dropdown-motion.css?inline';
-import { orientDropdown } from './dropdown-origin.js';
+import { orientDropdown } from './floating-element.js';
 
 const styles =
   controlStyles + dropdownMotion +
@@ -53,7 +53,7 @@ export class DateRangePicker extends NexusElement {
   }
 
   protected connect(signal: AbortSignal): void {
-    this.trigger.addEventListener('click', () => (this.expanded ? this.shut() : this.open()), { signal });
+    this.trigger.addEventListener('click', () => (this.expanded ? this.shut(true) : this.open()), { signal });
     this.panel.addEventListener(
       'click',
       (event) => {
@@ -65,7 +65,7 @@ export class DateRangePicker extends NexusElement {
         } else if (button.dataset.date) this.choose(button.dataset.date);
         else if (button.classList.contains('apply') && this.complete()) {
           const value = Object.freeze({ ...this.draft });
-          this.shut();
+          this.shut(true);
           this.setProperty('value', value);
           this.change(value, event.detail === 0 ? 'keyboard' : 'pointer');
         }
@@ -172,7 +172,7 @@ export class DateRangePicker extends NexusElement {
     let first = this.draft.from || dateKey(new Date());
     if (this.values.min && first < String(this.values.min)) first = String(this.values.min);
     if (this.values.max && first > String(this.values.max)) first = String(this.values.max);
-    this.month = monthAt(dateOf(first));
+    this.month = monthAt(dateOf(first), 0);
     this.expanded = true;
     this.language = undefined;
     this.panel.hidden = false;
@@ -180,7 +180,7 @@ export class DateRangePicker extends NexusElement {
     this.render();
     this.panel.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
   }
-  private shut(focus = true): void {
+  private shut(focus: boolean): void {
     if (!this.expanded) return;
     this.expanded = false;
     this.anchor = null;
@@ -284,7 +284,7 @@ export class DateRangePicker extends NexusElement {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.shut();
+      this.shut(true);
       return;
     }
     const date = (event.target as HTMLElement).dataset.date;
@@ -296,7 +296,7 @@ export class DateRangePicker extends NexusElement {
     const value = dateKey(next);
     if (!this.allowed(value)) return;
     if (!this.panel.querySelector(`[data-date="${value}"]`)) {
-      this.month = monthAt(next);
+      this.month = monthAt(next, 0);
       this.draw();
     }
     this.panel.querySelector<HTMLButtonElement>(`[data-date="${value}"]`)?.focus();
@@ -307,7 +307,7 @@ export class DateRangePicker extends NexusElement {
   }
 }
 
-function localDay(year: number, month: number, day = 1): Date {
+function localDay(year: number, month: number, day: number): Date {
   const date = new Date('2000-01-01T00:00:00');
   date.setFullYear(year, month, day);
   return date;
@@ -321,8 +321,8 @@ function dateKey(date: Date): string {
   ].join('-');
 }
 
-function monthAt(date: Date, offset = 0): Date {
-  return localDay(date.getFullYear(), date.getMonth() + offset);
+function monthAt(date: Date, offset: number): Date {
+  return localDay(date.getFullYear(), date.getMonth() + offset, 1);
 }
 
 function calendarMonth(month: Date, locale: string, allowed: (date: string) => boolean): HTMLElement {

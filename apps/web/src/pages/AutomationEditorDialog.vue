@@ -3,8 +3,8 @@ import { computed, nextTick, reactive, ref, toRefs, onMounted, onBeforeUnmount, 
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import type { ExtensionState } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
-import type { AutomationStore } from '../app/store-ports';
-import type { AutomationDraft } from '../app/automation-draft';
+import type { AutomationStore } from '../app/store';
+import type { AutomationDraft } from '../control/automation';
 import type { AutomationBundle } from '../control/wire.generated';
 import { AutomationEditor, type EntityKind, type AutomationSession } from './automation-editor';
 import { initialValue, schemaAt } from '../control/schema';
@@ -63,7 +63,7 @@ const presentation: ComputedRef<ReturnType<typeof draftPresentation>> = computed
   props.store.state.capabilities?.instanceId || '', activeKind.value, selected.value).child('host-form'),
   existing.value, (): boolean => props.model.edited || presentation.value.state.changed || !!props.session.pending));
 type BindingOverrides = NonNullable<AutomationBundle['users'][number]['bindingOverrides']>;
-const defaultBindingOverrides = initialValue(schemaAt('automation-binding-policy.schema.json#/$defs/overrides')) as BindingOverrides;
+const defaultBindingOverrides = initialValue(schemaAt('automation-binding-policy.schema.json#/$defs/overrides', '')) as BindingOverrides;
 const bindingOverrides = computed(() => (draft.value as AutomationBundle['users'][number]).bindingOverrides || defaultBindingOverrides);
 const scriptUnavailable = computed(() => props.model.unavailable);
 const specializedTitle = computed(() => props.scriptType && activeKind.value === 'scripts' ?
@@ -89,7 +89,7 @@ let focusPending = false;
 let returning = false;
 let validateDetail = false;
 
-function historicalBinding(state: EditorHistory | null = history.state): string {
+function historicalBinding(state: EditorHistory | null): string {
   const marker = state?.nexusAccountBinding;
   return location.href === accountUrl && marker?.editorId === editorId ? marker.bindingId : '';
 }
@@ -109,7 +109,7 @@ function changeBinding(id: string): void {
   bindingId.value = id;
   focusPending = true;
 }
-function openBinding(id: string, validate = false): void {
+function openBinding(id: string, validate: boolean): void {
   if (!props.visible || location.href !== accountUrl || bindingId.value || returning) return;
   history.pushState({ ...history.state, nexusAccountBinding: { editorId, bindingId: id } }, '');
   validateDetail = validate;
@@ -117,7 +117,7 @@ function openBinding(id: string, validate = false): void {
 }
 function returnToAccount(): void {
   if (returning) return;
-  if (historicalBinding()) {
+  if (historicalBinding(history.state)) {
     returning = true;
     history.back();
   } else changeBinding('');
@@ -180,7 +180,7 @@ watch([bindingId, () => props.visible], async () => {
 onMounted(() => window.addEventListener('popstate', restoreHistory));
 onBeforeUnmount(() => {
   window.removeEventListener('popstate', restoreHistory);
-  if (historicalBinding() && !returning) history.back();
+  if (historicalBinding(history.state) && !returning) history.back();
   if (!presentation.value.modified) props.model.releasePristine();
 });
 </script>
@@ -254,7 +254,7 @@ onBeforeUnmount(() => {
               :bindings="accountBindings"
               @update:model-value="draft = $event as AutomationDraft"
               @update:bindings="accountBindings = $event"
-              @open-binding="openBinding"
+              @open-binding="openBinding($event, false)"
             />
             <BindingDetail v-for="binding in details" :key="binding.id" :binding="binding" :store="store"
               :script="scripts.get(binding.scriptId)" :account="draft as AutomationBundle['users'][number]"

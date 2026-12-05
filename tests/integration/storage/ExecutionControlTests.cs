@@ -3,9 +3,8 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Operations;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -21,9 +20,9 @@ public sealed class ExecutionControlTests
     {
         await using var fixture = await ProviderRuntimeFixture.CreateAsync(waiting ? "retry-interrupted" : "wait",
             retrySafe: waiting, retryApproved: waiting, maximumAttempts: waiting ? 2 : 1);
-        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
         var control = new ExecutionControlService(fixture.Source.Instance, fixture.Source.Database, new(),
-            fixture.Source.Lease, fixture.Service, retries);
+            fixture.Source.Lease, fixture.Service, retries, null);
         var running = waiting ? fixture.RunInterruptedAsync() : fixture.RunAsync();
         if (waiting) _ = await running; else await fixture.ReadyAsync();
         var state = fixture.State;
@@ -55,7 +54,7 @@ public sealed class ExecutionControlTests
             Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
             var step = Assert.Single(fixture.State.Steps);
             var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-                .ReadForExecutionEvidence(state.Journal.JournalId, step.WriterId, step.JobName, step.SessionId);
+                .ReadForExecutionEvidence(state.Journal.JournalId, step.WriterId, step.JobName, step.SessionId, null);
             Assert.NotNull(closure); Assert.True(closure.WasExecuted);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
         }
@@ -69,9 +68,9 @@ public sealed class ExecutionControlTests
         await using var fixture = await ProviderRuntimeFixture.CreateAsync("retry-interrupted",
             retrySafe: true, retryApproved: true, maximumAttempts: 2);
         var receipt = await fixture.RunInterruptedAsync();
-        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
         var control = new ExecutionControlService(fixture.Source.Instance, fixture.Source.Database, new(),
-            fixture.Source.Lease, fixture.Service, retries);
+            fixture.Source.Lease, fixture.Service, retries, null);
         var operation = Guid.NewGuid(); var counts = fixture.Base.Counts();
         fixture.Base.Execute("CREATE TRIGGER main.control_cancel_failure BEFORE UPDATE OF status ON operations " +
             "WHEN NEW.operation_kind='execution.retry.cancel' BEGIN SELECT RAISE(" + failure +

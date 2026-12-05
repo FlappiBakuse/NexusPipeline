@@ -37,7 +37,7 @@ public sealed class HostKeyTests
     [InlineData(int.MaxValue)]
     public void RejectsUnknownOwners(int owner)
     {
-        Assert.Throws<ArgumentException>(() => new SecretFieldKey((FieldOwnerKind)owner, null, Guid.NewGuid(), "proxy-password"));
+        Assert.Throws<ArgumentException>(() => new SecretFieldKey((FieldOwnerKind)owner, null, Guid.NewGuid(), "proxy-password", default));
     }
 
     [Theory(DisplayName = "Host Does Not Accept An Arbitrary Field Or Any Extension Identity")]
@@ -47,7 +47,7 @@ public sealed class HostKeyTests
     [InlineData("proxy-password", "")]
     public void RejectsForeignFields(string field, string? extension)
     {
-        Assert.Throws<ArgumentException>(() => new SecretFieldKey(FieldOwnerKind.Host, extension, Guid.NewGuid(), field));
+        Assert.Throws<ArgumentException>(() => new SecretFieldKey(FieldOwnerKind.Host, extension, Guid.NewGuid(), field, default));
     }
 
     [Fact(DisplayName = "A Host Field Requires The Actual Nonempty Instance Identity")]

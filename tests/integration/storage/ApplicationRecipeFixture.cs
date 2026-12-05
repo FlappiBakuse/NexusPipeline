@@ -7,10 +7,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Archives;
-using NexusPipeline.Platform.Storage.Maintenance;
-using UpdateRecipe = NexusPipeline.Platform.Storage.Maintenance.UpdateRecipe;
-using UpdatePayloadManifest = NexusPipeline.Platform.Storage.Maintenance.UpdatePayloadManifest;
+using NexusPipeline.Platform.Maintenance;
+using UpdateRecipe = NexusPipeline.Platform.Maintenance.UpdateRecipe;
+using UpdatePayloadManifest = NexusPipeline.Platform.Maintenance.UpdatePayloadManifest;
 
 namespace NexusPipeline.StorageTests;
 
@@ -49,7 +48,7 @@ internal sealed class ApplicationRecipeFixture : IDisposable
             DateTimeOffset.UtcNow, binding, id, id + 1);
         var basis = Release("0.18.0", originalManifest, 1); var target = Release("0.18.1", Manifest, 3);
         Feed = new(new(HostUpdateChannel.Stable, 1, new('c', 64)), [basis, target]);
-        Payload = new UpdateManifestCodec(Contracts).Read(Manifest, target, requiredProfile: "test");
+        Payload = new UpdateManifestCodec(Contracts).Read(Manifest, target, requiredProfile: "test", archiveFiles: null);
         Recipe = JsonNode.Parse(ApplicationPayloadSeed.Recipe(Manifest))!;
         if (delta) SetDelta(basis);
     }
@@ -91,7 +90,7 @@ internal sealed class ApplicationRecipeFixture : IDisposable
             void Write(string name, byte[] bytes) { using var stream = zip.CreateEntry(name).Open(); stream.Write(bytes); }
         }
         var input = new MemoryStream(output.ToArray()); _streams.Add(input);
-        return PayloadArchive.Open(input, new(4096, 536870912), UpdateRecipe.Invalid, PayloadArchiveKind.Application);
+        return PayloadArchive.Open(input, new(4096, 536870912), UpdateRecipe.Invalid, PayloadArchiveKind.Application, default, null);
     }
 
     internal UpdateRecipe Read(PayloadArchive archive) => UpdateRecipe.Read(archive, Payload, Contracts);

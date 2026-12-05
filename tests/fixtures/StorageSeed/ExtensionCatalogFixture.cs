@@ -9,7 +9,6 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.StorageTests;
@@ -39,7 +38,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ??
             throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(Contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        Database = NexusStateDatabase.CreateFresh(Instance); Lease = InstanceLease.Acquire(Instance, Contracts);
+        Database = NexusStateDatabase.CreateFresh(Instance, null); Lease = InstanceLease.Acquire(Instance, Contracts);
         Index.PublishVerified(0, 1, []); Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
         Verifier = NewVerifier(Signer.ExportSubjectPublicKeyInfo(), stableFloor, developFloor);
         Store = NewStore(Verifier);
@@ -108,14 +107,14 @@ internal sealed class ExtensionCatalogFixture : IDisposable
     internal long Count(string table)
     {
         if (table is not ("extension_catalog_heads" or "extension_catalog_acceptances" or "operations")) throw new ArgumentException();
-        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM " + DatabaseTables.Name(table) + ";";
         return (long)command.ExecuteScalar()!;
     }
 
     internal void Sql(string sql)
     {
-        using var connection = DatabaseConnections.Open(Database.DatabasePath);
+        using var connection = DatabaseConnections.Open(Database.DatabasePath, false, true);
         using var command = connection.CreateCommand(); command.CommandText = sql; command.ExecuteNonQuery();
     }
     public void Dispose() { if (_ownsLease) Lease.Dispose(); Signer.Dispose(); }

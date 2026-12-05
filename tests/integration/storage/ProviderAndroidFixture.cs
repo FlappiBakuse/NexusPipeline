@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -49,7 +49,7 @@ internal sealed class ProviderAndroidFixture(ProviderRuntimeFixture runtime, str
             if (mumu)
             {
                 using var discovery = PreparedMuMuDiscovery.Prepare(source.Instance, new(), source.Lease, runtime.Base.Resources, image, "127.0.0.1:16384");
-                await discovery.DiscoverAsync(TimeSpan.FromSeconds(10));
+                await discovery.DiscoverAsync(TimeSpan.FromSeconds(10), default);
                 runtime.Start(discovery);
             }
             else runtime.Start();
@@ -69,7 +69,7 @@ internal sealed class ProviderAndroidFixture(ProviderRuntimeFixture runtime, str
 
     private static string CopyTool(string executable, string directory)
     {
-        var frozen = ExecutionHookImages.Capture(executable, runtime: true);
+        var frozen = ExecutionHookImages.Capture(executable, runtime: true, inputs: null);
         var image = Path.Combine(directory, Path.GetFileName(executable)); File.Copy(executable, image);
         foreach (var file in frozen.RuntimeFiles)
         {

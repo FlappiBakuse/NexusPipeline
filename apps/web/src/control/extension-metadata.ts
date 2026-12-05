@@ -9,14 +9,14 @@ export interface ExtensionMetadata extends ExtensionText {
   updatedAt: string | null;
 }
 const localeName = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-[A-Z]{2}|-[0-9]{3})?$/;
-function text(value: unknown, maximum: number, required = false): string {
+function text(value: unknown, maximum: number, required: boolean): string {
   const result = stringValue(value);
   if (result.length > maximum || required && !result.trim()) throw new TypeError('extension_text_invalid');
   return result;
 }
 function localizedText(value: unknown): ExtensionText {
   const row = objectValue(value);
-  return { displayName: text(row.displayName, 120, true), gameName: text(row.gameName, 120), summary: text(row.summary, 1024) };
+  return { displayName: text(row.displayName, 120, true), gameName: text(row.gameName, 120, false), summary: text(row.summary, 1024, false) };
 }
 export function extensionMetadata(value: unknown): ExtensionMetadata | undefined {
   if (value == null) return undefined;
@@ -33,7 +33,7 @@ export function extensionMetadata(value: unknown): ExtensionMetadata | undefined
   const tags = arrayValue(row.tags, value => text(value, 80, true));
   if (tags.length > 32 || new Set(tags).size !== tags.length) throw new TypeError('extension_tags_invalid');
   return { ...fallback, defaultLocale, locales, tags,
-    ...(row.author == null ? {} : { author: text(row.author, 120) }),
+    ...(row.author == null ? {} : { author: text(row.author, 120, false) }),
     createdAt: row.createdAt == null ? null : dateValue(row.createdAt), updatedAt: row.updatedAt == null ? null : dateValue(row.updatedAt) };
 }
 export function metadataText(metadata: ExtensionMetadata, locale: string): ExtensionText {

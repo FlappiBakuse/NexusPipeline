@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -35,9 +36,9 @@ internal sealed class PatchBatchFixture : IDisposable
         _originals = new[] { main, extra }.SelectMany(root => Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).Prepend(root))
             .ToDictionary(path => path, path => (PhysicalObjectIdentity.Read(path), File.Exists(path) ? Hash(path) : null), StringComparer.Ordinal);
         Lease = InstanceLease.Acquire(Base.Instance, new());
-        Index = new StartupJournalRecovery(Base.Instance, new(), Base.Database, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+        Index = new StartupJournalRecovery(Base.Instance, new(), Base.Database, new(Base.Root, Path.Combine(Base.Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
         Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
-        Service = new(Base.Instance, Base.Database, new(), Lease, Resources);
+        Service = new(Base.Instance, Base.Database, new(), Lease, Resources, null);
     }
 
     internal PatchBatchItem[] Request(Guid operation, bool noChange = false) => [

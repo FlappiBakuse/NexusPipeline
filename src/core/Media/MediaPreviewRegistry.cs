@@ -165,6 +165,13 @@ public sealed class MediaPreview : IDisposable
     private readonly MediaPreviewRegistry _owner;
     public Guid PreviewId { get; }
     internal MediaPreview(MediaPreviewRegistry owner, Guid previewId) { _owner = owner; PreviewId = previewId; }
-    public ValueTask<PreviewImage> CaptureAsync(CancellationToken cancellationToken = default) => _owner.CaptureAsync(PreviewId, cancellationToken);
+    public ValueTask<PreviewImage> CaptureAsync(CancellationToken cancellationToken) => _owner.CaptureAsync(PreviewId, cancellationToken);
     public void Dispose() => _owner.Close(PreviewId);
+}
+
+public enum PreviewAvailability { WaitingForGame, WindowNotReady, EmulatorNotReady, Unavailable }
+
+public sealed class PreviewUnavailableException(PreviewAvailability state) : Exception("media_preview_not_ready")
+{
+    public PreviewAvailability State { get; } = state;
 }

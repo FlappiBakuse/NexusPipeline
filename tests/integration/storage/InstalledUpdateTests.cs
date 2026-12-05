@@ -4,8 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -29,7 +29,7 @@ public sealed class InstalledUpdateTests
         using (var fixture = new MaintenanceBinaryFixture(failCandidateStartup: failure, published: inputs, installed: installed))
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!);
+            var source = new UpdateSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
             Assert.NotNull(source.Installation);
             var old = fixture.Start();
             var line = await old.StandardOutput.ReadLineAsync(deadline.Token);

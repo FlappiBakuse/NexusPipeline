@@ -8,10 +8,11 @@ using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -178,7 +179,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         var ready = Path.Combine(fixture.Root, "necessary-writer-ready.json");
         var writer = job.Start(executable, [ready, "necessary-writer"], fixture.Root, fixture.Plan.InstanceId, fixture.Plan.JournalId, identity =>
-            PersistIdentity(Path.Combine(fixture.Root, "necessary-writer-identity.json"), identity));
+            PersistIdentity(Path.Combine(fixture.Root, "necessary-writer-identity.json"), identity), null);
         await ReadReport(ready);
         var family = ObserveFamily(job);
         using (var process = Process.GetProcessById(primary.ProcessId))
@@ -210,7 +211,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
     {
         var executable = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE") ?? throw new InvalidOperationException();
         return job.Start(executable, ["configuration", mode, input, point, report], fixture.Root, fixture.Plan.InstanceId, fixture.Plan.JournalId,
-            identity => PersistIdentity(Path.Combine(fixture.Root, identityFile), identity));
+            identity => PersistIdentity(Path.Combine(fixture.Root, identityFile), identity), null);
     }
 
     private static async Task<JsonElement> RecoverAgain(Fixture fixture, string input)
@@ -351,7 +352,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), "crash-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var targetParent = Path.Combine(root, "configuration");
         Directory.CreateDirectory(targetParent);
         var target = Path.Combine(targetParent, "target");
@@ -369,7 +370,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture-subject", new string('a', 64), "configuration.exchange");
         var plan = new FrozenConfigurationExchange(instance.InstanceId, operation.OperationId, Guid.NewGuid(), JournalKind.ConfigExchange,
             target, PhysicalObjectIdentity.Read(targetParent), archive.Capture(target, CancellationToken.None), archive.Capture(candidate, CancellationToken.None));
-        using var preparedPlan = new ConfigurationPlanCodec(instance, contracts, blobs).Freeze(plan);
+        using var preparedPlan = new ConfigurationPlanCodec(instance, blobs).Freeze(plan);
         var reference = preparedPlan.Reference;
         var registry = new OperationRecoveryStore(database);
         var actions = new Dictionary<string, FileEffectAction>
@@ -379,7 +380,7 @@ public sealed class ConfigurationCrashTests(ITestOutputHelper output)
         };
         var effects = actions.Select(item => new FileEffect(plan.JournalId, item.Key, item.Value, FileEffectState.Pending, reference.Sha256, null)).ToArray();
         if (initializeJournal) registry.AcceptPrepared(operation, new(plan.JournalId, operation.OperationId, plan.Kind, JournalPhase.Prepared, 1,
-            reference.RelativePath, reference.Sha256, ["configuration:fixture"]), effects, DateTimeOffset.UtcNow);
+            reference.RelativePath, reference.Sha256, ["configuration:fixture"]), effects, DateTimeOffset.UtcNow, null);
         var journal = new
         {
             format = "nexus.execution.journal", version = 1, instanceId = instance.InstanceId, journalId = plan.JournalId, operationId = operation.OperationId,

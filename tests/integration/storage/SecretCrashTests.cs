@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -34,10 +35,10 @@ public sealed class SecretCrashTests
         var operationId = report.GetProperty("operationId").GetGuid();
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
-        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup"), new JournalStartupAdmission(instance, new(), roots));
-        var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+        var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
-        var store = new SecretFieldStore(instance, database);
+        var store = new SecretFieldStore(instance, database, null);
         using var value = new SecretValue(synthetic);
         var original = await store.GetStateAsync(key, default);
         Assert.Equal(published, original.IsConfigured);

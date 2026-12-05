@@ -5,9 +5,9 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -35,7 +35,7 @@ internal sealed class StoreMirrorRuntime : IAsyncDisposable
         var trust = new ExtensionReleaseTrust(new Dictionary<string, byte[]> { ["fixture-only"] = Owner.Signer.ExportSubjectPublicKeyInfo() },
             ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1);
         Runtime = new(Owner.Instance, Owner.Database, Owner.Lease, Owner.Contracts, Roots, Owner.Resources, Owner.Index, new(), trust);
-        Runtime.ConfigurePorts(new(null, null, null, null, null, null));
+        Runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
         Service = new(Owner.Instance, Owner.Database, Owner.Lease, Owner.Contracts, Roots, Owner.Resources, Owner.Index, Runtime, mirror.Client);
     }
 

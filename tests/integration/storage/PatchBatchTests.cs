@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,9 +9,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -25,20 +26,20 @@ public sealed class PatchBatchTests
         var request = fixture.Request(Guid.NewGuid());
         var originals = request.Select(item => fixture.SavedText(item.Address, item.RelativePath)).ToArray();
         var fingerprints = fixture.Fingerprints();
-        using var preview = fixture.Service.Preview("fixture", request);
+        using var preview = fixture.Service.Preview("fixture", request, null);
         Assert.Equal(3, preview.DocumentCount); Assert.Equal(2, preview.ResourceCount); Assert.True(preview.HasChanges);
         Assert.Equal(fingerprints, fixture.Fingerprints());
         Assert.DoesNotContain("fixture-private", JsonSerializer.Serialize(preview));
-        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
         Assert.True(result.IsNew); Assert.Equal(new[] { "extra", "main" }, result.Items.Select(item => item.Saved.Address.ResourceId));
         for (var index = 0; index < request.Length; index++)
             Assert.Equal(originals[index].Replace("true", "false", StringComparison.Ordinal), fixture.SavedText(request[index].Address, request[index].RelativePath));
         fixture.AssertSavedBaselines(2);
         Assert.Equal(preview.OperationId, result.OperationId);
         var reopened = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new()));
-        var replay = new PatchBatchService(fixture.Base.Instance, reopened, new(), fixture.Lease, fixture.Resources)
-            .Apply("fixture", request, DateTimeOffset.UtcNow);
+            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null);
+        var replay = new PatchBatchService(fixture.Base.Instance, reopened, new(), fixture.Lease, fixture.Resources, null)
+            .Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         AssertReplay(result, replay);
     }
 
@@ -83,7 +84,7 @@ public sealed class PatchBatchTests
             _ => fixture.EditWire(request[2], "sourceSha256", new string('b', 64))
         };
         var before = fixture.Fingerprints();
-        Assert.Throws<ConfigurationException>(() => fixture.Service.Preview("fixture", request));
+        Assert.Throws<ConfigurationException>(() => fixture.Service.Preview("fixture", request, null));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(1);
     }
 
@@ -110,7 +111,7 @@ public sealed class PatchBatchTests
             _ => request[1] with { Contract = request[1].Contract with { Revision = 2 } }
         };
         var before = fixture.Fingerprints();
-        Assert.Throws<ConfigurationException>(() => fixture.Service.Preview("fixture", request));
+        Assert.Throws<ConfigurationException>(() => fixture.Service.Preview("fixture", request, null));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(1);
     }
 
@@ -120,20 +121,20 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid());
         var source = fixture.Base.Revisions.Read(fixture.Main)!.Tree.Entries.Single(item => item.RelativePath == "one.jsonc");
-        var preview = fixture.Service.Preview("fixture", request);
+        var preview = fixture.Service.Preview("fixture", request, null);
         try
         {
             Assert.Throws<IOException>(() => File.Delete(Path.Combine(fixture.Content, source.Sha256 + ".bin")));
             var memory = System.Runtime.InteropServices.MemoryMarshal.AsMemory(request[0].PatchBytes);
             memory.Span.Fill(0);
             request[1] = request[1] with { Access = request[1].Access with { Write = [] }, RelativePath = "other.yaml" };
-            fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+            fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
             Assert.Contains("\"flag\":false", fixture.SavedText(fixture.Main, "one.jsonc"));
             Assert.Contains("flag: false", fixture.SavedText(fixture.Main, "two.yaml"));
             fixture.AssertSavedBaselines(2);
         }
         finally { preview.Dispose(); }
-        Assert.Throws<ObjectDisposedException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow));
+        Assert.Throws<ObjectDisposedException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default));
         File.Delete(Path.Combine(fixture.Content, source.Sha256 + ".bin"));
     }
 
@@ -149,7 +150,7 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid());
         var source = fixture.Base.Revisions.Read(fixture.Main)!.Tree.Entries.Single(item => item.RelativePath == "one.jsonc");
-        fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
+        fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         File.Delete(Path.Combine(fixture.Content, source.Sha256 + ".bin"));
         var altered = request.ToArray();
         if (difference == "order") Array.Reverse(altered);
@@ -157,8 +158,8 @@ public sealed class PatchBatchTests
         if (difference == "access") altered[0] = altered[0] with { Access = altered[0].Access with { Read = [new(new([]), true)] } };
         if (difference == "contract") altered[2] = altered[2] with { Contract = altered[2].Contract with { Revision = 2 } };
         if (difference == "path") altered[2] = altered[2] with { RelativePath = "another.json" };
-        var service = new PatchBatchService(fixture.Base.Instance, fixture.Base.Database, new(), fixture.Lease, fixture.Resources);
-        Assert.Throws<OperationConflictException>(() => service.Apply(difference == "subject" ? "other-subject" : "fixture", altered, DateTimeOffset.UtcNow));
+        var service = new PatchBatchService(fixture.Base.Instance, fixture.Base.Database, new(), fixture.Lease, fixture.Resources, null);
+        Assert.Throws<OperationConflictException>(() => service.Apply(difference == "subject" ? "other-subject" : "fixture", altered, DateTimeOffset.UtcNow, default, null));
         fixture.AssertSavedBaselines(2);
     }
 
@@ -168,14 +169,14 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid());
         var old = fixture.Base.Revisions.Read(fixture.Main)!.Tree;
-        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         ConfigurationRevisionBatch newer = new([fixture.Base.Capture("main", "newer-main", 2), fixture.Base.Capture("extra", "newer-extra", 2)]);
         fixture.Base.Save(newer);
         foreach (var entry in old.Entries.Where(entry => entry.Kind == FileObjectKind.File && entry.RelativePath != "opaque.bin"))
             File.Delete(Path.Combine(fixture.Content, entry.Sha256 + ".bin"));
         fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
-        var replay = new PatchBatchService(fixture.Base.Instance, fixture.Base.Database, new(), fixture.Lease, fixture.Resources)
-            .Apply("fixture", request, DateTimeOffset.UtcNow);
+        var replay = new PatchBatchService(fixture.Base.Instance, fixture.Base.Database, new(), fixture.Lease, fixture.Resources, null)
+            .Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         AssertReplay(result, replay);
         fixture.AssertSavedBaselines(3);
         foreach (var change in newer.Changes)
@@ -191,7 +192,7 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid());
         var old = fixture.Base.Revisions.Read(fixture.Main)!.Tree.Entries.Single(item => item.RelativePath == "one.jsonc");
-        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         var definitions = new AutomationDefinitionStore(fixture.Base.Database); var catalog = definitions.Read();
         var binding = catalog.Bindings.Single(item => item.Id == fixture.Base.Binding);
         var user = catalog.Users.Single(item => item.Id == binding.UserId);
@@ -210,9 +211,9 @@ public sealed class PatchBatchTests
         File.Delete(Path.Combine(fixture.Content, old.Sha256 + ".bin"));
         var before = fixture.Fingerprints();
         var database = NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new()));
-        var replay = new PatchBatchService(fixture.Base.Instance, database, new(), fixture.Lease, fixture.Resources)
-            .Apply("fixture", request, DateTimeOffset.UtcNow);
+            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null);
+        var replay = new PatchBatchService(fixture.Base.Instance, database, new(), fixture.Lease, fixture.Resources, null)
+            .Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         AssertReplay(result, replay);
         Assert.Equal(before, fixture.Fingerprints()); fixture.VerifyOriginal();
     }
@@ -224,19 +225,19 @@ public sealed class PatchBatchTests
     public void RevertsBatchFailure(string table, string when)
     {
         using var fixture = new PatchBatchFixture();
-        using var prepared = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()));
+        using var prepared = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()), null);
         var (batch, operation) = prepared.Use((frozen, identity, _) => (frozen, identity));
         var initial = batch.Changes.Select(change => fixture.Base.Revisions.Read(change.Address)!).ToArray();
         var previous = initial.SelectMany(saved => ContentReferences(saved.Tree)).ToHashSet();
         var candidates = batch.Changes.SelectMany(change => ContentReferences(change.Tree)).Concat(previous).ToHashSet();
         var triggerName = NexusPipeline.Platform.Storage.Sqlite.DatabaseTables.Name(table).Split('.')[0] + ".fixture_patch_fail";
         fixture.Base.Execute($"CREATE TRIGGER {triggerName} BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
-        try { Assert.Throws<SqliteException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow)); }
+        try { Assert.Throws<SqliteException>(() => fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default)); }
         finally { fixture.Base.Execute("DROP TRIGGER " + triggerName + ";"); }
         fixture.AssertSavedBaselines(1);
         foreach (var saved in initial) AssertSnapshot(saved, fixture.Base.Revisions.Read(saved.Address)!);
         Assert.Null(fixture.Base.Batches.Lookup(operation, batch));
-        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default);
         Assert.True(result.IsNew); Assert.Equal(operation.OperationId, result.OperationId);
         foreach (var change in batch.Changes)
         {
@@ -245,7 +246,7 @@ public sealed class PatchBatchTests
             AssertSnapshot(item.Saved, fixture.Base.Revisions.Read(change.Address)!);
         }
         fixture.AssertSavedBaselines(2);
-        AssertReplay(result, fixture.Service.Commit(prepared, DateTimeOffset.UtcNow));
+        AssertReplay(result, fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default));
     }
 
     [Theory(DisplayName = "Damaged Patch Batch Result Metadata Is Rejected On An Isolated Startup Diagnostic Copy")]
@@ -258,7 +259,7 @@ public sealed class PatchBatchTests
     public void PreservesDamagedResults(string damage)
     {
         using var fixture = new PatchBatchFixture();
-        var operation = Guid.NewGuid(); fixture.Service.Apply("fixture", fixture.Request(operation), DateTimeOffset.UtcNow);
+        var operation = Guid.NewGuid(); fixture.Service.Apply("fixture", fixture.Request(operation), DateTimeOffset.UtcNow, default, null);
         var id = operation.ToString("D");
         fixture.Base.Execute(damage switch
         {
@@ -271,7 +272,7 @@ public sealed class PatchBatchTests
         });
         var before = fixture.Fingerprints();
         Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new())));
+            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);
     }
 
@@ -281,13 +282,13 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var operation = Guid.NewGuid(); var request = fixture.Request(operation); var altered = request.ToArray();
         altered[0] = altered[0] with { Access = altered[0].Access with { Read = [new(new([]), true)] } };
-        using var different = fixture.Service.Preview("fixture", altered);
+        using var different = fixture.Service.Preview("fixture", altered, null);
         var replacementDigest = different.Use((batch, _, _) => Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(
-            batch.Changes.Select(change => new { change.Address, Digest = change.SourceRequestDigest }).ToArray()))));
-        fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
+            batch.Changes.Select(change => new { change.Address, Digest = change.SourceRequestDigest }).ToArray(), null))));
+        fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         fixture.Base.Execute($"UPDATE main.configuration_batch_results SET source_request_digest='{replacementDigest}' WHERE operation_id='{operation:D}';");
         var before = fixture.Fingerprints();
-        Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", altered, DateTimeOffset.UtcNow));
+        Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", altered, DateTimeOffset.UtcNow, default, null));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);
     }
 
@@ -298,13 +299,13 @@ public sealed class PatchBatchTests
     public void RequiresWholeAdmission(string reason)
     {
         using var fixture = new PatchBatchFixture();
-        using var preview = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()));
+        using var preview = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()), null);
         using var conflict = reason == "resource" ? fixture.Resources.TryAcquire(Guid.NewGuid(),
             [new(ConfigurationRevisionService.ResourceKey(fixture.Extra), ResourceClaimMode.Mutation)]).Lease : null;
         if (reason == "closing") fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
         if (reason == "recovery") fixture.Index.BlockUnknown("fixture_unknown");
         var before = fixture.Fingerprints();
-        Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow));
+        Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default));
         Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(1);
     }
 
@@ -314,7 +315,7 @@ public sealed class PatchBatchTests
     public void RejectsStalePreflight(string changed)
     {
         using var fixture = new PatchBatchFixture();
-        using var preview = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()));
+        using var preview = fixture.Service.Preview("fixture", fixture.Request(Guid.NewGuid()), null);
         if (changed == "snapshot") fixture.Base.Save(new([fixture.Base.Capture("extra", "newer", 1)]));
         else
         {
@@ -326,7 +327,7 @@ public sealed class PatchBatchTests
         var (batch, operation) = preview.Use((frozen, identity, _) => (frozen, identity));
         var before = batch.Changes.Select(change => fixture.Base.Revisions.Read(change.Address)!).ToArray();
         Assert.Equal(changed == "snapshot" ? "configuration_revision_conflict" : "configuration_binding_revision_conflict",
-            Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow)).Message);
+            Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default)).Message);
         Assert.Null(fixture.Base.Batches.Lookup(operation, batch));
         foreach (var saved in before) AssertSnapshot(saved, fixture.Base.Revisions.Read(saved.Address)!);
         fixture.VerifyOriginal();
@@ -338,7 +339,7 @@ public sealed class PatchBatchTests
         using var fixture = new PatchBatchFixture();
         var request = fixture.Request(Guid.NewGuid(), noChange: true);
         var before = request.Select(item => fixture.SavedText(item.Address, item.RelativePath)).ToArray();
-        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
         Assert.All(result.Items, item => { Assert.False(item.HasChanges); Assert.Equal(1, item.Saved.Revision); });
         for (var index = 0; index < request.Length; index++) Assert.Equal(before[index], fixture.SavedText(request[index].Address, request[index].RelativePath));
         var raw = fixture.Base.Capture("main", "{\"flag\":true,\"arbitrary\":\"raw\"}", 1);

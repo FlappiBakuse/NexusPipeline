@@ -3,10 +3,10 @@ using System.Text.Json.Nodes;
 using System.IO.Compression;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Execution.Judgement;
 
 namespace NexusPipeline.StorageTests;
@@ -87,7 +87,7 @@ internal static class MaaInitializationSource
             if (!running.IsCompleted)
             {
                 var state = catalog.Lease.PublishExecution(() => AttemptWriterState.Read(catalog.Instance, catalog.Database, new(), journal));
-                new ExecutionCancellationStore(catalog.Instance, catalog.Database, new(), catalog.Lease).Cancel(
+                new ExecutionCancellationStore(catalog.Instance, catalog.Database, new(), catalog.Lease, null).Cancel(
                     ExecutionCancellationStore.Identity(Guid.NewGuid(), "fixture", journal, state.Journal.OperationId,
                         Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), journal, DateTimeOffset.UtcNow);
             }

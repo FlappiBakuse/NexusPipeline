@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
@@ -6,9 +7,9 @@ using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Settings;
 
 internal static class WorkCrashFixture
 {
@@ -33,10 +34,10 @@ internal static class WorkCrashFixture
         if (instance != input.Instance) return 2;
         using var lease = InstanceLease.Acquire(instance, contracts);
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(path)!, "child-inspection"),
-            new JournalStartupAdmission(instance, contracts, input.Roots));
-        var index = new StartupJournalRecovery(instance, contracts, database, input.Roots).Recover(lease);
+            new JournalStartupAdmission(instance, contracts, input.Roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, contracts, database, input.Roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var activator = new ExtensionActivator(contracts, lease, resources);
+        var activator = new ExtensionActivator(contracts, lease, resources, null);
         var verifier = new ExtensionCatalogVerifier(contracts, new StoreTrustPolicy(
             new Dictionary<string, byte[]> { ["fixture-only"] = input.PublicKey }, new("https://store.example.test/metadata/store/1/"),
             [new Uri("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", "0.1.0"));
@@ -83,16 +84,16 @@ internal static class WorkCrashFixture
             {
                 new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
                 new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Reference)
-            }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operation))));
+            }.Concat(PhysicalResourceAdmission.Read(target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(ExtensionWorkspacePath.For(target, operation), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
             using var root = resources.TryAcquire(operation, claims).Lease ?? throw new IOException("fixture_root_unavailable");
             using var package = action == PayloadAction.Remove ? null : VerifiedExtensionPackage.Prepare(catalog,
                 ExtensionStoreChannel.Stable, operation, root, "fixture-plugin", input.Archive, contracts, default);
             var candidate = package?.CaptureCandidate(root, new(instance, contracts), default);
             using var prepared = PreparedExtensionPayload.Prepare(instance, database, lease, resources, index, root,
                 action, "fixture-plugin", action == PayloadAction.Install ? 0 : 1, settings.Read().Revision,
-                candidate, input.Roots, contracts, "local", default);
-            var accepted = new PayloadApplyAcceptance(instance, contracts, database, input.Roots).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
-            _ = await new PayloadApplySession(instance, database, lease, contracts, input.Roots, activator).ApplyAsync(prepared, default);
+                candidate, input.Roots, contracts, "local", default, false, null, null);
+            var accepted = new PayloadApplyAcceptance(instance, contracts, database, input.Roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
+            _ = await new PayloadApplySession(instance, database, lease, contracts, input.Roots, activator, null).ApplyAsync(prepared, default);
             ExtensionProjectionPublication.PublishIfDirty(instance, database, lease, contracts, input.Roots, resources, index);
             return accepted;
         }

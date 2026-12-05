@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.StorageTests;
 
@@ -46,7 +47,7 @@ internal sealed class WorkCleanupFixture : IAsyncDisposable
     }
 
     internal ValueTask<CleanupAcceptanceResult> RunAsync(Guid operationId, Guid? previous = null, BlobReference? previousPlan = null)
-        => Service().RunPageAsync(operationId, "local", Producer.Plan.JournalId, Producer.PlanReference, previous, previousPlan, default);
+        => Service().RunPageAsync(operationId, "local", Producer.Plan.JournalId, Producer.PlanReference, previous, previousPlan, default, null);
 
     internal FrozenFileCleanup DirectPage(Guid operationId)
     {

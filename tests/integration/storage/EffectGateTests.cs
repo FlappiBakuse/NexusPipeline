@@ -105,7 +105,7 @@ public sealed class EffectGateTests
         var sealedGate = gate.SealUnentered(journal, gate.Read(journal.JournalId).Revision);
         var registry = new OperationRecoveryStore(database);
         var substitute = journal with { JournalId = Guid.NewGuid() };
-        var replay = registry.AcceptPrepared(operation, substitute, [], DateTimeOffset.UtcNow);
+        var replay = registry.AcceptPrepared(operation, substitute, [], DateTimeOffset.UtcNow, null);
         Assert.False(replay.Acceptance.IsNew);
         Assert.Equal(operation.OperationId, replay.Acceptance.OperationId);
         Assert.Equal(journal.JournalId, replay.JournalId);
@@ -124,12 +124,12 @@ public sealed class EffectGateTests
             $"blobs/plans/{digest}.json", digest, ["fixture:rollback"]);
         var registry = new OperationRecoveryStore(database);
         Assert.Throws<ArgumentException>(() => registry.AcceptPrepared(operation, journal,
-            [new(journal.JournalId, "invalid step", FileEffectAction.InstallCandidate, FileEffectState.Pending, digest, null)], DateTimeOffset.UtcNow));
+            [new(journal.JournalId, "invalid step", FileEffectAction.InstallCandidate, FileEffectState.Pending, digest, null)], DateTimeOffset.UtcNow, null));
         Assert.Null(registry.FindJournal(journal.JournalId));
         var gate = new PersistentEffectGate(database);
         Assert.Equal("effect_gate_missing", Assert.Throws<IOException>(() => gate.Read(journal.JournalId)).Message);
         Assert.Empty(new FileEffectOutbox(database).Read(journal.JournalId));
-        var accepted = registry.AcceptPrepared(operation, journal, [], DateTimeOffset.UtcNow);
+        var accepted = registry.AcceptPrepared(operation, journal, [], DateTimeOffset.UtcNow, null);
         Assert.True(accepted.Acceptance.IsNew);
         Assert.Equal(journal.JournalId, accepted.JournalId);
         AssertGate(gate.Read(journal.JournalId), database, journal, EffectGateState.Unentered);
@@ -142,7 +142,7 @@ public sealed class EffectGateTests
         var gate = new PersistentEffectGate(database);
         var entered = gate.Enter(journal, gate.Read(journal.JournalId).Revision);
         var applying = journal with { Phase = JournalPhase.Applying, Revision = journal.Revision + 1 };
-        new OperationRecoveryStore(database).Advance(applying, journal.Revision);
+        new OperationRecoveryStore(database).Advance(applying, journal.Revision, null, false);
         Assert.Equal("effect_gate_journal_binding_changed", Assert.Throws<IOException>(() => gate.Enter(journal, entered.Revision)).Message);
         Assert.Equal("effect_gate_journal_binding_changed", Assert.Throws<IOException>(() => gate.SealUnentered(applying, entered.Revision)).Message);
         Assert.Equal(entered, gate.Read(journal.JournalId));
@@ -162,13 +162,13 @@ public sealed class EffectGateTests
         var evidence = new NoEffectEvidence(true, false, false, false);
         var outbox = new FileEffectOutbox(database);
         Assert.Empty(outbox.Read(journal.JournalId));
-        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(applying, 1)).Message);
-        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(committed, 1, evidence)).Message);
+        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(applying, 1, null, false)).Message);
+        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(committed, 1, evidence, false)).Message);
         AssertPending(database, journal);
         var gate = new PersistentEffectGate(database);
         gate.SealUnentered(journal, gate.Read(journal.JournalId).Revision);
-        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(applying, 1)).Message);
-        registry.Advance(committed, 1, evidence);
+        Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(() => registry.Advance(applying, 1, null, false)).Message);
+        registry.Advance(committed, 1, evidence, false);
         AssertRegistration(registry, committed);
         Assert.Empty(registry.ReadSnapshot().Isolations);
         Assert.Empty(outbox.Read(journal.JournalId));
@@ -184,17 +184,17 @@ public sealed class EffectGateTests
             $"blobs/plans/{digest}.json", digest, ["fixture:effect-start"]);
         var effect = new FileEffect(journal.JournalId, "install", FileEffectAction.InstallCandidate, FileEffectState.Pending, digest, null);
         var registry = new OperationRecoveryStore(database);
-        registry.AcceptPrepared(operation, journal, [effect], DateTimeOffset.UtcNow);
+        registry.AcceptPrepared(operation, journal, [effect], DateTimeOffset.UtcNow, null);
         var outbox = new FileEffectOutbox(database);
         var receipt = new string('d', 64);
-        void Start() => outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Pending, FileEffectState.Started, receipt);
+        void Start() => outbox.Record(journal.JournalId, effect.StepId, FileEffectState.Pending, FileEffectState.Started, receipt, null);
         Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(Start).Message);
         Assert.Equal(effect, Assert.Single(outbox.Read(journal.JournalId)));
         var gate = new PersistentEffectGate(database);
         gate.Enter(journal, gate.Read(journal.JournalId).Revision);
         Assert.Equal("effect_gate_decision_required", Assert.Throws<IOException>(Start).Message);
         Assert.Equal(effect, Assert.Single(outbox.Read(journal.JournalId)));
-        registry.Advance(journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1);
+        registry.Advance(journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1, null, false);
         Start();
         Assert.Equal(effect with { State = FileEffectState.Started, ReceiptDigest = receipt }, Assert.Single(outbox.Read(journal.JournalId)));
     }
@@ -218,8 +218,8 @@ public sealed class EffectGateTests
         }
         Assert.Equal("effect_gate_state_revision_unbound", Assert.Throws<IOException>(() => new PersistentEffectGate(database).Read(journal.JournalId)).Message);
         var registry = new OperationRecoveryStore(database);
-        Assert.Throws<IOException>(() => registry.Advance(journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1));
-        Assert.Throws<IOException>(() => registry.Advance(journal with { Phase = JournalPhase.Committed, Revision = 2 }, 1, new(true, false, false, false)));
+        Assert.Throws<IOException>(() => registry.Advance(journal with { Phase = JournalPhase.Applying, Revision = 2 }, 1, null, false));
+        Assert.Throws<IOException>(() => registry.Advance(journal with { Phase = JournalPhase.Committed, Revision = 2 }, 1, new(true, false, false, false), false));
         AssertPending(database, journal);
     }
 
@@ -254,7 +254,7 @@ public sealed class EffectGateTests
         var digest = new string('c', 64);
         var journal = new RegisteredJournal(Guid.NewGuid(), operation.OperationId, kind, JournalPhase.Prepared, 1,
             $"blobs/plans/{digest}.json", digest, ["fixture:effect-gate"]);
-        var accepted = new OperationRecoveryStore(database).AcceptPrepared(operation, journal, [], DateTimeOffset.UtcNow);
+        var accepted = new OperationRecoveryStore(database).AcceptPrepared(operation, journal, [], DateTimeOffset.UtcNow, null);
         Assert.True(accepted.Acceptance.IsNew);
         return (database, journal, operation);
     }

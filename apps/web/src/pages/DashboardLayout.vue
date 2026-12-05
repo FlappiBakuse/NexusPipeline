@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import type { DashboardCard } from '../control/interface';
 import { t } from '../app/locale';
 const props = defineProps<{

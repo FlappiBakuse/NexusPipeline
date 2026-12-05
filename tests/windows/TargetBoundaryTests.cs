@@ -25,8 +25,8 @@ public sealed class TargetBoundaryTests
                 Guid.NewGuid(), Guid.NewGuid(), _ => { }, attemptOutput);
             await Ready(input.Marker + "-attempt");
             Assert.True(await attemptJob.StopAsync(TimeSpan.FromSeconds(10)));
-            Assert.NotNull(await attemptJob.AwaitRootAsync(attempt, TimeSpan.FromSeconds(10)));
-            Assert.Null(await targetJob.AwaitRootAsync(external, TimeSpan.FromMilliseconds(50)));
+            Assert.NotNull(await attemptJob.AwaitRootAsync(attempt, TimeSpan.FromSeconds(10), default));
+            Assert.Null(await targetJob.AwaitRootAsync(external, TimeSpan.FromMilliseconds(50), default));
         }
         finally
         {

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
@@ -7,9 +8,9 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -31,7 +32,7 @@ public sealed class ExecutionSequentialTests
         Assert.Equal(fixture.Steps.Select(step => step.StepId), fixture.State.Steps.Select(step => step.StepId));
         fixture.Terminal.FreezeDispatch(fixture.ParentId, interrupted: false); fixture.Terminal.CloseUndispatched(fixture.ParentId);
         fixture.Terminal.MarkApplied(fixture.ParentId);
-        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Completed, "execution_completed");
+        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Completed, "execution_completed", null, null);
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
         Assert.All(fixture.State.Coverage, item => Assert.Equal(StepCompletionKind.Collected, item.Kind));
         Assert.Equal(3, fixture.Base.Count("journal_writer_job_roots")); Assert.Equal(3, fixture.Base.Count("journal_writer_job_closures"));
@@ -71,7 +72,7 @@ public sealed class ExecutionSequentialTests
         else { first.Start(); await Ready(fixture.Marker + ".output-ready"); }
         Cancel(fixture); fixture.Terminal.CloseUndispatched(fixture.ParentId); await first.Stop(); await first.Collect();
         fixture.Terminal.MarkApplied(fixture.ParentId);
-        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Cancelled, "execution_cancel_requested");
+        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Cancelled, "execution_cancel_requested", null, null);
         Assert.Equal(unstarted ? EngineOutcome.NotStarted : EngineOutcome.Unknown, receipt.Facts.Engine);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(1, fixture.Base.Count("journal_writer_jobs")); Assert.Equal(unstarted ? 0 : 1, fixture.Base.Count("journal_writer_job_roots"));
@@ -93,16 +94,16 @@ public sealed class ExecutionSequentialTests
         if (cancelFirst)
         {
             Cancel(fixture); var before = source.Snapshot();
-            Assert.Throws<IOException>(() => new ConfigurationWriterProcess(source.Instance, source.Lease, scope));
+            Assert.Throws<IOException>(() => new ConfigurationWriterProcess(source.Instance, source.Lease, scope, null, false));
             var after = source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
             Assert.Equal(1, fixture.Base.Count("journal_writer_jobs"));
         }
         else
         {
-            using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope);
+            using var writer = new ConfigurationWriterProcess(source.Instance, source.Lease, scope, null, false);
             var state = fixture.State; var job = state.Steps[1];
             var binding = StepResultCodec.Binding(state.Latest.Root, job);
-            using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, writer);
+            using var collector = new StepEvidenceCollector(source.Instance, source.Database, new(), source.Lease, binding, writer, null, null, null, null, null, null);
             Cancel(fixture);
             Assert.Throws<IOException>(() => collector.Start());
             var stopped = await writer.StopAsync(TimeSpan.FromSeconds(10));
@@ -112,7 +113,7 @@ public sealed class ExecutionSequentialTests
             Assert.Equal(2, fixture.Base.Count("journal_writer_job_closures"));
         }
         fixture.Terminal.CloseUndispatched(fixture.ParentId); fixture.Terminal.MarkApplied(fixture.ParentId);
-        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Cancelled, DispatchIntentCodec.Reason);
+        var receipt = fixture.Terminal.Commit(fixture.ParentId, LifecycleOutcome.Cancelled, DispatchIntentCodec.Reason, null, null);
         Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal(cancelFirst ? 2 : 1, fixture.State.Coverage.Count(item => item.Kind == StepCompletionKind.NotDispatched));
     }
@@ -131,10 +132,10 @@ public sealed class ExecutionSequentialTests
         fixture.Terminal.PrepareStopped(fixture.ParentId, terminal, reason);
         Assert.Equal(EffectGateState.Sealed, fixture.State.Gate.State); Assert.Equal(JournalPhase.Prepared, fixture.State.Journal.Phase);
         Assert.Equal(actualEmptyJob ? 1 : 0, fixture.Base.Count("journal_writer_jobs")); Assert.Equal(0, fixture.Base.Count("journal_writer_job_roots"));
-        var receipt = fixture.Terminal.CommitPreparedStop(fixture.ParentId, terminal, reason);
+        var receipt = fixture.Terminal.CommitPreparedStop(fixture.ParentId, terminal, reason, null, null);
         Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine); Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
         Assert.Equal(terminal, receipt.Facts.Lifecycle); Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery);
-        Assert.Equal(receipt, fixture.Terminal.CommitPreparedStop(fixture.ParentId, terminal, reason));
+        Assert.Equal(receipt, fixture.Terminal.CommitPreparedStop(fixture.ParentId, terminal, reason, null, null));
         Assert.Equal(1, fixture.Base.Count("attempt_receipts")); Assert.Equal(JournalPhase.Committed, fixture.State.Journal.Phase);
     }
 
@@ -158,9 +159,9 @@ public sealed class ExecutionSequentialTests
         var result = new EnteredAttemptRecovery(new EnteredRecoverySession(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease,
             fixture.ParentId, () =>
             {
-                var observed = new JournalWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(fixture.ParentId);
+                var observed = new JournalWriterStore(fixture.Source.Database).ObserveForCurrentExecutor(fixture.ParentId, null);
                 return new(fixture.Source.Instance.InstanceId, fixture.ParentId, observed.IsComplete, observed.State);
-            })).Recover();
+            })).Recover(false);
         var recovered = fixture.State;
         Assert.Equal(JournalRecoveryResult.Restored, result); Assert.Equal(JournalPhase.Committed, recovered.Journal.Phase);
         Assert.Equal(1, fixture.Base.Count("journal_writer_jobs"));
@@ -196,7 +197,7 @@ public sealed class ExecutionSequentialTests
     private static void Cancel(ExecutionSequentialFixture fixture)
     {
         var state = fixture.State;
-        new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).Cancel(
+        new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), ExecutionSequentialFixture.Subject, fixture.ParentId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), fixture.ParentId, PlanBuilderFixture.CreatedAt);
     }

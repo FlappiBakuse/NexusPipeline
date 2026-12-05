@@ -3,8 +3,8 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -36,7 +36,7 @@ public sealed class ProviderPublicationTests
         var terminal = fixture.TerminalStore;
         terminal.RecordCollected(fixture.Parent, proof);
         terminal.CloseUndispatched(fixture.Parent); terminal.MarkApplied(fixture.Parent);
-        var receipt = terminal.Commit(fixture.Parent, LifecycleOutcome.Cancelled, "execution_cancel_requested");
+        var receipt = terminal.Commit(fixture.Parent, LifecycleOutcome.Cancelled, "execution_cancel_requested", null, null);
         var state = fixture.State;
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle);
         Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
@@ -82,7 +82,7 @@ public sealed class ProviderPublicationTests
         fixture.TerminalStore.RecordCollected(fixture.Parent, collected);
         fixture.TerminalStore.FreezeDispatch(fixture.Parent, interrupted: false);
         fixture.TerminalStore.MarkApplied(fixture.Parent);
-        var receipt = fixture.TerminalStore.Commit(fixture.Parent, LifecycleOutcome.Completed, "execution_completed");
+        var receipt = fixture.TerminalStore.Commit(fixture.Parent, LifecycleOutcome.Completed, "execution_completed", null, null);
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(intended, Assert.Single(ProviderTerminalCodec.Read(fixture.State.Latest.Root, fixture.State.Total)));
         Assert.All(stopped.Closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
@@ -106,19 +106,19 @@ public sealed class ProviderPublicationTests
         internal StepEvidenceCollector Collector { get; }
         internal Guid Parent => Runtime.Accepted.JournalId;
         internal AttemptWriterState State => Runtime.State;
-        internal AttemptTerminalStore TerminalStore => new(Source.Instance, Source.Database, new(), Source.Lease);
+        internal AttemptTerminalStore TerminalStore => new(Source.Instance, Source.Database, new(), Source.Lease, null);
 
         private ManualProvider(ProviderRuntimeFixture runtime)
         {
             Runtime = runtime; Accepted = runtime.Base.Take(runtime.Accepted.Acceptance.OperationId);
             var step = Assert.Single(Accepted.Prepared.Total.Plan.ReadWire().Steps);
             var provider = Accepted.Prepared.Providers[step.StepId];
-            var scope = new StepWriterScope(Source.Instance, Source.Database, new(), Source.Lease, Parent, step.StepId, provider: provider);
-            Writer = new(Source.Instance, Source.Lease, scope);
+            var scope = new StepWriterScope(Source.Instance, Source.Database, new(), Source.Lease, Parent, step.StepId, provider: provider, role: "process", judgementOwnerId: default);
+            Writer = new(Source.Instance, Source.Lease, scope, null, false);
             var state = scope.VerifyReadOnly();
             var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-            Control = new(Source.Instance, Source.Database, new(), Source.Lease, binding, provider, Accepted.Prepared.TimeBudget, Writer, null);
-            Collector = new(Source.Instance, Source.Database, new(), Source.Lease, binding, Writer, provider: Control);
+            Control = new(Source.Instance, Source.Database, new(), Source.Lease, binding, provider, Accepted.Prepared.TimeBudget, Writer, null, null);
+            Collector = new(Source.Instance, Source.Database, new(), Source.Lease, binding, Writer, provider: Control, judgement: null, worker: null, bindingAllowance: null, observeAdapter: null, preparedState: null);
             scope.EnterApplying();
         }
 

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
@@ -7,10 +8,10 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -43,20 +44,20 @@ public sealed class ImageRetirementTests
             var state = AttemptWriterState.Read(source.Instance, source.Database, new(), fixture.Receipt.JournalId);
             var capture = Assert.Single(ExecutionCaptureCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
             Assert.Throws<RetiredContentException>(() =>
-                new CaptureEvidenceReader(source.Instance, source.Database, new()).OpenCaptured(capture.Binding, capture.Result!));
+                new CaptureEvidenceReader(source.Instance, source.Database, new()).OpenCaptured(capture.Binding, capture.Result!, default));
             var asset = new RecordAsset(fixture.Receipt.Facts.RunId, image.ImageSha256!, image.SizeBytes!.Value, RecordAssetKind.Screenshot);
             Assert.Throws<RetiredContentException>(() => new RecordAssetStore(source.Database, new(source.Instance, new())).OpenVerified(asset));
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, new(source.Instance, source.Database, new()))
                 .OnCommitted(fixture.Receipt);
             fixture.RequireOriginal(original, image);
-            Assert.Throws<OperationConflictException>(() => fixture.Service.RetireLogsPage(operation, "image-retirement", fixture.Receipt.Facts.RunId));
+            Assert.Throws<OperationConflictException>(() => fixture.Service.RetireLogsPage(operation, "image-retirement", fixture.Receipt.Facts.RunId, "", 128));
             fixture.Fixture.Dispose();
             using var reopened = InstanceLease.Acquire(source.Instance, new());
             var database = NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "image-retirement-reopen"),
-                new JournalStartupAdmission(source.Instance, new()));
+                new JournalStartupAdmission(source.Instance, new(), null, null, null), null);
             var reader = new ImageCatalogReader(source.Instance, database);
             Assert.Equal(image with { ContentAvailability = RecordContentAvailability.Retired },
-                Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId)).Items));
+                Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items));
             Assert.Throws<RetiredContentException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
             Assert.Equal(fixture.Receipt, new AttemptReceiptStore(database).Read(fixture.Receipt.Facts.AttemptId));
             Assert.Equal(marker, ReadMarker(source, fixture.Receipt.Facts.RunId));
@@ -74,7 +75,7 @@ public sealed class ImageRetirementTests
             var attached = new RecordAsset(image.Key.RunId, image.ImageSha256!, image.SizeBytes!.Value, RecordAssetKind.Attachment);
             assets.AttachVerified(attached);
             var foreign = fixture.Receipt.Facts with { RunId = Guid.NewGuid(), AttemptId = Guid.NewGuid() };
-            new RunRecordStore(source.Database).AppendCompleted([new(Guid.NewGuid(), null, DateTimeOffset.UtcNow, 1, foreign)]);
+            new RunRecordStore(source.Database).AppendCompleted([new(Guid.NewGuid(), null, DateTimeOffset.UtcNow, 1, foreign, global::NexusPipeline.Core.Records.RecordDurationKind.Measured, global::NexusPipeline.Core.Records.EndTimeKind.MeasuredTerminal)]);
             var elsewhere = attached with { RunId = foreign.RunId, Kind = RecordAssetKind.Screenshot };
             assets.AttachVerified(elsewhere);
             var page = fixture.Retire(); Assert.Equal(FileCleanupResult.Cleaned, fixture.Cleanup(page));
@@ -103,11 +104,11 @@ public sealed class ImageRetirementTests
             var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
             var reference = fixture.RegisterNotification();
             var deliveries = new NotificationDeliveryService(source.Instance, source.Database, new(), source.Lease);
-            Assert.Equal(1, deliveries.MaterializePending());
+            Assert.Equal(1, deliveries.MaterializePending(64));
             await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
                 new(source.Instance, source.Database, source.Lease, fixture.Fixture.Base.Resources, fixture.Fixture.Base.Index, new()),
-                NotificationWebhookEndpoints.LocalSink(sink.Address));
-            var delivery = Assert.Single(sender.ReadQueuedForSource(reference));
+                NotificationWebhookEndpoints.LocalSink(sink.Address), null);
+            var delivery = Assert.Single(sender.ReadQueuedForSource(reference, default, 4));
             var saved = new NotificationDeliveryCodec(source.Instance).Read(delivery);
             ResourceOperationLease? root = null; Task<NotificationDeliveryState>? sending = null;
             using var cancel = new CancellationTokenSource();
@@ -117,7 +118,7 @@ public sealed class ImageRetirementTests
                 {
                     root = fixture.Fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
                     Assert.NotNull(root);
-                    sending = sender.SendOwnedAsync(root!, fixture.Fixture.Base.Resources, delivery, cancel.Token);
+                    sending = sender.SendOwnedAsync(root!, fixture.Fixture.Base.Resources, delivery, cancel.Token, null);
                     await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
                     if (mode == "unknown")
                     {
@@ -126,14 +127,14 @@ public sealed class ImageRetirementTests
                     }
                 }
                 var counts = fixture.Fixture.Base.Counts();
-                Assert.ThrowsAny<IOException>(() => fixture.Service.RetireImagesPage(Guid.NewGuid(), "image-retirement", image.Key.RunId));
+                Assert.ThrowsAny<IOException>(() => fixture.Service.RetireImagesPage(Guid.NewGuid(), "image-retirement", image.Key.RunId, "", 128));
                 Assert.Equal(counts, fixture.Fixture.Base.Counts()); Assert.True(File.Exists(png));
                 Assert.Equal(image, fixture.Image); fixture.RequireOriginal(original, image);
                 if (mode == "unknown")
                 {
                     using var retryRoot = fixture.Fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
                     Assert.NotNull(retryRoot);
-                    Assert.Equal(NotificationDeliveryState.Unknown, await sender.SendOwnedAsync(retryRoot!, fixture.Fixture.Base.Resources, delivery));
+                    Assert.Equal(NotificationDeliveryState.Unknown, await sender.SendOwnedAsync(retryRoot!, fixture.Fixture.Base.Resources, delivery, default, null));
                     Assert.Single(sink.Requests);
                 }
             }
@@ -195,7 +196,7 @@ public sealed class ImageRetirementTests
                     Assert.Equal(FileCleanupResult.Quarantined, fixture.Cleanup(page));
                     Assert.Equal(captured, File.ReadAllBytes(path));
                     Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
-                    using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+                    using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
                     using var command = DatabaseConnections.Command(connection, null,
                         "SELECT family_digest FROM main.record_content_retirements WHERE operation_id=$0;", operation.ToString("D"));
                     Assert.Equal(invalidDigest, command.ExecuteScalar());
@@ -233,11 +234,11 @@ public sealed class ImageRetirementTests
                 CleanupWriterObservation Observe()
                 {
                     source.Lease.VerifyHeld(source.Instance); Assert.True(root.IsActive);
-                    var actual = writers.ObserveForCurrentExecutor(page.CleanupJournalId);
+                    var actual = writers.ObserveForCurrentExecutor(page.CleanupJournalId, null);
                     return new(source.Instance.InstanceId, page.CleanupJournalId, actual.IsComplete, actual.State);
                 }
                 var recovery = new CleanupRecoverySession(source.Instance, page.CleanupJournalId, new(), source.Database, Observe,
-                    payloadRoots: source.PayloadRoots);
+                    payloadRoots: source.PayloadRoots, observer: null);
                 Assert.Equal(FileCleanupResult.Cleaned, new FileCleanupRecovery(recovery).Recover(isExplicitQuarantineRecovery: true));
                 Assert.False(File.Exists(path)); return true;
             });
@@ -247,7 +248,7 @@ public sealed class ImageRetirementTests
     }
     private static string ReadMarker(PlanBuilderFixture source, Guid runId)
     {
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT family_sha256 FROM main.execution_image_asset_catalog WHERE run_id=$run;";
         command.Parameters.AddWithValue("$run", runId.ToString("D"));

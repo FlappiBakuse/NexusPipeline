@@ -32,7 +32,7 @@ export async function preparationContract(check: (value: unknown, name: string) 
   const store = createStore(client);
   store.start = async () => {};
   store.can = capability => capability === 'execution.read';
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   let release!: () => void;
   const slow = new Promise<void>(resolve => { release = resolve; });
   const loader = { synchronize: () => slow, cancelPending() {}, progress: () => {} } as unknown as FrontendLoader;
@@ -119,7 +119,7 @@ async function startupBindingIcons(check: (value: unknown, name: string) => void
       bindings: [{ id: 'binding', scriptId: 'bound-script' }], queues: []
     } as unknown as AutomationBundle };
   };
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   const loader = { synchronize: () => showPluginSurfaces.promise, cancelPending() {} } as unknown as FrontendLoader;
   const preparing = interfacePreparation(store, loader, registry);
   const startup = preparing.prepare();
@@ -171,10 +171,10 @@ async function iconPreparation(check: (value: unknown, name: string) => void): P
   try {
     const revisions = ['broken-icon', 'slow-icon', 'third-icon', 'fourth-icon', 'last-icon']
       .map(extensionId => ({ extensionId, installedRevision: 1 }));
-    const work = prepareExtensionIcons(client, revisions, new AbortController().signal)
+    const work = prepareExtensionIcons(client, revisions, new AbortController().signal, undefined)
       .then(() => { throw new Error('Expected icon fault'); }, () => { finished = true; });
     const secondary = new AbortController();
-    const joined = prepareExtensionIcons(client, revisions, secondary.signal).catch(() => {});
+    const joined = prepareExtensionIcons(client, revisions, secondary.signal, undefined).catch(() => {});
     secondary.abort();
     await joined;
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -196,7 +196,7 @@ async function preparationFailures(check: (value: unknown, name: string) => void
   store.start = async () => {};
   store.state.page = 'dispatch';
   store.can = capability => capability === 'execution.read' || capability === 'notifications.read';
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   const loader = { synchronize: async () => {}, cancelPending() {} } as unknown as FrontendLoader;
   const preparing = interfacePreparation(store, loader, registry);
   try {
@@ -243,7 +243,7 @@ async function preparationRevocation(check: (value: unknown, name: string) => vo
   const snapshots = new HostSnapshots(client, store.state, {} as never);
   const event = { instanceId: 'instance', streamId: 'stream', sequence: 1, state: {} };
   snapshots.observe(event);
-  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key });
+  const registry = new FrontendRegistry({ locale: 'en', appearance: 'dark', translate: (_id, key) => key }, undefined);
   const loader = { synchronize: async () => {}, cancelPending() {} } as unknown as FrontendLoader;
   const preparing = interfacePreparation(store, loader, registry);
   try {
@@ -341,7 +341,7 @@ async function routePreparation(check: (value: unknown, name: string) => void): 
       pinnedSettings: [], collapsedSettings: [] }, operationId: '' };
     store.can = capability => capability === 'records.read';
     try {
-      await preparePages(store, new AbortController().signal, () => {}, true);
+      await preparePages(store, new AbortController().signal, () => {}, true, new Set<string>());
       check(paths.includes('/control/v1/records/summary/days') === expected,
         'dashboard summary preparation follows the actual card layout');
     } finally { store.dispose(); }
@@ -381,10 +381,10 @@ async function preparationCancellation(check: (value: unknown, name: string) => 
     pinnedSettings: [], collapsedSettings: [] }, operationId: '' };
   try {
     store.can = () => false;
-    await preparePages(store, controller.signal, () => {}, true);
+    await preparePages(store, controller.signal, () => {}, true, new Set<string>());
     check(requests === 0, 'page preparation does not read data without its capability');
     store.can = capability => capability === 'records.read';
-    const pending = preparePages(store, controller.signal, () => {}, true)
+    const pending = preparePages(store, controller.signal, () => {}, true, new Set<string>())
       .then(() => false, error => error === controller.signal.reason);
     controller.abort();
     check(await pending && transportAborted, 'cancelling foreground preparation aborts its transport');

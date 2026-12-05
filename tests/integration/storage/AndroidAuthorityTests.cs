@@ -3,7 +3,7 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization.Protocol;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -68,7 +68,7 @@ public sealed class AndroidAuthorityTests
             accepted.Prepared.Dispose();
             Assert.Throws<ObjectDisposedException>(() => AndroidControlStore.ForAccepted(fixture.Source.Instance,
                 fixture.Source.Database, new(), fixture.Source.Lease, fixture.Base.Resources, accepted,
-                "binding-" + fixture.Source.BindingA.ToString("D")));
+                "binding-" + fixture.Source.BindingA.ToString("D"), null));
             Assert.Equal(0, fixture.Base.Count("execution_target_command_jobs"));
             Assert.Equal(0, fixture.Base.Count("execution_target_job_roots"));
             Assert.False(Directory.Exists(Path.Combine(fixture.Directory, "observed")));
@@ -84,12 +84,12 @@ public sealed class AndroidAuthorityTests
         {
             var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
             using var session = new AttemptRuntimeSession(fixture.Source.Instance, fixture.Source.Database, new(),
-                fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, accepted);
+                fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, accepted, null, null, null, null, null, null);
             session.PrepareConfigurationGroups(); var stepId = Assert.Single(session.StepIds);
             session.PrepareNextStep(stepId); session.EnterEffect(stepId);
             var total = accepted.Prepared.Total.Plan.ReadWire();
             using var store = AndroidControlStore.ForAccepted(fixture.Source.Instance, fixture.Source.Database, new(),
-                fixture.Source.Lease, fixture.Base.Resources, accepted, stepId);
+                fixture.Source.Lease, fixture.Base.Resources, accepted, stepId, null);
             var raw = new BindingRawAllowance(AndroidControlCapacity.MaximumBindingRawBytes, 0);
             using var command = new AndroidControlProcess(store, raw,
                 new(AndroidControlCapacity.Derive(Assert.Single(total.Steps))));

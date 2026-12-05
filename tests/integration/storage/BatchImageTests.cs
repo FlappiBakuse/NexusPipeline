@@ -4,9 +4,9 @@ using System.Security.Cryptography;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Media;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Records;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -23,12 +23,12 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             nativeWindow: true, captureFrames: 12);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var source = fixture.Source;
             var expected = RunImageIndex.Read(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId);
             Assert.Equal(12, expected.Count);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, Limit: 5);
+            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, Limit: 5, AfterPosition: -1);
             var first = reader.ReadPage(query);
             Assert.Equal(4, first.NextPosition);
             var next = reader.ReadPage(query with { AfterPosition = first.NextPosition!.Value });
@@ -64,12 +64,12 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             nativeWindow: true, captureFrames: 2, distinctCaptureFrames: false);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var source = fixture.Source;
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
                 new(source.Instance, source.Database, new())).OnCommitted(receipt);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var before = reader.ReadPage(query).Items;
             Assert.Equal(2, before.Count);
             Assert.Equal(2, before.Select(item => item.Key.CaptureId).Distinct().Count());
@@ -81,7 +81,7 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             var retirement = new RunRetentionService(source.Instance, source.Database, new(),
                 source.Lease, fixture.Base.Resources, fixture.Base.Index);
             Assert.Equal(1, retirement.RetireImagesPage(Guid.NewGuid(), "image-retirement",
-                receipt.Facts.RunId, limit: 1)!.Count);
+                receipt.Facts.RunId, limit: 1, afterSha256: "")!.Count);
             var after = reader.ReadPage(query).Items;
             Assert.Equal(before.Select(item => item.Key), after.Select(item => item.Key));
             Assert.All(after, item => Assert.Equal(RecordContentAvailability.Retired, item.ContentAvailability));
@@ -97,20 +97,20 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             nativeWindow: true, captureFrames: 2);
         await fixture.ExecuteAsync(async () =>
         {
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             var source = fixture.Source;
             new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease,
                 new(source.Instance, source.Database, new())).OnCommitted(receipt);
             var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId);
+            var query = new ImageCatalogQuery(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50);
             var before = reader.ReadPage(query).Items;
             Assert.Equal(2, before.Count);
             Assert.Equal(2, before.Select(item => item.ImageSha256).Distinct().Count());
-            var validated = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, receipt.JournalId).ValidatedRead;
+            var validated = AttemptPreparedBinding.Read(source.Instance, new(), source.Database, receipt.JournalId, null).ValidatedRead;
             var retirement = new RunRetentionService(source.Instance, source.Database, new(),
                 source.Lease, fixture.Base.Resources, fixture.Base.Index);
             _ = Assert.IsType<ContentRetirementPage>(retirement.RetireImagesPage(Guid.NewGuid(),
-                "image-retirement", receipt.Facts.RunId, limit: 1));
+                "image-retirement", receipt.Facts.RunId, limit: 1, afterSha256: ""));
             var after = reader.ReadPage(query).Items;
             var retired = Assert.Single(after, item => item.ContentAvailability == RecordContentAvailability.Retired);
             var retained = Assert.Single(after, item => item.ContentAvailability != RecordContentAvailability.Retired);
@@ -132,7 +132,7 @@ public sealed class BatchImageTests(ITestOutputHelper output)
         await fixture.ExecuteAsync(async () =>
         {
             fixture.Accept();
-            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
             var state = fixture.State;
@@ -141,7 +141,7 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(state.Journal.JournalId);
             Assert.InRange(history.Sum(item => item.Export().LongLength), 1, JournalCapacityLimits.MaximumHistoryBytes);
             var saved = Assert.Single(new CaptureEvidenceReader(fixture.Source.Instance, fixture.Source.Database, new())
-                .ReadMetadata(state.Journal, state.Attempt, state.Total, history));
+                .ReadMetadata(state.Journal, state.Attempt, state.Total, history, null));
             Assert.Equal("captured", saved.Result!.Outcome);
             Assert.Null(saved.Result.Png);
             Assert.Equal(200, saved.Result.Frames!.Count);
@@ -188,7 +188,7 @@ public sealed class BatchImageTests(ITestOutputHelper output)
                 BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(36), bytes.Length);
                 incomplete.Write(header); incomplete.Write(bytes); incomplete.Position = 0;
                 using var batch = new CaptureBatchSpool(fixture.Source.Instance, request,
-                    items[0].Width!.Value, items[0].Height!.Value, 2);
+                    items[0].Width!.Value, items[0].Height!.Value, 2, false);
                 await Assert.ThrowsAnyAsync<IOException>(() => batch.ReadOutputAsync(incomplete, CancellationToken.None));
                 Assert.Throws<IOException>(() => batch.Frames());
                 Assert.Equal(100, images.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, 99, 100)).Items.Count);

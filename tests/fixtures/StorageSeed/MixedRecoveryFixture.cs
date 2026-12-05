@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
@@ -5,11 +6,12 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.StorageTests;
 
@@ -32,12 +34,12 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
     }
 
     internal IReadOnlyList<IJournalRecoveryHandler> Handlers() => [
-        new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigExchange, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
-        new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigEdit, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
-        new CleanupRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), payloadRoots: Roots),
-        new PreparedRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
-        new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.UpdateApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
-        new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.ExtensionApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped)),
+        new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigExchange, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null),
+        new ConfigurationRecoveryHandler(Attempt.Instance, new(), Attempt.Database, JournalKind.ConfigEdit, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null),
+        new CleanupRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), payloadRoots: Roots, observer: null, executionLease: null, recoveryOwnership: null),
+        new PreparedRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null),
+        new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.UpdateApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null),
+        new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.ExtensionApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null),
         new AssetRecoveryHandler(Attempt.Instance, new(), Attempt.Database, _ => new(true, WriterState.Stopped))
     ];
 
@@ -49,11 +51,11 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         var before = archive.Capture(target, default);
         var plan = new FrozenConfigurationExchange(Attempt.Instance.InstanceId, Guid.NewGuid(), Id(ordinal), kind, target,
             PhysicalObjectIdentity.Read(Attempt.Root), before, before);
-        using var prepared = new ConfigurationPlanCodec(Attempt.Instance, new(), Attempt.Source.Blobs).Freeze(plan);
+        using var prepared = new ConfigurationPlanCodec(Attempt.Instance, Attempt.Source.Blobs).Freeze(plan);
         var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, kind, JournalPhase.Prepared, 1,
             prepared.Reference.RelativePath, prepared.Reference.Sha256, ["configuration:" + ordinal]);
         Registry.AcceptPrepared(new(plan.OperationId, "fixture", prepared.Reference.Sha256, "fixture.configuration"), registered,
-            [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, prepared.Reference.Sha256, null)], DateTimeOffset.UtcNow);
+            [new(plan.JournalId, "install-candidate", FileEffectAction.InstallCandidate, FileEffectState.Pending, prepared.Reference.Sha256, null)], DateTimeOffset.UtcNow, null);
         Initial(registered);
     }
 
@@ -63,8 +65,8 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         File.WriteAllBytes(source, [222, 111]);
         var snapshot = new FileTreeScanner(SnapshotBudget.Default).Capture(source, default);
         var blob = Attempt.Source.Blobs.PersistContent(source, snapshot.Entries.Single(), default);
-        var plan = new CleanupPlanCodec(Attempt.Instance, new(), Attempt.Source.Blobs).Capture(Guid.NewGuid(), Id(3), [blob]);
-        new FileCleanupAcceptance(Attempt.Instance, new(), Attempt.Database).Accept(
+        var plan = new CleanupPlanCodec(Attempt.Instance, new(), Attempt.Source.Blobs, null, null).Capture(Guid.NewGuid(), Id(3), [blob]);
+        new FileCleanupAcceptance(Attempt.Instance, new(), Attempt.Database, null, null).Accept(
             new(plan.OperationId, "fixture", new string('c', 64), "fixture.cleanup"), plan, DateTimeOffset.UtcNow);
     }
 
@@ -79,7 +81,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
             PayloadAction.Upgrade, null, target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), before, before,
             ["maintenance:host-payload"]);
         plan = UpdateSourceSeed.Bind(Attempt.Instance, Attempt.Database, plan, Path.Combine(Attempt.Root, "host-update-candidate"));
-        new PayloadApplyAcceptance(Attempt.Instance, new(), Attempt.Database, Roots).Accept(
+        new PayloadApplyAcceptance(Attempt.Instance, new(), Attempt.Database, Roots, null).Accept(
             new(plan.OperationId, "fixture", new string('d', 64), "fixture.payload"), plan, DateTimeOffset.UtcNow);
     }
 
@@ -93,14 +95,14 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         using var catalog = new ExtensionCatalogFixture(Attempt.Instance, Attempt.Database, lease, index, resources, lifecycle);
         using var package = new BoundPackageFixture(kind: "data-specialized", catalog: catalog);
         package.Publish();
-        var snapshot = Registry.ReadSnapshot(); _ = Registry.PublishVerified(snapshot.Revision);
+        var snapshot = Registry.ReadSnapshot(); _ = Registry.PublishVerified(snapshot.Revision, 0L);
         var target = Path.Combine(Roots.ExtensionPayloadRoot, "fixture-plugin");
         var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
         {
             new("extension:fixture-plugin", ResourceClaimMode.Mutation), new("extensions:catalog", ResourceClaimMode.Reference),
             new("runtime:payloads", ResourceClaimMode.Reference), new("settings:host", ResourceClaimMode.Mutation)
-        }.Concat(PhysicalResourceAdmission.Read(target)).Concat(PhysicalResourceAdmission.Read(
-            ExtensionWorkspacePath.For(target, package.OperationId))));
+        }.Concat(PhysicalResourceAdmission.Read(target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
+            ExtensionWorkspacePath.For(target, package.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
         using var root = resources.TryAcquire(package.OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
         using var verified = package.Prepare(root);
         var candidate = verified.CaptureCandidate(root, package.Blobs, default);
@@ -108,7 +110,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
             resources, index, root, candidate, Roots, new(), "fixture", default);
         if (!unknown)
         {
-            new PayloadApplyAcceptance(Attempt.Instance, new(), Attempt.Database, Roots).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
+            new PayloadApplyAcceptance(Attempt.Instance, new(), Attempt.Database, Roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
             return;
         }
         var plan = prepared.UseAcceptance(Attempt.Instance, Attempt.Database, Roots, (_, value, _) => value);
@@ -118,7 +120,7 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         var reference = Attempt.Source.Blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(document));
         var journal = new RegisteredJournal(plan.JournalId, plan.OperationId, plan.Kind, JournalPhase.Prepared, 1,
             reference.RelativePath, reference.Sha256, plan.ResourceKeys);
-        Registry.AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "fixture.payload"), journal, [], DateTimeOffset.UtcNow);
+        Registry.AcceptPrepared(new(plan.OperationId, "fixture", reference.Sha256, "fixture.payload"), journal, [], DateTimeOffset.UtcNow, null);
         Initial(journal);
     }
 

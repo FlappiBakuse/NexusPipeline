@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Testing;
 
@@ -18,10 +19,10 @@ internal static class StartupCrashFixture
         try
         {
             var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-            var database = NexusStateDatabase.CreateFresh(instance);
+            var database = NexusStateDatabase.CreateFresh(instance, null);
             using var lease = InstanceLease.Acquire(instance, new());
             var recovery = new StartupJournalRecovery(instance, new(), database,
-                new(root, Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+                new(root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
             var path = Path.Combine(root, "controlled-task.xml");
             var effects = new ControlledStartupRegistration(path);

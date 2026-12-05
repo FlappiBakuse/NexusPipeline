@@ -1,13 +1,14 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -27,7 +28,7 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var expected = SeedReceipts(fixture.Database, runId, count);
         using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: false);
         using var transaction = DatabaseConnections.BeginRead(connection);
-        var query = new AttemptHistoryQuery(runId, Limit: 100);
+        var query = new AttemptHistoryQuery(runId, Limit: 100, AfterOrdinal: 0);
         var selects = new List<string>();
         SQLitePCL.strdelegate_trace record = (_, sql) =>
         {
@@ -71,19 +72,19 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var fixture = new ConfigurationBatchFixture();
         var runId = Guid.NewGuid();
         var expected = SeedReceipts(fixture.Database, runId, 3);
-        var reader = new AttemptHistoryReader(fixture.Database);
+        var reader = new AttemptHistoryReader(fixture.Database, null);
         void Update(Guid run, string sql, object value)
         {
-            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath);
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
             using var command = DatabaseConnections.Command(connection, null, sql, value, run.ToString("D"));
             Assert.Equal(1, command.ExecuteNonQuery());
         }
 
         Update(runId, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", "malformed-journal");
-        var first = reader.ReadPage(new(runId, Limit: 1));
+        var first = reader.ReadPage(new(runId, Limit: 1, AfterOrdinal: 0));
         Assert.Equal(expected[0], Assert.Single(first.Items)); Assert.Equal(1, first.NextOrdinal);
         Assert.Throws<FormatException>(() => reader.ReadPage(new(runId, AfterOrdinal: 1, Limit: 1)));
-        Assert.Equal(expected[2], Assert.Single(reader.ReadPage(new(runId, AfterOrdinal: 2)).Items));
+        Assert.Equal(expected[2], Assert.Single(reader.ReadPage(new(runId, AfterOrdinal: 2, Limit: 50)).Items));
         Update(runId, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=2;", expected[1].JournalId.ToString("D"));
         Update(runId, "UPDATE main.attempt_receipts SET reason_code=$0 WHERE run_id=$1 AND ordinal=2;", "committed_later");
         Assert.Equal("committed_later", Assert.Single(reader.ReadPage(new(runId, AfterOrdinal: 1, Limit: 1)).Items).Facts.ReasonCode);
@@ -91,9 +92,9 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var corruptRun = Guid.NewGuid();
         _ = SeedReceipts(fixture.Database, corruptRun, 2, malformedLastKey: true);
         const string invalid = "attempt_history_metadata_unrecognized";
-        Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1))).Message);
+        Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1, AfterOrdinal: 0))).Message);
         Update(corruptRun, "UPDATE main.attempt_receipts SET journal_id=$0 WHERE run_id=$1 AND ordinal=1;", "invalid-first-journal");
-        Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1))).Message);
+        Assert.Equal(invalid, Assert.Throws<IOException>(() => reader.ReadPage(new(corruptRun, Limit: 1, AfterOrdinal: 0))).Message);
     }
 
     private static string Shape(string sql)
@@ -108,7 +109,7 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         var receipts = Enumerable.Range(1, count).Select(ordinal => new AttemptReceipt(Guid.NewGuid(), Guid.NewGuid(),
             new('a', 64), new('b', 64), new(runId, Guid.NewGuid(), ordinal, EngineOutcome.Succeeded,
                 BusinessOutcome.Succeeded, LifecycleOutcome.Completed, RecoveryOutcome.NotRequired, "fixture_succeeded"))).ToArray();
-        using var connection = DatabaseConnections.Open(database.DatabasePath);
+        using var connection = DatabaseConnections.Open(database.DatabasePath, false, true);
         using var transaction = connection.BeginTransaction();
         foreach (var receipt in receipts.Reverse())
         {
@@ -134,9 +135,9 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         fixture.Take(operation).Dispose();
         var recovery = new PreparedRecoverySession(source.Instance, accepted.JournalId, new(), source.Database, () =>
         {
-            var observed = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(accepted.JournalId);
+            var observed = new JournalWriterStore(source.Database).ObserveForCurrentExecutor(accepted.JournalId, null);
             return new(source.Instance.InstanceId, accepted.JournalId, observed.IsComplete, observed.State);
-        });
+        }, null);
         Assert.Equal(NexusPipeline.Core.Configuration.JournalRecoveryResult.NotExecuted, new PreparedAttemptRecovery(recovery).Recover());
         var state = AttemptWriterState.Read(source.Instance, source.Database, new(), accepted.JournalId);
         var receipt = Assert.IsType<AttemptReceipt>(new AttemptReceiptStore(source.Database).Read(Guid.Parse(state.Attempt.AttemptId)));
@@ -144,7 +145,7 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         Assert.False(finality.IsFinal(receipt));
         Assert.Throws<IOException>(() => finality.IsFinal(receipt with { SourceReceiptDigest = new string('0', 64) }));
         var records = new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality);
-        records.ReconcileStopped(receipt); Assert.Null(records.ReconcileStoppedPage());
+        records.ReconcileStopped(receipt); Assert.Null(records.ReconcileStoppedPage(default, 64));
         var record = Assert.IsType<RecordDisplay>(new RecordDisplayReader(source.Instance, source.Database, new()).Read(receipt.Facts.RunId));
         Assert.Equal(receipt.Facts.AttemptId, Assert.Single(record.Attempts).AttemptId);
         Assert.Equal(LifecycleOutcome.Blocked, receipt.Facts.Lifecycle);
@@ -196,21 +197,21 @@ public sealed class AttemptHistoryTests(ITestOutputHelper output)
         await using var fixture = await ProviderRuntimeFixture.CreateAsync("retry-interrupted",
             retrySafe: true, retryApproved: true, maximumAttempts: 2);
         var first = await fixture.RunInterruptedAsync();
-        var history = new AttemptHistoryReader(fixture.Source.Database);
-        var before = history.ReadPage(new(first.Facts.RunId, Limit: 1));
+        var history = new AttemptHistoryReader(fixture.Source.Database, null);
+        var before = history.ReadPage(new(first.Facts.RunId, Limit: 1, AfterOrdinal: 0));
         Assert.Equal(first, Assert.Single(before.Items)); Assert.Null(before.NextOrdinal);
-        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         _ = retries.Start(pending, DateTimeOffset.UtcNow);
-        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
-        var page = history.ReadPage(new(first.Facts.RunId, Limit: 1));
+        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
+        var page = history.ReadPage(new(first.Facts.RunId, Limit: 1, AfterOrdinal: 0));
         Assert.Equal(first, Assert.Single(page.Items)); Assert.Equal(1, page.NextOrdinal);
         var next = history.ReadPage(new(first.Facts.RunId, page.NextOrdinal!.Value, 1));
         Assert.Equal(second, Assert.Single(next.Items)); Assert.Null(next.NextOrdinal);
         Assert.Equal(LifecycleOutcome.Interrupted, page.Items[0].Facts.Lifecycle);
         Assert.Equal(EngineOutcome.Succeeded, next.Items[0].Facts.Engine);
         Assert.Equal(first, Assert.Single(before.Items));
-        Assert.Empty(history.ReadPage(new(Guid.NewGuid())).Items);
-        Assert.Empty(history.ReadPage(new(first.Facts.RunId, AfterOrdinal: 99)).Items);
+        Assert.Empty(history.ReadPage(new(Guid.NewGuid(), 0, 50)).Items);
+        Assert.Empty(history.ReadPage(new(first.Facts.RunId, AfterOrdinal: 99, Limit: 50)).Items);
     }
 }

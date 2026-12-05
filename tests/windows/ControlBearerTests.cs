@@ -1,6 +1,6 @@
 using System.Text;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -50,7 +50,7 @@ public sealed class ControlBearerTests
         await fixture.Service.ApplyAsync(operation, key, 0, SecretDisposition.Set, first, default);
         var foreign = await fixture.Service.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId),
             0, SecretDisposition.Set, second, default);
-        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath))
+        using (var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = fault == "foreignPayload"

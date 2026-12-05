@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -5,10 +6,11 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Settings;
 
 namespace NexusPipeline.StorageTests;
 
@@ -48,9 +50,9 @@ public sealed class ColdFailureTests
         Assert.All(stopped.Family, item => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(item)));
         using var lease = InstanceLease.Acquire(fixture.Instance, fixture.Package.Catalog.Contracts);
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
-            new JournalStartupAdmission(fixture.Instance, fixture.Package.Catalog.Contracts, fixture.Roots));
+            new JournalStartupAdmission(fixture.Instance, fixture.Package.Catalog.Contracts, fixture.Roots, null, null), null);
         var settings = new HostSettingsStore(database).Read();
-        var index = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots).Recover(lease);
+        var index = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
         var after = Read();
         Assert.Equal(JournalPhase.Committed, after.Registered.Phase); Assert.Null(after.Commit);
@@ -62,12 +64,12 @@ public sealed class ColdFailureTests
         Assert.Equal(after.Plan.Before.Snapshot.Entries, actual.Entries);
         Assert.Equal(after.Plan.Before.OriginalObjects, PhysicalTreeIdentity.Capture(after.Plan.TargetPath, actual));
         Assert.Equal(settings.Revision, new HostSettingsStore(database).Read().Revision);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         using (var transaction = connection.BeginTransaction(deferred: true))
             Assert.Equal(1, ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin")!.Revision);
         for (var i = 0; i < bytes.Length; i++) Assert.Equal(bytes[i], after.History[i].Export());
         var final = after.Latest.Export();
-        _ = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots).Recover(lease);
+        _ = new StartupJournalRecovery(fixture.Instance, fixture.Package.Catalog.Contracts, database, fixture.Roots, null).Recover(lease);
         Assert.Equal(final, Read().Latest.Export());
         blobs.Verify(original);
         var query = new ExtensionQueryService(fixture.Instance, lease, database, contracts, fixture.Roots);

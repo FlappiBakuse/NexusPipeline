@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fieldHelp as vHelp } from '../components/field-help';
+import { fieldHelp as vHelp } from '../components/form-validation';
 import { createIdentity } from '../control/identity';
 import { computed, ref, watch } from 'vue';
 import type { Option } from '@nexuspipeline/extension-sdk';
@@ -15,7 +15,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ 'update:modelValue': [value: Queue] }>();
 const allAccounts = 'all-accounts';
-const task = (scriptId = '') => ({ id: createIdentity(), scriptId, accountId: '' });
+const task = (scriptId: string) => ({ id: createIdentity(), scriptId, accountId: '' });
 const rows = ref(props.modelValue.scriptIds.map(task));
 const scriptOptions = computed(() => props.scripts.map(script => ({ id: script.id, label: script.name })));
 const scriptsById = computed(() => new Map(scriptOptions.value.map(option => [option.id, option])));
@@ -92,7 +92,7 @@ function publish(): void {
 }
 
 function add(): void {
-  rows.value.push(task());
+  rows.value.push(task(''));
   publish();
 }
 

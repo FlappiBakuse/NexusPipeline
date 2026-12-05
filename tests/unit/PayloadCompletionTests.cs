@@ -12,7 +12,7 @@ public sealed class PayloadCompletionTests
     public void RequiresEnteredEffect(bool reserved)
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         if (reserved) Assert.True(drain.TryReserve());
         Assert.Equal(ResourceLeaseDenial.HostUnavailable, resources.TryCompletePayload(drain).Denial);
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
@@ -28,7 +28,7 @@ public sealed class PayloadCompletionTests
     public void BindsCompletionDrain()
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         Assert.Null(new ResourceLeaseManager(NewLifecycle()).TryCompletePayload(drain).Lease);
         using var actual = resources.TryCompletePayload(drain).Lease!;
@@ -47,7 +47,7 @@ public sealed class PayloadCompletionTests
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
         using var preparation = resources.TryAcquire(Guid.NewGuid(), [new("maintenance:host-payload", ResourceClaimMode.Reference)]).Lease!;
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.False(drain.TryReserve()); Assert.False(drain.TryEnterEffect());
         Assert.Null(resources.TryCompletePayload(drain).Lease);
         preparation.Dispose();
@@ -61,7 +61,7 @@ public sealed class PayloadCompletionTests
     public async Task EntersSingleLease()
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         using var barrier = new Barrier(2);
         var first = Task.Run(() => { barrier.SignalAndWait(); return resources.TryCompletePayload(drain); });
@@ -79,7 +79,7 @@ public sealed class PayloadCompletionTests
     {
         var recovery = new RecoveryIndex(); recovery.PublishVerified(0, 1, []);
         var lifecycle = new HostLifecycle(recovery, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         if (isolation) recovery.PublishVerified(1, 2, [new("outside", Guid.NewGuid(), "unknown-writer")]);
         else recovery.BlockUnknown("unverified");
@@ -91,7 +91,7 @@ public sealed class PayloadCompletionTests
     public void RetainsOutstandingBorrows()
     {
         var lifecycle = NewLifecycle(); var resources = new ResourceLeaseManager(lifecycle);
-        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid())!;
+        using var drain = lifecycle.BeginCompletionDrain(Guid.NewGuid(), false, false)!;
         Assert.True(drain.TryReserve()); Assert.True(drain.TryEnterEffect());
         using var actual = resources.TryCompletePayload(drain).Lease!;
         using var borrow = actual.Borrow(resources, drain.OperationId, actual.Claims);

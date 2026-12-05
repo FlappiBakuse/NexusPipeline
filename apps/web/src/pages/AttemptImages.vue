@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { boundedBytes } from '../control/client';
 import type { HistoryImage } from '../control/records';
 import { historyReason } from './history-format';
-import { BlobDownloads } from '../control/blob-downloads';
+import { BlobDownloads } from '../control/media-pool';
 import ImageGallery from '../components/ImageGallery.vue';
 import HistoryImagePreview from './HistoryImagePreview.vue';
 import VirtualHistoryList from '../components/VirtualHistoryList.vue';

@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -66,8 +67,8 @@ public sealed class SecretRetirementTests
         var reference = new BlobReference(Path.GetRelativePath(fixture.Instance.RuntimeRoot, path).Replace('\\', '/'), bytes.Length,
             Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
         var operation = new OperationIdentity(Guid.NewGuid(), "fixture", new string('a', 64), "fixture.secret-cleanup");
-        var plan = new CleanupPlanCodec(fixture.Instance, new(), new(fixture.Instance, new())).Capture(operation.OperationId, Guid.NewGuid(), [reference]);
-        new FileCleanupAcceptance(fixture.Instance, new(), fixture.Database).Accept(operation, plan, DateTimeOffset.UtcNow);
+        var plan = new CleanupPlanCodec(fixture.Instance, new(), new(fixture.Instance, new()), null, null).Capture(operation.OperationId, Guid.NewGuid(), [reference]);
+        new FileCleanupAcceptance(fixture.Instance, new(), fixture.Database, null, null).Accept(operation, plan, DateTimeOffset.UtcNow);
         var registered = Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup);
         Assert.Equal(FileCleanupResult.Cleaned, Execute(fixture, registered));
         Assert.Equal(bytes, File.ReadAllBytes(path));
@@ -96,7 +97,7 @@ public sealed class SecretRetirementTests
     {
         using var claim = fixture.Resources.TryAcquire(registered.OperationId,
             registered.ResourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray()).Lease!;
-        return new OwnedCleanupExecutor(fixture.Instance, new(), fixture.Database, fixture.Index).Execute(registered.JournalId, fixture.Lease, claim);
+        return new OwnedCleanupExecutor(fixture.Instance, new(), fixture.Database, fixture.Index).Execute(registered.JournalId, fixture.Lease, claim, null);
     }
 
 }

@@ -3,7 +3,7 @@ import type { Option } from '@nexuspipeline/extension-sdk';
 import { NexusElement, elementAttributes } from './element-base.js';
 import { controlStyles } from './control-styles.js';
 import dropdownMotion from './dropdown-motion.css?inline';
-import { orientDropdown } from './dropdown-origin.js';
+import { orientDropdown } from './floating-element.js';
 
 const styles =
   controlStyles + dropdownMotion +
@@ -52,7 +52,7 @@ export class NexusSelectElement extends NexusElement {
   }
 
   protected connect(signal: AbortSignal): void {
-    this.field.addEventListener('click', () => (this.expanded ? this.shut() : this.open()), { signal });
+    this.field.addEventListener('click', () => (this.expanded ? this.shut() : this.open(true)), { signal });
     const search = () => {
       if (this.composing) return;
       this.query = this.field.value;
@@ -69,14 +69,14 @@ export class NexusSelectElement extends NexusElement {
           !this.composing &&
           event.inputType.startsWith('insert')
         )
-          this.open();
+          this.open(true);
       },
       { signal }
     );
     this.field.addEventListener(
       'compositionstart',
       () => {
-        if (!this.expanded && this.values.searchable) this.open();
+        if (!this.expanded && this.values.searchable) this.open(true);
         this.composing = true;
       },
       { signal }
@@ -175,7 +175,7 @@ export class NexusSelectElement extends NexusElement {
     return Array.isArray(this.values.value) ? (this.values.value as string[]) : [String(this.values.value)];
   }
 
-  private open(clearQuery = true): void {
+  private open(clearQuery: boolean): void {
     if (this.expanded || this.closest('[inert]')) return;
     this.expanded = true;
     this.drawn = '';
@@ -293,12 +293,12 @@ export class NexusSelectElement extends NexusElement {
     }
     if (fromField && ['Enter', ' '].includes(event.key) && !this.values.searchable) {
       event.preventDefault();
-      this.expanded ? this.shut() : this.open();
+      this.expanded ? this.shut() : this.open(true);
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    this.open();
+    this.open(true);
     let buttons = [...this.list.querySelectorAll<HTMLButtonElement>('button[data-id]:not(:disabled)')];
     if (event.key === 'Home' || event.key === 'End') {
       this.start = event.key === 'Home' ? 0 : Number.MAX_SAFE_INTEGER;

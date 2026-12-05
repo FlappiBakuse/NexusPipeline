@@ -104,9 +104,9 @@ public sealed class TaskSelectionTests
         using var source = new ConfigurationDocumentFixture("{\"tasks\":{\"A\":true,\"B\":false}}");
         var initial = TaskSelectionPolicy.Capture(source.Document, Declaration("map"));
         var access = new ConfigurationDocumentAccess([new(Selector(), true)], [new(Selector(), true)], []);
-        using var other = new NexusPipeline.Platform.Storage.Configuration.ConfigurationDocument(source.Binding with { ResourceId = "another" }, ConfigurationSyntax.Json, access, source.Source);
+        using var other = new NexusPipeline.Platform.Configuration.ConfigurationDocument(source.Binding with { ResourceId = "another" }, ConfigurationSyntax.Json, access, source.Source);
         Assert.Throws<ConfigurationException>(() => TaskSelectionPolicy.Restore(other, initial));
-        using var older = new NexusPipeline.Platform.Storage.Configuration.ConfigurationDocument(source.Binding with { Revision = 6 }, ConfigurationSyntax.Json, access, source.Source);
+        using var older = new NexusPipeline.Platform.Configuration.ConfigurationDocument(source.Binding with { Revision = 6 }, ConfigurationSyntax.Json, access, source.Source);
         Assert.Throws<ConfigurationException>(() => TaskSelectionPolicy.Restore(older, initial));
     }
 

@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -40,7 +41,7 @@ public sealed class OperationBoundaryTests
         await fixture.StartAsync(); Assert.True((await fixture.StopAsync()).CompleteJobStopped);
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Package.Root, "inspection"),
-            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots));
+            new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
         var before = fixture.History(); var effects = new FileEffectOutbox(database).Read(fixture.JournalId).ToArray();
         var queries = new ExtensionQueryService(fixture.Instance, lease, database, new(), fixture.Roots);
         var state = queries.Read(fixture.OperationId, "local:installation-owner")!;

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
@@ -5,10 +6,10 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Storage.Automation;
+using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Processes;
 using Xunit;
 
@@ -187,7 +188,7 @@ public sealed class EditStoreTests
         var fixture = new ConfigurationEditFixture();
         var target = fixture.Request.Targets.Single(item => item.Address == fixture.Session.Resources[0].Address);
         using var locked = new FileStream(target.TargetPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        Assert.ThrowsAny<IOException>(() => fixture.Exchange.Install(fixture.Session.Resources[0].JournalId));
+        Assert.ThrowsAny<IOException>(() => fixture.Exchange.Install(fixture.Session.Resources[0].JournalId, default));
         fixture.MaterializeAll(); fixture.RestoreAll(); fixture.VerifyOriginals();
         var cancel = new ConfigurationEditCancel(fixture.SessionId, 1);
         Assert.Equal(ConfigurationEditPhase.Cancelled, fixture.Store.Cancel(ConfigurationEditStore.CancelIdentity(Guid.NewGuid(), "fixture", cancel), cancel, DateTimeOffset.UtcNow).Phase);
@@ -228,9 +229,9 @@ public sealed class EditStoreTests
         new JournalWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
         var report = Path.Combine(fixture.Base.Root, "worker-ready.json");
         writer.Start(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!, [report, "config-edit-writer"], fixture.Base.Root,
-            fixture.Base.Instance.InstanceId, resource.JournalId, _ => { });
+            fixture.Base.Instance.InstanceId, resource.JournalId, _ => { }, null);
         Assert.Equal("config-edit-writer", (await OwnedCrashProcess.ReadReportAsync(report)).GetProperty("nonce").GetString());
-        Assert.Equal("configuration_writer_stop_unconfirmed", Assert.Throws<IOException>(() => fixture.Exchange.Install(resource.JournalId)).Message);
+        Assert.Equal("configuration_writer_stop_unconfirmed", Assert.Throws<IOException>(() => fixture.Exchange.Install(resource.JournalId, default)).Message);
         fixture.VerifyOriginals();
         Assert.True(await writer.StopAsync(TimeSpan.FromSeconds(5))); Assert.Equal(0u, writer.GetAccounting().ActiveProcesses);
         fixture.MaterializeAll(); fixture.RestoreAll(); fixture.VerifyOriginals();
@@ -244,7 +245,7 @@ public sealed class EditStoreTests
         var fixture = new ConfigurationEditFixture();
         var resource = fixture.Session.Resources[0];
         using (var writer = new OwnedWorkerJob()) new JournalWriterStore(fixture.Base.Database).RegisterJob(resource.JournalId, writer);
-        Assert.Equal("configuration_writer_stop_unconfirmed", Assert.Throws<IOException>(() => fixture.Exchange.Install(resource.JournalId)).Message);
+        Assert.Equal("configuration_writer_stop_unconfirmed", Assert.Throws<IOException>(() => fixture.Exchange.Install(resource.JournalId, default)).Message);
         Assert.Equal(ConfigurationRecoveryResult.Quarantined, fixture.Exchange.Restore(resource.JournalId));
         Assert.Equal(ConfigurationEditPhase.Prepared, fixture.Store.Read(fixture.SessionId, "fixture")!.Phase);
         fixture.VerifyOriginals();
@@ -267,7 +268,7 @@ public sealed class EditStoreTests
         var before = Capture();
         Assert.Contains(before, file => file.StartsWith("configuration.db:", StringComparison.Ordinal));
         var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance,
-            Path.Combine(fixture.Base.Root, "diagnostic-copy"), new JournalStartupAdmission(fixture.Base.Instance, new())));
+            Path.Combine(fixture.Base.Root, "diagnostic-copy"), new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null));
         Assert.Equal(field == "instance" ? "configuration_edit_metadata_unrecognized" : "configuration_edit_baseline_unbound", error.Message);
         Assert.Equal(before, Capture());
         fixture.VerifyOriginals();
@@ -355,7 +356,7 @@ public sealed class EditStoreTests
     public void RechecksEditingBaseline(string change)
     {
         var fixture = new ConfigurationEditFixture();
-        foreach (var resource in fixture.Session.Resources) fixture.Exchange.Install(resource.JournalId);
+        foreach (var resource in fixture.Session.Resources) fixture.Exchange.Install(resource.JournalId, default);
         if (change == "binding")
         {
             var definitions = new AutomationDefinitionStore(fixture.Base.Database); var catalog = definitions.Read();
@@ -410,7 +411,7 @@ internal sealed class ConfigurationEditFixture
             targets.Add(new ConfigurationTarget(change.Address, 1, change.Contract, path) { WritePolicy = writePolicy });
         }
         Request = new(1, targets.ToImmutable());
-        Store = new(Base.Instance, Base.Database, new()); Exchange = new(Base.Instance, Base.Database, new());
+        Store = new(Base.Instance, Base.Database, new()); Exchange = new(Base.Instance, Base.Database, new(), null);
         using var prepared = Store.Prepare(SessionId, Request);
         Session = Store.Begin(ConfigurationEditStore.BeginIdentity(SessionId, "fixture", Request), prepared, DateTimeOffset.UtcNow);
     }
@@ -418,7 +419,7 @@ internal sealed class ConfigurationEditFixture
     internal void MaterializeAll() { foreach (var resource in Session.Resources) Exchange.Materialize(resource.JournalId); }
     internal void InstallAll()
     {
-        foreach (var resource in Session.Resources) Exchange.Install(resource.JournalId);
+        foreach (var resource in Session.Resources) Exchange.Install(resource.JournalId, default);
         Session = Store.MarkEditing(SessionId, "fixture", 1);
     }
     internal void RestoreAll()

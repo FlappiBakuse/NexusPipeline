@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -14,7 +14,7 @@ public sealed class InstallerPayloadTests
     {
         var application = PublishedRoot();
         var bytes = File.ReadAllBytes(Path.Combine(application, ApplicationTree.ManifestPath));
-        using var payload = InstallationPayload.Open(application, ApplicationPayloadSeed.Digest(bytes), "test");
+        using var payload = InstallationPayload.Open(application, ApplicationPayloadSeed.Digest(bytes), "test", false);
         Assert.Equal(application, payload.Root);
         Assert.Equal(PhysicalObjectIdentity.Read(application), payload.RootIdentity);
         Assert.Equal("0.18.0", payload.Manifest.HostVersion);
@@ -26,7 +26,7 @@ public sealed class InstallerPayloadTests
     public void RequiresFrozenManifest()
     {
         var application = PublishedRoot();
-        Assert.Throws<IOException>(() => InstallationPayload.Open(application, new('a', 64), "test"));
+        Assert.Throws<IOException>(() => InstallationPayload.Open(application, new('a', 64), "test", false));
     }
 
     [Fact(DisplayName = "Production Installation Admission Rejects Actual Test Profile Single File Programs")]
@@ -34,7 +34,7 @@ public sealed class InstallerPayloadTests
     {
         var application = ControlledPayload();
         var bytes = File.ReadAllBytes(Path.Combine(application, ApplicationTree.ManifestPath));
-        Assert.Throws<IOException>(() => InstallationPayload.Open(application, ApplicationPayloadSeed.Digest(bytes), "production"));
+        Assert.Throws<IOException>(() => InstallationPayload.Open(application, ApplicationPayloadSeed.Digest(bytes), "production", false));
     }
 
     [Fact(DisplayName = "The Shared Application Lease Denies Payload Writes And Moves While Keeping Runtime And Root Neighbors Available")]
@@ -43,7 +43,7 @@ public sealed class InstallerPayloadTests
         var fixture = ControlledPayload();
         var bytes = File.ReadAllBytes(Path.Combine(fixture, ApplicationTree.ManifestPath));
         var readme = Path.Combine(fixture, "README.md"); var original = File.ReadAllBytes(readme);
-        using (var payload = InstallationPayload.Open(fixture, ApplicationPayloadSeed.Digest(bytes), "test"))
+        using (var payload = InstallationPayload.Open(fixture, ApplicationPayloadSeed.Digest(bytes), "test", false))
         {
             Assert.Throws<IOException>(() => File.WriteAllBytes(readme, [1]));
             Assert.Throws<IOException>(() => Directory.Move(Path.Combine(fixture, "resources"), Path.Combine(fixture, "replaced")));
@@ -67,7 +67,7 @@ public sealed class InstallerPayloadTests
         if (fault == "missing") File.Move(path, Path.Combine(fixture, "retained-readme.txt"));
         else File.WriteAllText(path, "Retain these exact changed bytes");
         var observed = File.Exists(path) ? File.ReadAllBytes(path) : null;
-        Assert.Throws<IOException>(() => InstallationPayload.Open(fixture, ApplicationPayloadSeed.Digest(bytes), "test"));
+        Assert.Throws<IOException>(() => InstallationPayload.Open(fixture, ApplicationPayloadSeed.Digest(bytes), "test", false));
         Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(fixture, ApplicationTree.ManifestPath)));
         if (observed is null) Assert.False(File.Exists(path));
         else Assert.Equal(observed, File.ReadAllBytes(path));

@@ -13,7 +13,7 @@ internal sealed class ControlListener : IDisposable
     private readonly IPEndPoint endpoint;
     private readonly IPEndPoint? mcpEndpoint;
 
-    public ControlListener(IPAddress address, int port, int? mcpPort, RestartReservation? reservation = null)
+    public ControlListener(IPAddress address, int port, int? mcpPort, RestartReservation? reservation)
     {
         if (port is < 0 or > 65535 || port != 0 && port == mcpPort)
             throw new ArgumentException("control_listener_ports_conflict");

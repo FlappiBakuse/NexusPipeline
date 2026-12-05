@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Win32;
@@ -6,9 +7,9 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Installation;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Testing;
 
@@ -28,7 +29,7 @@ internal sealed class InstallerUninstallFixture : IDisposable
     internal InstallerUninstallFixture()
     {
         Product.Begin(); Product.InstallPayload();
-        var identity = Product.Owner.Register(Product.Application, Product.Transaction);
+        var identity = Product.Owner.Register(Product.Application, Product.Transaction, null);
         var processes = ProcessSnapshotProbe.Capture(Environment.ProcessId, "", default);
         if (processes.Truncated || processes.Processes.Count != 1) throw new IOException("fixture_parent_unknown");
         Native = ProcessIdentityReader.Read(processes.Processes[0].Ppid);
@@ -47,12 +48,12 @@ internal sealed class InstallerUninstallFixture : IDisposable
     {
         using var lease = InstanceLease.Acquire(Instance, new());
         var database = NexusStateDatabase.OpenCurrent(Instance, lease);
-        var index = new StartupJournalRecovery(Instance, new(), database, new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(lease);
+        var index = new StartupJournalRecovery(Instance, new(), database, new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(lease);
         if (autoStart)
         {
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var settings = HostStartupSettings.CreateForInstallation(Instance, database, lease, resources, index,
-                Path.Combine(Product.Application, ApplicationTree.HostEntry), Startup);
+                Path.Combine(Product.Application, ApplicationTree.HostEntry), Startup, null, null, null);
             var current = new HostSettingsStore(database).Read();
             var change = new HostSettingsChange(current.Revision, current.Values with { AutoStart = true });
             settings.Save(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);

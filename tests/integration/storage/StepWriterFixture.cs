@@ -4,10 +4,10 @@ using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -43,8 +43,8 @@ internal sealed class StepWriterFixture : IDisposable
             Base.Service.Start(operation, "step-writer-fixture", source.Request(new BindingTarget(source.OtherBinding)), PlanBuilderFixture.CreatedAt);
             Accepted = Base.Take(operation);
             StepId = Assert.Single(Accepted.Prepared.Total.Plan.ReadWire().Steps).StepId;
-            Scope = new(source.Instance, source.Database, new(), source.Lease, JournalId, StepId);
-            Writer = new(source.Instance, source.Lease, scopeWrapper?.Invoke(Scope) ?? Scope);
+            Scope = new(source.Instance, source.Database, new(), source.Lease, JournalId, StepId, "process", default, null);
+            Writer = new(source.Instance, source.Lease, scopeWrapper?.Invoke(Scope) ?? Scope, null, false);
         }
         catch { Output.Dispose(); Base.Dispose(); throw; }
     }
@@ -77,7 +77,7 @@ internal sealed class StepWriterFixture : IDisposable
     {
         var source = Base.Source;
         var binding = StepResultCodec.Binding(state.Latest.Root, Assert.Single(state.Steps));
-        return new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding).Root;
+        return new StepEvidenceReader(source.Instance, source.Database, new()).Context(binding, "process").Root;
     }
 
     public void Dispose()

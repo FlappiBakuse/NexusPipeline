@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -68,13 +68,13 @@ public sealed class StartupPresentationTests
     public void ReadsSavedPresentation(bool browser)
     {
         var instance = Create();
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         using var lease = InstanceLease.Acquire(instance, new());
         var settings = HostSettings.Default with { Desktop = new(browser ? DesktopMode.Browser : DesktopMode.Desktop, false, true), Locale = HostLocale.EnUs };
         _ = RuntimeStorage.Initialize(instance, lease);
-        using var config = new RuntimeConfigStore(instance, watch: false);
-        _ = config.Save(config.Read().Revision, new Dictionary<string, JsonElement>
-            { ["settings.json"] = JsonSerializer.SerializeToElement(settings, RuntimeConfigStore.Json) });
+        using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+        _ = config.Save(config.Read(true).Revision, new Dictionary<string, JsonElement>
+            { ["settings.json"] = JsonSerializer.SerializeToElement(settings, RuntimeDocumentFile.Json) }, false);
         var before = Files(instance);
         StartupPresentation value;
         using (File.Open(database.DatabasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -105,7 +105,7 @@ public sealed class StartupPresentationTests
     public void PreservesUnknownPresentation()
     {
         var instance = Create();
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         using var lease = InstanceLease.Acquire(instance, new());
         using (var connection = NexusPipeline.TestFixtures.DatabaseFixtureConnection.Open(new SqliteConnectionStringBuilder { DataSource = database.DatabasePath, Pooling = false }.ToString()))
         {
@@ -120,10 +120,10 @@ public sealed class StartupPresentationTests
     [Fact(DisplayName = "Presentation Queries Reject Sql Writes And Leave All Original Files Unchanged")]
     public void RejectsPresentationWrites()
     {
-        var instance = Create(); var database = NexusStateDatabase.CreateFresh(instance);
+        var instance = Create(); var database = NexusStateDatabase.CreateFresh(instance, null);
         using var lease = InstanceLease.Acquire(instance, new());
         var before = Files(instance);
-        using (var reading = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var reading = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         {
             using var command = reading.CreateCommand(); command.CommandText = "DELETE FROM main.settings_current;";
             Assert.Equal(8, Assert.Throws<SqliteException>(() => command.ExecuteNonQuery()).SqliteErrorCode);
@@ -138,7 +138,7 @@ public sealed class StartupPresentationTests
     public void PreservesUnexpectedWal()
     {
         var instance = Create();
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         File.WriteAllBytes(database.DatabasePath + "-wal", [1, 2, 3]);
         using var lease = InstanceLease.Acquire(instance, new());
         var before = Files(instance);

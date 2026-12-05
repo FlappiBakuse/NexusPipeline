@@ -1,3 +1,5 @@
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Settings;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -9,8 +11,8 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 [SupportedOSPlatform("windows")]
@@ -42,7 +44,7 @@ internal static class BearerSeedFixture
             using var lease = InstanceLease.Acquire(instance, contracts);
             var roots = new PayloadApplyRoots(AppContext.BaseDirectory, Path.Combine(root, "extensions"));
             var database = RuntimeStorage.Initialize(instance, lease);
-            var index = new StartupJournalRecovery(instance, contracts, database, roots).Recover(lease);
+            var index = new StartupJournalRecovery(instance, contracts, database, roots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             var secrets = new SecretFieldService(instance, database, lease, resources, index, contracts);
             var key = SecretFieldKey.HostControlBearer(instance.InstanceId);

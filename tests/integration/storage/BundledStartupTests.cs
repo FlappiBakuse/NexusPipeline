@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -10,8 +11,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -35,7 +35,7 @@ public sealed class BundledStartupTests
         Assert.All(items, item => Assert.True(item.GetProperty("isInstalled").GetBoolean()));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "plugins")));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
-        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(Path.Combine(host.Root, "runtime")), readOnly: true))
+        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(Path.Combine(host.Root, "runtime")), readOnly: true, allowPooling: true))
             Assert.Equal(1L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM initial_extension_state;"));
         var installedDates = Dates(state, "live-screenshot");
         Assert.Equal(installedDates.Created, installedDates.Updated);
@@ -62,7 +62,7 @@ public sealed class BundledStartupTests
         }
         await host.ChangeStoppedAsync(root =>
         {
-            using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(root)))
+            using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(root), false, true))
             using (var command = DatabaseConnections.Command(connection, null, "DELETE FROM initial_extension_state;"))
                 Assert.Equal(1, command.ExecuteNonQuery());
             var info = Path.Combine(host.Root, "host", "package-info");
@@ -207,7 +207,7 @@ public sealed class BundledStartupTests
         Assert.False(Directory.Exists(Path.Combine(host.Root, "runtime", "extensions", "live-screenshot")));
         Assert.True(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
         var state = Path.Combine(host.Root, "runtime", "state");
-        using var database = DatabaseConnections.Open(Path.Combine(state, "nexus.db"), readOnly: true);
+        using var database = DatabaseConnections.Open(Path.Combine(state, "nexus.db"), readOnly: true, allowPooling: true);
         using var query = database.CreateCommand();
         query.CommandText = "SELECT (SELECT count(*) FROM main.operations WHERE subject_id='host:initial-extensions' AND operation_kind='extension.apply') + (SELECT count(*) FROM main.extension_installations);";
         Assert.Equal(0L, query.ExecuteScalar());
@@ -352,12 +352,12 @@ public sealed class BundledStartupTests
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(host, Path.Combine(instance.RuntimeRoot, "extensions"));
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
-            new JournalStartupAdmission(instance, new(), roots), lease);
-        var recovery = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+            new JournalStartupAdmission(instance, new(), roots, null, null), lease);
+        var recovery = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources,
             recovery, new(), ExtensionReleaseTrust.Configured());
-        var initializer = new InitialExtensionInstaller(instance, database, lease, new(), roots, resources, recovery, runtime);
+        var initializer = new InitialExtensionInstaller(instance, database, lease, new(), roots, resources, recovery, runtime, null);
         await initializer.InitializeAsync(source, default);
         var installed = runtime.ReadStates();
         Assert.Equal(new[] { "emulator-support", "live-screenshot" }, installed.Select(item => item.ExtensionId).Order(StringComparer.Ordinal));

@@ -27,7 +27,7 @@ internal sealed class PcTargetReadiness : IDisposable
         State = !complete ? ExecutionTargetReadiness.Unknown : processes.IsEmpty ? ExecutionTargetReadiness.NotReady : ExecutionTargetReadiness.Ready;
     }
 
-    internal static PcTargetReadiness Capture(string expected, CancellationToken cancellation, PcReadinessMode mode = PcReadinessMode.Process)
+    internal static PcTargetReadiness Capture(string expected, CancellationToken cancellation, PcReadinessMode mode)
     {
         if (!Enum.IsDefined(mode) || !Path.IsPathFullyQualified(expected)) throw new ArgumentException("execution_target_image_invalid");
         var path = PhysicalPathPolicy.NormalizeSyntax(expected);
@@ -56,35 +56,36 @@ internal sealed class PcTargetReadiness : IDisposable
                 { complete = false; }
                 finally { handle?.Dispose(); }
             }
-            if (mode == PcReadinessMode.VisibleWindow && held.Count > 0)
-            {
-                try
-                {
-                    var windows = WindowSnapshotProbe.CaptureReadiness(held.Select(item => item.Identity.ProcessId), cancellation);
-                    var visible = ImmutableArray.CreateBuilder<Held>(held.Count);
-                    foreach (var item in held)
-                    {
-                        var observation = windows[item.Identity.ProcessId];
-                        if (observation == ExecutionTargetReadiness.Ready && JobNative.WaitForSingleObject(item.Handle, 0) == 258)
-                            visible.Add(item);
-                        else
-                        {
-                            if (observation != ExecutionTargetReadiness.NotReady) complete = false;
-                            item.Handle.Dispose();
-                        }
-                    }
-                    held = visible;
-                }
-                catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
-                {
-                    complete = false;
-                    foreach (var item in held) item.Handle.Dispose();
-                    held.Clear();
-                }
-            }
+            if (mode == PcReadinessMode.VisibleWindow && held.Count > 0) FilterVisibleWindows(ref complete);
             return new(held.ToImmutable(), complete, mode, expected);
         }
         catch { foreach (var item in held) item.Handle.Dispose(); throw; }
+        void FilterVisibleWindows(ref bool complete)
+        {
+            try
+            {
+                var windows = WindowSnapshotProbe.CaptureReadiness(held.Select(item => item.Identity.ProcessId), cancellation);
+                var visible = ImmutableArray.CreateBuilder<Held>(held.Count);
+                foreach (var item in held)
+                {
+                    var observation = windows[item.Identity.ProcessId];
+                    if (observation == ExecutionTargetReadiness.Ready && JobNative.WaitForSingleObject(item.Handle, 0) == 258)
+                        visible.Add(item);
+                    else
+                    {
+                        if (observation != ExecutionTargetReadiness.NotReady) complete = false;
+                        item.Handle.Dispose();
+                    }
+                }
+                held = visible;
+            }
+            catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException)
+            {
+                complete = false;
+                foreach (var item in held) item.Handle.Dispose();
+                held.Clear();
+            }
+        }
     }
 
     internal void RequireExpected(string expected, PcReadinessMode mode)

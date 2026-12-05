@@ -2,9 +2,8 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Serialization;
 
@@ -29,7 +28,7 @@ public sealed class ExecutionProviderRegistry
         }
     }
 
-    private void ReleaseReservation(Guid id, bool onlyUnclaimed = false)
+    private void ReleaseReservation(Guid id, bool onlyUnclaimed)
     {
         lock (_gate) if (_retained.TryGetValue(id, out var value) && value.Live is null && value.Recovered is null && (!onlyUnclaimed || !value.Claimed)) _retained.Remove(id);
     }
@@ -103,7 +102,7 @@ public sealed class ExecutionProviderRegistry
             if (retainedId != Guid.Empty) ReserveRetained(retainedId);
             return new(this, registration, held, retainedId, consumption);
         }
-        catch { if (retainedId != Guid.Empty) ReleaseReservation(retainedId); consumption?.Dispose(); held.Dispose(); throw; }
+        catch { if (retainedId != Guid.Empty) ReleaseReservation(retainedId, false); consumption?.Dispose(); held.Dispose(); throw; }
     }
 
     [SupportedOSPlatform("windows")]
@@ -135,8 +134,8 @@ public sealed class ExecutionProviderRegistry
     public void RestoreSavedReferences(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         InstanceLease lease, ResourceLeaseManager resources)
     {
-        using var reads = new HistoryReadScope(instance, database, contracts);
-        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts);
+        using var reads = new HistoryReadScope(instance, database, contracts, false);
+        using var parents = AttemptPlanReadScope.HoldParents(instance, contracts, null);
         var inspected = 0; var retained = 0;
         foreach (var id in ProviderLauncherRows.ReadRecoveryParents(database))
         {
@@ -251,7 +250,7 @@ public sealed class ExecutionProviderRegistry
             }
             return true;
         });
-        internal void ReleaseRetainedReservation(Guid id) => _owner.ReleaseReservation(id);
+        internal void ReleaseRetainedReservation(Guid id) => _owner.ReleaseReservation(id, false);
         [SupportedOSPlatform("windows")]
         internal void KeepRetained(ProviderLauncherLifetime lifetime)
         {

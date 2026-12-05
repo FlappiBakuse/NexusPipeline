@@ -1,4 +1,4 @@
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle, ScriptSource, ScriptSourceCandidate, ControlProjectCommand } from '../control/wire.generated';
 import { objectValue } from '../control/client';
 import { schemaAt, matchesSchema } from '../control/schema';
@@ -14,7 +14,7 @@ export function readSource(value: unknown, operationId: string, extensionId: str
   if (result.rootPath !== root || result.installedRevision !== revision ||
       discovery.operationId !== operationId || discovery.extensionId !== extensionId || discovery.direction !== 'response' ||
       !Array.isArray(discovery.candidates) || !Array.isArray(discovery.diagnostics) ||
-      !matchesSchema(discovery, schemaAt('script-source.schema.json')))
+      !matchesSchema(discovery, schemaAt('script-source.schema.json', ''), 0))
     throw new TypeError('script_source_response_invalid');
   return discovery as unknown as ScriptSource;
 }

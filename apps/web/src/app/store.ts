@@ -2,8 +2,7 @@ import { createIdentity } from '../control/identity';
 import { markRaw, reactive } from 'vue';
 import { InterfaceChanges } from './interface-changes';
 import { AppSession } from './app-session';
-import { HostSnapshots } from './host-snapshots';
-import { createHostState } from './host-state';
+import { HostSnapshots, createHostState } from './host-snapshots';
 import { routePage } from './navigation';
 import { ControlClient, ControlFailure, type Decoder } from '../control/client';
 import { PreparedReadRevoked, type EditorDirectory } from '../control/control-reads';
@@ -41,7 +40,7 @@ export function createStore(client: ControlClient) {
     return { key, reusable };
   };
   const readEditorDirectory = async <T>(name: EditorDirectory, decode: Decoder<T>, signal: AbortSignal): Promise<T> => {
-    if (!state.capabilities?.capabilities.includes(name + '.read')) throw new ControlFailure(403, 'control_capability_denied');
+    if (!state.capabilities?.capabilities.includes(name + '.read')) throw new ControlFailure(403, 'control_capability_denied', undefined, undefined, false);
     const authority = client.authoritySignal, access = directoryAccess();
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted();
@@ -99,12 +98,15 @@ export function createStore(client: ControlClient) {
       { automation: false, settings: false, status: true, interface: false }, signal),
     writeCatalog: snapshots.writeCatalog.bind(snapshots),
     refreshCatalog: (accepted: number, signal?: AbortSignal) => snapshots.refreshCatalog(accepted, signal),
-    refreshSettings: (accepted?: number, signal?: AbortSignal, refreshStartup = false) => snapshots.refreshSettings(accepted, signal, refreshStartup),
+    refreshSettings: (accepted: number | undefined, signal: AbortSignal | undefined, refreshStartup: boolean) => snapshots.refreshSettings(accepted, signal, refreshStartup),
     readEditorDirectory,
     prepareEditorDirectory,
     navigate: session.navigate.bind(session),
-    saveInterface: (values: InterfaceValues, expectedRevision: number, operationId = createIdentity()) =>
-      interfaces.save(values, expectedRevision, operationId),
+    saveInterface: (values: InterfaceValues, expectedRevision: number, operationId: string | undefined) =>
+      {
+      if (operationId === undefined) operationId = createIdentity();
+      return interfaces.save(values, expectedRevision, operationId);
+    },
     inspectInterface: () => interfaces.inspect(),
     get interfaceChange() {
       return interfaces.current();
@@ -118,3 +120,9 @@ export function createStore(client: ControlClient) {
 }
 
 export type AppStore = ReturnType<typeof createStore>;
+
+export type SurfaceStore = Pick<AppStore, 'state' | 'report'>;
+export type NavigationStore = Pick<AppStore, 'state' | 'client' | 'can' | 'report' | 'navigate'>;
+export type ConfigurationStore = Pick<AppStore, 'state' | 'client' | 'can' | 'report' | 'drafts' | 'dirty' | 'editors' | 'readEditorDirectory'>;
+export type RecordsStore = Pick<AppStore, 'state' | 'client' | 'can' | 'report' | 'navigate' | 'logs' | 'media'>;
+export type AutomationStore = ConfigurationStore & Pick<AppStore, 'navigate' | 'change' | 'command' | 'refresh' | 'refreshCatalog' | 'writeCatalog'>;

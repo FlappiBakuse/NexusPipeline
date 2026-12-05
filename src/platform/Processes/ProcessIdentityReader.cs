@@ -39,6 +39,7 @@ public static class ProcessIdentityReader
         using var file = File.OpenRead(metadata.ImagePath);
         using var timing = Storage.StartupProfile.Measure("process.image-hash");
         return new(metadata.ProcessId, metadata.CreatedAtUtc, metadata.ImagePath,
+            // lint-allow: PERF_SHA256_HOT_PATH_GUARD - Preserve the protected process digest used by desktop authorization and maintenance identity proofs.
             Convert.ToHexStringLower(SHA256.HashData(file)), metadata.UserSid, metadata.IsElevated);
     }
 

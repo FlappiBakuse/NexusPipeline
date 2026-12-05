@@ -1,7 +1,7 @@
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Lifecycle;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Security;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.Versioning;
@@ -27,7 +27,7 @@ internal sealed class ControlAuthentication
     internal Guid InstanceId => _instanceId;
 
     internal ControlAuthentication(Guid instanceId, bool effectiveRemoteListener, int? effectiveMcpPort,
-        Func<HostSettingsSnapshot> settings, ControlBearerVerifier bearer, TimeProvider clock, HostRestartTarget? restart = null)
+        Func<HostSettingsSnapshot> settings, ControlBearerVerifier bearer, TimeProvider clock, HostRestartTarget? restart)
     {
         if (instanceId == Guid.Empty || effectiveMcpPort is < 1 or > 65535)
             throw new ArgumentException("control_listener_identity_invalid");
@@ -45,14 +45,14 @@ internal sealed class ControlAuthentication
         context.Response.Headers.XContentTypeOptions = "nosniff";
         var peer = context.Connection.RemoteIpAddress;
         if (peer is null || !Authority(context))
-        { await ControlErrors.Result(403, "access_denied").ExecuteAsync(context); return; }
+        { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
         var local = IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer);
         var isMcp = context.Connection.LocalPort == _effectiveMcpPort;
         if (isMcp != (context.Request.Path.Value == "/control/v1/mcp"))
-        { await ControlErrors.Result(404, "control_not_found").ExecuteAsync(context); return; }
+        { await ControlErrors.Result(404, "control_not_found", default).ExecuteAsync(context); return; }
         var current = isMcp || !local ? _settings().Values.Service : null;
         if (isMcp && (!local || !current!.McpEnabled))
-        { await ControlErrors.Result(403, "access_denied").ExecuteAsync(context); return; }
+        { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
         if (!local && (!_effectiveRemoteListener || !current!.AllowRemoteAccess)) { await Deny(context, 403); return; }
         if (!isMcp && WebAssets.IsPublic(context)) { await next(context); return; }
         VerifiedControlBearer? credential = null;
@@ -75,7 +75,7 @@ internal sealed class ControlAuthentication
                 _throttle.RecordFailure(peer);
                 if (dependencyFailure is not null && TakeDependencyDiagnostic())
                     await ControlErrors.Reported(401, "access_denied", "bearer-verification", dependencyFailure,
-                        instanceId: _instanceId).ExecuteAsync(context);
+                        instanceId: _instanceId, operationId: default).ExecuteAsync(context);
                 else await Deny(context, 401);
                 return;
             }
@@ -103,7 +103,7 @@ internal sealed class ControlAuthentication
     }
 
     private static Task Deny(HttpContext context, int status) =>
-        ControlErrors.Result(status, status == 429 ? "authentication_throttled" : "access_denied").ExecuteAsync(context);
+        ControlErrors.Result(status, status == 429 ? "authentication_throttled" : "access_denied", default).ExecuteAsync(context);
 
     private bool TakeDependencyDiagnostic()
     {
@@ -196,5 +196,30 @@ internal sealed class ControlAuthenticationThrottle(TimeProvider clock)
     {
         foreach (var peer in _failures.Where(pair => clock.GetElapsedTime(pair.Value.Since) >= Window)
                      .Select(pair => pair.Key).ToArray()) _failures.Remove(peer);
+    }
+}
+
+internal static class RequestAuthority
+{
+    public static bool IsAllowed(HttpContext context)
+    {
+        var request = context.Request;
+        if (context.Connection.RemoteIpAddress is not { } peer || !IPAddress.IsLoopback(peer)) return false;
+        // Matching two client headers cannot establish which local socket owns the authority.
+        if (!Uri.TryCreate(request.Scheme + "://" + request.Host.Value + "/", UriKind.Absolute, out var authority)
+            || authority.UserInfo.Length != 0 || authority.AbsolutePath != "/" || authority.Query.Length != 0
+            || authority.Fragment.Length != 0 || authority.Port != context.Connection.LocalPort)
+            return false;
+        var local = context.Connection.LocalIpAddress;
+        if (local is null || !IPAddress.IsLoopback(local)) return false;
+        var localHost = authority.IdnHost.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        var literal = IPAddress.TryParse(authority.IdnHost.Trim('[', ']'), out var address) && address.Equals(local);
+        if (!localHost && !literal) return false;
+        var origin = request.Headers.Origin.ToString();
+        if (origin.Length == 0) return true;
+        return Uri.TryCreate(origin, UriKind.Absolute, out var source) && source.UserInfo.Length == 0
+            && source.AbsolutePath == "/" && source.Query.Length == 0 && source.Fragment.Length == 0
+            && source.Scheme.Equals(authority.Scheme, StringComparison.OrdinalIgnoreCase)
+            && source.IdnHost.Equals(authority.IdnHost, StringComparison.OrdinalIgnoreCase) && source.Port == authority.Port;
     }
 }

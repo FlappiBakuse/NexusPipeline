@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -24,7 +24,7 @@ public sealed class AndroidResponseTests
         {
             await fixture.RunAsync();
             var state = fixture.State;
-            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new());
+            var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var commands = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
             var command = Assert.Single(commands, item => item.Action == ExecutionAndroidAction.StartApplication);
             var result = Assert.Single(fixture.Collected().Commands, item => item.Binding == command.Binding);

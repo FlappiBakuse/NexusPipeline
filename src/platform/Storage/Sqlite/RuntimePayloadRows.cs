@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Storage.Sqlite;
 
@@ -64,8 +64,8 @@ internal sealed class RuntimePayloadRows(RuntimeInstance instance)
         var databasePath = HistoryReadScope.ReadPath(instance);
         if (DatabaseTransactionContext.Find(databasePath) is { } ambient)
             return ReadInside(ambient.Connection, ambient.Transaction);
-        using var connection = DatabaseConnections.Open(databasePath, readOnly: true);
-        DatabaseInspector.VerifyIdentity(connection, instance.InstanceId);
+        using var connection = DatabaseConnections.Open(databasePath, readOnly: true, allowPooling: true);
+        DatabaseInspector.VerifyIdentity(connection, instance.InstanceId, null);
         return ReadInside(connection, null);
 
         object? ReadInside(SqliteConnection connection, SqliteTransaction? transaction)

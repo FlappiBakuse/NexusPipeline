@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using AutomationTarget = NexusPipeline.Core.Automation.AutomationTarget;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -7,9 +8,9 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -30,13 +31,13 @@ public sealed class DefinitionTargetTests
         var catalog = fixture.Store.Read();
         var target = fixture.Target;
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(catalog.Scripts).Target));
-        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new()));
+        var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "inspection"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         Assert.Equal(JsonSerializer.Serialize(target), JsonSerializer.Serialize(Assert.Single(new AutomationDefinitionStore(reopened).Read().Scripts).Target));
         var codec = new AutomationBundleCodec(new());
-        var bytes = codec.Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id);
+        var bytes = codec.Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id, null);
         var destination = Path.Combine(fixture.Root, "destination");
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(destination, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var roots = catalog.Roots.ToDictionary(value => value.Id, value =>
         {
             var selected = Path.Combine(destination, "sources", value.Id.ToString("N"));
@@ -51,9 +52,9 @@ public sealed class DefinitionTargetTests
         });
         using var lease = InstanceLease.Acquire(instance, new());
         var index = new StartupJournalRecovery(instance, new(), database,
-            new(Path.Combine(destination, "host"), Path.Combine(instance.RuntimeRoot, "extensions"))).Recover(lease);
+            new(Path.Combine(destination, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
-        var importer = new AutomationImportService(instance, new(), database, lease, resources, index);
+        var importer = new AutomationImportService(instance, new(), database, lease, resources, index, null);
         var operation = Guid.Parse("65421823-9708-45a5-91c6-0028818760dc");
         var preview = importer.Preview(operation, bytes, roots, 0);
         Assert.True(preview.CanApply);
@@ -70,11 +71,11 @@ public sealed class DefinitionTargetTests
         AssertTarget(preview.Bundle.Definitions, imported.Target!);
         var store = new AutomationDefinitionStore(database);
         var empty = new Dictionary<Guid, string>();
-        var applied = importer.Apply(operation, "fixture", bytes, roots, 0, preview.PreviewDigest, empty);
+        var applied = importer.Apply(operation, "fixture", bytes, roots, 0, preview.PreviewDigest, empty, default);
         Assert.True(applied.IsNew);
         Assert.Equal(AutomationImportState.Published, applied.State);
         Assert.Equal(1L, applied.CatalogRevision);
-        Assert.Equal(applied with { IsNew = false }, importer.Apply(operation, "fixture", bytes, roots, 0, preview.PreviewDigest, empty));
+        Assert.Equal(applied with { IsNew = false }, importer.Apply(operation, "fixture", bytes, roots, 0, preview.PreviewDigest, empty, default));
         AssertTarget(preview.Bundle.Definitions, Assert.Single(store.Read().Scripts).Target!);
 
         var nextOperation = Guid.Parse("e7140330-02dc-469b-81ae-45ce959a11d0");
@@ -84,7 +85,7 @@ public sealed class DefinitionTargetTests
         Assert.DoesNotContain(next.Bundle.Definitions.Roots, root => preview.Bundle.Definitions.Roots.Any(first => first.Id == root.Id));
         AssertTarget(next.Bundle.Definitions, nextScript.Target!);
         Assert.Equal(AutomationImportState.Published,
-            importer.Apply(nextOperation, "fixture", bytes, roots, 1, next.PreviewDigest, empty).State);
+            importer.Apply(nextOperation, "fixture", bytes, roots, 1, next.PreviewDigest, empty, default).State);
         var saved = store.Read();
         Assert.Equal(2, saved.Scripts.Length);
         var actual = saved.Scripts.Single(script => script.Id == nextScript.Id).Target!;
@@ -97,7 +98,7 @@ public sealed class DefinitionTargetTests
             using var discovery = android.Driver == AutomationAndroidDriver.Mumu
                 ? PreparedMuMuDiscovery.Prepare(instance, new(), lease, resources, tool, android.Endpoint)
                 : null;
-            if (discovery is not null) await discovery.DiscoverAsync(TimeSpan.FromSeconds(15));
+            if (discovery is not null) await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
 
             NexusPipeline.Platform.Serialization.Protocol.EmulatorTargetFrozen? preparedEmulator = null;
             if (android.Emulator is { } selection)
@@ -113,12 +114,12 @@ public sealed class DefinitionTargetTests
                     InstalledRevision = 1, PackageSha256 = new('c', 64), ActivationId = Guid.NewGuid().ToString("D"),
                     InstallationId = "fixture-installation", InstanceDirectory = directory,
                     InstancePhysicalId = new() { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId },
-                    Control = ExecutionHookImages.Capture(tool, runtime: false),
+                    Control = ExecutionHookImages.Capture(tool, runtime: false, inputs: null),
                     Launch = new() { Arguments = [], Detached = true },
                     SourceEvidence = new() { RelativePath = evidence.RelativePath, SizeBytes = evidence.SizeBytes, Sha256 = evidence.Sha256 }
                 };
             }
-            var frozen = ExecutionTargetInputs.Capture(actual, knownRoots, blobs, instance.InstanceId, discovery, preparedEmulator)!.Android!;
+            var frozen = ExecutionTargetInputs.Capture(actual, knownRoots, blobs, instance.InstanceId, discovery, preparedEmulator, null)!.Android!;
             var expected = fixture.Target.Android!;
             Assert.Equal(Path.Combine(roots[expected.Tool.RootId], expected.Tool.RelativePath), frozen.Tool.Path);
             Assert.Equal(expected.ScreenshotTool is { } screenshot
@@ -168,7 +169,7 @@ public sealed class DefinitionTargetTests
     public void RejectsUnlistedOptionalRoot(string kind, string field)
     {
         var catalog = Create(kind).Store.Read();
-        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id);
+        var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id, null);
         var reader = new AutomationBundleReader(new());
         Assert.Single(reader.Read(bytes).Scripts);
         var document = JsonNode.Parse(bytes)!;
@@ -200,7 +201,7 @@ public sealed class DefinitionTargetTests
     {
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "automation-target-" + Guid.NewGuid().ToString("N"));
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var database = NexusStateDatabase.CreateFresh(instance);
+        var database = NexusStateDatabase.CreateFresh(instance, null);
         var store = new AutomationDefinitionStore(database);
         var definitions = AutomationDefinitionSeed.Create(root);
         var path = Path.Combine(root, "game"); Directory.CreateDirectory(path);
@@ -213,7 +214,7 @@ public sealed class DefinitionTargetTests
             var original = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE") ?? throw new IOException("fixture_image_missing");
             toolName = Path.GetFileName(original);
             File.Copy(original, Path.Combine(path, toolName));
-            foreach (var asset in ExecutionHookImages.Capture(original, runtime: true).RuntimeFiles)
+            foreach (var asset in ExecutionHookImages.Capture(original, runtime: true, inputs: null).RuntimeFiles)
             {
                 var copy = Path.Combine(path, asset.RelativePath);
                 Directory.CreateDirectory(Path.GetDirectoryName(copy)!);

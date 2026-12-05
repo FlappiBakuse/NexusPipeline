@@ -1,9 +1,10 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -42,10 +43,10 @@ public sealed class BatchCrashTests(ITestOutputHelper output)
         var stopped = await saving.StopAsync();
         Assert.True(stopped.CompleteJobStopped); Assert.Equal(0u, stopped.Accounting.ActiveProcesses);
         File.WriteAllBytes(Path.Combine(fixture.Root, "stopped-processes.json"), JsonSerializer.SerializeToUtf8Bytes(stopped));
-        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new()));
+        var database = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "recovery-diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         var store = new ConfigurationRevisionStore(fixture.Instance, database, new());
         AssertCurrent(store, committed ? next : initial, committed ? 2 : 1);
-        var batches = new ConfigurationBatchStore(fixture.Instance, database, new());
+        var batches = new ConfigurationBatchStore(fixture.Instance, database, new(), null);
         var recovered = batches.Lookup(operation, next);
         if (committed) AssertReplay(recovered, operation.OperationId, next);
         else Assert.Null(recovered);

@@ -27,7 +27,7 @@ internal sealed class McpProjectTools(ProjectUseCases projects)
             nameValue.GetString() is not { } name || !Names.Contains(name)) throw new McpProtocolException(-32602, "tool_arguments_invalid");
         request.Require(Capability(name));
         var command = ProjectUseCases.Command.Borrow(name["project_".Length..], arguments);
-        var result = await projects.ExecuteAsync(request, command, CancellationToken.None);
+        var result = await projects.ExecuteAsync(request, command, CancellationToken.None, null, null, default, null, null);
         return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(result, NotificationUseCases.Json) } },
             structuredContent = result, isError = false };
     }

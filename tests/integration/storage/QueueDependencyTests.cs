@@ -1,8 +1,8 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -26,7 +26,7 @@ public sealed class QueueDependencyTests
             _ => new(AutomationJudgementLanguage.Keywords, [], [], null)
         };
         using var fixture = new ExecutionRuntimeFixture(judgement: policy, independentSuccessors: true, successDependency: true);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(30)));
         var state = fixture.State;
         var predecessor = StepResultCodec.Read(state.Latest.Root, state.Total).First();
         if (shouldRun)
@@ -70,12 +70,12 @@ public sealed class QueueDependencyTests
             var changes = new AutomationChanges(catalog.Revision, [], [], [], [first with { MaximumSuccessfulRunsPerDay = 1 }], [], [], []);
             source.Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "daily-quota-fixture", changes), changes, DateTimeOffset.UtcNow);
         });
-        Assert.NotNull(await fixture.Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.NotNull(await fixture.Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(30)));
         var firstStep = fixture.State.Total.Steps[0];
         Assert.Equal(1, ExecutionBindingSuccesses.Today(fixture.Source.Database, DateTimeOffset.UtcNow)[Guid.Parse(firstStep.BindingId!)]);
         var accepted = fixture.Base.Service.Start(Guid.NewGuid(), "daily-quota-fixture",
             fixture.Source.Request(new QueueTarget(fixture.Source.QueueId)), DateTimeOffset.UtcNow);
-        var next = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+        var next = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(30)));
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
         Assert.Equal(LifecycleOutcome.Completed, next.Facts.Lifecycle);
         var skipped = Assert.Single(state.Total.Selection, item => item.Disposition == "skipped");
@@ -127,7 +127,7 @@ public sealed class QueueDependencyTests
                 Assert.Equal(1, insert.ExecuteNonQuery());
             }
             return true;
-        });
+        }, false);
     }
 
     [Fact(DisplayName = "A Real Success Grace Stop Releases Its Dependent After The Original Sixty Second Grace")]
@@ -135,7 +135,7 @@ public sealed class QueueDependencyTests
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait", limits: new(1, 0, 0),
             judgement: new(AutomationJudgementLanguage.Keywords, ["ready"], [], null), independentSuccessors: true, successDependency: true);
-        Assert.NotNull(await fixture.Consumer.RunNextAsync().WaitAsync(TimeSpan.FromSeconds(90)));
+        Assert.NotNull(await fixture.Consumer.RunNextAsync(default).WaitAsync(TimeSpan.FromSeconds(90)));
         var state = fixture.State;
         var first = StepResultCodec.Read(state.Latest.Root, state.Total).First();
         Assert.Equal(BusinessOutcome.Succeeded, first.Latest.Business);

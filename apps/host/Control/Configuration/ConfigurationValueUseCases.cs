@@ -3,7 +3,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Configuration;
 
 namespace NexusPipeline.Host.Control.Configuration;
 

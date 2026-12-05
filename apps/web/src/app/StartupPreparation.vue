@@ -9,8 +9,20 @@ registerMessages({ '准备界面': 'Preparing interface', '加载插件界面': 
 defineProps<{ stage: string; completed: number; total: number }>();
 const started = performance.now();
 const seconds = ref(0);
-const timer = setInterval(() => { seconds.value = Math.floor((performance.now() - started) / 1000); }, 250);
-onBeforeUnmount(() => clearInterval(timer));
+let timer: ReturnType<typeof setTimeout> | undefined;
+function updateElapsed(): void {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  const elapsed = performance.now() - started;
+  seconds.value = Math.floor(elapsed / 1000);
+  timer = setTimeout(updateElapsed, Math.ceil(1000 - elapsed % 1000));
+}
+document.addEventListener('visibilitychange', updateElapsed);
+updateElapsed();
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', updateElapsed);
+  clearTimeout(timer);
+});
 </script>
 <template>
   <div class="startup-preparation startup-surface" :class="{ desktop: !!desktop }">

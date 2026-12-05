@@ -6,10 +6,10 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -184,7 +184,7 @@ public sealed class BindingEditorTests
         var contracts = new ContractReader();
         var resources = fixture.Execution.Resources;
         using var controller = new ConfigurationEditController(source.Instance, source.Database, contracts,
-            source.Lease, resources, fixture.Execution.Index, activator: fixture.Installation.Activator);
+            source.Lease, resources, fixture.Execution.Index, activator: fixture.Installation.Activator, observer: null);
         var native = new NativeEditorService(source.Instance, source.Database, contracts, source.Lease, resources, controller);
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
@@ -227,14 +227,14 @@ public sealed class BindingEditorTests
                 source.Request(new BindingTarget(binding.Id)), DateTimeOffset.UtcNow);
             _ = Start();
             File.WriteAllText(duplicate, profile);
-            var blocked = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var blocked = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(EngineOutcome.NotStarted, blocked.Facts.Engine);
             Assert.False(File.Exists(marker));
             Assert.Equal(profile, File.ReadAllText(duplicate));
             File.Delete(duplicate);
 
             var accepted = Start();
-            var completed = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+            var completed = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             Assert.Equal(EngineOutcome.Succeeded, completed.Facts.Engine);
             Assert.Equal("Daily", File.ReadAllText(marker));
             var state = AttemptWriterState.Read(source.Instance, source.Database, contracts, accepted.JournalId);
@@ -242,7 +242,7 @@ public sealed class BindingEditorTests
             var blobs = new RuntimePayloadStore(source.Instance, contracts);
             var document = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
             Assert.NotNull(document.TaskAdapter);
-            var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter);
+            var observed = AdapterObservationCodec.Read(blobs, result.Binding, document.RawOutput!, Assert.Single(state.Total.Steps), document.TaskAdapter, 0, null);
             Assert.Equal("bettergi:mail", Assert.Single(observed.Observations).TaskId);
         }
         finally { await controller.StopAsync(TimeSpan.FromSeconds(25)); }

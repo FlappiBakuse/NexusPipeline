@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Collections.Immutable;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -35,10 +36,10 @@ public sealed class TransparentProfileTests
         }], [], [], [], [], []);
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "profile", change), change, DateTimeOffset.UtcNow);
         script = source.Definitions.Read().Scripts.Single(item => item.Id == binding.ScriptId);
-        var import = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources);
+        var import = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Resources, null, null);
         var request = new ConfigurationImportRequest(Guid.NewGuid(), binding.Id, binding.Revision, script.Revision,
             resourceIds.Select(id => new ConfigurationImportResource(id, 0)).ToImmutableArray());
-        Assert.Equal(resourceIds.Length, import.Import("profile", request, DateTimeOffset.UtcNow).Items.Length);
+        Assert.Equal(resourceIds.Length, import.Import("profile", request, DateTimeOffset.UtcNow, default, false, null, null).Items.Length);
         var snapshots = new ConfigurationRevisionStore(source.Instance, source.Database, new());
         var account = source.Definitions.Read().Users.Single(item => item.Id == binding.UserId);
         var directory = Path.Combine(new RuntimeLayout(source.Instance).Profiles,

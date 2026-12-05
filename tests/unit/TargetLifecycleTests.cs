@@ -38,7 +38,7 @@ public sealed class TargetLifecycleTests
             ExecutionTargetReadiness.Ready, ExecutionTargetAuthority.ExternalReadinessOnly, null));
         var facts = PrimaryFacts(EngineOutcome.Failed, BusinessOutcome.Failed);
         var cleanup = TargetLifecyclePolicy.Cleanup(policy, ExecutionTargetAuthority.ExternalReadinessOnly,
-            facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final);
+            facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted);
         Assert.Equal(TargetCleanupAction.PreserveExternal, cleanup.Application);
         Assert.Equal(TargetCleanupAction.None, cleanup.Device);
     }
@@ -54,7 +54,7 @@ public sealed class TargetLifecycleTests
     {
         var facts = PrimaryFacts(engine, business);
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, forceClose),
-            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final);
+            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted);
         Assert.Equal(expected, cleanup.Application);
     }
 
@@ -65,7 +65,7 @@ public sealed class TargetLifecycleTests
     {
         var facts = PrimaryFacts(EngineOutcome.Succeeded, BusinessOutcome.Failed);
         Assert.Equal(expected, TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, forceClose),
-            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Cancelled, ExecutionRunContinuation.Final).Application);
+            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Cancelled, ExecutionRunContinuation.Final, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted).Application);
     }
 
     [Theory(DisplayName = "Android Shutdown Uses Actual Run Finality Rather Than Maximum Attempt Number")]
@@ -77,7 +77,7 @@ public sealed class TargetLifecycleTests
     {
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Android, true, true),
             ExecutionTargetAuthority.ExplicitAndroidControl, PrimaryFacts(EngineOutcome.Succeeded, BusinessOutcome.Succeeded),
-            ExecutionStopReason.Completed, continuation);
+            ExecutionStopReason.Completed, continuation, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted);
         Assert.Equal(TargetCleanupAction.None, cleanup.Application);
         Assert.Equal(device, cleanup.Device); Assert.Equal(pending, cleanup.RequiresFinalRunDecision);
     }
@@ -91,7 +91,7 @@ public sealed class TargetLifecycleTests
     {
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Android, true, forceClose),
             ExecutionTargetAuthority.ExplicitAndroidControl, PrimaryFacts(EngineOutcome.Succeeded, BusinessOutcome.Failed),
-            stop, ExecutionRunContinuation.AuthorizedRetry);
+            stop, ExecutionRunContinuation.AuthorizedRetry, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted);
         Assert.Equal(application, cleanup.Application); Assert.Equal(TargetCleanupAction.None, cleanup.Device);
     }
 
@@ -102,7 +102,7 @@ public sealed class TargetLifecycleTests
     {
         var facts = PrimaryFacts(EngineOutcome.Succeeded, BusinessOutcome.Unverified);
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
-            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, cause);
+            ExecutionTargetAuthority.OwnedPcProcess, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, cause, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted);
         Assert.Equal(TargetCleanupAction.CloseOwnedPc, cleanup.Application);
     }
 
@@ -111,9 +111,9 @@ public sealed class TargetLifecycleTests
     {
         var facts = PrimaryFacts(EngineOutcome.Succeeded, BusinessOutcome.Succeeded);
         Assert.Throws<InvalidOperationException>(() => TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
-            ExecutionTargetAuthority.Unknown, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final));
+            ExecutionTargetAuthority.Unknown, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted));
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
-            ExecutionTargetAuthority.ExplicitAndroidControl, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final));
+            ExecutionTargetAuthority.ExplicitAndroidControl, facts, ExecutionStopReason.Completed, ExecutionRunContinuation.Final, global::NexusPipeline.Core.Execution.StepStopCause.Continue, global::NexusPipeline.Core.Execution.TargetStageOutcome.NotAttempted));
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Launch(new((ExecutionTargetKind)99, true, false),
             ExecutionTargetReadiness.Ready, ExecutionTargetAuthority.Unknown, null));
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Launch(new(ExecutionTargetKind.None, true, false),
@@ -136,7 +136,7 @@ public sealed class TargetStageTests
         var primary = new ExecutionStepFact("binding", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_not_dispatched");
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
             ExecutionTargetAuthority.OwnedPcProcess, primary, ExecutionStopReason.Completed, ExecutionRunContinuation.Final,
-            targetStage: stage);
+            targetStage: stage, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue);
         Assert.Equal(TargetCleanupAction.CloseOwnedPc, cleanup.Application);
     }
 
@@ -148,7 +148,7 @@ public sealed class TargetStageTests
         var primary = new ExecutionStepFact("binding", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_not_dispatched");
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, true),
             ExecutionTargetAuthority.ExternalReadinessOnly, primary, ExecutionStopReason.Completed, ExecutionRunContinuation.Final,
-            targetStage: stage);
+            targetStage: stage, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue);
         Assert.Equal(TargetCleanupAction.PreserveExternal, cleanup.Application);
     }
 
@@ -161,7 +161,7 @@ public sealed class TargetStageTests
         var primary = new ExecutionStepFact("binding", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_not_dispatched");
         Assert.Equal(expected, TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, forceClose),
             ExecutionTargetAuthority.OwnedPcProcess, primary, ExecutionStopReason.Cancelled, ExecutionRunContinuation.Final,
-            targetStage: TargetStageOutcome.ReadinessTimedOut).Application);
+            targetStage: TargetStageOutcome.ReadinessTimedOut, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue).Application);
     }
 
     [Fact(DisplayName = "A Target Stage Failure Stops The Explicit Android Application And Keeps Its Device Running")]
@@ -170,7 +170,7 @@ public sealed class TargetStageTests
         var primary = new ExecutionStepFact("binding", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_not_dispatched");
         var cleanup = TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Android, true, false),
             ExecutionTargetAuthority.ExplicitAndroidControl, primary, ExecutionStopReason.Completed, ExecutionRunContinuation.Final,
-            targetStage: TargetStageOutcome.LaunchFailed);
+            targetStage: TargetStageOutcome.LaunchFailed, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue);
         Assert.Equal(TargetCleanupAction.StopAndroidApplication, cleanup.Application);
         Assert.Equal(TargetCleanupAction.None, cleanup.Device);
     }
@@ -182,7 +182,7 @@ public sealed class TargetStageTests
     {
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
             ExecutionTargetAuthority.OwnedPcProcess, new("binding", engine, business, "actual_fact"),
-            ExecutionStopReason.Completed, ExecutionRunContinuation.Final, targetStage: TargetStageOutcome.LaunchFailed));
+            ExecutionStopReason.Completed, ExecutionRunContinuation.Final, targetStage: TargetStageOutcome.LaunchFailed, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue));
     }
 
     [Fact(DisplayName = "Unknown Stage And Unconfigured Target Cannot Become Failure Authority")]
@@ -191,9 +191,9 @@ public sealed class TargetStageTests
         var primary = new ExecutionStepFact("binding", EngineOutcome.NotStarted, BusinessOutcome.Unverified, "execution_not_dispatched");
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.Pc, true, false),
             ExecutionTargetAuthority.OwnedPcProcess, primary, ExecutionStopReason.Completed, ExecutionRunContinuation.Final,
-            targetStage: (TargetStageOutcome)99));
+            targetStage: (TargetStageOutcome)99, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue));
         Assert.Throws<ArgumentException>(() => TargetLifecyclePolicy.Cleanup(new(ExecutionTargetKind.None, false, false),
             ExecutionTargetAuthority.Unknown, primary, ExecutionStopReason.Completed, ExecutionRunContinuation.Final,
-            targetStage: TargetStageOutcome.LaunchFailed));
+            targetStage: TargetStageOutcome.LaunchFailed, localStop: global::NexusPipeline.Core.Execution.StepStopCause.Continue));
     }
 }

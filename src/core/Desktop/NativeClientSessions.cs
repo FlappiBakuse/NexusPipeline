@@ -7,7 +7,7 @@ public sealed class NativeClientSessions(Guid instanceId) : IDisposable
     private bool _disposed;
 
     public void Bind(Guid clientId, DesktopSessionIdentity desktop, Action requireFrontend, CancellationToken frontendLifetime,
-        Action requireNative, CancellationToken nativeLifetime, Task? nativeExit = null)
+        Action requireNative, CancellationToken nativeLifetime, Task? nativeExit)
     {
         if (instanceId == Guid.Empty || clientId == Guid.Empty || desktop.InstanceId != instanceId || desktop.ClientId == Guid.Empty ||
             desktop.SessionId == Guid.Empty || !frontendLifetime.CanBeCanceled || !nativeLifetime.CanBeCanceled)

@@ -4,8 +4,8 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Cli;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;

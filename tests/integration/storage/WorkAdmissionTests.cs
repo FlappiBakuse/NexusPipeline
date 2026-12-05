@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -5,9 +6,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -65,11 +66,11 @@ public sealed class WorkAdmissionTests
             registered, owner.Database, fixture.Original.Roots));
         Assert.ThrowsAny<IOException>(() => CleanupJournalBinding.ReadExact(owner.Instance, owner.Contracts,
             registered, new FileEffectOutbox(owner.Database).Read(last.JournalId), owner.Database, fixture.Original.Roots));
-        var recovery = new StartupJournalRecovery(owner.Instance, owner.Contracts, owner.Database, fixture.Original.Roots);
-        Assert.ThrowsAny<IOException>(() => recovery.InspectBindings(registry.ReadSnapshot()));
+        var recovery = new StartupJournalRecovery(owner.Instance, owner.Contracts, owner.Database, fixture.Original.Roots, null);
+        Assert.ThrowsAny<IOException>(() => recovery.InspectBindings(registry.ReadSnapshot(), true, false));
         Assert.ThrowsAny<IOException>(() => new RecoveryCoordinator(registry,
             new AdmissionPublicationEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Original.Roots, last.JournalId),
-            owner.Index).VerifyAndPublish());
+            owner.Index, null).VerifyAndPublish());
         Assert.False(owner.Index.Current.IsReady);
         Assert.Equal(sql, JsonSerializer.Serialize(registry.ReadSnapshot()));
         Assert.Equal(physical, AllEvidenceBytes(owner.Instance));
@@ -97,7 +98,7 @@ public sealed class WorkAdmissionTests
             Assert.NotNull(root);
             using var prepared = await PreparedWorkCleanup.PrepareAsync(owner.Instance, owner.Database, owner.Lease,
                 owner.Contracts, fixture.Original.Roots, owner.Resources, fixture.Original.Activator, root, plan, "local", true, default);
-            accepted = new FileCleanupAcceptance(owner.Instance, owner.Contracts, owner.Database, payloadRoots: fixture.Original.Roots)
+            accepted = new FileCleanupAcceptance(owner.Instance, owner.Contracts, owner.Database, payloadRoots: fixture.Original.Roots, observer: null)
                 .AcceptPrepared(prepared.Identity, prepared, DateTimeOffset.UtcNow);
             _ = new OwnedCleanupExecutor(owner.Instance, owner.Contracts, owner.Database, owner.Index)
                 .ExecutePrepared(accepted.JournalId, owner.Lease, root, fixture.Original.Roots, prepared.Execution, null);

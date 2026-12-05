@@ -3,7 +3,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Desktop;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -47,7 +47,7 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
             try
             {
                 Console.SetError(diagnostics);
-                using var profile = StartupProfile.Begin("wallpaper-installed-settings-save");
+                using var profile = StartupProfile.Begin("wallpaper-installed-settings-save", null);
                 state = await Invoke(frontend, "save-settings", new { revision = Revision(state), patch = new
                 { enabled = true, selectedId = id, order = new[] { id }, effects = new
                     { blurPx = 40, dimPercent = 80, surfaceTransparencyPercent = 50, secondaryTransparency = false } } }, settingsOperation);
@@ -125,7 +125,7 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
 
     private static InstallRuntimeFixture Fixture(BuiltExtensionInputs inputs, ExecutionAdmissionFixture execution,
         DesktopPresence? desktop = null) => new(catalog: execution.CreateCatalog(),
-            portDependencies: new(null, null, null, null, null, null, Desktop: desktop),
+            portDependencies: new(null, null, null, null, null, null, Desktop: desktop, CreateHttpClient: null, NativeClients: null, BrowserLogins: null),
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
 
     private static async Task<InstalledFrontend> OpenAsync(InstallRuntimeFixture installed, ExecutionAdmissionFixture execution)
@@ -142,7 +142,7 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
     private static byte[] Image(byte color)
     {
         using var bytes = new MemoryStream();
-        PngScanlineEncoder.Write(bytes, 1, 1, (_, row) => { row[0] = color; row[1] = 100; row[2] = 200; row[3] = 255; });
+        PngScanlineEncoder.Write(bytes, 1, 1, (_, row) => { row[0] = color; row[1] = 100; row[2] = 200; row[3] = 255; }, false);
         return bytes.ToArray();
     }
 
@@ -152,7 +152,7 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
     private static async Task<JsonElement> Upload(InstalledFrontend frontend, byte[] image)
     {
         var result = await frontend.InvokeAsync("upload-asset", Guid.NewGuid(), "wallpaper:user", false,
-            image, () => { }, default, "image/png", "controlled.png");
+            image, () => { }, default, "image/png", "controlled.png", default, default);
         using var json = JsonDocument.Parse(result.Content);
         return json.RootElement.Clone();
     }
@@ -160,7 +160,7 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
     private static async Task<JsonElement> Invoke(InstalledFrontend frontend, string operation, object input, Guid? id = null)
     {
         var result = await frontend.InvokeAsync(operation, id, "wallpaper:user", false,
-            JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default);
+            JsonSerializer.SerializeToUtf8Bytes(input), () => { }, default, "application/json", null, default, default);
         using var json = JsonDocument.Parse(result.Content);
         return json.RootElement.Clone();
     }

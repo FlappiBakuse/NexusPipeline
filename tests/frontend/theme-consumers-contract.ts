@@ -13,7 +13,7 @@ export async function themeConsumersContract(parent: HTMLElement, check: (value:
   if (!settingsCss) throw Error('The settings warning style is missing');
   const style = document.createElement('style'); style.textContent = [themeCss, uiCss, settingsCss].join('\n');
   document.head.append(style);
-  const store = createStore(new ControlClient());
+  const store = createStore(new ControlClient(location.origin, globalThis.fetch.bind(globalThis)));
   const values = { theme: 'dark' as 'dark' | 'light' | 'system', locale: 'zh-CN' as const,
     dashboardCards: [], pinnedSettings: [], collapsedSettings: [] };
   store.state.interface = { revision: 1, operationId: crypto.randomUUID(), values };

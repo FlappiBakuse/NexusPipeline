@@ -5,10 +5,11 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Http;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -68,7 +69,7 @@ public sealed class AccountSummaryTests
     public async Task IgnoresGenericActivity()
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "child-wait");
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         try
         {
             await fixture.Ready(".child.output-ready");
@@ -115,9 +116,9 @@ public sealed class AccountSummaryTests
     private static AccountSummaries Service(ExecutionAdmissionFixture fixture, ExecutionRuntimeConsumer? active = null, TimeProvider? clock = null)
     {
         var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index);
-        var execution = active ?? new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, fixture.Resources, fixture.Index, fixture.Inbox);
-        return new(definitions, new(source.Database), execution, clock ?? TimeProvider.System);
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var execution = active ?? new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
+        return new(definitions, new(source.Database, null), execution, clock ?? TimeProvider.System);
     }
     private static JsonElement Read(ExecutionAdmissionFixture fixture, ExecutionRuntimeConsumer? active = null) => JsonSerializer.SerializeToElement(
         Service(fixture, active).Read(new(ControlOrigin.Local, "summary-reader", null, () => new(true, true))), JsonSerializerOptions.Web);
@@ -134,6 +135,6 @@ public sealed class AccountSummaryTests
                 "INSERT INTO binding_latest_results VALUES($0,$1,$2,$3,$4,$5,'latest');",
                 binding.Id.ToString("D"), binding.UserId.ToString("D"), binding.ScriptId.ToString("D"), run, record.EndedAt.UtcTicks, tone);
             return latest.ExecuteNonQuery();
-        });
+        }, false);
     }
 }

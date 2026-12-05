@@ -1,7 +1,7 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Maintenance;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,8 +19,8 @@ public sealed class MaintenanceContentTests
         BlobReference reference;
         using (var prepared = new PayloadPlanCodec(fixture.Instance, contracts, blobs, roots).Freeze(fixture.Plan))
             reference = prepared.Reference;
-        var source = new UpdateSourceCodec(fixture.Instance, contracts).ReadMetadata(fixture.Plan.MaintenanceSource!);
-        var bound = new BoundMaintenancePayload(fixture.Plan, reference, source, null!, null!, [], [], []);
+        var source = new UpdateSourceCodec(fixture.Instance, contracts).ReadMetadata(fixture.Plan.MaintenanceSource!, null);
+        var bound = new BoundMaintenancePayload(fixture.Plan, reference, source, null!, null!, [], [], [], null);
         var verifier = UpdateSourceSeed.Verifier(contracts, "test");
         var archive = Path.Combine(fixture.Instance.RuntimeRoot, source.Archive.RelativePath);
         var directory = Path.GetDirectoryName(archive)!;

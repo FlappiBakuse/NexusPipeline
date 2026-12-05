@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import type { AutomationBundle, ScriptSource, ScriptSourceCandidate } from '../control/wire.generated';
 import { extensionList, type ExtensionDetails } from '../control/extensions';
 import { createIdentity } from '../control/identity';

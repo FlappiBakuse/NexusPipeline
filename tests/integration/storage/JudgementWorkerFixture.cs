@@ -4,7 +4,7 @@ using System.Text.Json;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -30,7 +30,7 @@ internal sealed class JudgementWorkerFixture : IAsyncDisposable
             language, source, JudgementWorkerProtocol.Hash(JudgementWorkerProtocol.Utf8.GetBytes(source)),
             language == "python" ? Environment.GetEnvironmentVariable("NEXUS_TEST_PYTHON_EXE")! : null,
             DirectoryPath, PhysicalObjectIdentity.Read(DirectoryPath), timeoutSeconds, capacity);
-        _runner = new(_settings, observeProbe ?? ((request, token) => JudgementNativeProbes.ObserveAsync(request, token)));
+        _runner = new(_settings, observeProbe ?? ((request, token) => JudgementNativeProbes.ObserveAsync(request, token, null)));
     }
 
     internal Task StartAsync()

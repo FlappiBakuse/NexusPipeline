@@ -39,8 +39,8 @@ public sealed class HostLifecycleTests
         second.Dispose();
         var approved = lifecycle.RequestClose(session, Guid.NewGuid());
         Assert.NotNull(approved.Permit);
-        Assert.True(lifecycle.CanFinalizeAfterExit(session));
-        Assert.False(lifecycle.CanFinalizeAfterExit(Guid.NewGuid()));
+        Assert.True(lifecycle.CanFinalizeAfterExit(session, default));
+        Assert.False(lifecycle.CanFinalizeAfterExit(Guid.NewGuid(), default));
     }
 
     [Fact(DisplayName = "Isolated Resources Allow Unrelated Work But Block Whole Host Closure")]
@@ -66,7 +66,7 @@ public sealed class HostLifecycleTests
         recovery.UpdateResourceHolds(RecoveryHoldOwner.ConfigurationOperations,
             [new(Guid.NewGuid(), "config-b", "restoration_required") { CanOrdinaryExit = true }]);
         var lifecycle = new HostLifecycle(recovery, TimeProvider.System);
-        Assert.Null(lifecycle.BeginCompletionDrain(Guid.NewGuid(), onlyWhenIdle: true));
+        Assert.Null(lifecycle.BeginCompletionDrain(Guid.NewGuid(), onlyWhenIdle: true, drainReferences: false));
         var session = Guid.NewGuid(); var correlation = Guid.NewGuid();
         using (var active = lifecycle.TryEnterWrite(new HashSet<string> { "unrelated" }))
         {
@@ -74,7 +74,7 @@ public sealed class HostLifecycleTests
             Assert.Equal("accepted_writes_pending", lifecycle.RequestClose(session, correlation).ReasonCode);
         }
         Assert.NotNull(lifecycle.ContinueClose(session, correlation).Permit);
-        Assert.True(lifecycle.CanFinalizeAfterExit(session));
+        Assert.True(lifecycle.CanFinalizeAfterExit(session, default));
         Assert.Single(recovery.Current.Isolations);
         Assert.Single(recovery.Current.ResourceHolds);
     }
@@ -113,9 +113,9 @@ public sealed class HostLifecycleTests
         Assert.NotEqual(first.PermitId, renewed.PermitId);
         Assert.True(renewed.ExpiresAt > first.ExpiresAt);
         Assert.Null(lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).Permit);
-        Assert.True(lifecycle.CanFinalizeAfterExit(session));
+        Assert.True(lifecycle.CanFinalizeAfterExit(session, default));
         recovery.BlockUnknown("journal_changed");
-        Assert.False(lifecycle.CanFinalizeAfterExit(session));
+        Assert.False(lifecycle.CanFinalizeAfterExit(session, default));
     }
 
     [Fact(DisplayName = "Durable System Intent Holds Survive Journal Publication And Block Only Their Resources And Host Closure")]
@@ -149,13 +149,13 @@ public sealed class HostLifecycleTests
         {
             index.UpdateResourceHolds(owner, []);
             Assert.Equal(permit.RecoveryRevision, index.Current.Revision);
-            Assert.True(lifecycle.CanFinalizeAfterExit(session));
+            Assert.True(lifecycle.CanFinalizeAfterExit(session, default));
         }
         index.UpdateResourceHolds(RecoveryHoldOwner.StartupRegistration,
             [new(Guid.NewGuid(), "settings:host", "startup_effect_pending")]);
-        Assert.False(lifecycle.CanFinalizeAfterExit(session));
+        Assert.False(lifecycle.CanFinalizeAfterExit(session, default));
         index.UpdateResourceHolds(RecoveryHoldOwner.StartupRegistration, []);
-        Assert.False(lifecycle.CanFinalizeAfterExit(session));
+        Assert.False(lifecycle.CanFinalizeAfterExit(session, default));
     }
 
     private static RecoveryIndex Ready()

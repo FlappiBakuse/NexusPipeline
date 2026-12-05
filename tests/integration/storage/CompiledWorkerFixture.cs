@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Text.Json.Nodes;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -5,13 +6,14 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Extensions;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using NexusPipeline.Platform.Execution.Judgement;
 using NexusPipeline.Core.Secrets;
+using NexusPipeline.Platform.Security;
 
 namespace NexusPipeline.StorageTests;
 
@@ -40,28 +42,28 @@ internal static class CompiledWorkerFixture
         {
             var accepted = Assert.IsType<AcceptedExecutionAdmission>(inbox.TakeNext());
             var session = new AttemptRuntimeSession(catalog.Instance, catalog.Database, new(), catalog.Lease,
-                catalog.Resources, catalog.Index, accepted, adapters: adapters);
+                catalog.Resources, catalog.Index, accepted, adapters: adapters, targetObserver: null, liveMedia: null, progress: null, configurationFactory: null, hookResultFlushed: null);
             var owned = new OwnedHistorySession(session, catalog, accepted, adapters, journalId);
             guarded = owned;
             running = Execute();
             async Task<AttemptReceipt?> Execute()
             {
-                try { return await new ExecutionAttemptCoordinator().RunAsync(owned); }
+                try { return await new ExecutionAttemptCoordinator().RunAsync(owned, default); }
                 finally { if (session.IsTerminal) session.Dispose(); }
             }
         }
         else
         {
-            var runtime = new ExecutionRuntimeConsumer(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources, catalog.Index, inbox);
+            var runtime = new ExecutionRuntimeConsumer(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources, catalog.Index, inbox, null, null, null);
             runtime.ConfigureTaskAdapters(adapters);
-            running = runtime.RunNextAsync();
+            running = runtime.RunNextAsync(default);
         }
         if (mode == "project-secret-revision")
         {
             var marker = Path.Combine(project.Path, "synthetic-worker-ready");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (!File.Exists(marker + ".secret-ready")) await Task.Delay(10, timeout.Token);
-            _ = await new SecretFieldStore(catalog.Instance, catalog.Database).ApplyAsync(Guid.NewGuid(),
+            _ = await new SecretFieldStore(catalog.Instance, catalog.Database, null).ApplyAsync(Guid.NewGuid(),
                 new("fixture-plugin", project.Binding, "input-fixture"), 1, SecretDisposition.Clear, null, default);
             File.WriteAllText(marker + ".secret-release", "released");
         }
@@ -134,7 +136,7 @@ internal static class CompiledWorkerFixture
         if (mode == "project-peer") Assert.NotEqual(transcript.Archive.Peer.ProcessId, observedPid);
         else Assert.Equal(transcript.Archive.Peer.ProcessId, observedPid);
         var closure = new JobClosureStore(catalog.Instance, catalog.Database, new()).ReadForExecutionEvidence(
-            terminal.Binding.ParentJournalId, terminal.Binding.WriterId, terminal.Binding.JobName, terminal.Binding.SessionId);
+            terminal.Binding.ParentJournalId, terminal.Binding.WriterId, terminal.Binding.JobName, terminal.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.WasExecuted);
         Assert.Contains(closure.Family, member => member.ProcessId == observedPid);
         Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));

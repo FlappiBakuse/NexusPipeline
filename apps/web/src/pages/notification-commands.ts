@@ -1,7 +1,7 @@
 import { createIdentity } from '../control/identity';
 import { ControlFailure, integerValue, objectValue, type ControlClient } from '../control/client';
 import type { ControlNotificationCommandInput, ControlNotificationCommandSecret, ControlNotificationCommand } from '../control/wire.generated';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 import { reactive } from 'vue';
 import { secretFields, type NotificationCatalog, type SecretField, type SecretState, notificationCatalog, secretStates } from './notification-types';
 import type { EditorDraftStore } from '../app/editor-drafts';
@@ -49,7 +49,7 @@ export class NotificationCommands {
     this.credentials.clear();
     this.session.baseline = JSON.stringify(this.session.draft);
     this.clearPending();
-    this.port.removeDraft();
+    this.port.removeDraft('saved');
     return true;
   }
   async save(): Promise<NotificationCatalog | undefined> {
@@ -284,7 +284,7 @@ export function notificationEditorPort(
       if (edited) dirty.add(key);
       else dirty.delete(key);
     },
-    removeDraft(reason: 'cancel' | 'saved' | 'disposed' = 'saved'): void {
+    removeDraft(reason: 'cancel' | 'saved' | 'disposed'): void {
       memory().settle(reason);
       drafts.delete(key);
       dirty.delete(key);

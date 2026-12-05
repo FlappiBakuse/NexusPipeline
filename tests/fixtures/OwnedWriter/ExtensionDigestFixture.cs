@@ -1,5 +1,5 @@
 using System.Text.Json;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Extensions;
 
 internal static class ExtensionDigestFixture
 {

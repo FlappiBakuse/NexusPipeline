@@ -12,7 +12,7 @@ internal static class DatabaseSchema
 
     private sealed record CatalogEntry(string Type, string Name, string Table, string? Sql);
 
-    internal static string VerifyCatalog(SqliteConnection connection, SqliteTransaction? transaction = null)
+    internal static string VerifyCatalog(SqliteConnection connection, SqliteTransaction? transaction)
     {
         if (!ReadCatalog(connection, transaction).SequenceEqual(Expected.Value))
             throw new IOException("unsupported_database_catalog");

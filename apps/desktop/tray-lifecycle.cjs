@@ -28,7 +28,7 @@ function createTrayLifecycle(config, bridge, windows, electron, startup) {
       if (length > 131072) throw new Error('desktop_settings_limit');
       chunks.push(chunk);
     }
-    return strictJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    return strictJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)), {});
   }
   let ready = false;
   function menu() {
@@ -36,7 +36,7 @@ function createTrayLifecycle(config, bridge, windows, electron, startup) {
     const reason = exitState?.stage === 'idle' ? exitReasons.get(exitState.code) : exitState && 'closing';
     tray?.setToolTip(reason ? text(reason) : 'NexusPipeline');
   }
-  async function run(action, closing = false) {
+  async function run(action, closing) {
     if (busy || ended) return;
     busy = true; menu();
     try { await action(); }
@@ -103,8 +103,8 @@ function createTrayLifecycle(config, bridge, windows, electron, startup) {
         if (ended) return;
         if (action === 3 && startup.failed) { startup.dismiss(); return; }
         if (!ready) return;
-        if (action === 1) await run(changeMode);
-        if (action === 2) await run(reload);
+        if (action === 1) await run(changeMode, false);
+        if (action === 2) await run(reload, false);
         if (action === 3) await run(() => bridge.requestClose(), true);
       }).catch(() => { if (!ended) tray?.setToolTip(text('failure')); });
     });

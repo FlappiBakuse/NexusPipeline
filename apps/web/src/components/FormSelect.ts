@@ -1,5 +1,5 @@
 import { defineComponent, h, ref, type VNode, type PropType } from 'vue';
-import { useFormLabel } from './form-label';
+import { useFormLabel } from './form-validation';
 
 type Choice = { value: unknown; label: string; disabled: boolean };
 function text(node: VNode | string): string {
@@ -10,7 +10,7 @@ function text(node: VNode | string): string {
       ? node.children.map((child) => text(child as VNode)).join('')
       : '';
 }
-function choices(nodes: readonly VNode[], disabled = false): Choice[] {
+function choices(nodes: readonly VNode[], disabled: boolean): Choice[] {
   return nodes.flatMap((node) =>
     node.type === 'option'
       ? [
@@ -40,7 +40,7 @@ export default defineComponent({
     const root = ref<HTMLElement>();
     const label = useFormLabel(root, attrs);
     return () => {
-      const items = choices(slots.default?.() || []);
+      const items = choices(slots.default?.() || [], false);
       const value = props.modelValue === undefined ? props.value : props.modelValue;
       const selected = items.findIndex((item) => String(item.value) === String(value ?? ''));
       return h(

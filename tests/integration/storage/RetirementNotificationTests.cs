@@ -4,12 +4,13 @@ using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Records;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Records;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
+using NexusPipeline.Platform.Execution;
 
 namespace NexusPipeline.StorageTests;
 
@@ -34,16 +35,16 @@ public sealed class RetirementNotificationTests
         using var fixture = new NotificationReceiptFixture(input);
         using (var url = new SecretValue(sink.Address.AbsoluteUri))
             await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
-        Assert.Equal(1, fixture.Delivery.MaterializePending());
+        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
         var source = fixture.Source;
         await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
-            new SecretFieldService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference));
+            new SecretFieldService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()), null, null);
+        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         var delivery = new NotificationDeliveryCodec(source.Instance).Read(reference);
         using var root = fixture.Base.Resources.TryAcquire(delivery.Document.OperationId, NotificationSender.Claims).Lease;
         Assert.NotNull(root);
         using var cancel = new CancellationTokenSource();
-        var sending = sender.SendOwnedAsync(root!, fixture.Base.Resources, reference, cancel.Token);
+        var sending = sender.SendOwnedAsync(root!, fixture.Base.Resources, reference, cancel.Token, null);
         try
         {
             await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -64,7 +65,7 @@ public sealed class RetirementNotificationTests
             var operation = Guid.NewGuid();
             var service = new RunRetentionService(source.Instance, source.Database, new(),
                 source.Lease, fixture.Base.Resources, fixture.Base.Index);
-            Assert.ThrowsAny<IOException>(() => service.RetireLogsPage(operation, "retirement-socket", fixture.Receipt.Facts.RunId));
+            Assert.ThrowsAny<IOException>(() => service.RetireLogsPage(operation, "retirement-socket", fixture.Receipt.Facts.RunId, "", 128));
             Assert.Equal(metadata, fixture.Base.Counts());
             Assert.Equal(0, fixture.Base.Count("record_content_retirements"));
             Assert.Equal(journal, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
@@ -77,7 +78,7 @@ public sealed class RetirementNotificationTests
             {
                 using var replayRoot = fixture.Base.Resources.TryAcquire(delivery.Document.OperationId, NotificationSender.Claims).Lease;
                 Assert.NotNull(replayRoot);
-                Assert.Equal(NotificationDeliveryState.Unknown, await sender.SendOwnedAsync(replayRoot!, fixture.Base.Resources, reference));
+                Assert.Equal(NotificationDeliveryState.Unknown, await sender.SendOwnedAsync(replayRoot!, fixture.Base.Resources, reference, default, null));
             }
             Assert.Single(sink.Requests);
         }
@@ -89,7 +90,7 @@ public sealed class RetirementNotificationTests
 
         NotificationDeliveryTransition ReadState()
         {
-            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
             return NotificationDeliveryRows.ReadState(connection, null, delivery.Document.OperationId);
         }
     }

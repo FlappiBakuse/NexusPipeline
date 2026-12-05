@@ -2,7 +2,7 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class AttemptCrashFixture
@@ -27,7 +27,7 @@ internal static class AttemptCrashFixture
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
             var plan = new AttemptPlanCodec(instance, contracts, new(instance, contracts)).Read(reference).ReadWire();
             var journalId = Guid.Parse(plan.JournalId);
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"), null, null);
             var observer = new Observer(point, revision, report);
             object result;
             if (mode == "accept")
@@ -41,7 +41,7 @@ internal static class AttemptCrashFixture
                 {
                     VerifyStopped(input, instance.InstanceId, id);
                     return new(instance.InstanceId, id, true, WriterState.Stopped);
-                }, observer).Prepare(registered).Execute();
+                }, observer, null).Prepare(registered).Execute();
             }
             OwnedFixtureEvidence.WriteReport(report, new { status = "completed", result = result.ToString(), processId = Environment.ProcessId,
                 instanceId = instance.InstanceId, journalId, receipt = new AttemptReceiptStore(database).Read(Guid.Parse(plan.AttemptId)),

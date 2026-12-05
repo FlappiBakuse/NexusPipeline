@@ -1,5 +1,5 @@
 import { onBeforeUnmount, reactive, watch, type Ref } from 'vue';
-import type { RecordsStore } from '../app/store-ports';
+import type { RecordsStore } from '../app/store';
 import { ControlFailure, arrayValue, boundedInteger, objectValue, stringValue } from '../control/client';
 import { executionRun, type ActiveStep, type ActiveRun } from '../control/execution';
 import { historyImage, type AttemptFacts, type HistoryImage } from '../control/records';
@@ -59,12 +59,12 @@ export function useAttemptResources(props: Props, active: Ref<boolean>) {
       target.loaded = true; target.requested = false;
     } catch (reason) {
       if (!current()) owner.abort();
-      if (!owner.signal.aborted) {
-        target.indexing = reason instanceof ControlFailure && reason.code === 'history_index_pending';
-        target.error = target.indexing ? '' : reason instanceof ControlFailure && reason.code === 'history_index_failed'
-          ? '历史索引补齐失败，请检查诊断后重启服务' : reason instanceof Error ? reason.message : String(reason);
-        if (target.indexing && active.value) timers[kind] = setTimeout(() => void load(kind), 1500);
-      }
+      if (owner.signal.aborted) return;
+      target.indexing = reason instanceof ControlFailure && reason.code === 'history_index_pending';
+      target.error = target.indexing ? '' : reason instanceof ControlFailure && reason.code === 'history_index_failed'
+        ? '历史索引补齐失败，请检查诊断后重启服务' : reason instanceof Error ? reason.message : String(reason);
+      // lint-allow: PERF_NO_FRONTEND_POLLING - retry pending indexing until the resource resolves or the active attempt closes
+      if (target.indexing && active.value) timers[kind] = setTimeout(() => void load(kind), 1500);
     } finally {
       if (owners[kind] === owner) { delete owners[kind]; target.busy = false; }
     }

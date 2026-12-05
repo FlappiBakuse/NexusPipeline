@@ -3,8 +3,8 @@ using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,7 +19,7 @@ public sealed class OkNteTests
         await fixture.InstallAsync();
         var accepted = fixture.Service.Start(Guid.NewGuid(), "oknte-restart",
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         Assert.Equal(fixture.Original, File.ReadAllBytes(fixture.Configuration));
         var attempts = File.ReadAllLines(fixture.Log + ".attempts");
@@ -36,9 +36,9 @@ public sealed class OkNteTests
         var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
         var evidence = StepEvidenceCodec.Read(blobs, result.Binding, result.Latest.Artifact);
         var step = Assert.Single(state.Total.Steps);
-        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, step, evidence.TaskAdapter!);
+        var observed = AdapterObservationCodec.Read(blobs, result.Binding, evidence.RawOutput!, step, evidence.TaskAdapter!, 0, null);
         Assert.NotEqual(retry.PreviousBinding.JobName, result.Binding.JobName);
-        var first = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, step, retry.PreviousObservation);
+        var first = AdapterObservationCodec.Read(blobs, retry.PreviousBinding, retry.PreviousRaw, step, retry.PreviousObservation, 0, null);
         var second = observed.CurrentObservations.GetValueOrDefault();
         Assert.False(second.IsDefault);
         string[] ids = ["oknte:coffee", "oknte:daily_claim"];

@@ -59,6 +59,7 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   page.on('response', async response => {
     if (new URL(response.url()).pathname !== '/control/v1/execution/active') return;
+    // lint-allow: LLM_NO_SILENT_CATCH - Playwright may release the response during navigation; only completed reads enter the observation history.
     try { reads.push({ status: response.status(), body: await response.json() }); if (reads.length > 4) reads.shift(); } catch {}
   });
   await page.goto(input.address); await page.locator('a[href="#/dispatch"]').first().click();

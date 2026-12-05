@@ -27,7 +27,7 @@ public sealed class PreviewImage
     public int SizeBytes => _png.Length;
     public ReadOnlyMemory<byte> Png => _png;
 
-    public PreviewImage(int width, int height, ReadOnlySpan<byte> png, DateTimeOffset? capturedAt = null)
+    public PreviewImage(int width, int height, ReadOnlySpan<byte> png, DateTimeOffset? capturedAt)
     {
         if (width is < 1 or > 8192 || height is < 1 or > 8192 || (long)width * height > 33554432 ||
             png.Length is < 33 or > 8388608)

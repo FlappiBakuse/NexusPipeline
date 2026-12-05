@@ -8,8 +8,8 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -102,14 +102,14 @@ internal sealed class AndroidRuntimeFixture : IDisposable
             var changes = new AutomationChanges(catalog.Revision, [root, mainRoot], [script], [], [binding], [], [], []);
             Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
             LiveMedia = new(Source.Instance.InstanceId);
-            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia);
+            Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, configurationFactory: null);
             var service = Service = new ExecutionAdmissionService(Source.Instance, Source.Database, new(), Source.Lease,
-                Base.Resources, Base.Index, Base.Inbox, new(stopSeconds, 6, 7), judgementRuntime: captureRuntime);
+                Base.Resources, Base.Index, Base.Inbox, new(stopSeconds, 6, 7), judgementRuntime: captureRuntime, observer: null, payloadRoots: null, providers: null);
             if (!accept) { Accepted = null!; return; }
             if (mumu)
             {
                 using var discovery = PreparedMuMuDiscovery.Prepare(Source.Instance, new(), Source.Lease, Base.Resources, image, Endpoint);
-                discovery.DiscoverAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                discovery.DiscoverAsync(TimeSpan.FromSeconds(10), default).GetAwaiter().GetResult();
                 Accepted = service.StartWithDiscoveries(Guid.NewGuid(), Subject, Source.Request(new BindingTarget(Source.BindingA)),
                     DateTimeOffset.UtcNow, new Dictionary<Guid, PreparedMuMuDiscovery> { [Source.ScriptId] = discovery });
             }
@@ -120,7 +120,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
 
     private static string CopyImage(string source, string directory)
     {
-        var frozen = ExecutionHookImages.Capture(source, runtime: true);
+        var frozen = ExecutionHookImages.Capture(source, runtime: true, inputs: null);
         var target = Path.Combine(directory, Path.GetFileName(source)); File.Copy(source, target);
         foreach (var asset in frozen.RuntimeFiles)
         {
@@ -147,7 +147,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
     internal void Cancel()
     {
         var state = State;
-        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease).Cancel(
+        new ExecutionCancellationStore(Source.Instance, Source.Database, new(), Source.Lease, null).Cancel(
             ExecutionCancellationStore.Identity(Guid.NewGuid(), Subject, Accepted.JournalId, state.Journal.OperationId,
                 Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), Accepted.JournalId, DateTimeOffset.UtcNow);
     }
@@ -163,7 +163,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
     {
         var state = State;
         var intent = Assert.Single(AndroidCollectedCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
-        return new AndroidControlEvidence(Source.Instance, Source.Database, new()).Read<AndroidCollectedDocument>(intent.Artifact);
+        return new AndroidControlEvidence(Source.Instance, Source.Database, new(), null).Read<AndroidCollectedDocument>(intent.Artifact);
     }
 
     internal void VerifyOriginal()

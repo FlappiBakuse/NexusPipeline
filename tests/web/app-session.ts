@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { ControlClient, ControlFailure } from '../../apps/web/src/control/client';
-import { abortable } from '../../apps/web/src/control/abortable';
+import { abortable } from '../../apps/web/src/control/control-reads';
 import { AppSession } from '../../apps/web/src/app/app-session';
-import { createHostState } from '../../apps/web/src/app/host-state';
+import { createHostState } from '../../apps/web/src/app/host-snapshots';
 import { HostSnapshots } from '../../apps/web/src/app/host-snapshots';
 
 function deferred() {
@@ -14,7 +14,7 @@ function deferred() {
 const settle = async () => { for (let index = 0; index < 30; index++) await Promise.resolve(); };
 
 export async function sessionCases(): Promise<string[]> {
-  const state = createHostState(), client = new ControlClient('http://127.0.0.1');
+  const state = createHostState(), client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
   const snapshot = { instanceId: 'instance', streamId: 'stream', sequence: 1,
     state: { catalogRevision: 1, settingsRevision: 1, interfaceRevision: 1, mutationSequence: 1, executionRevision: 0 } };
   const access = { instanceId: 'instance', hostVersion: '0.18.0', capabilities: ['status.read'] };
@@ -72,7 +72,7 @@ export async function sessionCases(): Promise<string[]> {
 async function startupPairCases(): Promise<string[]> {
   const cases: string[] = [];
   for (const mode of ['success', 'cancel', 'access-denied', 'snapshot-denied', 'instance-mismatch'] as const) {
-    const state = createHostState(), client = new ControlClient('http://127.0.0.1');
+    const state = createHostState(), client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
     const access = { instanceId: 'instance', hostVersion: '0.18.0', capabilities: ['status.read'] };
     const snapshot = { instanceId: mode === 'instance-mismatch' ? 'other' : 'instance', streamId: 'stream', sequence: 1,
       state: { catalogRevision: 1, settingsRevision: 1, interfaceRevision: 1, mutationSequence: 1 } };
@@ -83,12 +83,12 @@ async function startupPairCases(): Promise<string[]> {
       paths.push(path); signals.push(signal);
       if (path === '/control/v1/capabilities') {
         await abortable(accessGate.promise, signal);
-        if (mode === 'access-denied') throw new ControlFailure(403, 'permission_denied');
+        if (mode === 'access-denied') throw new ControlFailure(403, 'permission_denied', undefined, undefined, false);
         return decode(access);
       }
       if (path === '/control/v1/events/snapshot') {
         await abortable(snapshotGate.promise, signal);
-        if (mode === 'snapshot-denied') throw new ControlFailure(403, 'permission_denied');
+        if (mode === 'snapshot-denied') throw new ControlFailure(403, 'permission_denied', undefined, undefined, false);
         return decode(snapshot);
       }
       throw Error('unexpected_startup_read:' + path);
@@ -131,7 +131,7 @@ async function startupPairCases(): Promise<string[]> {
 }
 
 async function startupStreamCase(): Promise<string[]> {
-  const state = createHostState(), client = new ControlClient('http://127.0.0.1');
+  const state = createHostState(), client = new ControlClient('http://127.0.0.1', globalThis.fetch.bind(globalThis));
   const access = { instanceId: 'instance', hostVersion: '0.18.0', capabilities: ['status.read'] };
   const first = { instanceId: 'instance', streamId: 'first', sequence: 1,
     state: { catalogRevision: 1, settingsRevision: 1, interfaceRevision: 1, mutationSequence: 1 } };

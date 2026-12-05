@@ -5,8 +5,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -43,7 +43,7 @@ public sealed class RetryFaultTests
         }
         retries.Tick(DateTimeOffset.UtcNow);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
-        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var second = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(operation, second.OperationId);
         Assert.Equal(2, second.Facts.Ordinal); Assert.Equal(first.Facts.RunId, second.Facts.RunId);
         Assert.Equal(EngineOutcome.Succeeded, second.Facts.Engine);
@@ -58,7 +58,7 @@ public sealed class RetryFaultTests
         var first = await fixture.RunInterruptedAsync(); var retries = Retry(fixture);
         using var pending = Assert.IsType<PreparedExecutionRetry>(retries.Prepare(first.Facts.RunId, first.Facts.AttemptId, DateTimeOffset.UtcNow));
         var accepted = Assert.IsType<AttemptAcceptanceResult>(retries.Start(pending, DateTimeOffset.UtcNow));
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         OwnedWorkerRoot observed;
         AttemptReceipt second;
         try
@@ -72,7 +72,7 @@ public sealed class RetryFaultTests
         finally
         {
             var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), accepted.JournalId);
-            var cancellation = new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease);
+            var cancellation = new ExecutionCancellationStore(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, null);
             cancellation.Cancel(ExecutionCancellationStore.Identity(Guid.NewGuid(), "provider-runtime-fixture", accepted.JournalId,
                 state.Journal.OperationId, Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId)), accepted.JournalId, DateTimeOffset.UtcNow);
             second = Assert.IsType<AttemptReceipt>(await running.WaitAsync(TimeSpan.FromSeconds(30)));
@@ -124,7 +124,7 @@ public sealed class RetryFaultTests
             item => item.JournalId == fixture.Accepted.JournalId);
         Assert.Equal(JournalPhase.Applied, registered.Phase);
         Assert.Equal(registered.Revision + 1, physical.Revision);
-        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$id;";
@@ -133,7 +133,7 @@ public sealed class RetryFaultTests
         }
         Retry(fixture).Tick(DateTimeOffset.UtcNow);
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
-        var blocked = await Assert.ThrowsAsync<IOException>(() => fixture.Consumer.RunNextAsync());
+        var blocked = await Assert.ThrowsAsync<IOException>(() => fixture.Consumer.RunNextAsync(default));
         Assert.Equal("execution_runtime_reconciliation_required", blocked.Message);
         Assert.Equal(physical.Export(), new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId).Export());
         Assert.Equal(0, fixture.Base.Count("attempt_receipts"));
@@ -145,7 +145,7 @@ public sealed class RetryFaultTests
     private static Task<ProviderRuntimeFixture> Create(string mode) => ProviderRuntimeFixture.CreateAsync(mode,
         retrySafe: true, retryApproved: true, maximumAttempts: 3);
     private static ExecutionRetryService Retry(ProviderRuntimeFixture fixture) =>
-        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service);
+        new(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease, fixture.Service, null, null, null, null);
 
     private static async Task AwaitSecondWorker(string marker)
     {

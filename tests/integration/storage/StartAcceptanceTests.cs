@@ -3,8 +3,8 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Extensibility.Protocol;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -45,7 +45,7 @@ public sealed class StartAcceptanceTests
             changed == "subject" ? "another-subject" : fixture.Identity.SubjectId, request);
         var before = fixture.Source.Snapshot();
         Assert.Throws<OperationConflictException>(() => fixture.Acceptance.LookupStart(identity));
-        Assert.Throws<OperationConflictException>(() => fixture.Acceptance.AcceptStart(identity, fixture.Draft, fixture.Prepared, DateTimeOffset.UtcNow));
+        Assert.Throws<OperationConflictException>(() => fixture.Acceptance.AcceptStart(identity, fixture.Draft, fixture.Prepared, DateTimeOffset.UtcNow, null, null));
         var after = fixture.Source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
     }
 
@@ -85,7 +85,7 @@ public sealed class StartAcceptanceTests
         var identity = ExecutionStartIdentity.Create(fixture.Identity.OperationId, fixture.Identity.SubjectId, request);
         var before = fixture.Source.Snapshot();
         Assert.Equal("execution_start_plan_unbound", Assert.Throws<IOException>(() => fixture.Acceptance.AcceptStart(
-            identity, draft, fixture.Prepared, DateTimeOffset.UtcNow)).Message);
+            identity, draft, fixture.Prepared, DateTimeOffset.UtcNow, null, null)).Message);
         Assert.Null(fixture.Acceptance.LookupStart(identity));
         var after = fixture.Source.Snapshot(); Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
     }
@@ -96,7 +96,7 @@ public sealed class StartAcceptanceTests
         using var fixture = new Fixture();
         var acceptance = new RunAttemptAcceptance(fixture.Source.Instance, new(), fixture.Source.Database, new FailAfterCommit());
         Assert.Equal("fixture_acceptance_committed", Assert.Throws<IOException>(() => acceptance.AcceptStart(
-            fixture.Identity, fixture.Draft, fixture.Prepared, DateTimeOffset.UtcNow)).Message);
+            fixture.Identity, fixture.Draft, fixture.Prepared, DateTimeOffset.UtcNow, null, null)).Message);
         var replay = Assert.IsType<AttemptAcceptanceResult>(fixture.Acceptance.LookupStart(fixture.Identity));
         Assert.False(replay.Acceptance.IsNew); Assert.Equal(fixture.Prepared.Reference, replay.Plan);
         Assert.ThrowsAny<IOException>(() => new OperationStateStore(fixture.Source.Instance, new()).Read(replay.JournalId));
@@ -111,7 +111,7 @@ public sealed class StartAcceptanceTests
         internal ExecutionPlanDraft Draft { get; }
         internal PreparedExecutionPlan Total { get; }
         internal PreparedAttemptPlan Prepared { get; }
-        internal RunAttemptAcceptance Acceptance => new(Source.Instance, new(), Source.Database);
+        internal RunAttemptAcceptance Acceptance => new(Source.Instance, new(), Source.Database, null);
 
         internal Fixture()
         {
@@ -120,11 +120,11 @@ public sealed class StartAcceptanceTests
                 Request = Source.Request(new BindingTarget(Source.OtherBinding));
                 Identity = ExecutionStartIdentity.Create(Guid.NewGuid(), "start-fixture", Request);
                 Draft = Source.Builder.Prepare(Request, PlanBuilderFixture.CreatedAt);
-                Total = Source.Builder.Freeze(Draft);
+                Total = Source.Builder.Freeze(Draft, null);
                 var total = Total.Plan.ReadWire(); var attemptId = Guid.NewGuid().ToString("D");
                 var journalId = Guid.NewGuid();
                 var start = new NexusPipeline.Platform.Storage.RuntimePayloadStore(Source.Instance, new()).PersistPlan(
-                    StartRequestCodec.Encode(Identity, Request, Guid.Parse(total.RunId), journalId));
+                    StartRequestCodec.Encode(Identity, Request, Guid.Parse(total.RunId), journalId, default));
                 var candidate = new RunAttemptPlan
                 {
                     Format = "nexus.execution.run-attempt-plan", Version = 1, InstanceId = total.InstanceId,
@@ -139,12 +139,12 @@ public sealed class StartAcceptanceTests
             catch { Prepared?.Dispose(); Total?.Dispose(); Draft?.Dispose(); Source.Dispose(); throw; }
         }
 
-        internal AttemptAcceptanceResult Accept() => Acceptance.AcceptStart(Identity, Draft, Prepared, DateTimeOffset.UtcNow);
+        internal AttemptAcceptanceResult Accept() => Acceptance.AcceptStart(Identity, Draft, Prepared, DateTimeOffset.UtcNow, null, null);
         internal void ChangeSettings()
         {
             var before = Source.Settings.Read();
             var change = new HostSettingsChange(before.Revision, before.Values with { HistoryRetentionDays = before.Values.HistoryRetentionDays + 1 });
-            Source.Settings.Commit(NexusPipeline.Platform.Storage.Sqlite.HostSettingsStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
+            Source.Settings.Commit(NexusPipeline.Platform.Settings.HostSettingsStore.Identity(Guid.NewGuid(), "fixture", change), change, DateTimeOffset.UtcNow);
         }
         internal void ReleasePreparation() { Prepared.Dispose(); Total.Dispose(); Draft.Dispose(); }
         public void Dispose() { ReleasePreparation(); Source.Dispose(); }

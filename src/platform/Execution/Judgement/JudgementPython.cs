@@ -2,7 +2,6 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 
 namespace NexusPipeline.Platform.Execution.Judgement;
 
@@ -170,7 +169,7 @@ internal static class JudgementPythonInvocation
             if (!familyStopped) throw new IOException("judgement_python_family_not_stopped");
             stage = "python-exit";
             if (exit != 0) throw new IOException("judgement_python_exit_failed");
-            if (await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellationToken).ConfigureAwait(false) is not null)
+            if (await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellationToken, 2097152).ConfigureAwait(false) is not null)
                 throw new IOException("judgement_python_extra_result");
             stage = "python-drain"; await errors.ConfigureAwait(false);
             stage = "python-decode";
@@ -225,7 +224,7 @@ internal static class JudgementPythonInvocation
     {
         while (true)
         {
-            var bytes = await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellation).ConfigureAwait(false);
+            var bytes = await JudgementWorkerFraming.ReadAsync(output.StandardOutput, cancellation, 2097152).ConfigureAwait(false);
             if (bytes is null) return null;
             JudgementWorkerProtocol.DispatchFrame? frame = new(bytes);
             try
@@ -250,15 +249,11 @@ internal static class JudgementPythonInvocation
         var buffer = new byte[4096];
         long total = 0;
         int count;
-        try
+        while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
         {
-            while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
-            {
-                onBytes(count); total += count;
-                if (total > 20 * 1024 * 1024) throw new IOException("judgement_python_error_output_exceeded");
-            }
+            onBytes(count); total += count;
+            if (total > 20 * 1024 * 1024) throw new IOException("judgement_python_error_output_exceeded");
         }
-        finally { CryptographicOperations.ZeroMemory(buffer); }
     }
 
 }

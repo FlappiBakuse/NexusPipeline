@@ -66,12 +66,12 @@ public sealed record RetryDecision(bool IsEligible, string ReasonCode, DateTimeO
     };
 
     public static RetryDecision Evaluate(FrozenRetryPolicy policy, RetryEvidence evidence, DateTimeOffset now) =>
-        EvaluateCore(policy, evidence, null, now);
+        EvaluateCore(policy, evidence, null, now, true);
 
     public static RetryDecision Evaluate(FrozenRetryPolicy policy, RetryEvidence evidence, ExecutionBudgetSnapshot budget, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(budget);
-        return EvaluateCore(policy, evidence, budget, now);
+        return EvaluateCore(policy, evidence, budget, now, true);
     }
 
     public static PostDeferralDecision EvaluatePostDeferral(FrozenRetryPolicy policy, RetryEvidence actualCollected,
@@ -84,7 +84,7 @@ public sealed record RetryDecision(bool IsEligible, string ReasonCode, DateTimeO
             allowed ? actualCollected.IsConfigurationRestored ? "retry_post_deferred" : "retry_post_pending_restoration" : result.ReasonCode);
     }
 
-    private static RetryDecision EvaluateCore(FrozenRetryPolicy policy, RetryEvidence evidence, ExecutionBudgetSnapshot? budget, DateTimeOffset now, bool requireRestoration = true)
+    private static RetryDecision EvaluateCore(FrozenRetryPolicy policy, RetryEvidence evidence, ExecutionBudgetSnapshot? budget, DateTimeOffset now, bool requireRestoration)
     {
         ArgumentNullException.ThrowIfNull(policy); ArgumentNullException.ThrowIfNull(evidence);
         if (!Enum.IsDefined(policy.Safety) || !Enum.IsDefined(evidence.PreviousOutcome) || !Enum.IsDefined(evidence.Writers) ||
@@ -119,4 +119,32 @@ public sealed record RetryDecision(bool IsEligible, string ReasonCode, DateTimeO
     }
 
     private static RetryDecision Rejected(string reason) => new(false, reason, null);
+}
+
+public sealed record PendingExecutionRetry(Guid RunId, Guid PreviousAttemptId, Guid NextAttemptId, Guid NextJournalId,
+    Guid NextOperationId, int NextOrdinal, string IdempotencyKey, DateTimeOffset NotBefore, DateTimeOffset DeadlineUtc,
+    long ConsumedMilliseconds, string FrozenPlanDigest, string PreviousReceiptDigest);
+
+public interface IPreparedExecutionRetry : IDisposable
+{
+    PendingExecutionRetry Frozen { get; }
+}
+
+public interface IExecutionRetryStore
+{
+    // Implementations derive authority from the original frozen contract, stopped writers, recovery and actual receipt.
+    IPreparedExecutionRetry? Prepare(Guid runId, Guid previousAttemptId, DateTimeOffset now);
+    IPreparedExecutionRetry? ReadWaiting(Guid runId);
+}
+
+public interface IExecutionRetryAdmission
+{
+    IExecutionAdmissionReceipt Start(IPreparedExecutionRetry retry, DateTimeOffset now);
+}
+
+public sealed record RunFinalityDecision(bool IsFinal, string? DeclineReasonCode);
+
+public interface IAttemptTerminalObserver
+{
+    void OnCommitted(AttemptReceipt receipt);
 }

@@ -3,8 +3,8 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Host.Control.Records;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Records;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Runtime.Versioning;
 
@@ -21,7 +21,7 @@ internal sealed class RecordControl(ControlAuthentication authority, RecordUseCa
             var request = authority.Require(context, ControlCapability.RecordsRead);
             var query = new ControlQueryValues(context.Request.Query, "limit", "automationId", "userId", "business",
                 "afterEndedAt", "afterRunId", "endedFromInclusive", "endedUntilExclusive", "lifecycle", "scope");
-            query.Validate();
+            query.Validate(256);
             var afterTime = query.Utc("afterEndedAt"); var afterRun = query.OptionalId("afterRunId");
             if ((afterTime is null) != (afterRun is null)) throw new ControlRequestException(400, "query_invalid");
             return Json(useCases.Read(request, new(query.Integer("limit", 50), query.OptionalId("automationId"),
@@ -116,7 +116,7 @@ internal sealed class RecordControl(ControlAuthentication authority, RecordUseCa
     }
 
     private static ControlQueryValues Query(HttpContext context, params string[] fields)
-    { var query = new ControlQueryValues(context.Request.Query, fields); query.Validate(); return query; }
+    { var query = new ControlQueryValues(context.Request.Query, fields); query.Validate(256); return query; }
     private static int? Invocation(ControlQueryValues query)
     {
         var ordinal = query.Integer("invocationOrdinal", 0);
@@ -136,9 +136,9 @@ internal sealed class RecordSummaryControl(ControlAuthentication authority, Reco
         app.MapGet("/control/v1/records/{runId}/display", (HttpContext context, string runId) =>
         {
             authority.Require(context, ControlCapability.RecordsRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             var value = display.Read(ControlQueryValues.Id(runId));
-            return value is null ? ControlErrors.Result(404, "record_display_unavailable") : Results.Json(value, NotificationUseCases.Json);
+            return value is null ? ControlErrors.Result(404, "record_display_unavailable", default) : Results.Json(value, NotificationUseCases.Json);
         });
         app.MapGet("/control/v1/records/summary", (HttpContext context) =>
         {
@@ -158,16 +158,16 @@ internal sealed class RecordSummaryControl(ControlAuthentication authority, Reco
         app.MapGet("/control/v1/records/{runId}", (HttpContext context, string runId) =>
         {
             authority.Require(context, ControlCapability.RecordsRead);
-            var query = new ControlQueryValues(context.Request.Query, "userId"); query.Validate();
+            var query = new ControlQueryValues(context.Request.Query, "userId"); query.Validate(256);
             var record = records.Read(ControlQueryValues.Id(runId), query.OptionalId("userId"));
-            return record is null ? ControlErrors.Result(404, "record_not_found") : Results.Json(record, NotificationUseCases.Json);
+            return record is null ? ControlErrors.Result(404, "record_not_found", default) : Results.Json(record, NotificationUseCases.Json);
         });
     }
 
     private static RecordSummaryQuery Query(HttpContext context)
     {
         var query = new ControlQueryValues(context.Request.Query, "endedFromInclusive", "endedUntilExclusive",
-            "offsetMinutes", "userId", "business", "afterUserId", "lifecycle"); query.Validate();
+            "offsetMinutes", "userId", "business", "afterUserId", "lifecycle"); query.Validate(256);
         return new(query.Utc("endedFromInclusive") ?? throw new ControlRequestException(400, "query_invalid"),
             query.Utc("endedUntilExclusive") ?? throw new ControlRequestException(400, "query_invalid"),
             query.Integer("offsetMinutes", 0), query.OptionalId("userId"), query.Business("business"),
@@ -183,7 +183,7 @@ internal sealed class ExecutionReportControl(ControlAuthentication authority, Ex
         app.MapGet("/control/v1/records/{runId}/attempts/{attemptId}/report", (HttpContext context, string runId, string attemptId) =>
         {
             _ = authority.Require(context, ControlCapability.RecordsRead);
-            new ControlQueryValues(context.Request.Query).Validate();
+            new ControlQueryValues(context.Request.Query).Validate(256);
             return Results.Json(reader.ReadArchivedReport(ControlQueryValues.Id(runId), ControlQueryValues.Id(attemptId)), NotificationUseCases.Json);
         });
     }

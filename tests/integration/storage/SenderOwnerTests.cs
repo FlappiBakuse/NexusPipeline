@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -5,9 +6,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Journals;
-using NexusPipeline.Platform.Storage.Notifications;
-using NexusPipeline.Platform.Storage.Secrets;
+using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Notifications;
+using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -41,7 +42,7 @@ public sealed class SenderOwnerTests
         NotificationDeliveryTransition claimed;
         var delivery = new NotificationDeliveryCodec(instance).Read(reference);
         VerifyDispatch(instance, delivery, "Sending");
-        using (var connection = DatabaseConnections.Open(Path.Combine(instance.RuntimeRoot, "state", "nexus.db"), readOnly: true))
+        using (var connection = DatabaseConnections.Open(Path.Combine(instance.RuntimeRoot, "state", "nexus.db"), readOnly: true, allowPooling: true))
         {
             claimed = NotificationDeliveryRows.ReadState(connection, null, delivery.Document.OperationId);
             Assert.Equal(NotificationDeliveryState.Sending, claimed.State);
@@ -64,21 +65,21 @@ public sealed class SenderOwnerTests
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions"));
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
-            new JournalStartupAdmission(instance, new(), roots));
-        var index = new StartupJournalRecovery(instance, new(), database, roots).Recover(lease);
+            new JournalStartupAdmission(instance, new(), roots, null, null), null);
+        var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
         await using var reopened = new NotificationSender(instance, database, new(), lease,
-            new SecretFieldService(instance, database, lease, resources, index, new()));
+            new SecretFieldService(instance, database, lease, resources, index, new()), null, null);
         using var sending = resources.TryAcquire(delivery.Document.OperationId, NotificationSender.Claims).Lease;
         Assert.NotNull(sending);
-        Assert.True(reopened.ReconcileStoppedOwner(sending, resources, reference));
-        Assert.False(reopened.ReconcileStoppedOwner(sending, resources, reference));
-        Assert.Equal(NotificationDeliveryState.Unknown, await reopened.SendOwnedAsync(sending, resources, reference));
+        Assert.True(reopened.ReconcileStoppedOwner(sending, resources, reference, null));
+        Assert.False(reopened.ReconcileStoppedOwner(sending, resources, reference, null));
+        Assert.Equal(NotificationDeliveryState.Unknown, await reopened.SendOwnedAsync(sending, resources, reference, default, null));
         VerifyDispatch(instance, delivery, "Unknown");
-        Assert.Empty(reopened.ReadQueuedForSource(source)); Assert.Empty(reopened.ReadSendingForSource(source));
+        Assert.Empty(reopened.ReadQueuedForSource(source, default, 4)); Assert.Empty(reopened.ReadSendingForSource(source, default, 4));
         Assert.Single(sink.Requests);
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true))
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         {
             var unknown = NotificationDeliveryRows.ReadState(connection, null, delivery.Document.OperationId);
             Assert.Equal(NotificationDeliveryState.Unknown, unknown.State);
@@ -92,7 +93,7 @@ public sealed class SenderOwnerTests
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(instance, database, new(),
             credential.SecretId, credential.Digest, credential.SizeBytes));
         _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"),
-            new JournalStartupAdmission(instance, new(), roots));
+            new JournalStartupAdmission(instance, new(), roots, null, null), null);
         Assert.Single(sink.Requests);
     }
 

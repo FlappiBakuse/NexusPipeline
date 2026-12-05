@@ -59,7 +59,7 @@ internal sealed class ControlQueries(ControlAuthentication authority, IOperation
         {
             var identity = authority.Require(context, ControlCapability.OperationsRead);
             if (context.Request.QueryString.HasValue || !Guid.TryParseExact(operationId, "D", out var id) ||
-                id == Guid.Empty || id.ToString("D") != operationId) return ControlErrors.Result(400, "request_identity_invalid");
+                id == Guid.Empty || id.ToString("D") != operationId) return ControlErrors.Result(400, "request_identity_invalid", default);
             var state = operations.Read(id, identity.SubjectId);
             return state is null ? Results.NotFound() : Results.Json(state);
         });

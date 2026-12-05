@@ -2,7 +2,7 @@ using System.Runtime.Versioning;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Settings;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -41,7 +41,7 @@ public sealed class ServiceSettingsTests
         var source = fixture.Source;
         var original = HostSettings.Default;
         var owner = new HostSettingsService(source.Instance, source.Database, source.Lease, fixture.Resources,
-            new(original.Desktop.Mode, original.Service, original.Updates.PluginSource));
+            new(original.Desktop.Mode, original.Service, original.Updates.PluginSource, default), null);
         var operation = Guid.NewGuid();
         var service = original.Service with { McpEnabled = true };
         var first = owner.SaveService(operation, "local:service-test", 0, service, DateTimeOffset.UtcNow);

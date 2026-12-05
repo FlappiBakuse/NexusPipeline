@@ -2,7 +2,7 @@ import { nextTick, ref } from 'vue';
 import type { AppStore } from './store';
 import type { FrontendLoader } from '../extensions/frontend-loader';
 import type { FrontendRegistry } from '../extensions/frontend-registry';
-import { abortable } from '../control/abortable';
+import { abortable } from '../control/control-reads';
 import { preparePages } from './page-preparation';
 import { desktop } from './desktop';
 import { startScriptIconPreparation } from './script-icon-preparation';

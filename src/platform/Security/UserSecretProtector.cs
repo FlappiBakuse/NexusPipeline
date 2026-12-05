@@ -20,7 +20,7 @@ public sealed class UserSecretProtector
         var plaintext = SecretPayloadCodec.Encode(instanceId, secretId, value);
         try
         {
-            var ciphertext = WindowsDataProtection.Transform(plaintext, entropy, protect: true);
+            var ciphertext = WindowsDataProtection.Transform(plaintext, entropy, protect: true, maximumOutputBytes: 1048576);
             using var identity = WindowsIdentity.GetCurrent();
             return new(Scheme, identity.User?.Value ?? throw new IOException("secret_owner_unavailable"),
                 Convert.ToHexStringLower(SHA256.HashData(ciphertext)), ciphertext);
@@ -36,7 +36,7 @@ public sealed class UserSecretProtector
             Convert.ToHexStringLower(SHA256.HashData(payload.Ciphertext.Span)) != payload.Sha256)
             throw new IOException("secret_payload_unverified");
         var ciphertext = payload.Ciphertext.ToArray();
-        var plaintext = WindowsDataProtection.Transform(ciphertext, entropy, protect: false);
+        var plaintext = WindowsDataProtection.Transform(ciphertext, entropy, protect: false, maximumOutputBytes: 1048576);
         try { return SecretPayloadCodec.Decode(instanceId, secretId, plaintext); }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }

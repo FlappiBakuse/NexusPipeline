@@ -21,7 +21,7 @@ public sealed class BoundedPngTests
                 "fc1013bde0ef78eec474b4f3621898562ba551310c9312db1a0a69923dd01828");
         var bytes = Convert.FromBase64String(encoded);
         using var input = new MemoryStream(bytes, writable: false); input.Position = 11;
-        Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(input, allowRgba: true));
+        Assert.Equal(new CapturePngInfo(3, 2, color), BoundedCapturePng.Verify(input, allowRgba: true, allowAncillary: false));
         if (color == 6) Assert.Throws<IOException>(() => RgbCapturePng.Verify(input, 3, 2));
         else RgbCapturePng.Verify(input, 3, 2);
         Assert.Equal(11, input.Position);
@@ -39,7 +39,7 @@ public sealed class BoundedPngTests
     {
         var bytes = Image(6, change);
         using var input = new MemoryStream(bytes, writable: false);
-        Assert.ThrowsAny<IOException>(() => BoundedCapturePng.Verify(input, allowRgba: true));
+        Assert.ThrowsAny<IOException>(() => BoundedCapturePng.Verify(input, allowRgba: true, allowAncillary: false));
     }
 
     private static byte[] Image(int color, string? change = null)

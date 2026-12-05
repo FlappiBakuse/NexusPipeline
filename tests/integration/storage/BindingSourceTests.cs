@@ -18,9 +18,9 @@ using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Extensions;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -56,7 +56,7 @@ public sealed class BindingSourceTests
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "binding-source", changes), changes, DateTimeOffset.UtcNow);
         catalog = source.Definitions.Read(); script = catalog.Scripts.Single(item => item.Id == script.Id);
         var installed = new ExtensionInstalledEvidence(source.Instance, source.Database, new(), fixture.Installation.Roots).ReadCurrent("bettergi")!;
-        var imports = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Execution.Resources);
+        var imports = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Execution.Resources, null, null);
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, fixture.Execution.Resources, new(),
             fixture.Installation.Roots, fixture.Installation.Activator);
         var service = new BindingSourceImport(source.Database, sources, imports);
@@ -76,14 +76,14 @@ public sealed class BindingSourceTests
                 rejectedAt.Add(point);
                 if (operation == a.OperationId) revoked = true;
                 if (operation == b.OperationId) cancellation.Cancel();
-            }));
+            }), null);
         var control = new ImportUseCases(guarded, new(), new(source.Database, sources, guarded));
         var caller = new AuthenticatedControlRequest(ControlOrigin.Local, "binding-source", null, () => revoked
             ? throw new UnauthorizedAccessException("control_credential_revoked") : new(true, true));
-        using (var body = StrictJson.Parse(BoundedJson.Serialize(Wire(a))))
+        using (var body = StrictJson.Parse(BoundedJson.Serialize(Wire(a), null)))
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => control.ExecuteAsync(caller, body.RootElement, default).AsTask());
         revoked = false;
-        using (var body = StrictJson.Parse(BoundedJson.Serialize(Wire(b))))
+        using (var body = StrictJson.Parse(BoundedJson.Serialize(Wire(b), null)))
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => control.ExecuteAsync(caller, body.RootElement, cancellation.Token).AsTask());
         Assert.Equal(new[] { BatchPersistencePoint.OperationAccepted, BatchPersistencePoint.OperationAccepted }, rejectedAt);
         Assert.Null(guarded.ReadAccepted("binding-source", a));
@@ -101,11 +101,11 @@ public sealed class BindingSourceTests
         Assert.Equal("first", firstScript.Arguments.Last()); Assert.Equal("second", secondScript.Arguments.Last());
         Assert.EndsWith("first.json", firstScript.ConfigurationPaths[0].RelativePath);
         Assert.EndsWith("second.json", secondScript.ConfigurationPaths[0].RelativePath);
-        var views = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new());
+        var views = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), null);
         Assert.Contains(views.Read(first.Id).Resources, item => item.Label.EndsWith("first.json"));
         Assert.Contains(views.Read(second.Id).Resources, item => item.Label.EndsWith("second.json"));
         var wire = new ContractReader().Read<NexusPipeline.Platform.Serialization.Protocol.AutomationBundle>(
-            new AutomationBundleCodec(new()).Encode(saved, DateTimeOffset.UtcNow), "automation-bundle.schema.json");
+            new AutomationBundleCodec(new()).Encode(saved, DateTimeOffset.UtcNow, default, null), "automation-bundle.schema.json");
         var frozen = BindingSourceCodec.Resolve(wire.Scripts.Single(item => item.Id == script.Id.ToString("D")),
             wire.Bindings.Single(item => item.Id == second.Id.ToString("D")).Source);
         Assert.Equal("second", frozen.Arguments.Last());
@@ -127,7 +127,7 @@ public sealed class BindingSourceTests
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(instanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System);
+        var authority = new ControlAuthentication(instanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ConfigurationImportControl(authority, imports).Map(app);
         await app.StartAsync();

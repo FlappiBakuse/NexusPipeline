@@ -26,13 +26,13 @@ function mountPage(parent: HTMLElement, store: Store, kind: 'users' | 'scripts' 
   parent.append(actions, holder);
   const app = createApp({ render: () => h(AutomationPage, { store, kind, visible: true }) });
   app.component('PageActions', PageActions);
-  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }));
+  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined));
   app.mount(holder);
   return { holder, actions, dispose: () => { app.unmount(); store.dispose(); holder.remove(); actions.remove(); } };
 }
 
 async function pendingOrder(parent: HTMLElement, check: Check) {
-  const store = createStore(new ControlClient(location.origin));
+  const store = createStore(new ControlClient(location.origin, globalThis.fetch.bind(globalThis)));
   store.state.capabilities = { instanceId: 'pending-order', hostVersion: 'fixture', capabilities: ['automation.read', 'automation.write'] };
   const queues: AutomationBundle['queues'] = ['First', 'Second'].map((name, order) => ({
     id: crypto.randomUUID(), name, order, scriptIds: [], completionAction: 'none', notifyEnabled: false, notificationTaskIds: []
@@ -54,7 +54,7 @@ async function pendingOrder(parent: HTMLElement, check: Check) {
       list.lastElementChild?.textContent?.includes('正在保存顺序') && !list.firstElementChild?.textContent?.includes('正在保存顺序'),
       'pending reorder shows the locked drop position and retains the confirmed catalog');
     send();
-    reply.reject(new ControlFailure(409, 'automation_conflict')); await settle();
+    reply.reject(new ControlFailure(409, 'automation_conflict', undefined, undefined, false)); await settle();
     check(!list.inert && writes === 1 && list.firstElementChild?.getAttribute('data-item-id') === queues[0]!.id &&
       store.state.automation === baseline, 'a refused reorder restores confirmed positions before unlocking');
   } finally { dispose(); }
@@ -198,7 +198,7 @@ async function queueAvatar(parent: HTMLElement, check: Check) {
   const { holder, dispose } = mountPage(parent, store, 'queues');
   try {
     await prepareExtensionIcons(client, ['baah', 'bettergi'].map(extensionId => ({ extensionId, installedRevision: 1 })),
-      new AbortController().signal); await settle();
+      new AbortController().signal, undefined); await settle();
     const avatar = () => holder.querySelector<HTMLImageElement>('.automation-row .script-avatar img');
     check(avatar()?.getAttribute('src') === extensionIcon('baah'), 'a queue shows the icon of its first script instance');
     publish([secondId, firstId]); await settle();
@@ -278,7 +278,7 @@ async function bindingEditorFailure(parent: HTMLElement, check: Check) {
     store, bindingId, bindingRevision: 0, scriptRevision: revision.value, extensionId: undefined, visible: true,
     draftBinding: { userId, scriptId, scriptRevision: revision.value, candidateId: candidate.value }
   }) });
-  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }));
+  app.provide(registryKey, new FrontendRegistry({ locale: 'zh-CN', appearance: 'dark', translate: (_id, key) => key }, undefined));
   app.mount(holder);
   try {
     await settle();

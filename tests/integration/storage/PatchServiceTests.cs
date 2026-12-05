@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
@@ -5,9 +6,9 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -91,7 +92,7 @@ public sealed class PatchServiceTests
         Assert.Equal(before.Keys, Directory.EnumerateFiles(fixture.Content));
         Assert.Equal(persisted, RuntimeFingerprint.Capture(fixture.Instance.RuntimeRoot));
         Assert.DoesNotContain("fixture-private", JsonSerializer.Serialize(preview));
-        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
         Assert.Equal(2, result.Saved.Revision);
         Assert.True(result.HasChanges);
         Assert.Equal("{\"flag\":false, \"secret\":\"fixture-private\", \"untouched\":7}\r\n", fixture.CurrentText());
@@ -108,8 +109,8 @@ public sealed class PatchServiceTests
         var operation = Guid.NewGuid();
         using var indexed = fixture.Preview(fixture.Request(operation, ["items", 0, "enabled"], true, false));
         using var stable = fixture.Preview(fixture.Request(operation, ["items", new { match = new { property = "id", value = "one" } }, "enabled"], true, false));
-        fixture.Service.Commit(indexed, DateTimeOffset.UtcNow);
-        Assert.Throws<OperationConflictException>(() => fixture.Service.Commit(stable, DateTimeOffset.UtcNow));
+        fixture.Service.Commit(indexed, DateTimeOffset.UtcNow, default);
+        Assert.Throws<OperationConflictException>(() => fixture.Service.Commit(stable, DateTimeOffset.UtcNow, default));
         Assert.Equal(2, fixture.Store.Read(fixture.Address)!.Revision);
     }
 
@@ -118,9 +119,9 @@ public sealed class PatchServiceTests
     {
         using var fixture = new Fixture();
         using var preview = fixture.Preview(fixture.Request(Guid.NewGuid(), ["flag"], true, false));
-        fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+        fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
         fixture.SaveManual("{\"flag\":true,\"newer\":true}", 2);
-        var replay = fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+        var replay = fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
         Assert.False(replay.IsNew);
         Assert.Equal(2, replay.Saved.Revision);
         Assert.Equal(3, fixture.Store.Read(fixture.Address)!.Revision);
@@ -134,14 +135,14 @@ public sealed class PatchServiceTests
         using var fixture = new Fixture(source);
         using var preview = fixture.Preview(fixture.Request(Guid.NewGuid(), ["action"], "None", "None"));
         Assert.False(preview.HasChanges);
-        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow);
+        var result = fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default);
         Assert.False(result.HasChanges);
         Assert.True(result.IsNew);
         Assert.Empty(result.Delta.Changes);
         Assert.Equal(1, result.Saved.Revision);
         Assert.Equal(source, fixture.CurrentText());
         Assert.Single(Directory.EnumerateFiles(fixture.Content));
-        Assert.False(fixture.Service.Commit(preview, DateTimeOffset.UtcNow).IsNew);
+        Assert.False(fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default).IsNew);
     }
 
     [Theory(DisplayName = "Patch Commit Cannot Write Candidate Content When Its Shared Admission Is Unavailable")]
@@ -156,7 +157,7 @@ public sealed class PatchServiceTests
             [new(ConfigurationRevisionService.ResourceKey(fixture.Address), ResourceClaimMode.Mutation)]).Lease : null;
         if (reason == "closing") fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
         if (reason == "recovery") fixture.Index.BlockUnknown("fixture_unknown");
-        Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow));
+        Assert.Throws<ConfigurationException>(() => fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default));
         Assert.Single(Directory.EnumerateFiles(fixture.Content));
         Assert.Equal(1, fixture.Store.Read(fixture.Address)!.Revision);
     }
@@ -168,7 +169,7 @@ public sealed class PatchServiceTests
         using var preview = fixture.Preview(fixture.Request(Guid.NewGuid(), ["flag"], true, false));
         fixture.SaveManual("{\"other\":\"newer\"}", 1);
         Assert.Equal("configuration_revision_conflict", Assert.Throws<ConfigurationException>(() =>
-            fixture.Service.Commit(preview, DateTimeOffset.UtcNow)).Message);
+            fixture.Service.Commit(preview, DateTimeOffset.UtcNow, default)).Message);
         Assert.Equal("{\"other\":\"newer\"}", fixture.CurrentText());
         Assert.Equal(2, fixture.Store.Read(fixture.Address)!.Revision);
     }
@@ -205,7 +206,7 @@ public sealed class PatchServiceTests
         {
             _root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "patch-service-" + Guid.NewGuid().ToString("N"));
             Instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(_root, "runtime"));
-            var database = NexusStateDatabase.CreateFresh(Instance);
+            var database = NexusStateDatabase.CreateFresh(Instance, null);
             Database = database;
             var changes = AutomationDefinitionSeed.Create(_root);
             new AutomationDefinitionStore(database).Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
@@ -214,7 +215,7 @@ public sealed class PatchServiceTests
             Original = original; Source = Path.Combine(_root, "source.json"); File.WriteAllText(Source, original);
             SaveManual(original, 0);
             Lease = InstanceLease.Acquire(Instance, new());
-            Index = new StartupJournalRecovery(Instance, new(), database, new(_root, Path.Combine(Instance.RuntimeRoot, "extensions"))).Recover(Lease);
+            Index = new StartupJournalRecovery(Instance, new(), database, new(_root, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(Lease);
             Lifecycle = new(Index, TimeProvider.System); Resources = new(Lifecycle);
             Service = new(Instance, database, new(), Lease, Resources);
         }
@@ -249,7 +250,7 @@ public sealed class PatchServiceTests
             var empty = new ConfigurationSelector(ImmutableArray<ConfigurationSelectorStep>.Empty);
             var secret = new ConfigurationSelector([new ConfigurationProperty("secret")]);
             return (service ?? Service).Apply("fixture", Address, 1, _contract, "", ConfigurationSyntax.Json,
-                new([], [new(empty, true)], [secret]), bytes, DateTimeOffset.UtcNow);
+                new([], [new(empty, true)], [secret]), bytes, DateTimeOffset.UtcNow, default);
         }
 
         internal string CurrentText()

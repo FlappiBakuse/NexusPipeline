@@ -3,7 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -53,10 +53,10 @@ public sealed class NoEffectTests
 
         void Sql(string sql) => fixture.Database.Write((connection, transaction) =>
         { using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = sql; command.ExecuteNonQuery(); return true; });
+            command.CommandText = sql; command.ExecuteNonQuery(); return true; }, false);
         string Status()
         {
-            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true);
+            using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT status FROM main.operations WHERE operation_id=$id;";
             command.Parameters.AddWithValue("$id", id); return (string)command.ExecuteScalar()!;

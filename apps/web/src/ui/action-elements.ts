@@ -2,7 +2,7 @@ import type { MenuItem } from '@nexuspipeline/extension-sdk';
 import { NexusElement, elementAttributes } from './element-base.js';
 import { FloatingElement } from './floating-element.js';
 import { controlStyles } from './control-styles.js';
-import { iconPaths } from './icon-paths.js';
+import { iconPaths } from './feedback-elements.js';
 import dropdownMotion from './dropdown-motion.css?inline';
 
 const panelStyle =

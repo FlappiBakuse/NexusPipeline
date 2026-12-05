@@ -9,7 +9,7 @@ internal static class PreviewOwnerFixture
         if (args is not [var report, var name]) return 2;
         OwnedFixtureEvidence.RequirePath(report);
         using var domain = new OwnedPreviewJob(name);
-        using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { });
+        using var helper = new OwnedWorkerJob(); helper.ObserveProcessIdentities(_ => { }, null);
         using var output = new OwnedProcessOutput();
         var executable = Environment.ProcessPath ?? throw new IOException("fixture_self_image_missing");
         var child = helper.StartPreview(domain, executable, [report + ".child", "preview-owned-child"],

@@ -1,6 +1,4 @@
 import { uiElementDefinitions, type UiElementName } from '@nexuspipeline/extension-sdk';
-import { observeLocale } from './locale-observer.js';
-import { suppressNativeValidation, suppressNativeControlTooltips } from './validation-presentation.js';
 
 type Definition = { properties: Record<string, string>; defaults: Record<string, unknown> };
 const attributeName = (name: string): string =>
@@ -228,4 +226,53 @@ export function elementAttributes(name: UiElementName): string[] {
     'aria-invalid',
     'aria-required'
   ];
+}
+
+const documents = new WeakMap<Document, {
+  listeners: Set<() => void>;
+  observer: MutationObserver;
+}>();
+
+export function observeLocale(document: Document, signal: AbortSignal, listener: () => void): void {
+  if (signal.aborted) return;
+  let state = documents.get(document);
+  if (!state) {
+    const listeners = new Set<() => void>();
+    const observer = new MutationObserver(() => {
+      for (const refresh of listeners) refresh();
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    state = { listeners, observer };
+    documents.set(document, state);
+  }
+  const owner = state;
+  owner.listeners.add(listener);
+  signal.addEventListener('abort', () => {
+    owner.listeners.delete(listener);
+    if (!owner.listeners.size) {
+      owner.observer.disconnect();
+      documents.delete(document);
+    }
+  }, { once: true });
+}
+
+export function suppressNativeValidation(event: Event): void {
+  event.preventDefault();
+}
+
+export function suppressNativeControlTooltips(root: ParentNode): void {
+  for (const control of root.querySelectorAll('input,textarea,select')) control.setAttribute('title', '');
+}
+
+function suppressFocusedControlTooltip(event: Event): void {
+  const control = event.composedPath()[0];
+  if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement)
+    control.setAttribute('title', '');
+}
+
+export function installValidationPresentation(document: Document): void {
+  // Chromium uses validationMessage when the flat tree has no title; an empty title blocks that fallback.
+  document.documentElement.setAttribute('title', '');
+  document.addEventListener('invalid', suppressNativeValidation, true);
+  document.addEventListener('focusin', suppressFocusedControlTooltip, true);
 }

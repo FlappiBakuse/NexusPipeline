@@ -7,7 +7,7 @@ using Microsoft.Win32;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Installation;
+using NexusPipeline.Platform.Installation;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -150,7 +150,7 @@ public sealed class InstallerDataTests
         else
         {
             var entropy = Encoding.UTF8.GetBytes("nexus.installer.data-removal/v1/1");
-            var plain = WindowsDataProtection.Transform(File.ReadAllBytes(path), entropy, protect: false);
+            var plain = WindowsDataProtection.Transform(File.ReadAllBytes(path), entropy, protect: false, maximumOutputBytes: 1048576);
             var document = JsonNode.Parse(plain)!;
             if (fault == "format") document["format"] = "other.data-removal";
             if (fault == "version") document["version"] = 2;
@@ -162,7 +162,7 @@ public sealed class InstallerDataTests
             if (fault == "actor-source") document["intentSha256"] = new string('b', 64);
             if (fault == "actor-writer") document["writer"]!["imageSha256"] = new string('c', 64);
             if (fault == "pending") document["parentSha256"] = new string('d', 64);
-            File.WriteAllBytes(path, WindowsDataProtection.Transform(JsonSerializer.SerializeToUtf8Bytes(document), entropy, protect: true));
+            File.WriteAllBytes(path, WindowsDataProtection.Transform(JsonSerializer.SerializeToUtf8Bytes(document), entropy, protect: true, maximumOutputBytes: 1048576));
         }
         var before = Snapshot(fixture.Instance.RuntimeRoot); var bytes = File.ReadAllBytes(path);
         var error = Record.Exception(() => fixture.Owner.DeleteData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
@@ -270,7 +270,7 @@ public sealed class InstallerDataTests
 
     private static void Relocate(InstallerUninstallFixture fixture)
         => PhysicalObjectMove.MoveVerified(new(fixture.Instance.RuntimeRoot, fixture.Identity.RootIdentity, fixture.Identity.RuntimeIdentity,
-            InstallerRuntimeRemoval.Retired(fixture.Product.Application), fixture.Identity.RootIdentity, FileObjectKind.Directory));
+            InstallerRuntimeRemoval.Retired(fixture.Product.Application), fixture.Identity.RootIdentity, FileObjectKind.Directory), null);
 
     private static void AssertRemoved(InstallerUninstallFixture fixture)
     {

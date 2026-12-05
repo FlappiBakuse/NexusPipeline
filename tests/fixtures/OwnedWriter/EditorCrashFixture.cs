@@ -1,11 +1,12 @@
+using NexusPipeline.Platform.Maintenance;
 using System.Security.Cryptography;
 using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 internal static class EditorCrashFixture
@@ -22,11 +23,11 @@ internal static class EditorCrashFixture
             foreach (var target in request.Targets) OwnedFixtureEvidence.RequirePath(target.TargetPath);
             var operation = root.GetProperty("operation").Deserialize<OperationIdentity>()!;
             var instance = new InstanceRoot(new()).OpenExisting(runtime); using var lease = InstanceLease.Acquire(instance, new());
-            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new JournalStartupAdmission(instance, new()));
+            var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(inputPath)!, "writer-diagnostics"), new JournalStartupAdmission(instance, new(), null, null, null), null);
             var store = new ConfigurationEditStore(instance, database, new()); using var prepared = store.Prepare(operation.OperationId, request);
             var session = store.Begin(operation, prepared, DateTimeOffset.UtcNow);
             using var editor = new ConfigurationEditorProcess(instance, database, new(), lease, session.SessionId, operation.SubjectId);
-            var exchange = new ConfigurationEditExchange(instance, database, new()); foreach (var resource in session.Resources) exchange.Install(resource.JournalId);
+            var exchange = new ConfigurationEditExchange(instance, database, new(), null); foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
             session = store.MarkEditing(session.SessionId, operation.SubjectId, 1);
             var editorInput = inputPath + ".editor"; var editorReport = report + ".editor";
             File.WriteAllBytes(editorInput, JsonSerializer.SerializeToUtf8Bytes(new { operations = request.Targets.Select(target => new

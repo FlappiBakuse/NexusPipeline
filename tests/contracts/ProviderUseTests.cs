@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using NexusPipeline.Extensibility;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Execution;
+using NexusPipeline.Platform.Execution;
 using Xunit;
 
 namespace NexusPipeline.ContractTests;

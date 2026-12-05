@@ -1,18 +1,37 @@
 import { createIdentity } from '../control/identity';
 import { computed, ref, type Ref } from 'vue';
-import type { AutomationStore } from '../app/store-ports';
+import type { AutomationStore } from '../app/store';
 import { initialValue, schemaAt } from '../control/schema';
-import type { AutomationDraft } from '../app/automation-draft';
-import type { AutomationBundle, ControlAutomationChange, ControlAutomationReorder, ControlAutomationImport, ControlProjectCommand } from '../control/wire.generated';
-import { copyDraft } from '../app/draft-copy';
-import { accountDraft, accountKey, clearAccountDraft, canCancelAccount, replaceAccountBindings, accountChanges, validAccountLimits } from './account-draft';
+import type {
+  AutomationBundle,
+  ControlAutomationChange,
+  ControlAutomationReorder,
+  ControlAutomationImport,
+  ControlProjectCommand
+} from '../control/wire.generated';
+import { copyDraft } from '../app/editor-drafts';
+import {
+  accountDraft,
+  accountKey,
+  clearAccountDraft,
+  canCancelAccount,
+  replaceAccountBindings,
+  accountChanges,
+  validAccountLimits
+} from './account-draft';
 import { hookPathKey, prepareHooks } from './hook-paths';
 import { initialScriptPaths, prepareScript, readScriptPaths, scriptPathKey } from './script-paths';
 import { templateKey, previewTemplate } from './script-template';
 import { scriptSourceKey, hasSourceSelection, readSourceSelection, saveSourceSelection } from './script-source';
 import { draftPresentation } from '../app/draft-presentation';
 import { ControlFailure, objectValue } from '../control/client';
-import { acceptedCatalogRevision, automationImportResultPath, automationImportState, automationOutcomeUnknown } from '../control/automation';
+import {
+  acceptedCatalogRevision,
+  automationImportResultPath,
+  automationImportState,
+  automationOutcomeUnknown,
+  type AutomationDraft
+} from '../control/automation';
 import { validateForm } from '../components/form-validation';
 
 export type EntityKind = 'scripts' | 'users' | 'queues';
@@ -139,7 +158,7 @@ export class AutomationEditor {
     const schema = schemaAt(
       this.activeKind.value === 'scripts'
         ? 'automation-script.schema.json#/$defs/script'
-        : 'automation-relations.schema.json#/$defs/' + this.activeKind.value.slice(0, -1)
+        : 'automation-relations.schema.json#/$defs/' + this.activeKind.value.slice(0, -1), ''
     );
     const value = (row ? copyDraft(row) : initialValue(schema)) as AutomationDraft;
     if (!row) {
@@ -255,7 +274,7 @@ export class AutomationEditor {
     delete this.session.revisions[key];
     delete this.session.catalogs[key];
     if (this.activeKind.value === 'queues') this.store.drafts.delete(this.queueKey.value);
-    if (this.activeKind.value === 'users') clearAccountDraft(this.store, id);
+    if (this.activeKind.value === 'users') clearAccountDraft(this.store, id, 'cancel');
     this.store.editors.settle(this.instance || '', this.activeKind.value, id, 'cancel');
     for (const [slot, value] of Object.entries(this.session.newDrafts || {}))
       if (value === id) delete this.session.newDrafts![slot];

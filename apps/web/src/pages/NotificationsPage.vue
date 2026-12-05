@@ -8,7 +8,7 @@ import type { ControlNotificationCommand } from '../control/wire.generated';
 import NotificationEditor from './NotificationEditor.vue';
 import { notificationEditorPort } from './notification-commands';
 import ModalTransition from '../components/ModalTransition.vue';
-import { copyDraft } from '../app/draft-copy';
+import { copyDraft } from '../app/editor-drafts';
 import { t } from '../app/locale';
 import './notification-messages';
 import {
@@ -240,7 +240,7 @@ async function checkPending(): Promise<void> {
     session.verifiedId = '';
     session.notice = '原通知操作已确认完成。';
   } catch {
-    // Keep the receipt and current catalog until both reads agree.
+    return;
   } finally {
     session.busy = false;
   }

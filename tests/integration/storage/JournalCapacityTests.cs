@@ -10,9 +10,9 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Automation;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
@@ -43,7 +43,7 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         var after = new OperationRecoveryStore(source.Database).ReadActiveSnapshot();
         Assert.Equal(before.Revision, after.Revision);
         Assert.Equal(before.Isolations, after.Isolations);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true);
+        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         Assert.Null(OperationRows.ReadOwned(connection, transaction, operation, "capacity-fixture"));
     }
@@ -240,9 +240,9 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         var blobs = fixture.Blobs;
         var raw = RawOutputTestFile.Write(blobs.Instance, prior, "controlled failure\n"u8);
         var observation = AdapterObservationCodec.Write(blobs, prior, raw, sampleStep,
-            [new(sampleIds[0], AdapterObservationState.Failed, "fixture_task_failed"),
+            [new(sampleIds[0], AdapterObservationState.Failed, "fixture_task_failed", default),
              new(sampleIds[1], AdapterObservationState.Succeeded, "fixture_task_completed", AdapterCompletion.Completed)],
-            [sampleIds[0]]);
+            [sampleIds[0]], null, default);
         var closure = blobs.PersistPlan("{\"closed\":true}"u8.ToArray());
         var root = ProcessIdentityReader.Read(Environment.ProcessId);
         const string reason = "execution_engine_failed";
@@ -265,7 +265,7 @@ public sealed class JournalCapacityTests(ITestOutputHelper output)
         Assert.Equal(raw, saved.RawOutput);
         Assert.Equal(observation, saved.TaskAdapter);
         Assert.True(RawOutputCodec.Read(blobs, previous.Binding, saved.RawOutput!).IsComplete);
-        var previousTasks = AdapterObservationCodec.Read(blobs, previous.Binding, saved.RawOutput!, sampleStep, saved.TaskAdapter!);
+        var previousTasks = AdapterObservationCodec.Read(blobs, previous.Binding, saved.RawOutput!, sampleStep, saved.TaskAdapter!, 0, null);
         var selected = AdapterRetryPolicy.Select(TaskRetryEvidence.Tasks(sampleStep), previousTasks.Observations, previousTasks.ProposedRetry);
         Assert.Equal(new[] { sampleIds[0] }, selected.Targets);
         Assert.Equal(sampleIds, selected.SelectedIds);

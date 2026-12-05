@@ -10,7 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="NexusPipeline.Platform.Serialization.Protocol" />
-    <Compile Include="../../src/platform/Storage/Maintenance/UpdateWindowPipe.cs" Link="UpdateWindowPipe.cs" />
+    <Compile Include="../../src/platform/Maintenance/UpdateWindowPipe.cs" Link="UpdateWindowPipe.cs" />
     <AssemblyMetadata Include="Nexus.HostSha256" Value="$(NexusHostSha256)" />
   </ItemGroup>
 </Project>

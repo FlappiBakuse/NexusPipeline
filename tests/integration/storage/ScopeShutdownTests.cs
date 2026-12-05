@@ -4,7 +4,6 @@ using System.Text.Json;
 using NexusPipeline.Extensibility.Lifecycle;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Extensions;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -16,7 +15,7 @@ public sealed class ScopeShutdownTests
     public async Task ClosesCommittedScopes()
     {
         using var fixture = new InstallRuntimeFixture(managedMode: "return");
-        using var inventory = await fixture.Activator.ReserveForApplyAsync(fixture.Root, "fixture-plugin", default);
+        using var inventory = await fixture.Activator.ReserveForApplyAsync(fixture.Root, "fixture-plugin", default, false);
         _ = fixture.Physical().Apply(fixture.Prepared, inventory, default);
         await using var source = PreparedExtensionActivation.Prepare(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database,
             fixture.Package.Catalog.Lease, fixture.Package.Catalog.Contracts, fixture.Roots, fixture.Prepared, inventory, default);

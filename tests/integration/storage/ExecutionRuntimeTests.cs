@@ -1,10 +1,11 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -20,7 +21,7 @@ public sealed class ExecutionRuntimeTests
     {
         using var fixture = new ExecutionRuntimeFixture(configuration); var source = fixture.Source;
         var bytes = File.ReadAllBytes(source.Configuration); var original = PhysicalObjectIdentity.Read(source.Configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var state = fixture.State;
@@ -41,10 +42,10 @@ public sealed class ExecutionRuntimeTests
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(fixture.Accepted.JournalId, receipt.JournalId);
         Assert.Equal(fixture.Accepted.Acceptance.OperationId, receipt.OperationId);
-        Assert.Equal(receipt, Assert.Single(new AttemptHistoryReader(source.Database).ReadPage(new(receipt.Facts.RunId)).Items));
+        Assert.Equal(receipt, Assert.Single(new AttemptHistoryReader(source.Database, null).ReadPage(new(receipt.Facts.RunId, 0, 50)).Items));
         Assert.Empty(fixture.Base.Index.Current.Isolations);
         Assert.True(fixture.Base.Index.Current.IsReady); Assert.Equal(0, fixture.Base.Inbox.PendingCount);
-        Assert.Null(await fixture.Consumer.RunNextAsync()); Assert.Null(fixture.Consumer.FailureCode);
+        Assert.Null(await fixture.Consumer.RunNextAsync(default)); Assert.Null(fixture.Consumer.FailureCode);
         var capacity = JournalCapacityPolicy.Measure(state.Total);
         var history = new OperationStateStore(source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
         Assert.True(history.Count <= capacity.Revisions); Assert.True(history.Sum(item => item.Export().LongLength) <= capacity.HistoryBytes);
@@ -62,7 +63,7 @@ public sealed class ExecutionRuntimeTests
         using var fixture = new ExecutionRuntimeFixture(configuration, mode: "wait");
         var stepIds = fixture.State.Total.Steps.Select(step => step.StepId).ToArray();
         var bytes = File.ReadAllBytes(fixture.Source.Configuration); fixture.Cancel();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery); Assert.Equal(EffectGateState.Sealed, fixture.State.Gate.State);
         Assert.Equal(0, fixture.Base.Count("journal_writer_jobs")); Assert.Equal(0, fixture.Base.Count("journal_writer_job_roots"));
@@ -79,7 +80,7 @@ public sealed class ExecutionRuntimeTests
     public async Task StopsInheritedWriters(bool configuration)
     {
         using var fixture = new ExecutionRuntimeFixture(configuration, mode: "child-wait");
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         await fixture.Ready(".child.output-ready");
         var views = fixture.Consumer.ReadActive(ExecutionSequentialFixture.Subject);
         var active = Assert.Single(views);
@@ -101,7 +102,7 @@ public sealed class ExecutionRuntimeTests
         var result = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         Assert.Equal(state.Total.Steps[0].StepId, result.Binding.StepId);
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(fixture.Accepted.JournalId, result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId);
+            .ReadForExecutionEvidence(fixture.Accepted.JournalId, result.Binding.WriterId, result.Binding.JobName, result.Binding.SessionId, null);
         Assert.NotNull(closure); Assert.True(closure.Family.Length >= 2);
         Assert.All(closure.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));
         Assert.All(state.Coverage.Where(item => item.StepId != result.Binding.StepId),
@@ -116,7 +117,7 @@ public sealed class ExecutionRuntimeTests
     {
         using var fixture = new ExecutionRuntimeFixture(configuration, expired: true);
         var stepIds = fixture.State.Total.Steps.Select(step => step.StepId).ToArray();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Blocked, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal("execution_total_budget_exhausted", receipt.Facts.ReasonCode);
         Assert.Equal(0, fixture.Base.Count("journal_writer_jobs")); Assert.False(File.Exists(fixture.Marker));
@@ -139,7 +140,7 @@ public sealed class ExecutionRuntimeTests
         var input = Assert.Single(accepted.Prepared.Total.Plan.ReadWire().Steps);
         long elapsed = 0;
         using var step = new ExecutionRuntimeStep(source.Instance, source.Database, new(), source.Lease, fixture.Base.Index,
-            accepted, input, null, fixture.Base.Resources, bindingElapsed: () => TimeSpan.FromMilliseconds(Interlocked.Read(ref elapsed)));
+            accepted, input, null, fixture.Base.Resources, bindingElapsed: () => TimeSpan.FromMilliseconds(Interlocked.Read(ref elapsed)), targetObserver: null, liveMedia: null, adapters: null, preparedConfiguration: null, rawAllowance: null, configurationFactory: null, terminal: null);
         step.InitializeCapture(); step.EnterEffect();
         using var stopping = new CancellationTokenSource();
         var running = step.ExecuteAsync(() => null, stopping.Token);
@@ -151,7 +152,7 @@ public sealed class ExecutionRuntimeTests
             Assert.True(File.Exists(fixture.Marker + ".output-ready"));
             Interlocked.Exchange(ref elapsed, 120000);
             Assert.Null(await running.WaitAsync(TimeSpan.FromSeconds(30)));
-            await step.CollectAsync(); await step.RestoreAsync(interrupted: false);
+            await step.CollectAsync(); await step.RestoreAsync(interrupted: false, cancellationAccepted: false);
             var state = AttemptWriterState.Read(source.Instance, source.Database, new(), parent);
             var timeout = Assert.Single(BindingTimeoutCodec.Read(state.Latest.Root, state.Total));
             Assert.Equal(120000, timeout.ConsumedMilliseconds); Assert.Equal(input.StepId, timeout.StepId);
@@ -159,13 +160,13 @@ public sealed class ExecutionRuntimeTests
             Assert.False(ExecutionInvocationStore.CanRetry(state, input.StepId)); Assert.Empty(ExecutionInvocationCodec.Read(state.Latest.Root, state.Total));
             var job = Assert.Single(state.AllJobs);
             var closure = new JobClosureStore(source.Instance, source.Database, new())
-                .ReadForExecutionEvidence(parent, job.WriterId, job.JobName, job.SessionId);
+                .ReadForExecutionEvidence(parent, job.WriterId, job.JobName, job.SessionId, null);
             Assert.NotNull(closure); Assert.True(closure.WasExecuted); Assert.NotEmpty(closure.Family);
             Assert.All(closure.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));
-            var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease);
+            var terminal = new AttemptTerminalStore(source.Instance, source.Database, new(), source.Lease, null);
             terminal.FreezeDispatch(parent, interrupted: false); terminal.CloseUndispatched(parent); terminal.MarkApplied(parent);
             using var budget = source.Lease.RunBudgets.PrepareTerminal(source.Database, accepted, fixture.Base.Resources, TimeProvider.System);
-            var receipt = terminal.Commit(parent, LifecycleOutcome.Completed, "execution_completed", budget);
+            var receipt = terminal.Commit(parent, LifecycleOutcome.Completed, "execution_completed", budget, null);
             Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine); Assert.Equal(0, fixture.Base.Count("resource_isolations"));
         }
         finally
@@ -173,7 +174,7 @@ public sealed class ExecutionRuntimeTests
             stopping.Cancel();
             if (!running.IsCompleted) await running.WaitAsync(TimeSpan.FromSeconds(30));
             if (!step.IsCollected) await step.CollectAsync();
-            if (!step.IsRestored) await step.RestoreAsync(interrupted: true);
+            if (!step.IsRestored) await step.RestoreAsync(interrupted: true, cancellationAccepted: false);
         }
     }
 
@@ -193,9 +194,9 @@ public sealed class ExecutionRuntimeTests
     {
         using var fixture = new ExecutionRuntimeFixture(mode: "wait");
         fixture.Cancel();
-        var first = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var first = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         using var stopping = new CancellationTokenSource(); var running = fixture.Consumer.RunAsync(stopping.Token);
-        var rejected = await Assert.ThrowsAsync<IOException>(() => fixture.Consumer.RunNextAsync());
+        var rejected = await Assert.ThrowsAsync<IOException>(() => fixture.Consumer.RunNextAsync(default));
         Assert.Equal("execution_runtime_consumer_already_active", rejected.Message);
         var accepted = fixture.Base.Service.Start(Guid.NewGuid(), ExecutionSequentialFixture.Subject,
             fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)), DateTimeOffset.UtcNow);
@@ -204,12 +205,12 @@ public sealed class ExecutionRuntimeTests
         Assert.Equal(accepted.Acceptance.OperationId, active.OperationId);
         Assert.NotEqual(first.Facts.RunId, active.RunId);
         stopping.Cancel(); await running;
-        var history = new AttemptHistoryReader(fixture.Source.Database);
-        Assert.Equal(first, Assert.Single(history.ReadPage(new(first.Facts.RunId)).Items));
-        var second = Assert.Single(history.ReadPage(new(active.RunId)).Items);
+        var history = new AttemptHistoryReader(fixture.Source.Database, null);
+        Assert.Equal(first, Assert.Single(history.ReadPage(new(first.Facts.RunId, 0, 50)).Items));
+        var second = Assert.Single(history.ReadPage(new(active.RunId, 0, 50)).Items);
         Assert.Equal(active.AttemptId, second.Facts.AttemptId);
         Assert.Equal(accepted.Acceptance.OperationId, second.OperationId); Assert.Equal(accepted.JournalId, second.JournalId);
         Assert.Equal(0, fixture.Consumer.PendingReconciliationCount);
-        Assert.Null(await fixture.Consumer.RunNextAsync()); Assert.True(fixture.Base.Index.Current.IsReady);
+        Assert.Null(await fixture.Consumer.RunNextAsync(default)); Assert.True(fixture.Base.Index.Current.IsReady);
     }
 }

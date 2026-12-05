@@ -16,7 +16,7 @@ public sealed class DesktopStartTests
         using var release = new ManualResetEventSlim();
         var registered = new TaskCompletionSource<OwnedWorkerIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
         var launch = Task.Run(() => job.StartDesktop(fixture, [marker, "backend-ready"], directory, Guid.NewGuid(), Guid.NewGuid(), identity =>
-        { registered.TrySetResult(identity); release.Wait(); }));
+        { registered.TrySetResult(identity); release.Wait(); }, null));
         try
         {
             var identity = await registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -47,7 +47,7 @@ public sealed class DesktopStartTests
         using var stop = new CancellationTokenSource();
         var registered = new TaskCompletionSource<OwnedWorkerIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
         var launch = Task.Run(() => job.StartDesktop(fixture, [marker, "cancelled-backend"], directory, Guid.NewGuid(), Guid.NewGuid(), identity =>
-        { registered.TrySetResult(identity); release.Wait(stop.Token); }));
+        { registered.TrySetResult(identity); release.Wait(stop.Token); }, null));
         try
         {
             var identity = await registered.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -88,7 +88,7 @@ public sealed class DesktopStartTests
         try
         {
             foreach (var name in names) Environment.SetEnvironmentVariable(name, "unrelated-parent-" + name);
-            _ = job.StartDesktop(fixture, ["desktop-environment", marker], directory, Guid.NewGuid(), Guid.NewGuid());
+            _ = job.StartDesktop(fixture, ["desktop-environment", marker], directory, Guid.NewGuid(), Guid.NewGuid(), null, null);
             await AwaitMarker(marker);
             using var document = JsonDocument.Parse(File.ReadAllBytes(marker));
             Assert.Empty(document.RootElement.GetProperty("present").EnumerateArray());

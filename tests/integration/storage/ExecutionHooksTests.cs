@@ -6,9 +6,9 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Platform.Storage.Configuration;
-using NexusPipeline.Platform.Storage.Execution;
-using NexusPipeline.Platform.Storage.Journals;
+using NexusPipeline.Platform.Configuration;
+using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -25,7 +25,7 @@ public sealed class ExecutionHooksTests
         var key = new RunLogKey(Guid.Parse(state.Attempt.RunId), Guid.Parse(state.Attempt.AttemptId),
             Assert.Single(state.Total.Steps).StepId, RunLogRole.PreHook);
         var logs = new LiveLogReader(fixture.Source.Instance, fixture.Source.Lease);
-        var running = fixture.Consumer.RunNextAsync();
+        var running = fixture.Consumer.RunNextAsync(default);
         try
         {
             await fixture.Ready("main");
@@ -40,7 +40,7 @@ public sealed class ExecutionHooksTests
             File.WriteAllText(fixture.Marker + ".main.release", "");
             await running;
         }
-        Assert.Throws<IOException>(() => logs.ReadTail(key));
+        Assert.Throws<IOException>(() => logs.ReadTail(key, 65536));
     }
 
     [Theory(DisplayName = "Real Pre Main And Post Jobs Keep Hook Bytes Out Of Main Business And Restore Only After Post")]
@@ -50,7 +50,7 @@ public sealed class ExecutionHooksTests
     {
         using var fixture = new ExecutionHooksFixture(configuration);
         var bytes = File.ReadAllBytes(fixture.Source.Configuration); var original = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
         Assert.Equal(new[] { "preHook", "process", "postHook" }, fixture.State.Jobs.Select(job => job.Role));
@@ -68,7 +68,7 @@ public sealed class ExecutionHooksTests
     {
         using var fixture = new ExecutionHooksFixture(configuration, preExit: 9);
         var bytes = File.ReadAllBytes(fixture.Source.Configuration); var original = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
         Assert.Empty(fixture.State.Steps); Assert.Equal("preHook", Assert.Single(fixture.State.Jobs).Role);
@@ -87,7 +87,7 @@ public sealed class ExecutionHooksTests
     public async Task PreservesMainBusiness(bool configuration)
     {
         using var fixture = new ExecutionHooksFixture(configuration, postExit: 7);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.Failed, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business); Assert.Equal(RecoveryOutcome.Restored, receipt.Facts.Recovery);
         var main = Assert.Single(StepResultCodec.Read(fixture.State.Latest.Root, fixture.State.Total));
@@ -101,7 +101,7 @@ public sealed class ExecutionHooksTests
     {
         using var fixture = new ExecutionHooksFixture(configuration: true, waitPre: true);
         var bytes = File.ReadAllBytes(fixture.Source.Configuration); var original = PhysicalObjectIdentity.Read(fixture.Source.Configuration);
-        var running = fixture.Consumer.RunNextAsync(); await fixture.Ready("pre"); fixture.Cancel();
+        var running = fixture.Consumer.RunNextAsync(default); await fixture.Ready("pre"); fixture.Cancel();
         var receipt = Assert.IsType<AttemptReceipt>(await running);
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business);
         Assert.Equal("preHook", Assert.Single(fixture.State.Jobs).Role); Assert.Empty(fixture.State.Steps);
@@ -120,14 +120,14 @@ public sealed class ExecutionHooksTests
             "WHEN NEW.journal_id IN (SELECT journal_id FROM main.operation_journals WHERE operation_kind='configExchange') AND " +
             "(SELECT count(*) FROM main.journal_writer_jobs WHERE journal_id=NEW.journal_id)=1 " +
             "BEGIN SELECT RAISE(ABORT,'fixture_hook_child_registration'); END;");
-        try { await Assert.ThrowsAsync<SqliteException>(() => fixture.Consumer.RunNextAsync()); }
+        try { await Assert.ThrowsAsync<SqliteException>(() => fixture.Consumer.RunNextAsync(default)); }
         finally { fixture.Base.Execute("DROP TRIGGER main.fixture_hook_child_registration;"); }
         var state = fixture.State; Assert.Equal(JournalPhase.Committed, state.Journal.Phase);
         var main = Assert.Single(StepResultCodec.Read(state.Latest.Root, state.Total));
         Assert.Equal(EngineOutcome.NotStarted, main.Latest.Engine); Assert.Equal(BusinessOutcome.Unverified, main.Latest.Business);
         var job = Assert.Single(state.Jobs, job => job.Role == "process");
         var closure = new JobClosureStore(fixture.Source.Instance, fixture.Source.Database, new())
-            .ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId)!;
+            .ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId, null)!;
         Assert.False(closure.WasExecuted); Assert.Empty(closure.Family); Assert.Equal(0, closure.RunElapsedMilliseconds);
         Assert.False(File.Exists(fixture.Marker + ".main")); Assert.False(File.Exists(fixture.Marker + ".post"));
         Assert.Equal(bytes, File.ReadAllBytes(fixture.Source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(fixture.Source.Configuration));
@@ -144,7 +144,7 @@ public sealed class ExecutionHooksTests
         using var fixture = new ExecutionHooksFixture(configuration);
         var stepId = Assert.Single(fixture.State.Total.Steps).StepId;
         var bytes = File.ReadAllBytes(fixture.Source.Configuration); fixture.Cancel();
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(LifecycleOutcome.Cancelled, receipt.Facts.Lifecycle); Assert.Equal(EngineOutcome.NotStarted, receipt.Facts.Engine);
         Assert.Equal(BusinessOutcome.Unverified, receipt.Facts.Business); Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery);
         var state = fixture.State;
@@ -162,7 +162,7 @@ public sealed class ExecutionHooksTests
         var bytes = File.ReadAllBytes(source.Configuration); var original = PhysicalObjectIdentity.Read(source.Configuration);
         var accepted = fixture.Base.Take(fixture.Accepted.Acceptance.OperationId);
         using var session = new AttemptRuntimeSession(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, accepted);
+            fixture.Base.Resources, fixture.Base.Index, accepted, null, null, null, null, null, null);
         session.PrepareConfigurationGroups(); session.PrepareNextStep(session.StepIds.Single()); fixture.Cancel();
         session.FreezeDispatch(ExecutionStopReason.Cancelled); await session.CollectRemainingAsync(); session.CloseUndispatched();
         await session.RestoreRemainingAsync(ExecutionStopReason.Cancelled);
@@ -171,7 +171,7 @@ public sealed class ExecutionHooksTests
         Assert.Equal(RecoveryOutcome.NotRequired, receipt.Facts.Recovery); Assert.Equal(EffectGateState.Sealed, fixture.State.Gate.State);
         var job = Assert.Single(fixture.State.Jobs); Assert.Equal("preHook", job.Role); Assert.Empty(fixture.State.Steps);
         var closure = new JobClosureStore(source.Instance, source.Database, new())
-            .ReadForExecutionEvidence(fixture.State.Journal.JournalId, job.WriterId, job.JobName, job.SessionId)!;
+            .ReadForExecutionEvidence(fixture.State.Journal.JournalId, job.WriterId, job.JobName, job.SessionId, null)!;
         Assert.False(closure.WasExecuted); Assert.Empty(closure.Family); Assert.Equal(0, closure.RunElapsedMilliseconds);
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration)); Assert.Equal(original, PhysicalObjectIdentity.Read(source.Configuration));
         Assert.Equal(0, fixture.Base.Count("journal_writer_job_roots")); Assert.Equal(0, fixture.Base.Count("resource_isolations"));
@@ -186,7 +186,7 @@ public sealed class ExecutionHooksTests
             preBytes = 3, mainBytes = 0, postBytes = 5,
             logPath = fixture.Marker + ".log", logBytes = 0
         }));
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync());
+        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
         Assert.Equal(EngineOutcome.Succeeded, receipt.Facts.Engine);
         var path = fixture.Source.Configuration; var moved = path + ".saved";
         File.Move(path, moved);
@@ -200,7 +200,7 @@ public sealed class ExecutionHooksTests
             var blobs = new RuntimePayloadStore(fixture.Source.Instance, new());
             foreach (var hook in hooks)
             {
-                var document = reader.Read(hook.Binding, hook.Role, hook.Artifact);
+                var document = reader.Read(hook.Binding, hook.Role, hook.Artifact, true);
                 Assert.Equal(EngineOutcome.Succeeded, document.Engine);
                 var reference = Assert.IsType<RawOutputReference>(document.RawOutput);
                 Assert.True(File.Exists(RunLogFile.PathFor(blobs.Instance, reference.RelativePath)));
@@ -210,7 +210,7 @@ public sealed class ExecutionHooksTests
                 foreach (var part in raw.Parts)
                 {
                     Assert.Equal(ProcessOutputSource.StandardOutput, part.Source);
-                    output.Write(RunLogFile.Read(blobs.Instance, part.Content));
+                    output.Write(RunLogFile.Read(blobs.Instance, part.Content, default));
                 }
                 var expected = hook.Role == "preHook" ? "pppfailed\r\n"u8 : "pppppfailed\r\n"u8;
                 Assert.Equal(expected.ToArray(), output.ToArray());
@@ -226,7 +226,7 @@ public sealed class ExecutionHooksTests
         var store = new JobClosureStore(source.Instance, source.Database, new());
         foreach (var job in state.Jobs)
         {
-            var closure = Assert.IsType<FrozenJobClosure>(store.ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId));
+            var closure = Assert.IsType<FrozenJobClosure>(store.ReadForExecutionEvidence(state.Journal.JournalId, job.WriterId, job.JobName, job.SessionId, null));
             Assert.Equal(job.ClosedElapsedMilliseconds, closure.RunElapsedMilliseconds);
             Assert.All(closure.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
             Assert.Equal(closure.Family.Length, closure.Family.DistinctBy(member => (member.ProcessId, member.CreatedAtUtc)).Count());

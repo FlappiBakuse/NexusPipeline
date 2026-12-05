@@ -1,12 +1,12 @@
 import { contractFingerprint, sdkVersion, type ExtensionManifest } from '@nexuspipeline/extension-sdk';
 import { EditorDraftStore } from '../../apps/web/src/app/editor-drafts';
-import { hasCredentialDraft, restoreTrayDraft, saveTrayDraft } from '../../apps/web/src/app/tray-drafts';
+import { hasCredentialDraft, restoreTrayDraft, saveTrayDraft } from '../../apps/web/src/app/editor-drafts';
 import { FrontendRegistry } from '../../apps/web/src/extensions/frontend-registry';
 import { registerElements } from '../../apps/web/src/ui/register-elements';
 import type { AppStore } from '../../apps/web/src/app/store';
 
 export async function mountCheckin(instanceId: string, encoded: string | undefined, feed: EventSource, clientId: string) {
-  registerElements();
+  registerElements(customElements);
   const report = (error: unknown) => { throw error; };
   const editors = new EditorDraftStore(report);
   const client = { pendingWrites: 0, setExitBlocked() {} };
