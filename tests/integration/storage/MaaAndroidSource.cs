@@ -8,7 +8,7 @@ namespace NexusPipeline.StorageTests;
 
 internal static class MaaAndroidSource
 {
-    internal static AutomationTarget Prepare(ProjectSourceFixture source, Guid rootId)
+    internal static (EmulatorGroup Group, ManagedEmulatorInstance Instance) Prepare(ProjectSourceFixture source)
     {
         var directory = Path.Combine(source.Path, "android-tool"); Directory.CreateDirectory(directory);
         var executable = Environment.GetEnvironmentVariable("NEXUS_ANDROID_TOOL_FIXTURE_EXE") ?? throw new IOException("android_tool_fixture_missing");
@@ -23,9 +23,7 @@ internal static class MaaAndroidSource
             driver = "genericAdb", endpoint = "127.0.0.1:16384", port = 16384, index = 0, package = "com.nexus.fixture",
             nonce = Guid.NewGuid().ToString("N"), online = true, foreground = "com.nexus.fixture"
         }));
-        return new(AutomationTargetKind.Android, false, 10, false, null,
-            new(AutomationAndroidDriver.GenericAdb, new(rootId, "android-tool/" + Path.GetFileName(image)),
-                "127.0.0.1:16384", "com.nexus.fixture", ["-n", "com.nexus.fixture/.Main"]));
+        return EmulatorRegistrationFixture.Adb(image, "127.0.0.1:16384");
     }
 
     internal static void RequireClicks(ProjectSourceFixture source)

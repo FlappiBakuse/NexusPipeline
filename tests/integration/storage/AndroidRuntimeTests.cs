@@ -232,6 +232,25 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         });
     }
 
+    [Fact]
+    public async Task FirstConnectConsumesTheReadinessBudget()
+    {
+        var fixture = new AndroidRuntimeFixture(forceClose: false, responseAction: "connect",
+            stdout: "connected to " + AndroidRuntimeFixture.Endpoint, hang: true, waitSeconds: 3);
+        await fixture.ExecuteAsync(async () =>
+        {
+            var failure = await Assert.ThrowsAsync<AggregateException>(async () =>
+                await fixture.RunAsync().WaitAsync(TimeSpan.FromSeconds(25)));
+            Assert.Contains(failure.InnerExceptions, error => error.Message == "execution_android_remote_effect_unverified");
+            var state = fixture.State;
+            var startup = Assert.Single(AndroidStartupCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
+            Assert.Equal(TargetExecutionOutcome.ReadinessTimedOut, startup.Outcome);
+            var command = Assert.Single(AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256));
+            Assert.Equal(ExecutionAndroidAction.Connect, command.Action);
+            Assert.False(File.Exists(fixture.Marker + ".main"));
+        });
+    }
+
     [Fact(DisplayName = "A Real Readiness Timeout Leaves Main Not Started And Its Business Unverified While Cleaning The Controlled Application")]
     public async Task CleansReadinessTimeout()
     {

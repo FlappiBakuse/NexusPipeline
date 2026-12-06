@@ -46,4 +46,10 @@ public sealed record AutomationBundle
     /// <summary>Schema field <c>attachments</c>; constraints are owned by automation-bundle.schema.json.</summary>
     [JsonPropertyName("attachments")]
     public required IReadOnlyList<AutomationPathsAttachment> Attachments { get; init; }
+    /// <summary>Schema field <c>emulatorGroups</c>; constraints are owned by automation-bundle.schema.json.</summary>
+    [JsonPropertyName("emulatorGroups")]
+    public required IReadOnlyList<EmulatorCatalogGroup> EmulatorGroups { get; init; }
+    /// <summary>Schema field <c>emulatorInstances</c>; constraints are owned by automation-bundle.schema.json.</summary>
+    [JsonPropertyName("emulatorInstances")]
+    public required IReadOnlyList<EmulatorCatalogInstance> EmulatorInstances { get; init; }
 }

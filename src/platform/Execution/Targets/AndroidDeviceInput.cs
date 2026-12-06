@@ -71,7 +71,7 @@ internal sealed class AndroidDeviceInput(AndroidTargetStage target, StepEvidence
             return ExecutionAndroidCommands.DeriveFrozen(target, request.Kind == "connect" ? ExecutionAndroidAction.Connect : ExecutionAndroidAction.DeviceState).Arguments.ToArray();
         if (request.Kind is "startApp" or "stopApp")
         {
-            if (request.Intent != target.Package) return null;
+            if (string.IsNullOrEmpty(target.Package) || request.Intent != target.Package) return null;
             return ExecutionAndroidCommands.DeriveFrozen(target, request.Kind == "startApp" ? ExecutionAndroidAction.StartApplication : ExecutionAndroidAction.StopApplication).Arguments.ToArray();
         }
         var command = request.Kind switch

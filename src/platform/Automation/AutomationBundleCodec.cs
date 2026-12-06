@@ -8,6 +8,7 @@ using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using System.Buffers.Binary;
 using NexusPipeline.Platform.Media;
+using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Automation;
 
@@ -34,7 +35,11 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
             wire.Users.Select(User).ToImmutableArray(),
             wire.Bindings.Select(Binding).ToImmutableArray(),
             wire.Queues.Select(Queue).ToImmutableArray(),
-            wire.Schedules.Select(Schedule).ToImmutableArray(), []);
+            wire.Schedules.Select(Schedule).ToImmutableArray(), [])
+        {
+            EmulatorGroups = wire.EmulatorGroups.Select(value => EmulatorCatalogCodec.Read(value)).ToImmutableArray(),
+            EmulatorInstances = wire.EmulatorInstances.Select(value => EmulatorCatalogCodec.Read(value)).ToImmutableArray()
+        };
         _ = AutomationEdits.Apply(AutomationCatalog.Empty, changes with { ExpectedCatalogRevision = 0 });
         var template = wire.ExportKind == "scriptTemplate";
         if (template && (scripts.Length != 1 || scripts[0].Kind != AutomationKind.Generic))
@@ -56,13 +61,23 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
             throw new AutomationDefinitionException("automation_template_requires_generic_script");
         var neededRoots = scripts.SelectMany(value => value.ConfigurationPaths.Concat(value.LogPaths).Append(value.Executable).Concat(AutomationTargetPolicy.Paths(value.Target)))
             .Select(value => value.RootId).Concat(scripts.Select(value => value.RootId)).ToHashSet();
-        var roots = templateScriptId.HasValue ? catalog.Roots.Where(value => neededRoots.Contains(value.Id)) : catalog.Roots;
+        var roots = (templateScriptId.HasValue ? catalog.Roots.Where(value => neededRoots.Contains(value.Id)) : catalog.Roots).ToList();
+        var (groups, instances) = EmulatorClosure(catalog, scripts, templateScriptId.HasValue);
+        foreach (var emulator in instances.Where(value => value.Identification.AdbPath is not null))
+        {
+            var path = PhysicalPathPolicy.NormalizeSyntax(emulator.Identification.AdbPath!);
+            if (roots.Any(root => AutomationImportPreviewer.Within(root.Path, path))) continue;
+            var directory = System.IO.Path.GetDirectoryName(path)!;
+            roots.Add(new(AutomationTemplateIdentity.EmulatorToolRootId(emulator.Id), 0, "Emulator ADB tools", AutomationRootKind.External, directory));
+        }
         var wire = new AutomationBundle
         {
             Format = "nexus.automation.bundle", Version = 1, BundleId = Guid.NewGuid().ToString("D"),
             CreatedAt = createdAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'"), ExportKind = templateScriptId.HasValue ? "scriptTemplate" : "definitions",
             Roots = roots.Select(value => new AutomationPathsRoot { Id = value.Id.ToString("D"), Name = value.Name, Kind = Lower(value.Kind) }).ToArray(),
             Scripts = scripts.Select(Script).ToArray(),
+            EmulatorGroups = groups.Select(EmulatorCatalogCodec.Write).ToArray(),
+            EmulatorInstances = instances.Select(EmulatorCatalogCodec.Write).ToArray(),
             Users = templateScriptId.HasValue ? [] : catalog.Users.Select(value => new AutomationRelationsUser
                 { Id = value.Id.ToString("D"), Name = value.Name, Order = value.Order, Notes = value.Notes, Avatar = value.Avatar, BindingOverrides = AutomationPolicyCodec.Write(value.BindingOverrides) }).ToArray(),
             Bindings = templateScriptId.HasValue ? [] : catalog.Bindings.Select(value => new AutomationRelationsBinding
@@ -94,6 +109,16 @@ public sealed class AutomationBundleCodec(ContractReader contracts)
         // lint-allow: PERF_NO_RUNTIME_JSON_SCHEMA - Validate caller-supplied attachment descriptors before exporting the public automation bundle.
         contracts.RequireSchema(document, bytes, "automation-bundle.schema.json", null);
         return bytes;
+    }
+
+    internal static (ImmutableArray<EmulatorGroup> Groups, ImmutableArray<ManagedEmulatorInstance> Instances) EmulatorClosure(
+        AutomationCatalog catalog, ImmutableArray<AutomationScript> scripts, bool onlyReferenced)
+    {
+        if (!onlyReferenced) return (catalog.EmulatorGroups, catalog.EmulatorInstances);
+        var selected = scripts.Select(value => value.Target?.Android?.EmulatorInstanceId).OfType<Guid>().ToHashSet();
+        var instances = catalog.EmulatorInstances.Where(value => selected.Contains(value.Id)).ToImmutableArray();
+        var groups = instances.Select(value => value.GroupId).ToHashSet();
+        return (catalog.EmulatorGroups.Where(value => groups.Contains(value.Id)).ToImmutableArray(), instances);
     }
 
     internal static AutomationScript Script(AutomationScriptScript wire) => new(Id(wire.Id), 0, wire.Name,

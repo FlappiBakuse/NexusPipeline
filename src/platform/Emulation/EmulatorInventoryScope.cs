@@ -5,6 +5,7 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Extensibility.Emulation;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Media;
+using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
 
@@ -32,19 +33,24 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly TimeSpan _timeout;
     private readonly string? _vendor;
+    private readonly HashSet<string> _installationCandidates;
+    private readonly Func<EmulatorLayout, string, string, bool>? _verifyFixture;
     private int _closing, _commands;
     private Task? _disposal;
 
     private EmulatorInventoryScope(RuntimeInstance instance, InstanceLease lease, ResourceOperationLease resource,
-        string[] roots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop, string? vendor)
+        string[] roots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop, string? vendor,
+        HashSet<string> installationCandidates, Func<EmulatorLayout, string, string, bool>? verifyFixture)
     {
         _instance = instance; _lease = lease; _resource = resource; _roots = roots; _authorize = authorize; _timeout = timeout; _desktop = desktop; _vendor = vendor;
+        _installationCandidates = installationCandidates; _verifyFixture = verifyFixture;
         try { foreach (var root in roots) _source.HoldRoot(root); }
         catch { _source.Dispose(); resource.Dispose(); throw; }
     }
 
     internal static EmulatorInventoryScope Prepare(RuntimeInstance instance, InstanceLease lease, ResourceLeaseManager resources,
-        IReadOnlyList<string> selectedRoots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop, string? vendor)
+        IReadOnlyList<string> selectedRoots, Action authorize, TimeSpan timeout, BlueStacksDesktopInstallation? desktop, string? vendor,
+        IEnumerable<string>? installationCandidates = null, Func<EmulatorLayout, string, string, bool>? verifyFixture = null)
     {
         lease.VerifyHeld(instance); authorize();
         if (selectedRoots.Count is < 1 or > 32 || timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1))
@@ -53,7 +59,8 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         if (roots.Any(path => !Directory.Exists(path) || Path.GetDirectoryName(path) is null)) throw new IOException("emulator_inventory_root_invalid");
         var claims = PhysicalResourceAdmission.Merge(roots.SelectMany(path => PhysicalResourceAdmission.Read(path, ResourceClaimMode.Reference, false)));
         var resource = resources.TryAcquire(Guid.NewGuid(), claims).Lease ?? throw new IOException("emulator_inventory_resources_unavailable");
-        return new(instance, lease, resource, roots, authorize, timeout, desktop, vendor);
+        var candidates = new HashSet<string>(installationCandidates ?? [], StringComparer.OrdinalIgnoreCase);
+        return new(instance, lease, resource, roots, authorize, timeout, desktop, vendor, candidates, verifyFixture);
     }
 
     public async ValueTask<IReadOnlyList<EmulatorInstallation>> DiscoverAsync(EmulatorLayout layout, CancellationToken cancellationToken)
@@ -77,10 +84,10 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
                     var installRoot = Path.GetDirectoryName(path)!;
                     if (layout.ControlParentDirectories.Contains(Path.GetFileName(installRoot), StringComparer.OrdinalIgnoreCase) &&
                         Path.GetDirectoryName(installRoot) is { } parent && _roots.Any(root => Within(root, parent))) installRoot = parent;
-                    if (layout.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase) &&
-                        _source.Product(Resolve(installRoot, "dnplayer.exe"))?.ProductMajorPart != 14) continue;
+                    if (!(_verifyFixture?.Invoke(layout, installRoot, path) ??
+                          (_installationCandidates.Contains(installRoot) &&
+                           EmulatorVendorInstallation.OwnsControl(layout.Vendor, installRoot, path, _source, _desktop)))) continue;
                     var desktop = layout.Vendor.Equals(BlueStacksDesktopInstallation.Vendor, StringComparison.OrdinalIgnoreCase);
-                    if (desktop && (_desktop is null || !_desktop.Owns(path, _source))) continue;
                     var physical = _source.HoldRoot(installRoot);
                     var id = "install:" + EmulatorSourceLease.Hash(layout.Vendor + "\n" + physical + "\n" +
                         EmulatorSourceLease.Identity(PhysicalObjectIdentity.Read(path)));
@@ -93,7 +100,9 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
             {
                 if (_installations.Count >= 128) throw new EmulatorException("emulator_installation_limit");
                 var control = _source.Tool(path);
-                var adb = layout.AdbPaths.Select(item => Resolve(installRoot, item)).Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var adb = layout.AdbPaths.Select(item => Resolve(installRoot, item)).Where(item => File.Exists(item) &&
+                    (_verifyFixture is not null || EmulatorVendorInstallation.OwnsAdb(layout.Vendor, installRoot, item, _source)))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if (adb.Length > 1) throw new EmulatorException("emulator_bundled_adb_ambiguous");
                 var configs = desktop
                     ? _roots.Contains(_desktop!.EngineRoot, StringComparer.OrdinalIgnoreCase) &&
@@ -111,7 +120,14 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         finally { _gate.Release(); }
     }
 
-    public async ValueTask<EmulatorCommandResult> EnumerateAsync(EmulatorInstallation installation, EmulatorCommand command, CancellationToken cancellationToken)
+    public ValueTask<EmulatorCommandResult> EnumerateAsync(EmulatorInstallation installation, EmulatorCommand command, CancellationToken cancellationToken) =>
+        RunEnumerationAsync(installation, command, false, cancellationToken);
+
+    internal ValueTask<EmulatorCommandResult> ReadMuMuInstanceAsync(EmulatorInstallation installation, int index, CancellationToken cancellation) =>
+        RunEnumerationAsync(installation, new(installation.Control.Id, MuMuInfoParser.InstanceArguments(index)), true, cancellation);
+
+    private async ValueTask<EmulatorCommandResult> RunEnumerationAsync(EmulatorInstallation installation, EmulatorCommand command,
+        bool readMuMuInstance, CancellationToken cancellationToken)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         await _gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
@@ -119,8 +135,10 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         {
             RequireCurrent();
             if (!_installations.TryGetValue(installation.Id, out var captured) || !Same(installation, captured.Value) || command.Detached ||
-                command.ToolId != captured.Value.Control.Id || _layouts[installation.Id].EnumerationArguments.Count == 0 ||
-                !command.Arguments.SequenceEqual(_layouts[installation.Id].EnumerationArguments, StringComparer.Ordinal))
+                command.ToolId != captured.Value.Control.Id || (readMuMuInstance
+                    ? captured.Value.Vendor != EmulatorVendorInstallation.MuMuVendor
+                    : _layouts[installation.Id].EnumerationArguments.Count == 0 ||
+                      !command.Arguments.SequenceEqual(_layouts[installation.Id].EnumerationArguments, StringComparer.Ordinal)))
                 throw new EmulatorException("emulator_enumeration_unbound");
             if (++_commands > 128) throw new EmulatorException("emulator_command_limit");
             var remaining = _timeout - _clock.Elapsed; if (remaining <= TimeSpan.Zero) throw new EmulatorException("emulator_inventory_timeout");
@@ -184,10 +202,21 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         {
             if (File.Exists(path)) configs.TryAdd(path, _source.Config(path, relative));
             else if (Directory.Exists(path))
-                foreach (var file in _source.ConfigFiles(path, layout.ConfigurationExtensions)) configs.TryAdd(file,
+            {
+                var files = layout.InstanceConfigurationPath is { } configPath ? InstanceConfigs(path, configPath) :
+                    _source.ConfigFiles(path, layout.ConfigurationExtensions);
+                foreach (var file in files) configs.TryAdd(file,
                     _source.Config(file, relative.TrimEnd('/') + "/" + Path.GetRelativePath(path, file).Replace('\\', '/')));
+            }
         }
         return configs.Values.OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray();
+    }
+
+    private static string[] InstanceConfigs(string root, string relative)
+    {
+        var children = Directory.EnumerateDirectories(root).Take(4097).ToArray();
+        if (children.Length > 4096) throw new EmulatorException("emulator_config_count_limit");
+        return children.Select(path => Resolve(PhysicalPathPolicy.NormalizeWithoutLinks(path), relative)).Where(File.Exists).ToArray();
     }
 
     private static string Resolve(string root, string relative)

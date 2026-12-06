@@ -14,9 +14,15 @@ internal enum AndroidCommandPurpose { InitialReadiness, Startup, AwaitReadiness,
 
 internal sealed record AndroidCommandRequest(ExecutionTargetBinding Binding, int Sequence,
     AndroidCommandPurpose Purpose, ExecutionAndroidAction Action, string SubjectId,
-    string Endpoint, string Package, string Driver, ExecutionTargetAndroidMapping? Mapping,
+    string Endpoint, string? Package, string Driver, ExecutionTargetAndroidMapping? Mapping,
     ExecutionValuesInterpreterImage Tool, ConfigurationEditorCommand Command, AndroidControlLimits Limits,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool OwnedHandoff);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool OwnedHandoff)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal int? ManagedMuMuIndex => Driver == "genericAdb" && Command.Arguments is ["info", "-v", var index] &&
+        int.TryParse(index, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value)
+        ? value : null;
+}
 
 internal static class AndroidCommandIdentity
 {
@@ -40,14 +46,17 @@ internal static class AndroidCommandIdentity
         var step = total.Steps.Single(item => item.StepId == actualBinding.StepId);
         if (actualBinding.InstanceId.ToString("D") != total.InstanceId ||
             step.Target is not { Kind: "android", Android: not null, Pc: null } target ||
-            !PurposeAllows(purpose, action) || !target.LaunchByHost && (purpose is
-                AndroidCommandPurpose.InitialReadiness or AndroidCommandPurpose.Startup or AndroidCommandPurpose.AwaitReadiness))
+            !PurposeAllows(purpose, action) || !AndroidControlAdmission.IsCleanup(purpose) &&
+                (!AndroidControlSequence.RequiresReadiness(target) || !target.LaunchByHost &&
+                    action is ExecutionAndroidAction.LaunchDevice or ExecutionAndroidAction.StartApplication))
             throw Invalid();
         var android = target.Android;
         var limits = AndroidControlCapacity.Derive(step);
         if (sequence < 0 || sequence >= limits.MaximumCommands || sequence >= 1024) throw Invalid();
         var parameters = ExecutionAndroidCommands.DeriveFrozen(android, action);
-        var tool = android.Emulator is { } emulator && (action == ExecutionAndroidAction.LaunchDevice || action == ExecutionAndroidAction.Shutdown && emulator.Quit is not null)
+        var tool = android.Emulator is { } emulator &&
+            (action == ExecutionAndroidAction.LaunchDevice || action == ExecutionAndroidAction.Shutdown && emulator.Quit is not null ||
+             ExecutionAndroidCommands.ManagedMuMuProbe(android, action))
             ? emulator.Control : android.Tool;
         var command = EditorCommandPolicy.Freeze(new(tool.Path, tool.Sha256,
             parameters.Arguments, Path.GetDirectoryName(tool.Path)!), true);
@@ -93,8 +102,11 @@ internal static class AndroidControlCapacity
             throw new ArgumentException("execution_android_control_definition_invalid");
         var polls = checked(target.WaitSeconds + 1);
         var managedEmulator = target.Android.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator);
-        var startup = !target.LaunchByHost ? 0 : checked(polls + (target.Android.Driver == "mumu" || managedEmulator ? 6 : 5));
-        var cleanup = checked(1L + (target.Android.Driver == "mumu" ? 1 : 0) + (target.ForceCloseAtEnd ? 1L + MaximumOfflineSeconds + 1 : 0));
+        var canControlPower = target.Android.Driver == "mumu" || managedEmulator;
+        var startup = !AndroidControlSequence.RequiresReadiness(target) ? 0 : checked(polls + (canControlPower && target.LaunchByHost ? 6 : 5));
+        var application = target.Android.Package is null ? 0 : 1;
+        var shutdown = target.ForceCloseAtEnd && canControlPower ? 1L + MaximumOfflineSeconds + 1 : 0;
+        var cleanup = checked(application + shutdown + (target.Android.Driver == "mumu" ? 1 : 0));
         var commands = checked(startup + cleanup);
         return new(startup, cleanup, commands, MaximumCommandRawBytes,
             MaximumBindingRawBytes, MaximumObservedProcesses, commands, 2 + (target.LaunchByHost && managedEmulator ? 2 : 0));

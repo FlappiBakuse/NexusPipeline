@@ -23,6 +23,9 @@ public static class AutomationCatalogPolicy
         var bindings = Unique(catalog.Bindings, value => value.Id, value => value.Revision, 4096);
         var queues = Unique(catalog.Queues, value => value.Id, value => value.Revision, 4096);
         _ = Unique(catalog.Schedules, value => value.Id, value => value.Revision, 4096);
+        _ = Unique(catalog.EmulatorGroups, value => value.Id, value => value.Revision, 4096);
+        _ = Unique(catalog.EmulatorInstances, value => value.Id, value => value.Revision, 4096);
+        EmulatorCatalogPolicy.Validate(catalog);
         foreach (var root in catalog.Roots)
             if (!Name(root.Name) || !Enum.IsDefined(root.Kind) || string.IsNullOrWhiteSpace(root.Path)) Reject("automation_root_invalid");
         foreach (var script in catalog.Scripts) ValidateScript(script, roots, requireJudgementSource);

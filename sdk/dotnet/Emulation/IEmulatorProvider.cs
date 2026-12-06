@@ -16,8 +16,8 @@ public interface IEmulatorProvider
     EmulatorTargetDescription Describe(EmulatorTarget target);
     /// <summary>Produces distinct installation, enumeration and mapping diagnostics.</summary>
     ValueTask<EmulatorDiscoveryResult> DiscoverAsync(IEmulatorInventory inventory, bool supportsAndroid, CancellationToken cancellationToken);
-    /// <summary>Resolves an exact selection from the complete captured source set.</summary>
-    EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string endpoint, bool supportsAndroid);
+    /// <summary>Resolves an exact selection, using its single mapped endpoint when no expected endpoint is provided.</summary>
+    EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string? endpoint, bool supportsAndroid);
     /// <summary>Creates a session against an already authorized Host target scope.</summary>
     IEmulatorSession Open(IEmulatorHost host, EmulatorTarget target);
 }

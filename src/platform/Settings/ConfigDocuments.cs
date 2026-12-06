@@ -40,7 +40,7 @@ internal static class ConfigDocuments
                     notifications = NotificationConfigDocument.Decode(value);
                     identities[name] = notifications.Tasks.Select(task => task.Id).ToHashSet();
                 }
-                else identities[name] = ReadIds(value);
+                else if (name != "emulators.json") identities[name] = ReadIds(value);
                 parsed[name] = value.Clone();
             }
             catch (JsonException error)
@@ -102,6 +102,7 @@ internal static class ConfigDocuments
         if (message.Contains("binding", StringComparison.Ordinal)) return "bindings.json";
         if (message.Contains("queue", StringComparison.Ordinal)) return "queues.json";
         if (message.Contains("schedule", StringComparison.Ordinal)) return "schedules.json";
+        if (message.StartsWith("emulator_", StringComparison.Ordinal)) return "emulators.json";
         if (message.Contains("root", StringComparison.Ordinal)) return "roots.json";
         return member == "$.path" ? "roots.json" : "scripts.json";
     }

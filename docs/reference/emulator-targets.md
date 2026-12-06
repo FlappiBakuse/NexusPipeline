@@ -1,28 +1,24 @@
 # Android 模拟器目标
 
-## 发现入口与编辑草稿
+模拟器目录经自动化配置事务发布。组保存厂商、显示名、备注和顺序，实例保存目录归属、独立显示名和稳定的厂商选择器。Android 脚本通过 `target.android.emulatorInstanceId` 引用已登记实例。删除仍被脚本引用的实例或所属组时，控制面返回 `409 emulator_in_use`，同时向具有读权限的调用方返回最多 50 个引用脚本的 ID 与名称，以及引用脚本总数。
 
-`POST /control/v1/automation/emulators/discover`、CLI `control emulator-discover --input <file>` 与 MCP `emulator_discover` 共用已安装的 `EmulatorSupport` 提供者。请求体遵循 `control-emulator-discover.schema.json`，包含已保存的脚本、精确目录修订以及最多 32 个声明的搜索根目录，并结合 Windows 卸载注册表位置补充便携版根目录。
+## 发现与登记
 
-发现过程仅执行提供者声明的固定只读枚举命令，返回有界选择器与诊断信息，不会启动任何模拟器虚拟机。Web 端的 Android 目标编辑器在普通自动化草稿中保存明确的实例、端点与随附 ADB 选择；新发现的根目录会在保存草稿时通过既有自动化变更事务提交。
+- `GET /control/v1/automation` 读取已经登记的 `emulatorGroups`、`emulatorInstances` 及各自修订。
+- `POST /control/v1/automation/emulators/discover`、CLI `control emulator-discover --input <file>` 与 MCP `emulator_discover` 执行同一只读发现用例。请求可携带预期目录修订及已授权的根目录 ID。响应按厂商提供已启动或已停止的实例、已知 ADB 端口和诊断。Host 独立确认厂商安装目录、布局及程序签名后才会执行枚举。
+- `POST /control/v1/automation/change` 支持登记、编辑和删除组与实例。`mergeEmulators` 按提供者与实例身份合并发现结果，保留已登记的名称、备注和顺序。显式删除的实例须设置 `restoreRemovedEmulators` 才会再次合并。
+- `POST /control/v1/automation/reorder` 支持 `emulatorGroup` 和 `emulatorInstance`。实例排序需要指定 `groupId`。
+- 手动 ADB 由用户指定端点和可选工具路径，支持本机与远端 IP。未指定工具时，从 `ANDROID_HOME/platform-tools` 或 Host 的 `PATH` 查找 `adb.exe`。登记和移除仅修改 NexusPipeline 目录。导入脚本模板时，已有同一身份的登记及其名称、备注和顺序会被沿用。新增登记包含 ADB 工具时，预览会列出该文件，应用前须选择包含该文件的本机目录，并核对预览时的文件身份与内容。
 
-## 能力准入与厂商规则
+## 厂商与执行
 
-通用脚本保留 Android 支持；专项脚本则要求已启用、已发布且已安装的 manifest 显式声明 `target.android`（当前 BAAH、MaaEnd 与 MaaStellaSora 声明了该能力）。请求标志、PID、窗口或显示名均不能替代能力声明。提供者安装修订、包哈希、激活身份、物理控制与 ADB 映像、虚拟机目录身份、厂商选择器及来源证据都会一并冻结进入执行计划：
+| 厂商 | 实例定位 | 启停能力 |
+|---|---|---|
+| MuMu 6.8.8.0 NX | `nx_main/MuMuManager.exe info -v all` 枚举。停止的实例使用 `vms/MuMuPlayer-<Android 版本>-<索引>/configs/vm_config.json` 中的 ADB 转发端口。运行中的实例使用管理器报告的实时环回映射。 | 按索引启动和关闭。 |
+| 雷电模拟器 14 | 同一安装中的 `ldconsole.exe list2` 和 `dnplayer.exe` 产品身份，端口为 `5555 + 2 × index`。 | 按索引启动和关闭。 |
+| BlueStacks Desktop 16 | 对照引擎机器索引与当前 Windows 用户的访客目录，按访客读取各自的 ADB 配置。 | 接入已启动且已启用环回 ADB 的访客，使用独立的宿主 ADB 服务。 |
+| 手动 ADB | 使用登记的端点及工具。 | 接入现有设备。 |
 
-- **雷电模拟器 14**：校验 `ldconsole.exe` 同级 `dnplayer.exe` 的产品版本及 `vms/leidian<index>` 的目录物理身份，任务端点使用 TCP 端口 `5555 + 2 × index`。
-- **BlueStacks Desktop 16**：读取已登记引擎数据下的机器索引，定位当前 Windows 用户的单一访客，任务端点取该访客配置中的 `status.adb_port`。
+通用脚本支持 Android。专项脚本需要已启用扩展的 manifest 声明 `target.android`。执行计划冻结选定实例、厂商与 ADB 的映像和端点。厂商控制及媒体操作沿用实例代次、租约和进程归属校验。MuMu 执行 ADB 或截图前，Host 通过 `MuMuManager.exe info -v <index>` 核对选中索引的实时环回端口。
 
-缺失或存在歧义的目录均直接拒绝；若已保存目标对应的模拟器安装不再受支持，须由用户重新选择。
-
-## 实例代次与租约边界
-
-目标代次随虚拟机物理目录与稳定厂商选择器确定，普通的原子配置更新不会改变代次。每次 Android 命令启动与媒体预览读取都会重新进入已安装的提供者，复核当前映射与代次。
-
-发现阶段持有的租约会在厂商启动或 ADB 操作前结束，允许模拟器写入自身运行时配置；执行计划仅持续持有不可变执行映像与所选目录的物理身份。
-
-## 启停控制、截图与进程归属
-
-- **雷电模拟器 14**：通过 `ldconsole.exe` 启动并关闭选定索引。冷启动后，任务配置的就绪时间窗口涵盖等待厂商报告 Android 启动完成以及等待目标应用进入前台。任务截图使用 `adb -s <endpoint> exec-out screencap -p`。
-- **BlueStacks Desktop 16**：仅接入已启动且已开启环回 ADB 的访客。执行计划绑定该访客以及原回环监听器的播放器进程身份，每次物理操作前都会复核。随附 ADB 运行在由 Host 托管的私有回环服务上，供就绪检查、应用控制与媒体预览共用；访客电源开关始终由用户自行控制。
-- **进程族与保留交接**：对于由提供者负责启动的厂商模拟器，其完整进程族在主采集与清理完成前始终归 Host 拥有；启用运行后保留时，先持久化保留意图并验证原生交接完成，再释放进程所有权。
+`target.android.waitSeconds` 为实例核验、连接、启动及就绪探测设置同一个等待上限。省略或清空 `target.android.package` 时，Host 只核验设备就绪，并按实例能力应用脚本的关闭策略。设置包名时，Host 校验包名、启动对应应用、核验前台应用，并在清理或 Maa 应用控制时校验相同的包名。

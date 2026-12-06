@@ -58,6 +58,8 @@ public sealed class ScreenshotBrowserTests
         var scripts = new List<AutomationScript>();
         var bindings = new List<AutomationBinding>();
         var markers = new List<string>();
+        EmulatorGroup? emulatorGroup = null;
+        ManagedEmulatorInstance? emulatorInstance = null;
         var dimensions = new List<int[]>(); var pixels = new List<int[]?>();
         for (var i = 0; i < 2; i++)
         {
@@ -87,9 +89,9 @@ public sealed class ScreenshotBrowserTests
                     package = AndroidRuntimeFixture.Package, nonce = Guid.NewGuid().ToString("N"), online = true,
                     foreground = (string?)null, screenshotMode = "rgb"
                 }));
-                script = script with { Target = new(AutomationTargetKind.Android, true, 15, true, null,
-                    new(AutomationAndroidDriver.GenericAdb, new(root.Id, "android/" + Path.GetFileName(tool)),
-                        AndroidRuntimeFixture.Endpoint, AndroidRuntimeFixture.Package, ["-n", AndroidRuntimeFixture.Package + "/.Main"])) };
+                (emulatorGroup, emulatorInstance) = EmulatorRegistrationFixture.Adb(Path.Combine(tools, Path.GetFileName(tool)), AndroidRuntimeFixture.Endpoint);
+                script = script with { Target = new(AutomationTargetKind.Android, true, 0, true, null,
+                    new(emulatorInstance.Id, 15, AndroidRuntimeFixture.Package)) };
             }
             dimensions.Add(android && i == 1 ? [3, 2] : [480, 360]);
             pixels.Add(android && i == 1 ? null : i == 0 ? [255, 0, 0] : [0, 0, 255]);
@@ -97,7 +99,8 @@ public sealed class ScreenshotBrowserTests
             bindings.Add(initial.Bindings[i] with { ScriptId = script.Id, IsEnabled = true });
         }
         var changes = initial with { Roots = roots.ToImmutableArray(), Scripts = scripts.ToImmutableArray(),
-            Bindings = bindings.ToImmutableArray(), Queues = [], Schedules = [] };
+            Bindings = bindings.ToImmutableArray(), Queues = [], Schedules = [],
+            EmulatorGroups = emulatorGroup is null ? [] : [emulatorGroup], EmulatorInstances = emulatorInstance is null ? [] : [emulatorInstance] };
         var store = new AutomationDefinitionStore(catalog.Database);
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", changes), changes, DateTimeOffset.UtcNow);
         return new { bindings = bindings.Select(item => item.Id).ToArray(), markers, dimensions, pixels };

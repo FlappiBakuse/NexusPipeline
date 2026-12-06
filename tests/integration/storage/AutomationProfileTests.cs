@@ -8,6 +8,7 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
 
@@ -64,7 +65,7 @@ public sealed class AutomationProfileTests
                 "limits":{"maximumAttempts":1,"stallTimeoutSeconds":0,"totalTimeoutSeconds":60},
                 "judgement":{"language":"keywords","successKeywords":["fixture"],"failureKeywords":[]}}
              ],
-             "bindings":[],"attachments":[],
+             "bindings":[],"emulatorGroups": [], "emulatorInstances": [], "attachments":[],
              "queues":[{"id":"9eefb517-e084-42bf-b025-4a34d1edec34","name":"Imported queue","order":3,
                "scriptIds":["db412785-4b36-425c-96c1-f9de02960965"],"scheduleEnabled":false,
                "completionAction":"none","notifyEnabled":false,"notificationTaskIds":[]}],
@@ -126,15 +127,15 @@ public sealed class AutomationProfileTests
     }
 
     [Theory]
-    [InlineData("data:text/html;base64,AAAA")]
-    [InlineData("data:image/png;base64,AAAA")]
-    [InlineData("data:image/png;base64,!!!!")]
-    public void RejectsInvalidAvatar(string avatar)
+    [InlineData("data:text/html;base64,AAAA", typeof(AutomationDefinitionException))]
+    [InlineData("data:image/png;base64,AAAA", typeof(RuntimeConfigValidationException))]
+    [InlineData("data:image/png;base64,!!!!", typeof(RuntimeConfigValidationException))]
+    public void RejectsInvalidAvatar(string avatar, Type rejection)
     {
         var fixture = Create(); var seed = AutomationDefinitionSeed.Create(fixture.Root);
         var changes = seed with { Users = [seed.Users[0] with { Avatar = avatar }, seed.Users[1]] };
         var id = Guid.NewGuid();
-        Assert.Throws<AutomationDefinitionException>(() => fixture.Store.Commit(
+        Assert.Throws(rejection, () => fixture.Store.Commit(
             AutomationDefinitionStore.Identity(id, "fixture", changes), changes, DateTimeOffset.UtcNow));
         Assert.Equal(0, fixture.Store.Read().Revision);
         Assert.True(fixture.Store.Commit(AutomationDefinitionStore.Identity(id, "fixture", seed), seed, DateTimeOffset.UtcNow).IsNew);

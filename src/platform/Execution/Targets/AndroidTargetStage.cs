@@ -58,49 +58,43 @@ internal sealed class AndroidTargetStage : IDisposable
         if (_attempted) throw new IOException("execution_android_stage_already_attempted");
         _attempted = true;
         if (Stop(readStop, hostStopping) is { } initial) return Defer(initial);
-        if (!_step.Target!.LaunchByHost) { Record(TargetExecutionOutcome.Skipped); return null; }
-        var android = _step.Target.Android!;
+        if (!AndroidControlSequence.RequiresReadiness(_step.Target!)) { Record(TargetExecutionOutcome.Skipped); return null; }
+        var target = _step.Target!;
+        var android = target.Android!;
+        var readinessBudget = TimeSpan.FromSeconds(target.WaitSeconds);
+        _readiness.Start();
+
+        TimeSpan RemainingReadiness() => readinessBudget - _readiness.Elapsed;
+
         while (true)
         {
             if (Stop(readStop, hostStopping) is { } requested) return Defer(requested);
-            var next = AndroidControlSequence.Next(android, _startup);
+            var next = AndroidControlSequence.Next(android, _startup, target.LaunchByHost);
             if (next is null) { Record(TargetExecutionOutcome.ControlledReady); return null; }
             var limit = _store.Remaining(cleanup: false);
             var bindingLeft = _bindingRemaining?.Invoke() ?? TimeSpan.MaxValue;
-            if (bindingLeft <= TimeSpan.Zero) { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
             if (bindingLeft < limit) limit = bindingLeft;
-            if (_readiness.IsRunning)
-            {
-                var remaining = TimeSpan.FromSeconds(_step.Target.WaitSeconds) - _readiness.Elapsed;
-                var binding = _bindingRemaining?.Invoke() ?? TimeSpan.MaxValue;
-                if (binding < remaining) remaining = binding;
-                if (remaining <= TimeSpan.Zero) { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
-                if (remaining < limit) limit = remaining;
-            }
+            var remaining = RemainingReadiness();
+            if (remaining < limit) limit = remaining;
+            if (limit <= TimeSpan.Zero) { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
             var observed = await IssueAsync(next.Value.Purpose, next.Value.Action, limit, () => Stop(readStop, hostStopping), hostStopping).ConfigureAwait(false);
             if (Stop(readStop, hostStopping) is { } after) return Defer(after);
             _startup.Add((_store.Registration(observed.Request), observed.Meaning));
-            if ((_bindingRemaining?.Invoke() ?? TimeSpan.MaxValue) <= TimeSpan.Zero && observed.Meaning.State != ExecutionAndroidState.Failed &&
-                !(observed.Meaning is { State: ExecutionAndroidState.Foreground, Interpretation: TargetCommandObservation.Complete } &&
-                    observed.Meaning.ForegroundPackage == android.Package))
+            if (RemainingReadiness() <= TimeSpan.Zero || (_bindingRemaining?.Invoke() ?? TimeSpan.MaxValue) <= TimeSpan.Zero)
             { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
             if (observed.Meaning.State == ExecutionAndroidState.Failed)
             { Record(TargetExecutionOutcome.LaunchFailed); return null; }
             if (observed.Meaning.State == ExecutionAndroidState.Unknown)
             {
-                Record(_readiness.IsRunning && _readiness.Elapsed >= TimeSpan.FromSeconds(_step.Target.WaitSeconds)
-                    ? TargetExecutionOutcome.ReadinessTimedOut : TargetExecutionOutcome.ReadinessUnknown);
+                Record(TargetExecutionOutcome.ReadinessUnknown);
                 return null;
             }
-            if (observed.Meaning is { State: ExecutionAndroidState.Foreground, Interpretation: TargetCommandObservation.Complete } &&
-                observed.Meaning.ForegroundPackage == android.Package)
+            if (AndroidControlSequence.Ready(android, observed.Meaning) &&
+                (android.Package is not null || next.Value.Purpose == AndroidCommandPurpose.AwaitReadiness))
             { Record(TargetExecutionOutcome.ControlledReady); return null; }
-            if (next.Value.Action == ExecutionAndroidAction.StartApplication ||
-                next.Value.Action == ExecutionAndroidAction.LaunchDevice && _step.Target.WaitSeconds > 0 &&
-                android.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator)) _readiness.Start();
             if (next.Value.Purpose == AndroidCommandPurpose.AwaitReadiness)
             {
-                var remaining = TimeSpan.FromSeconds(_step.Target.WaitSeconds) - _readiness.Elapsed;
+                remaining = RemainingReadiness();
                 var binding = _bindingRemaining?.Invoke() ?? TimeSpan.MaxValue;
                 if (binding < remaining) remaining = binding;
                 if (remaining <= TimeSpan.Zero) { Record(TargetExecutionOutcome.ReadinessTimedOut); return null; }
@@ -254,6 +248,7 @@ internal sealed class AndroidTargetStage : IDisposable
     {
         if (timeout <= TimeSpan.Zero) throw new IOException("execution_android_command_deadline");
         if (timeout > TimeSpan.FromDays(7)) timeout = TimeSpan.FromDays(7);
+        var elapsed = Stopwatch.StartNew();
         var command = new AndroidControlProcess(_store, _raw, _identities);
         _commands.Add(command);
         try { command.Register(_commands.Count - 1, purpose, action, _previous); }
@@ -263,11 +258,12 @@ internal sealed class AndroidTargetStage : IDisposable
             throw;
         }
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(hostStopping);
-        cancellation.CancelAfter(timeout);
+        var remaining = timeout - elapsed.Elapsed;
+        if (remaining <= TimeSpan.Zero) cancellation.Cancel();
+        else cancellation.CancelAfter(remaining);
         var observed = StartObserveAsync();
         async Task<PreparedAndroidObservation?> StartObserveAsync()
         {
-            var elapsed = Stopwatch.StartNew();
             await command.StartAsync(cancellation.Token).ConfigureAwait(false);
             var remaining = timeout - elapsed.Elapsed;
             return remaining <= TimeSpan.Zero ? null : await command.ObserveAsync(remaining, cancellation.Token).ConfigureAwait(false);

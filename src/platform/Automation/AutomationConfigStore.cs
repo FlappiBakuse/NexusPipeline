@@ -17,12 +17,18 @@ internal sealed class AutomationConfigurationUnavailable(string message) : IOExc
 
 internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeConfigStore config, ProfileSnapshots profiles)
 {
-    internal static readonly string[] Files = ["roots.json", "accounts.json", "scripts.json", "bindings.json", "queues.json", "schedules.json"];
+    internal static readonly string[] Files = ["roots.json", "accounts.json", "scripts.json", "bindings.json", "queues.json", "schedules.json", "emulators.json"];
     private readonly RuntimeLayout _layout = new(instance);
     private readonly ConditionalWeakTable<SqliteTransaction, Publication> _publishing = new();
 
     internal sealed record Snapshot(RuntimeConfigSnapshot Storage, AutomationCatalog Catalog, ImmutableArray<ScriptDocument> Scripts);
     internal sealed record Definitions(AutomationCatalog Catalog, ImmutableArray<ScriptDocument> Scripts);
+    internal sealed record EmulatorDocument(ImmutableArray<EmulatorGroup> EmulatorGroups,
+        ImmutableArray<ManagedEmulatorInstance> EmulatorInstances, ImmutableArray<string> RemovedEmulatorKeys)
+    {
+        internal static EmulatorDocument Empty { get; } = new([], [], []);
+        internal static EmulatorDocument From(AutomationCatalog value) => new(value.EmulatorGroups, value.EmulatorInstances, value.RemovedEmulatorKeys);
+    }
     private sealed record Publication(Snapshot Before, Dictionary<string, byte[]?> Changes)
     {
         internal required AutomationCatalog Catalog { get; set; }
@@ -159,6 +165,12 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
             if (judgement is null || !judgement.ValidPath(item.Id)) throw new JsonException("automation_judgement_path_invalid");
             return new(judgement.Language, judgement.SuccessKeywords, judgement.FailureKeywords, null);
         });
+        var emulators = files["emulators.json"].Deserialize<EmulatorDocument>(AutomationRoutingDocument.DefinitionsJson)
+            ?? throw new JsonException("emulator_document_invalid");
+        if (emulators.EmulatorGroups.IsDefault || emulators.EmulatorInstances.IsDefault || emulators.RemovedEmulatorKeys.IsDefault)
+            throw new JsonException("emulator_document_invalid");
+        catalog = catalog with { EmulatorGroups = emulators.EmulatorGroups, EmulatorInstances = emulators.EmulatorInstances,
+            RemovedEmulatorKeys = emulators.RemovedEmulatorKeys };
         if (notifications is not null) catalog = AutomationRoutingDocument.Apply(catalog, notifications);
         AutomationCatalogPolicy.Validate(catalog, requireJudgementSource: false);
         foreach (var user in catalog.Users) _ = UserAvatar.Require(user.Avatar);
@@ -191,7 +203,8 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
         if (!row.Read()) throw new IOException("automation_catalog_revision_missing");
         var fingerprint = Fingerprint(storage.Hashes, catalog);
         if (!row.IsDBNull(1) && row.GetString(1) == fingerprint.ToString("x16", CultureInfo.InvariantCulture)) return row.GetInt64(0);
-        if (row.IsDBNull(1) && Files.All(name => storage.Files[name].GetArrayLength() == 0)) return 0;
+        if (row.IsDBNull(1) && Files.Where(name => name != "emulators.json").All(name => storage.Files[name].GetArrayLength() == 0) &&
+            catalog.EmulatorGroups.IsEmpty && catalog.EmulatorInstances.IsEmpty && catalog.RemovedEmulatorKeys.IsEmpty) return 0;
         return (1L << 51) | (long)(fingerprint & ((1UL << 51) - 1));
     }
 
@@ -213,6 +226,9 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
         Write("bindings.json", prior.Bindings, next.Bindings);
         Write("queues.json", prior.Queues, next.Queues);
         Write("schedules.json", prior.Schedules, next.Schedules);
+        if (!prior.EmulatorGroups.SequenceEqual(next.EmulatorGroups) || !prior.EmulatorInstances.SequenceEqual(next.EmulatorInstances) ||
+            !prior.RemovedEmulatorKeys.SequenceEqual(next.RemovedEmulatorKeys))
+            changed.Add("emulators.json", RuntimeDocumentFile.Encode(EmulatorDocument.From(next)));
         var routes = AutomationRoutingDocument.Routes(next);
         if (!AutomationRoutingDocument.SameRoutes(AutomationRoutingDocument.Routes(prior), routes))
         {

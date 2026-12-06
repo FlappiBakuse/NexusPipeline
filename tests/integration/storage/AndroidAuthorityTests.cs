@@ -21,7 +21,7 @@ public sealed class AndroidAuthorityTests
             Identity = physical, ParentIdentity = physical, RuntimeFiles = [] };
         var target = new ExecutionTargetAndroid { Driver = "genericAdb", Endpoint = endpoint, Tool = tool, Package = package,
             StartArguments = ["-p", package], Emulator = new() {
-                Selection = new() { Vendor = "bluestacks", RootId = Guid.NewGuid().ToString("D"), TargetId = digest, Generation = digest,
+                Selection = new() { Vendor = "bluestacks", EmulatorInstanceId = Guid.NewGuid().ToString("D"), TargetId = digest, Generation = digest,
                     ExtensionId = extension, ProviderId = provider },
                 ExtensionId = extension, ProviderId = provider, InstalledRevision = 1, PackageSha256 = digest,
                 ActivationId = Guid.NewGuid().ToString("D"), InstallationId = "install:" + digest,

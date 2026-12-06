@@ -16,6 +16,9 @@ internal static class ExecutionAndroidCommands
     internal static bool SupportsDevicePower(EmulatorTargetFrozen emulator) =>
         emulator is { Launch: not null, Quit: not null } && !EmulatorTargetProof.RequiresDesktopTransport(emulator.Selection);
 
+    internal static bool ManagedMuMuProbe(ExecutionTargetAndroid target, ExecutionAndroidAction action) =>
+        target.Emulator?.Selection.Vendor == "mumu" && action is ExecutionAndroidAction.DeviceState or ExecutionAndroidAction.OfflineProbe;
+
     internal static ImmutableArray<string> RouteAdb(ExecutionTargetAndroid target, ImmutableArray<string> arguments)
     {
         if (target.Emulator is not { } emulator || !EmulatorTargetProof.RequiresDesktopTransport(emulator.Selection)) return arguments;
@@ -36,7 +39,7 @@ internal static class ExecutionAndroidCommands
     }
 
     internal static ExecutionAndroidCommand Generic(string endpoint, ExecutionAndroidAction action, IReadOnlyList<string> startArguments,
-        string package)
+        string? package)
     {
         var normalized = Endpoint(endpoint); Require(action, startArguments, package);
         ImmutableArray<string> arguments = action switch
@@ -45,13 +48,13 @@ internal static class ExecutionAndroidCommands
             ExecutionAndroidAction.StartApplication => ImmutableArray.Create("-s", normalized, "shell", "am", "start").AddRange(startArguments),
             ExecutionAndroidAction.DeviceState => ["-s", normalized, "get-state"],
             ExecutionAndroidAction.Foreground => ["-s", normalized, "shell", "dumpsys", "window"],
-            ExecutionAndroidAction.StopApplication => ["-s", normalized, "shell", "am", "force-stop", package],
+            ExecutionAndroidAction.StopApplication => ["-s", normalized, "shell", "am", "force-stop", package!],
             ExecutionAndroidAction.Shutdown => ["-s", normalized, "shell", "reboot", "-p"],
             ExecutionAndroidAction.OfflineProbe => ["-s", normalized, "shell", "echo", "ok"],
             ExecutionAndroidAction.Screenshot => ["-s", normalized, "exec-out", "screencap", "-p"],
             _ => throw new ArgumentException("execution_android_action_invalid")
         };
-        if (action == ExecutionAndroidAction.StopApplication && Protected(package)) throw new InvalidOperationException("execution_android_package_protected");
+        if (action == ExecutionAndroidAction.StopApplication && Protected(package!)) throw new InvalidOperationException("execution_android_package_protected");
         return new(action, arguments);
     }
 
@@ -71,6 +74,13 @@ internal static class ExecutionAndroidCommands
             {
                 var selected = action == ExecutionAndroidAction.LaunchDevice ? emulator.Launch : action == ExecutionAndroidAction.Shutdown ? emulator.Quit : null;
                 if (selected is not null) return new(action, selected.Arguments.ToImmutableArray());
+                if (ManagedMuMuProbe(frozen, action))
+                {
+                    if (emulator.Launch?.Arguments is not ["control", "-v", var selector, "launch"] ||
+                        !int.TryParse(selector, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+                        throw new IOException("emulator_mapping_changed");
+                    return new(action, [.. MuMuInfoParser.InstanceArguments(index)]);
+                }
             }
             var command = Generic(frozen.Endpoint, action, frozen.StartArguments, frozen.Package);
             return command with { Arguments = RouteAdb(frozen, command.Arguments) };
@@ -84,10 +94,10 @@ internal static class ExecutionAndroidCommands
     }
 
     private static ExecutionAndroidCommand MuMuArguments(string index, ExecutionAndroidAction action,
-        IReadOnlyList<string> startArguments, string package)
+        IReadOnlyList<string> startArguments, string? package)
     {
         Require(action, startArguments, package);
-        if (action == ExecutionAndroidAction.StopApplication && Protected(package)) throw new InvalidOperationException("execution_android_package_protected");
+        if (action == ExecutionAndroidAction.StopApplication && Protected(package!)) throw new InvalidOperationException("execution_android_package_protected");
         ImmutableArray<string> arguments = action switch
         {
             ExecutionAndroidAction.Connect => ["adb", "-v", index, "connect"],
@@ -95,7 +105,7 @@ internal static class ExecutionAndroidCommands
             ExecutionAndroidAction.DeviceState => ["info", "-v", index],
             ExecutionAndroidAction.StartApplication => ImmutableArray.Create("adb", "-v", index, "shell", "am", "start").AddRange(startArguments),
             ExecutionAndroidAction.Foreground => ["adb", "-v", index, "shell", "dumpsys", "window"],
-            ExecutionAndroidAction.StopApplication => ["api", "-v", index, "close_app", package],
+            ExecutionAndroidAction.StopApplication => ["api", "-v", index, "close_app", package!],
             ExecutionAndroidAction.Shutdown => ["control", "-v", index, "shutdown"],
             ExecutionAndroidAction.OfflineProbe => ["info", "-v", index],
             ExecutionAndroidAction.Screenshot => ["adb", "-v", index, "exec-out", "screencap", "-p"],
@@ -106,16 +116,17 @@ internal static class ExecutionAndroidCommands
 
     internal static ImmutableArray<string> MuMuInfo => ["info", "-v", "all"];
 
-    private static void Require(ExecutionAndroidAction action, IReadOnlyList<string> arguments, string package)
+    private static void Require(ExecutionAndroidAction action, IReadOnlyList<string> arguments, string? package)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        ArgumentNullException.ThrowIfNull(package);
         if (!Enum.IsDefined(action) || arguments.Count > 256 || arguments.Any(value => value is null || value.Length is < 1 or > 4096 ||
                 value.Any(character => !(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or
                     '_' or '.' or '/' or ':' or '@' or ',' or '+' or '%' or '=' or '-'))) ||
-            !Regex.IsMatch(package, "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$", RegexOptions.CultureInvariant))
+            package is not null && !Regex.IsMatch(package, "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$", RegexOptions.CultureInvariant))
             throw new ArgumentException("execution_android_command_invalid");
-        if (action == ExecutionAndroidAction.StartApplication) RequireStartTarget(arguments, package);
+        if (action is ExecutionAndroidAction.StartApplication or ExecutionAndroidAction.StopApplication or ExecutionAndroidAction.Foreground &&
+            package is null) throw new ArgumentException("execution_android_package_required");
+        if (action == ExecutionAndroidAction.StartApplication) RequireStartTarget(arguments, package!);
     }
 
     private static void RequireStartTarget(IReadOnlyList<string> arguments, string package)

@@ -36,12 +36,17 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
         {
             catalogRevision = saved.Revision, bundle,
             roots = saved.Roots.Select(item => new { item.Id, item.Revision, item.Path }).ToArray(),
+            emulatorGroups = saved.EmulatorGroups.Select(item => new { item.Id, item.Revision, vendor = EmulatorCatalogPolicy.Vendor(item.Vendor),
+                item.DisplayName, item.Remark, item.Order }),
+            emulatorInstances = saved.EmulatorInstances,
             revisions = saved.Roots.Select(item => new { kind = "root", item.Id, item.Revision })
                 .Concat(saved.Scripts.Select(item => new { kind = "script", item.Id, item.Revision }))
                 .Concat(saved.Users.Select(item => new { kind = "user", item.Id, item.Revision }))
                 .Concat(saved.Bindings.Select(item => new { kind = "binding", item.Id, item.Revision }))
                 .Concat(saved.Queues.Select(item => new { kind = "queue", item.Id, item.Revision }))
-                .Concat(saved.Schedules.Select(item => new { kind = "schedule", item.Id, item.Revision })).ToArray()
+                .Concat(saved.Schedules.Select(item => new { kind = "schedule", item.Id, item.Revision }))
+                .Concat(saved.EmulatorGroups.Select(item => new { kind = "emulatorGroup", item.Id, item.Revision }))
+                .Concat(saved.EmulatorInstances.Select(item => new { kind = "emulatorInstance", item.Id, item.Revision })).ToArray()
         };
     }
 
@@ -57,6 +62,8 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
             "user" => saved.Users.Select(item => (item.Id, item.Revision, (string?)item.Name)),
             "queue" => saved.Queues.Select(item => (item.Id, item.Revision, (string?)item.Name)),
             "binding" => saved.Bindings.Select(item => (item.Id, item.Revision, (string?)null)),
+            "emulatorGroup" => saved.EmulatorGroups.Select(item => (item.Id, item.Revision, (string?)item.DisplayName)),
+            "emulatorInstance" => saved.EmulatorInstances.Select(item => (item.Id, item.Revision, (string?)item.DisplayName)),
             "schedule" => saved.Schedules.Select(item => (item.Id, item.Revision, (string?)null)),
             _ => throw new ControlRequestException(400, "automation_kind_invalid")
         };
@@ -125,6 +132,8 @@ internal sealed class AutomationUseCases(AutomationDefinitionService definitions
         Func<Guid[], Guid[], AutomationDeclarations> read)
     {
         if (request.Origin == ControlOrigin.Local) return;
+        if (!changes.EmulatorInstances.IsEmpty || !changes.MergeEmulators.IsEmpty)
+            request.Require(ControlCapability.AutomationDeclare);
         var queues = changes.Queues.Where(item => item.CompletionAction != AutomationCompletionAction.None).ToArray();
         var removedScripts = changes.Removed.Where(item => item.Kind == AutomationDefinitionKind.Script).Select(item => item.Id).ToArray();
         if (queues.Length == 0 && changes.Scripts.IsEmpty && removedScripts.Length == 0) return;

@@ -18,7 +18,7 @@ internal static class AndroidControlSequence
         { RequireCleanup(instance, database, contracts, state, request, prefix, previousObservation); return; }
         if (prefix.Any(item => AndroidControlAdmission.IsCleanup(item.Purpose))) throw Invalid();
         var target = state.Total.Steps.Single(step => step.StepId == request.Binding.StepId).Target!;
-        if (!target.LaunchByHost) throw Invalid();
+        if (!RequiresReadiness(target)) throw Invalid();
         var reader = new AndroidControlEvidence(instance, database, contracts, null);
         var observations = new List<(AndroidCommandRegistration Request, ExecutionAndroidObservation Meaning)>();
         string? subject = null;
@@ -34,7 +34,7 @@ internal static class AndroidControlSequence
                     TargetCommandObservation.Unverified) throw Invalid();
             observations.Add((prior, meaning));
         }
-        var next = Next(target.Android!, observations);
+        var next = Next(target.Android!, observations, target.LaunchByHost);
         if (next is null || next.Value.Purpose != request.Purpose || next.Value.Action != request.Action) throw Invalid();
         if (request.Action is ExecutionAndroidAction.StartApplication or ExecutionAndroidAction.LaunchDevice)
         {
@@ -125,22 +125,28 @@ internal static class AndroidControlSequence
         meaning.State is ExecutionAndroidState.Ready or ExecutionAndroidState.NotReady or ExecutionAndroidState.Booting;
 
     internal static (AndroidCommandPurpose Purpose, ExecutionAndroidAction Action)? Next(ExecutionTargetAndroid target,
-        IReadOnlyList<(AndroidCommandRegistration Request, ExecutionAndroidObservation Meaning)> observed)
+        IReadOnlyList<(AndroidCommandRegistration Request, ExecutionAndroidObservation Meaning)> observed, bool canLaunch = true)
     {
-        var controlsDevice = target.Driver == "mumu" ||
-            target.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator);
+        var controlsDevice = canLaunch && (target.Driver == "mumu" ||
+            target.Emulator is { } emulator && ExecutionAndroidCommands.SupportsDevicePower(emulator));
         if (observed.Count == 0)
             return controlsDevice ? (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.DeviceState)
                 : (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect);
         var (previous, result) = observed[^1];
         return previous.Action switch
         {
+            ExecutionAndroidAction.DeviceState when previous.Purpose == AndroidCommandPurpose.AwaitReadiness && Ready(target, result) => null,
+            ExecutionAndroidAction.DeviceState when previous.Purpose == AndroidCommandPurpose.AwaitReadiness &&
+                result.State is ExecutionAndroidState.NotReady or ExecutionAndroidState.Booting =>
+                (AndroidCommandPurpose.AwaitReadiness, ExecutionAndroidAction.DeviceState),
             ExecutionAndroidAction.DeviceState when controlsDevice && result.State == ExecutionAndroidState.NotReady =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.LaunchDevice),
             ExecutionAndroidAction.DeviceState when controlsDevice && result.State is ExecutionAndroidState.Ready or ExecutionAndroidState.Booting =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect),
             ExecutionAndroidAction.LaunchDevice when controlsDevice && result.State == ExecutionAndroidState.LaunchRequested =>
                 (AndroidCommandPurpose.Startup, ExecutionAndroidAction.Connect),
+            ExecutionAndroidAction.Connect when result.State == ExecutionAndroidState.Connected && target.Package is null =>
+                (AndroidCommandPurpose.AwaitReadiness, ExecutionAndroidAction.DeviceState),
             ExecutionAndroidAction.Connect when result.State == ExecutionAndroidState.Connected =>
                 (AndroidCommandPurpose.InitialReadiness, ExecutionAndroidAction.Foreground),
             ExecutionAndroidAction.Foreground when result.State == ExecutionAndroidState.Foreground && result.ForegroundPackage == target.Package => null,
@@ -155,6 +161,13 @@ internal static class AndroidControlSequence
             _ => throw Invalid()
         };
     }
+
+    internal static bool RequiresReadiness(NexusPipeline.Platform.Serialization.Protocol.ExecutionTarget target) => target.LaunchByHost || target.Android?.Package is null;
+
+    internal static bool Ready(ExecutionTargetAndroid target, ExecutionAndroidObservation? observation) =>
+        observation is { Interpretation: TargetCommandObservation.Complete } &&
+        (target.Package is null ? observation.State == ExecutionAndroidState.Ready :
+            observation.State == ExecutionAndroidState.Foreground && observation.ForegroundPackage == target.Package);
 
     private static IOException Invalid() => new("execution_android_predecessor_not_authorized");
 }

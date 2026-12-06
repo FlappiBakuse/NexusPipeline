@@ -86,7 +86,7 @@ public sealed class SelectionStorageTests
              "queues":[{"id":"821e4a22-5a1f-4081-8308-a0ab2985fdbf","name":"No selected tasks","order":0,
                 "scriptIds":["b617a37e-326f-4872-81db-09d7e714e6c0"],"completionAction":"none",
                 "notifyEnabled":true,"notificationTaskIds":[]}],
-             "schedules":[],"attachments":[]}
+             "schedules":[],"emulatorGroups": [], "emulatorInstances": [], "attachments":[]}
             """u8.ToArray();
         var selection = codec.Decode(independent,
             new Dictionary<Guid, string> { [Guid.Parse("c039dba3-05f6-4a4c-b50d-69c2355fce49")] = saved.Roots[0].Path }, 0).Definitions;

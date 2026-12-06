@@ -37,6 +37,10 @@ public sealed record ControlError
     [JsonPropertyName("details")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ControlErrorDetailsItem>? Details { get; init; }
+    /// <summary>Schema field <c>referencingScripts</c>; constraints are owned by control-error.schema.json.</summary>
+    [JsonPropertyName("referencingScripts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ControlErrorReferencingScriptsItem>? ReferencingScripts { get; init; }
 }
 
 /// <summary>Wire shape from control-error.schema.json; validate the schema before use.</summary>
@@ -52,4 +56,16 @@ public sealed record ControlErrorDetailsItem
     /// <summary>Schema field <c>message</c>; constraints are owned by control-error.schema.json.</summary>
     [JsonPropertyName("message")]
     public required string Message { get; init; }
+}
+
+/// <summary>Wire shape from control-error.schema.json; validate the schema before use.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ControlErrorReferencingScriptsItem
+{
+    /// <summary>Schema field <c>id</c>; constraints are owned by control-error.schema.json.</summary>
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+    /// <summary>Schema field <c>name</c>; constraints are owned by control-error.schema.json.</summary>
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
 }

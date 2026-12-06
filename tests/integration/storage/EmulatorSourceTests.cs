@@ -1,4 +1,5 @@
 using System.Net;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Text;
@@ -119,10 +120,35 @@ public sealed class EmulatorSourceTests
             File.Copy(Path.Combine(Path.GetDirectoryName(tool)!, relative), destination);
         }
         await using var inventory = EmulatorInventoryScope.Prepare(owner.Instance, owner.Lease, owner.Resources, [legacy, unstamped, current],
-            () => { }, TimeSpan.FromSeconds(30), null, null);
+            () => { }, TimeSpan.FromSeconds(30), null, null, verifyFixture: (_, root, _) =>
+            {
+                var player = Path.Combine(root, "dnplayer.exe");
+                return File.Exists(player) && FileVersionInfo.GetVersionInfo(player).ProductMajorPart == 14;
+            });
         var layout = new EmulatorLayout("LdPlayer", "Controlled LDPlayer", [], [toolName], [], [], [], []);
         var captured = Assert.Single(await inventory.DiscoverAsync(layout, default));
         Assert.Equal(current, captured.RootPath);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectsUnverifiedMuMuManager(bool registered)
+    {
+        using var owner = new ExtensionCatalogFixture();
+        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "spoof-mumu-" + Guid.NewGuid().ToString("N"));
+        var binaries = Directory.CreateDirectory(Path.Combine(root, "nx_main")).FullName;
+        Directory.CreateDirectory(Path.Combine(root, "vms"));
+        var fixture = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
+        File.Copy(fixture, Path.Combine(binaries, "MuMuManager.exe"));
+        File.Copy(fixture, Path.Combine(binaries, "MuMuNxMain.exe"));
+        await using var inventory = EmulatorInventoryScope.Prepare(owner.Instance, owner.Lease, owner.Resources, [root],
+            () => { }, TimeSpan.FromSeconds(30), null, null, registered ? [root] : []);
+        var layout = new EmulatorLayout("MuMu", "MuMu", [], ["nx_main/MuMuManager.exe"], [], ["vms"], [], [])
+            { ControlParentDirectories = ["nx_main"], EnumerationArguments = ["info", "-v", "all"] };
+        Assert.Empty(await inventory.DiscoverAsync(layout, default));
+        Assert.Empty(inventory.ReadEvidence());
+        Assert.False(File.Exists(Path.Combine(binaries, "emulator-command-started.json")));
     }
 
     [Fact(DisplayName = "Frozen Emulator Evidence Requires The Current Provider And Commands Without Rewriting Older Bytes")]
@@ -137,7 +163,7 @@ public sealed class EmulatorSourceTests
         var identity = new ExecutionValuesPhysicalIdentity { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId };
         const string endpoint = "127.0.0.1:5555";
         var generation = EmulatorSourceLease.Hash("vendor\ninstall\ninstance\n0\nvm\n" + EmulatorSourceLease.Identity(physical));
-        var selection = new EmulatorTargetSelection { Vendor = "vendor", RootId = Guid.NewGuid().ToString("D"),
+        var selection = new EmulatorTargetSelection { Vendor = "vendor", EmulatorInstanceId = Guid.NewGuid().ToString("D"),
             TargetId = new string('a', 64), Generation = generation, ExtensionId = "emulator-support", ProviderId = "devices" };
         var manifest = blobs.PersistPlan("{}"u8.ToArray());
         var proof = new EmulatorSourceProof(EmulatorTargetProof.Format, EmulatorTargetProof.Version, selection, "install",
@@ -210,7 +236,8 @@ public sealed class EmulatorSourceTests
         File.WriteAllBytes(config, JsonSerializer.SerializeToUtf8Bytes(new { mode }));
         var authorized = true;
         await using var inventory = EmulatorInventoryScope.Prepare(owner.Instance, owner.Lease, owner.Resources, [directory],
-            () => { if (!authorized) throw new UnauthorizedAccessException("fixture_emulator_revoked"); }, TimeSpan.FromSeconds(mode == "timeout" ? 2 : 30), null, null);
+            () => { if (!authorized) throw new UnauthorizedAccessException("fixture_emulator_revoked"); }, TimeSpan.FromSeconds(mode == "timeout" ? 2 : 30), null, null,
+            verifyFixture: (_, root, path) => root == directory && path == Path.Combine(directory, Path.GetFileName(worker)));
         var layout = new EmulatorLayout("arbitrary-engine", "Controlled fixture", [], [Path.GetFileName(worker)],
             [Path.GetFileName(worker)], [Path.GetFileName(config)], [], []) { EnumerationArguments = ["list2"] };
         var found = Assert.Single(await inventory.DiscoverAsync(layout, default));

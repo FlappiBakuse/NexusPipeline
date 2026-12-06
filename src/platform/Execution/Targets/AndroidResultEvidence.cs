@@ -50,7 +50,8 @@ internal sealed class AndroidResultEvidence(RuntimeInstance instance, NexusState
             references.Add(command.Observation); references.AddRange(native.Parts.Select(part => part.Content));
             if (!verifyContent) continue;
             var request = _reader.Request(total, command.Registration);
-            var expected = AndroidControlSequence.Next(total.Steps.Single(step => step.StepId == request.Binding.StepId).Target!.Android!, meanings);
+            var target = total.Steps.Single(step => step.StepId == request.Binding.StepId).Target!;
+            var expected = AndroidControlSequence.Next(target.Android!, meanings, target.LaunchByHost);
             if (expected is null || expected.Value.Purpose != request.Purpose || expected.Value.Action != request.Action) throw Invalid();
             var meaning = ExecutionAndroidObservations.ReadSaved(_reader, request, native, command.Observation);
             if (Fact(command.Registration, native, meaning) != intent.Commands[index]) throw Invalid();
@@ -96,13 +97,12 @@ internal sealed class AndroidResultEvidence(RuntimeInstance instance, NexusState
     {
         var target = total.Steps.Single(step => step.StepId == intent.Binding.StepId).Target!;
         var last = observed.LastOrDefault().Meaning;
-        var ready = last is { State: ExecutionAndroidState.Foreground, Interpretation: TargetCommandObservation.Complete } &&
-            last.ForegroundPackage == target.Android!.Package;
+        var ready = AndroidControlSequence.Ready(target.Android!, last);
         var failed = observed.Any(item => item.Meaning.State == ExecutionAndroidState.Failed);
         var unknown = observed.Any(item => item.Meaning.State == ExecutionAndroidState.Unknown);
         var valid = intent.Outcome switch
         {
-            TargetExecutionOutcome.Skipped => !target.LaunchByHost && observed.Count == 0,
+            TargetExecutionOutcome.Skipped => !AndroidControlSequence.RequiresReadiness(target) && observed.Count == 0,
             TargetExecutionOutcome.ControlledReady => ready && !failed && !unknown,
             TargetExecutionOutcome.LaunchFailed => failed,
             TargetExecutionOutcome.ReadinessUnknown => unknown && !ready,
@@ -212,7 +212,7 @@ internal static class AndroidStartupCodec
             if (value.Format != Format || value.Version != 1 || result.Any(item => item.Binding.StepId == binding.StepId) ||
                 !Allowed(value.Outcome) || value.Commands.IsDefault || value.Commands.Length != prefix.Length ||
                 !value.Commands.Select(item => item.CommandId).SequenceEqual(prefix.Select(item => item.Binding.TargetId)) ||
-                value.Outcome == TargetExecutionOutcome.Skipped && (input.Target!.LaunchByHost || prefix.Length != 0) ||
+                value.Outcome == TargetExecutionOutcome.Skipped && (AndroidControlSequence.RequiresReadiness(input.Target!) || prefix.Length != 0) ||
                 value.Outcome == TargetExecutionOutcome.ControlledReady && prefix.Length == 0 ||
                 (value.Outcome == TargetExecutionOutcome.StoppedByRequest
                     ? DispatchIntentCodec.Read(journal, total)?.ReasonCode != value.ReasonCode

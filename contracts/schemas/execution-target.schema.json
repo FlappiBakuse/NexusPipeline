@@ -19,13 +19,14 @@
     },
     "android": {
       "type": "object", "additionalProperties": false,
-      "required": ["driver", "tool", "endpoint", "package", "startArguments"],
+      "required": ["driver", "tool", "endpoint", "startArguments"],
       "properties": {
         "driver": {"enum": ["genericAdb", "mumu"]},
         "emulator": {"$ref": "emulator-target.schema.json#/$defs/frozen"},
         "tool": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
         "screenshotTool": {"$ref": "execution-values.schema.json#/$defs/interpreterImage"},
         "endpoint": {"type": "string", "minLength": 3, "maxLength": 512},
+        "emulatorInstanceId": {"$ref": "common.schema.json#/$defs/uuid"},
         "package": {"type": "string", "minLength": 1, "maxLength": 256},
         "startArguments": {"type": "array", "maxItems": 128, "items": {"type": "string", "maxLength": 4096}},
         "mapping": {

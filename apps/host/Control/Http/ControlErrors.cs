@@ -20,11 +20,16 @@ internal static class ControlErrors
     public static IResult Result(int status, string code, Guid? operationId) =>
         Response(status, code, operationId, Guid.NewGuid());
 
-    private static IResult Response(int status, string code, Guid? operationId, Guid correlationId) => Results.Json(new
+    private static IResult Response(int status, string code, Guid? operationId, Guid correlationId,
+        IReadOnlyList<EmulatorScriptReference>? referencingScripts = null, int? totalCount = null) => Results.Json(new
     {
         format = "nexus.control.error", version = 1, code,
-        message = "The control request could not be completed.", correlationId, operationId
+        message = "The control request could not be completed.", correlationId, operationId, referencingScripts, totalCount
     }, Options, statusCode: status);
+
+    internal static IResult EmulatorInUse(EmulatorInUseException error, bool mayRead) =>
+        Response(409, error.Message, null, Guid.NewGuid(), mayRead ? error.Scripts.Take(50).ToArray() : null,
+            mayRead ? error.Scripts.Length : null);
 
     internal static IResult Reported(int status, string code, string stage, Exception error, Guid? operationId,
         Guid? instanceId) => new ReportedControlError(status, code, stage, error, operationId, instanceId);
@@ -108,6 +113,7 @@ internal static class ControlExceptionBoundary
                 ControlRequestException request => (request.Status, request.Message),
                 OperationConflictException => (409, "operation_conflict"),
                 UnauthorizedAccessException => (403, "access_denied"),
+                EmulatorInUseException => (409, "emulator_in_use"),
                 AutomationConflictException => (409, "revision_conflict"),
                 AutomationDefinitionException { Message: "automation_resource_conflict" } => (409, "resource_conflict"),
                 AutomationDefinitionException { Message: "automation_host_unavailable" } => (409, "host_unavailable"),

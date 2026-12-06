@@ -27,8 +27,13 @@ internal static class MaaWorkerSource
             Judgement = new(AutomationJudgementLanguage.Keywords, [], [], null),
             Target = new(AutomationTargetKind.Pc, !preparation, 10, true,
                 new(script.Executable, ["capture-window-fixture", marker, "static-frame"], script.Executable, AutomationPcReadiness.VisibleWindow), null) };
-        if (android) changed = changed with { Target = MaaAndroidSource.Prepare(source, script.RootId) };
         var changes = new AutomationChanges(before.Revision, [], [changed], [], [], [], [], []);
+        if (android)
+        {
+            var (group, instance) = MaaAndroidSource.Prepare(source);
+            changed = changed with { Target = new(AutomationTargetKind.Android, false, 0, false, null, new(instance.Id, 10, "com.nexus.fixture")) };
+            changes = changes with { Scripts = [changed], EmulatorGroups = [group], EmulatorInstances = [instance] };
+        }
         definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "maa-worker-fixture", changes), changes, DateTimeOffset.UtcNow);
         Directory.CreateDirectory(Path.Combine(source.Path, "assets/resource/pipeline"));
         File.WriteAllBytes(Path.Combine(source.Path, "assets/interface.json"), JsonSerializer.SerializeToUtf8Bytes(new {

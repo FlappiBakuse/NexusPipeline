@@ -53,6 +53,7 @@
     "control-configuration-value.schema.json",
     "control-error.schema.json",
     "control-emulator-discover.schema.json",
+    "emulator-catalog.schema.json",
     "control-execution-cancellation.schema.json",
     "control-execution-selection.schema.json",
     "control-extension-apply.schema.json",

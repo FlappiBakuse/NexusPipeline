@@ -13,6 +13,8 @@ using Microsoft.Extensions.DependencyInjection;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Emulation;
+using NexusPipeline.Platform.Execution;
+using System.Collections.Immutable;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -79,6 +81,74 @@ public sealed class EmulatorControlTests
         Assert.Equal(1, verified);
     }
 
+    [Theory]
+    [InlineData("61", 17316, "127.0.0.1")]
+    [InlineData("0", 16384, "127.0.0.1")]
+    [InlineData("0", 17316, "192.0.2.1")]
+    public void RejectsLiveMuMuMappingForAnotherPortGuestOrHost(string index, int port, string host)
+    {
+        var response = JsonSerializer.Serialize(new { index, adb_port = port, adb_host_ip = host,
+            is_android_started = true, is_process_started = true });
+        Assert.Equal("emulator_mapping_changed", Assert.Throws<IOException>(() =>
+            MuMuInfoParser.ReadLiveInstance(response, 0, "127.0.0.1:17316")).Message);
+        var stopped = MuMuInfoParser.ReadLiveInstance("""
+            {"index":"0","is_android_started":false,"is_process_started":false}
+            """, 0, "127.0.0.1:17316");
+        Assert.False(stopped.HasMapping);
+        Assert.Equal(MuMuInstanceState.Stopped, stopped.State);
+        var live = MuMuInfoParser.ReadLiveInstance("""
+            {"index":"0","is_android_started":true,"is_process_started":true,"adb_host_ip":"127.0.0.1","adb_port":17316}
+            """, 0, "127.0.0.1:17316");
+        Assert.True(live.HasMapping);
+        Assert.Equal(MuMuInstanceState.Ready, live.State);
+    }
+
+    [Fact]
+    public async Task MuMuListenerRequiresLiveMappingForSelectedGuest()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var image = Environment.ProcessPath!;
+        var root = Path.GetDirectoryName(image)!;
+        var admission = new EmulatorTargetService.RuntimeEndpoint(root, null, [Path.GetFileName(image)], false,
+            new(MuMuInstanceState.Stopped, false));
+        var probes = 0;
+        await Assert.ThrowsAsync<IOException>(() => EmulatorTargetService.WaitForEndpointAsync(port, root, admission, () =>
+        {
+            probes++;
+            _ = MuMuInfoParser.ReadLiveInstance("""
+                {"index":"61","is_android_started":true,"is_process_started":true,"adb_host_ip":"127.0.0.1","adb_port":17316}
+                """, 0, $"127.0.0.1:{port}");
+            return ValueTask.FromResult(admission);
+        }, () => throw new InvalidOperationException("listener admitted without guest mapping"), TimeProvider.System, default).AsTask());
+        Assert.Equal(1, probes);
+    }
+
+    [Fact]
+    public async Task InUseResponseFitsTheClientErrorLimit()
+    {
+        var references = Enumerable.Range(0, 4096).Select(_ => new EmulatorScriptReference(Guid.NewGuid(), new('中', 120))).ToImmutableArray();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        app.MapGet("/{access}", (string access) => ControlErrors.EmulatorInUse(new(references), access == "read"));
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new(address) };
+        using var response = await client.GetAsync("/read");
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var bytes = await response.Content.ReadAsByteArrayAsync();
+        Assert.InRange(bytes.Length, 1, 48 * 1024);
+        using var json = new NexusPipeline.Platform.Serialization.ContractReader().Read(bytes, "control-error.schema.json");
+        Assert.Equal(4096, json.RootElement.GetProperty("totalCount").GetInt32());
+        Assert.Equal(50, json.RootElement.GetProperty("referencingScripts").GetArrayLength());
+        using var hidden = await client.GetAsync("/write");
+        using var hiddenJson = JsonDocument.Parse(await hidden.Content.ReadAsByteArrayAsync());
+        Assert.False(hiddenJson.RootElement.TryGetProperty("referencingScripts", out _));
+        Assert.False(hiddenJson.RootElement.TryGetProperty("totalCount", out _));
+    }
+
     [Fact(DisplayName = "Actual Http And Resident CLI Share The Original Installed Provider Discovery And Reject Forged Support Flags And Stale Catalog Revisions")]
     public async Task UsesDiscoveryOwner()
     {
@@ -91,15 +161,16 @@ public sealed class EmulatorControlTests
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new(address) };
-        var body = new JsonObject { ["format"] = "nexus.control.emulator-discover", ["version"] = 1, ["scriptId"] = source.ScriptId.ToString("D"),
-            ["expectedCatalogRevision"] = catalog.Revision, ["rootIds"] = new JsonArray(fixture.Selected.Selection.RootId) };
+        var body = new JsonObject { ["format"] = "nexus.control.emulator-discover", ["version"] = 1,
+            ["expectedCatalogRevision"] = catalog.Revision, ["rootIds"] = new JsonArray(catalog.Roots.Single(root => root.Path == fixture.Runtime.Directory).Id.ToString("D")) };
         using (var response = await http.PostAsJsonAsync("/control/v1/automation/emulators/discover", body))
         {
             response.EnsureSuccessStatusCode(); using var result = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
             Assert.Equal(catalog.Revision, result.RootElement.GetProperty("catalogRevision").GetInt64());
-            var selected = Assert.Single(result.RootElement.GetProperty("targets").EnumerateArray(),
-                option => option.GetProperty("endpoint").GetString() == fixture.Selected.Endpoint);
-            Assert.Equal(fixture.Selected.Selection.Generation, selected.GetProperty("selection").GetProperty("generation").GetString());
+
+            var vendor = Assert.Single(result.RootElement.GetProperty("vendors").EnumerateArray(), row => row.GetProperty("vendor").GetString() == "ldplayer");
+            var selected = Assert.Single(vendor.GetProperty("instances").EnumerateArray(), option => option.GetProperty("port").GetInt32() == fixture.Selected.Port);
+            Assert.Equal(fixture.Selected.Identification.Generation, selected.GetProperty("identification").GetProperty("generation").GetString());
         }
         var input = Path.Combine(source.Root, "模拟器发现.json"); File.WriteAllText(input, body.ToJsonString());
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE")!)

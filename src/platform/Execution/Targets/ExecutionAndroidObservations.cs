@@ -33,10 +33,32 @@ internal static class ExecutionAndroidObservations
         (string StandardOutput, string StandardError) text;
         try { text = reader.ReadText(native); }
         catch (System.Text.DecoderFallbackException) { return Unknown(artifact, request.Action, global::NexusPipeline.Core.Execution.TargetCommandObservation.Unverified); }
+        if (request.ManagedMuMuIndex is { } index)
+            return InterpretManagedMuMu(artifact, request, index, native.ExitCode.Value, text.StandardOutput, text.StandardError);
         return Interpret(artifact, request.Action, request.Driver == "mumu" ? ExecutionAndroidDriver.MuMu : ExecutionAndroidDriver.GenericAdb,
             request.Mapping?.Index.ToString(System.Globalization.CultureInfo.InvariantCulture),
             request.Mapping is null ? null : checked((int)request.Mapping.EndpointPort), request.Endpoint, native.ExitCode.Value,
             text.StandardOutput, text.StandardError);
+    }
+
+    private static ExecutionAndroidObservation InterpretManagedMuMu(BlobReference artifact, AndroidCommandRequest request,
+        int index, int exitCode, string stdout, string stderr)
+    {
+        var action = request.Action;
+        if (exitCode != 0 || !string.IsNullOrWhiteSpace(stderr)) return Unknown(artifact, action, TargetCommandObservation.Unverified);
+        try
+        {
+            var state = MuMuInfoParser.ReadLiveInstance(stdout, index, request.Endpoint).State;
+            if (action == ExecutionAndroidAction.OfflineProbe)
+                return state == MuMuInstanceState.Stopped ? Offline(artifact, action) : Complete(artifact, action, ExecutionAndroidState.Online);
+            return Complete(artifact, action, state switch
+            {
+                MuMuInstanceState.Ready => ExecutionAndroidState.Ready,
+                MuMuInstanceState.Starting => ExecutionAndroidState.Booting,
+                _ => ExecutionAndroidState.NotReady
+            });
+        }
+        catch (IOException) { return Unknown(artifact, action, TargetCommandObservation.Unverified); }
     }
 
     internal static int ConsecutiveOffline(int previous, ExecutionAndroidObservation observation)

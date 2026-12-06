@@ -21,11 +21,8 @@ public sealed class DefinitionTargetTests
     [Theory(DisplayName = "Target Definitions Persist And Template Imports Remap Every Independent Target Root")]
     [InlineData("pc")]
     [InlineData("genericAdb")]
-    [InlineData("mumu")]
-    [InlineData("mumu-same-root")]
-    [InlineData("mumu-separate-root")]
     [InlineData("generic-emulator")]
-    public async Task RemapsTargetRoots(string kind)
+    public void RemapsTargetRoots(string kind)
     {
         var fixture = Create(kind);
         var catalog = fixture.Store.Read();
@@ -38,7 +35,8 @@ public sealed class DefinitionTargetTests
         var destination = Path.Combine(fixture.Root, "destination");
         var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(destination, "runtime"));
         var database = NexusStateDatabase.CreateFresh(instance, null);
-        var roots = catalog.Roots.ToDictionary(value => value.Id, value =>
+        var included = new AutomationBundleReader(new()).Read(bytes).Roots.Select(value => Guid.Parse(value.Id)).ToHashSet();
+        var roots = catalog.Roots.Where(value => included.Contains(value.Id)).ToDictionary(value => value.Id, value =>
         {
             var selected = Path.Combine(destination, "sources", value.Id.ToString("N"));
             Directory.CreateDirectory(selected);
@@ -64,9 +62,9 @@ public sealed class DefinitionTargetTests
         Assert.Equal(target.Pc is not null ? "pc" : "android", wire["kind"]!.GetValue<string>());
         if (wire["android"] is JsonObject androidWire)
         {
-            Assert.Equal(target.Android!.Driver == AutomationAndroidDriver.Mumu ? "mumu" : "genericAdb", androidWire["driver"]!.GetValue<string>());
-            Assert.Equal(target.Android.ScreenshotTool is not null, androidWire.ContainsKey("screenshotTool"));
-            Assert.Equal(target.Android.Emulator is not null, androidWire.ContainsKey("emulator"));
+            Assert.Equal(target.Android!.EmulatorInstanceId, androidWire["emulatorInstanceId"]!.GetValue<Guid>());
+            Assert.Equal(target.Android.WaitSeconds, androidWire["waitSeconds"]!.GetValue<int>());
+            Assert.Single(codec.Decode(bytes, roots, 0).Definitions.EmulatorInstances);
         }
         AssertTarget(preview.Bundle.Definitions, imported.Target!);
         var store = new AutomationDefinitionStore(database);
@@ -90,45 +88,6 @@ public sealed class DefinitionTargetTests
         Assert.Equal(2, saved.Scripts.Length);
         var actual = saved.Scripts.Single(script => script.Id == nextScript.Id).Target!;
         AssertTarget(next.Bundle.Definitions, actual);
-        if (actual.Android is { } android)
-        {
-            var knownRoots = saved.Roots.ToDictionary(root => root.Id);
-            var blobs = new RuntimePayloadStore(instance, new());
-            var tool = Path.Combine(knownRoots[android.Tool.RootId].Path, android.Tool.RelativePath);
-            using var discovery = android.Driver == AutomationAndroidDriver.Mumu
-                ? PreparedMuMuDiscovery.Prepare(instance, new(), lease, resources, tool, android.Endpoint)
-                : null;
-            if (discovery is not null) await discovery.DiscoverAsync(TimeSpan.FromSeconds(15), default);
-
-            NexusPipeline.Platform.Serialization.Protocol.EmulatorTargetFrozen? preparedEmulator = null;
-            if (android.Emulator is { } selection)
-            {
-                var directory = knownRoots[selection.RootId].Path;
-                var physical = PhysicalObjectIdentity.Read(directory);
-                // The vendor owner is a fixture here. The runtime binding still comes from the saved script.
-                var evidence = blobs.PersistPlan(JsonSerializer.SerializeToUtf8Bytes(new { fixture = "prepared-emulator" }));
-                preparedEmulator = new()
-                {
-                    Selection = AutomationTargetCodec.ToWire(actual)!.Android!.Emulator!,
-                    ExtensionId = "fixture-provider", ProviderId = "generic-adb",
-                    InstalledRevision = 1, PackageSha256 = new('c', 64), ActivationId = Guid.NewGuid().ToString("D"),
-                    InstallationId = "fixture-installation", InstanceDirectory = directory,
-                    InstancePhysicalId = new() { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId },
-                    Control = ExecutionHookImages.Capture(tool, runtime: false, inputs: null),
-                    Launch = new() { Arguments = [], Detached = true },
-                    SourceEvidence = new() { RelativePath = evidence.RelativePath, SizeBytes = evidence.SizeBytes, Sha256 = evidence.Sha256 }
-                };
-            }
-            var frozen = ExecutionTargetInputs.Capture(actual, knownRoots, blobs, instance.InstanceId, discovery, preparedEmulator, null)!.Android!;
-            var expected = fixture.Target.Android!;
-            Assert.Equal(Path.Combine(roots[expected.Tool.RootId], expected.Tool.RelativePath), frozen.Tool.Path);
-            Assert.Equal(expected.ScreenshotTool is { } screenshot
-                ? Path.Combine(roots[screenshot.RootId], screenshot.RelativePath) : null, frozen.ScreenshotTool?.Path);
-            Assert.Equal(expected.Emulator?.TargetId, frozen.Emulator?.Selection.TargetId);
-            Assert.Equal(expected.Emulator is { } emulator ? roots[emulator.RootId] : null, frozen.Emulator?.InstanceDirectory);
-            if (discovery is not null) Assert.Equal(16384, frozen.Mapping!.EndpointPort);
-        }
-
         void AssertTarget(AutomationChanges definition, AutomationTarget actual)
         {
             Guid MappedRoot(Guid original) => Assert.Single(definition.Roots, root => root.Path == roots[original]).Id;
@@ -151,29 +110,20 @@ public sealed class DefinitionTargetTests
                 Assert.Null(actual.Pc);
                 var original = Assert.IsType<AutomationAndroidTarget>(target.Android);
                 var android = Assert.IsType<AutomationAndroidTarget>(actual.Android);
-                Assert.Equal(original.Driver, android.Driver);
-                Assert.Equal(MappedPath(original.Tool), android.Tool);
-                Assert.Equal(original.Endpoint, android.Endpoint);
-                Assert.Equal(original.Package, android.Package);
-                Assert.Equal(original.StartArguments.ToArray(), android.StartArguments.ToArray());
-                Assert.Equal(original.ScreenshotTool is { } screenshot ? MappedPath(screenshot) : null, android.ScreenshotTool);
-                Assert.Equal(original.Emulator is { } emulator ? emulator with { RootId = MappedRoot(emulator.RootId) } : null, android.Emulator);
-                if (android.Emulator is { } selected) Assert.Equal(android.Tool.RootId, selected.RootId);
+                Assert.Equal(original, android);
             }
         }
     }
 
-    [Theory(DisplayName = "The Bundle Reader Rejects Undeclared Screenshot And Emulator Roots")]
-    [InlineData("mumu-separate-root", "screenshotTool")]
-    [InlineData("generic-emulator", "emulator")]
-    public void RejectsUnlistedOptionalRoot(string kind, string field)
+    [Fact]
+    public void RejectsUnlistedEmulatorInstance()
     {
-        var catalog = Create(kind).Store.Read();
+        var catalog = Create("genericAdb").Store.Read();
         var bytes = new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.Parse("2026-11-01T00:00:00Z"), catalog.Scripts[0].Id, null);
         var reader = new AutomationBundleReader(new());
         Assert.Single(reader.Read(bytes).Scripts);
         var document = JsonNode.Parse(bytes)!;
-        document["scripts"]![0]!["target"]!["android"]![field]!["rootId"] = "399adc4c-3f18-45bb-92f5-337c544f3964";
+        document["scripts"]![0]!["target"]!["android"]!["emulatorInstanceId"] = "399adc4c-3f18-45bb-92f5-337c544f3964";
         var rejected = Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)));
         Assert.Equal("unresolved_definition_reference", rejected.Message);
     }
@@ -193,7 +143,7 @@ public sealed class DefinitionTargetTests
         if (damage == "missing") Assert.True(target.Remove("waitSeconds"));
         File.WriteAllText(path, scripts.ToJsonString());
         var before = File.ReadAllBytes(path);
-        Assert.Throws<IOException>(() => fixture.Store.Read());
+        Assert.Throws<AutomationConfigurationUnavailable>(() => fixture.Store.Read());
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
@@ -207,46 +157,17 @@ public sealed class DefinitionTargetTests
         var path = Path.Combine(root, "game"); Directory.CreateDirectory(path);
         var game = new AutomationRoot(Guid.NewGuid(), 0, "Game", AutomationRootKind.External, path);
         foreach (var file in new[] { "launch.cmd", "game.exe", "adb.exe" }) File.WriteAllText(Path.Combine(path, file), "fixture bytes");
-        var isMumu = kind.StartsWith("mumu", StringComparison.Ordinal);
-        var toolName = "adb.exe";
-        if (isMumu)
+        var (group, emulator) = EmulatorRegistrationFixture.Adb(Path.Combine(path, "adb.exe"), "192.0.2.20:5555");
+        if (kind == "generic-emulator")
         {
-            var original = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE") ?? throw new IOException("fixture_image_missing");
-            toolName = Path.GetFileName(original);
-            File.Copy(original, Path.Combine(path, toolName));
-            foreach (var asset in ExecutionHookImages.Capture(original, runtime: true, inputs: null).RuntimeFiles)
-            {
-                var copy = Path.Combine(path, asset.RelativePath);
-                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-                File.Copy(Path.Combine(Path.GetDirectoryName(original)!, asset.RelativePath), copy);
-            }
-            File.WriteAllBytes(Path.Combine(path, "mumu-discovery-fixture.json"),
-                JsonSerializer.SerializeToUtf8Bytes(new { mode = "valid", port = 16384 }));
-        }
-        AutomationPath? screenshotTool = null;
-        if (kind is "mumu-same-root" or "mumu-separate-root")
-        {
-            var screenshotRoot = game;
-            if (kind == "mumu-separate-root")
-            {
-                var helper = Directory.CreateDirectory(Path.Combine(root, "capture-tools"));
-                screenshotRoot = new(Guid.NewGuid(), 0, "Screenshot tools", AutomationRootKind.External, helper.FullName);
-                definitions = definitions with { Roots = definitions.Roots.Add(screenshotRoot) };
-            }
-            File.WriteAllText(Path.Combine(screenshotRoot.Path, "capture.exe"), "fixture screenshot tool");
-            screenshotTool = new(screenshotRoot.Id, "capture.exe");
+            group = group with { Vendor = EmulatorVendor.Mumu };
+            emulator = emulator with { Identification = new("emulator-support", "vendors", path, "61", new('a', 64), new('b', 64)) };
         }
         var target = kind == "pc" ? new AutomationTarget(AutomationTargetKind.Pc, true, 30, false,
             new(new(game.Id, "launch.cmd"), ["one argument"], new(game.Id, "game.exe"), AutomationPcReadiness.VisibleWindow), null) :
-            new(AutomationTargetKind.Android, true, 30, true, null,
-                new(isMumu ? AutomationAndroidDriver.Mumu : AutomationAndroidDriver.GenericAdb,
-                    new(game.Id, toolName), isMumu ? "127.0.0.1:16384" : "127.0.0.1:5555", "test.game", ["-n", "test.game/.MainActivity"])
-                {
-                    ScreenshotTool = screenshotTool,
-                    Emulator = kind == "generic-emulator" ? new("fixture-emulator", game.Id, new string('a', 64), new string('b', 64),
-                        "fixture-provider", "generic-adb") : null
-                });
-        definitions = definitions with { Roots = definitions.Roots.Add(game), Scripts = [definitions.Scripts[0] with { Target = target }] };
+            new(AutomationTargetKind.Android, true, 0, true, null, new(emulator.Id, 30, "test.game"));
+        definitions = definitions with { Roots = definitions.Roots.Add(game), Scripts = [definitions.Scripts[0] with { Target = target }],
+            EmulatorGroups = kind == "pc" ? [] : [group], EmulatorInstances = kind == "pc" ? [] : [emulator] };
         store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", definitions), definitions, DateTimeOffset.UtcNow);
         return new(root, instance, database, store, target);
     }

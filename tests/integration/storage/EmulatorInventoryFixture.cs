@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Extensibility.Emulation;
 using Xunit;
 
@@ -40,5 +41,14 @@ internal sealed class EmulatorInventoryFixture(string vendor) : IEmulatorInvento
         var root = Environment.GetEnvironmentVariable("NexusPluginFixturesRoot") ?? throw new IOException("plugin_fixture_source_required");
         using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "storage", "emulator-inventory.json")));
         return document.RootElement.EnumerateObject().Single(item => item.Name.Equals(vendor, StringComparison.OrdinalIgnoreCase)).Value.Clone();
+    }
+}
+
+internal static class EmulatorRegistrationFixture
+{
+    internal static (EmulatorGroup Group, ManagedEmulatorInstance Instance) Adb(string? path, string endpoint)
+    {
+        var group = new EmulatorGroup(Guid.NewGuid(), 0, EmulatorVendor.Adb, "ADB devices", "", 0);
+        return (group, new(Guid.NewGuid(), group.Id, 0, "ADB fixture", "", 0, new(Endpoint: endpoint, AdbPath: path)));
     }
 }

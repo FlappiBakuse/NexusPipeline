@@ -38,7 +38,7 @@ public sealed class MaaOriginalProcessRetryTests
         var isEnd = scenario.StartsWith("maaend", StringComparison.Ordinal);
         var extension = isEnd ? "maaend" : "maas";
         var subject = scenario + "-offline-retry";
-        var executable = isEnd ? "MaaEnd.exe" : "MFAAvalonia.exe";
+        var executable = isEnd ? "MaaEnd.exe" : "MaaStellaSora.exe";
         var sourceVariable = unstarted ? (isEnd ? "NEXUS_MAAEND_UNSTARTED_OFFLINE_FIXTURE" : "NEXUS_MAAS_UNSTARTED_OFFLINE_FIXTURE") :
             repeated ? "NEXUS_MAAS_REPEAT_OFFLINE_FIXTURE" : pcStartup ? "NEXUS_MAAEND_PC_OFFLINE_FIXTURE" :
             isEnd ? "NEXUS_MAAEND_OFFLINE_FIXTURE" : "NEXUS_MAAS_OFFLINE_FIXTURE";

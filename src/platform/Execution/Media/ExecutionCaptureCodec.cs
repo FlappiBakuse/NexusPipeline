@@ -125,7 +125,7 @@ internal sealed record CaptureSourceDocument(string Format, int Version, Executi
 }
 
 internal sealed record AndroidCaptureFacts(AndroidControlBinding Binding, BlobReference Startup,
-    string Endpoint, string Package)
+    string Endpoint, string? Package)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MuMuCaptureFacts? MuMu { get; init; }

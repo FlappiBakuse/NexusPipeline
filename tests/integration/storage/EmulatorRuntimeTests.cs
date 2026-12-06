@@ -153,7 +153,7 @@ public sealed class EmulatorRuntimeTests
         var catalog = source.Definitions.Read();
         var root = catalog.Roots.Single(value => value.Path == fixture.Runtime.Directory);
         var checks = 0;
-        var error = await Assert.ThrowsAsync<IOException>(() => fixture.Emulators.DiscoverAsync(source.ScriptId,
+        var error = await Assert.ThrowsAsync<IOException>(() => fixture.Emulators.DiscoverAsync(
             catalog.Revision, [root.Id], () =>
             {
                 if (Interlocked.Increment(ref checks) != 2) return;
@@ -188,7 +188,7 @@ public sealed class EmulatorRuntimeTests
         var checks = 0;
         try
         {
-            var error = await Assert.ThrowsAsync<IOException>(() => fixture.Emulators.DiscoverAsync(source.ScriptId,
+            var error = await Assert.ThrowsAsync<IOException>(() => fixture.Emulators.DiscoverAsync(
                 catalog.Revision, [root.Id], () =>
                 {
                     if (Interlocked.Increment(ref checks) == 2) File.WriteAllText(extra, "unexpected member");
@@ -205,14 +205,14 @@ public sealed class EmulatorRuntimeTests
     {
         using var fixture = new EmulatorRuntimeFixture();
         var source = fixture.Runtime.Source; var script = source.Definitions.Read().Scripts.Single(value => value.Id == source.ScriptId);
-        var captured = fixture.Emulators.Capture(script, source.Definitions.Read().Roots);
+        var captured = fixture.Emulators.Capture(script, fixture.Managed, EmulatorVendor.LdPlayer);
         fixture.Emulators.RequireRuntime(new() { Driver = "genericAdb", Tool = ExecutionHookImages.Capture(fixture.Adb, true, null),
-            Endpoint = fixture.Selected.Endpoint, Package = AndroidRuntimeFixture.Package, StartArguments = [], Emulator = captured.Target }, source.ScriptId);
+            Endpoint = fixture.Selected.Identification.Endpoint!, Package = AndroidRuntimeFixture.Package, StartArguments = [], Emulator = captured.Target }, source.ScriptId);
         Directory.Move(fixture.VmDirectory, fixture.VmDirectory + "-retired"); Directory.CreateDirectory(fixture.VmDirectory);
-        Assert.Throws<IOException>(() => fixture.Emulators.RequireCurrent(captured.Target, script));
+        Assert.Throws<IOException>(() => fixture.Emulators.RequireCurrent(captured.Target!, script));
         Directory.Delete(fixture.VmDirectory); Directory.Move(fixture.VmDirectory + "-retired", fixture.VmDirectory);
-        var changed = script with { Target = script.Target! with { Android = script.Target.Android! with { Endpoint = "127.0.0.1:16385" } } };
-        var refused = Assert.ThrowsAny<NexusPipeline.Extensibility.Emulation.EmulatorException>(() => fixture.Emulators.Capture(changed, source.Definitions.Read().Roots));
+        var changed = fixture.Managed with { Identification = fixture.Managed.Identification with { Endpoint = "127.0.0.1:16385" } };
+        var refused = Assert.ThrowsAny<NexusPipeline.Extensibility.Emulation.EmulatorException>(() => fixture.Emulators.Capture(script, changed, EmulatorVendor.LdPlayer));
         Assert.Equal("emulator_endpoint_mismatch", refused.Code);
     }
 
@@ -238,11 +238,13 @@ public sealed class EmulatorRuntimeTests
             .Save(Path.Combine(manager.FullName, "BstkGlobal.xml"));
         using var emulators = new EmulatorTargetService(source.Instance, source.Database, new(), source.Lease,
             fixture.Runtime.Base.Resources, fixture.Installed.Roots, fixture.Installed.Activator, () => [fixture.Runtime.Directory],
-            source.Root, () => new(install, manager.Parent!.FullName, guest.Parent.FullName));
+            source.Root, () => new(install, manager.Parent!.FullName, guest.Parent.FullName),
+            (layout, root, path) => layout.Vendor == "LdPlayer" && root == fixture.Runtime.Directory &&
+                path == Path.Combine(root, "ldconsole.exe"));
         var catalog = source.Definitions.Read();
-        var found = await emulators.DiscoverAsync(source.ScriptId, catalog.Revision, [], () => { }, default);
-        Assert.Contains(found.Targets, target => target.Selection.Vendor == "ldplayer");
-        Assert.DoesNotContain(found.Targets, target => target.Selection.Vendor == "bluestacks");
-        Assert.Contains(found.Diagnostics, value => value.Vendor == "BlueStacks" && value.Code == "emulator_vendor_not_installed");
+        var found = await emulators.DiscoverAsync( catalog.Revision, [], () => { }, default);
+        Assert.NotEmpty(found.Vendors.Single(group => group.Vendor == "ldplayer").Instances);
+        Assert.Empty(found.Vendors.Single(group => group.Vendor == "bluestacks").Instances);
+        Assert.Contains(found.Vendors.Single(group => group.Vendor == "bluestacks").Diagnostics, value => value.Code == "emulator_vendor_not_installed");
     }
 }

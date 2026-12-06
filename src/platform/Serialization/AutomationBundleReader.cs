@@ -9,6 +9,9 @@ public sealed class AutomationBundleReader(ContractReader reader)
     {
         var bundle = reader.Read<AutomationBundle>(bytes, "automation-bundle.schema.json");
         var roots = UniqueIds(bundle.Roots.Select(item => item.Id));
+        var emulatorGroups = UniqueIds(bundle.EmulatorGroups.Select(item => item.Id));
+        var emulatorInstances = UniqueIds(bundle.EmulatorInstances.Select(item => item.Id));
+        foreach (var instance in bundle.EmulatorInstances) RequireReference(emulatorGroups, instance.GroupId);
         var scripts = UniqueIds(bundle.Scripts.Select(item => item.Id));
         var users = UniqueIds(bundle.Users.Select(item => item.Id));
         var bindings = UniqueIds(bundle.Bindings.Select(item => item.Id));
@@ -25,12 +28,7 @@ public sealed class AutomationBundleReader(ContractReader reader)
                 RequireReference(roots, pc.LaunchExecutable.RootId);
                 RequireReference(roots, pc.ReadyExecutable.RootId);
             }
-            if (script.Target?.Android is { } android)
-            {
-                RequireReference(roots, android.Tool.RootId);
-                if (android.ScreenshotTool is { } screenshot) RequireReference(roots, screenshot.RootId);
-                if (android.Emulator is { } emulator) RequireReference(roots, emulator.RootId);
-            }
+            if (script.Target?.Android is { } android) RequireReference(emulatorInstances, android.EmulatorInstanceId);
         }
         foreach (var binding in bundle.Bindings)
         {

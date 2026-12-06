@@ -14,8 +14,9 @@ internal sealed class AssetPreparationPublication(RuntimeInstance instance, Cont
 {
     internal void VerifyDefinitions(FrozenAssetPreparation frozen)
     {
-        var definitions = new AssetPreparationAcceptance(instance, contracts, database).ReadDefinitions(frozen.ReadWire()).Definitions;
+        var bundle = new AssetPreparationAcceptance(instance, contracts, database).ReadDefinitions(frozen.ReadWire());
         var before = new AutomationDefinitionStore(database).Read();
+        var definitions = AssetPreparationAcceptance.ReuseTemplateEmulators(before, bundle);
         _ = BoundedJson.Serialize(AutomationEdits.Apply(before, definitions), null);
         var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
         notificationSelections.RequireChanges(before, definitions);
@@ -27,7 +28,9 @@ internal sealed class AssetPreparationPublication(RuntimeInstance instance, Cont
         if (committed.Phase != JournalPhase.Committed || committed.JournalId.ToString("D") != plan.JournalId ||
             committed.PlanDigest != reference.Sha256 || AssetPreparationJournal.HasNoEffects(committed) != cancelled)
             throw new IOException("asset_publication_commit_unbound");
-        var bundle = new AssetPreparationAcceptance(instance, contracts, database).ReadDefinitions(plan);
+        var acceptance = new AssetPreparationAcceptance(instance, contracts, database);
+        var bundle = acceptance.ReadDefinitions(plan);
+        using var tools = new AutomationImportService.ImportToolLeases();
         var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
         return database.Write((connection, transaction) =>
         {
@@ -40,12 +43,19 @@ internal sealed class AssetPreparationPublication(RuntimeInstance instance, Cont
             if (accepted.State != AutomationImportState.Accepted) throw new IOException("asset_publication_isolated");
             var snapshot = database.AutomationConfig.Read(connection, transaction);
             var before = snapshot.Catalog;
-            var next = cancelled ? before : AutomationEdits.Apply(before, bundle.Definitions);
+            var definitions = cancelled ? bundle.Definitions : AssetPreparationAcceptance.ReuseTemplateEmulators(before, bundle);
+            var next = cancelled ? before : AutomationEdits.Apply(before, definitions);
             if (!cancelled)
             {
                 _ = BoundedJson.Serialize(next, null);
-                notificationSelections.RequireChangesInside(connection, transaction, before, bundle.Definitions);
-                Attach(connection, transaction, plan, bundle.Definitions);
+                if (definitions.EmulatorInstances.Any(value => value.Identification.AdbPath is not null))
+                {
+                    var preview = new AutomationImportPreviewer(instance, contracts, database).Preview(accepted.OperationId, acceptance.ReadInput(plan),
+                        AssetPreparationAcceptance.SelectedRoots(plan), plan.ExpectedCatalogRevision, tools.Held, before);
+                    AutomationImportPreviewer.RequireSamePreview(preview, plan.Input.Sha256, plan.PreviewDigest);
+                }
+                notificationSelections.RequireChangesInside(connection, transaction, before, definitions);
+                Attach(connection, transaction, plan, definitions);
                 database.AutomationConfig.PrepareInside(connection, transaction, snapshot, next);
             }
             var state = cancelled ? AutomationImportState.Cancelled : AutomationImportState.Published;

@@ -61,6 +61,33 @@
           }
         }
       }
+    },
+    "totalCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4096
+    },
+    "referencingScripts": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "common.schema.json#/$defs/uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        }
+      }
     }
   }
 }

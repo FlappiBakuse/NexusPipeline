@@ -11,6 +11,8 @@ internal static class AutomationTemplateIdentity
     internal static Guid RootId(Guid operationId, Guid sourceId, bool isTemplate) =>
         isTemplate ? Derive(operationId, "root", sourceId) : sourceId;
 
+    internal static Guid EmulatorToolRootId(Guid emulatorId) => Derive(Guid.Empty, "adb-root", emulatorId);
+
     internal static Guid AttachmentId(Guid operationId, Guid sourceId, bool isTemplate) =>
         isTemplate ? Derive(operationId, "attachment", sourceId) : sourceId;
 
@@ -26,7 +28,7 @@ internal static class AutomationTemplateIdentity
                 Roots = source.Definitions.Roots.Select(value => value with { Id = roots[value.Id] }).ToImmutableArray(),
                 Scripts = source.Definitions.Scripts.Select(value => value with
                 {
-                    Target = RemapTarget(value.Target, Map, roots),
+                    Target = RemapTarget(value.Target, Map),
                     Id = Derive(operationId, "script", value.Id), RootId = roots[value.RootId], Executable = Map(value.Executable),
                     ConfigurationPaths = value.ConfigurationPaths.Select(Map).ToImmutableArray(), LogPaths = value.LogPaths.Select(Map).ToImmutableArray()
                 }).ToImmutableArray()
@@ -35,16 +37,9 @@ internal static class AutomationTemplateIdentity
         };
     }
 
-    private static AutomationTarget? RemapTarget(AutomationTarget? target, Func<AutomationPath, AutomationPath> map,
-        IReadOnlyDictionary<Guid, Guid> roots) => target is null ? null : target with
+    private static AutomationTarget? RemapTarget(AutomationTarget? target, Func<AutomationPath, AutomationPath> map) => target is null ? null : target with
     {
-        Pc = target.Pc is not { } pc ? null : pc with { LaunchExecutable = map(pc.LaunchExecutable), ReadyExecutable = map(pc.ReadyExecutable) },
-        Android = target.Android is not { } android ? null : android with
-        {
-            Tool = map(android.Tool),
-            ScreenshotTool = android.ScreenshotTool is { } screenshot ? map(screenshot) : null,
-            Emulator = android.Emulator is { } emulator ? emulator with { RootId = roots[emulator.RootId] } : null
-        }
+        Pc = target.Pc is not { } pc ? null : pc with { LaunchExecutable = map(pc.LaunchExecutable), ReadyExecutable = map(pc.ReadyExecutable) }
     };
 
     private static Guid Derive(Guid operationId, string kind, Guid sourceId)

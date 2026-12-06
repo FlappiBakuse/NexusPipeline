@@ -38,7 +38,9 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
             ? "automation_resource_conflict" : "automation_host_unavailable");
         replay = Lookup(operation, false);
         if (replay is not null) return replay;
-        var preview = Preview(operationId, ownedInput, roots, expectedRevision);
+        using var tools = new ImportToolLeases();
+        var preview = new AutomationImportPreviewer(instance, contracts, database).Preview(operationId, ownedInput, roots, expectedRevision,
+            tools.Held, null);
         AutomationImportPreviewer.RequireSamePreview(preview, digest, previewDigest);
         cancellationToken.ThrowIfCancellationRequested();
         using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, parsed.Definitions.Scripts);
@@ -101,6 +103,15 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         command.Parameters.AddWithValue("$id", operation.OperationId.ToString("D"));
         return command.ExecuteScalar() is DBNull ? Published(AutomationDefinitionStore.ReadResult(connection, transaction, operation.OperationId))
             : AssetPreparationAcceptance.ReadAccepted(connection, transaction, operation.OperationId, false).Result;
+    }
+
+    internal sealed class ImportToolLeases : IDisposable
+    {
+        internal List<IDisposable> Held { get; } = [];
+        public void Dispose()
+        {
+            for (var index = Held.Count - 1; index >= 0; index--) Held[index].Dispose();
+        }
     }
 
     private static AutomationImportResult Published(AutomationChangeResult result) =>

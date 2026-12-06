@@ -13,6 +13,8 @@ public sealed record EmulatorInstance(string Identity, string DisplayName, strin
 {
     /// <summary>The provider's stable selection ID includes the physical installation and vendor instance selector.</summary>
     public string? TargetId { get; init; }
+    /// <summary>Vendor-observed running state, when the inventory source reports it.</summary>
+    public bool? IsRunning { get; init; }
 }
 /// <summary>An empty list is a successful observation rather than proof of a ready device.</summary>
 public sealed record EmulatorEnumeration(string State, IReadOnlyList<EmulatorInstance> Instances);
@@ -35,6 +37,8 @@ public sealed record EmulatorLayout(string Vendor, string DisplayName, IReadOnly
     public IReadOnlyList<string> EnumerationArguments { get; init; } = [];
     /// <summary>Configuration discovery filters declared extensions within captured roots.</summary>
     public IReadOnlyList<string> ConfigurationExtensions { get; init; } = [];
+    /// <summary>When set, read this path under each immediate child of a declared configuration directory.</summary>
+    public string? InstanceConfigurationPath { get; init; }
 }
 /// <summary>A location relative to an admitted installation or captured configuration's directory.</summary>
 public sealed record EmulatorInstanceLocation(string? ConfigurationId, string RelativePath);

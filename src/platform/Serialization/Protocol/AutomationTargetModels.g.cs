@@ -18,7 +18,8 @@ public sealed record AutomationTarget
     public required bool LaunchByHost { get; init; }
     /// <summary>Schema field <c>waitSeconds</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("waitSeconds")]
-    public required long WaitSeconds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? WaitSeconds { get; init; }
     /// <summary>Schema field <c>forceCloseAtEnd</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("forceCloseAtEnd")]
     public required bool ForceCloseAtEnd { get; init; }
@@ -36,29 +37,16 @@ public sealed record AutomationTarget
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AutomationTargetAndroid
 {
-    /// <summary>Schema field <c>driver</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("driver")]
-    public required string Driver { get; init; }
-    /// <summary>Schema field <c>emulator</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("emulator")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public EmulatorTargetSelection? Emulator { get; init; }
-    /// <summary>Schema field <c>tool</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("tool")]
-    public required AutomationPathsPortablePath Tool { get; init; }
-    /// <summary>Schema field <c>screenshotTool</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("screenshotTool")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public AutomationPathsPortablePath? ScreenshotTool { get; init; }
-    /// <summary>Schema field <c>endpoint</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("endpoint")]
-    public required string Endpoint { get; init; }
+    /// <summary>Schema field <c>emulatorInstanceId</c>; constraints are owned by automation-target.schema.json.</summary>
+    [JsonPropertyName("emulatorInstanceId")]
+    public required string EmulatorInstanceId { get; init; }
+    /// <summary>Schema field <c>waitSeconds</c>; constraints are owned by automation-target.schema.json.</summary>
+    [JsonPropertyName("waitSeconds")]
+    public required long WaitSeconds { get; init; }
     /// <summary>Schema field <c>package</c>; constraints are owned by automation-target.schema.json.</summary>
     [JsonPropertyName("package")]
-    public required string Package { get; init; }
-    /// <summary>Schema field <c>startArguments</c>; constraints are owned by automation-target.schema.json.</summary>
-    [JsonPropertyName("startArguments")]
-    public required IReadOnlyList<string> StartArguments { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Package { get; init; }
 }
 
 /// <summary>Wire shape from automation-target.schema.json; validate the schema before use.</summary>

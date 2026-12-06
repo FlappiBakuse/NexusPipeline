@@ -32,7 +32,7 @@ internal sealed class RuntimeConfigStore : IDisposable
     internal const string PendingFile = ".commit-pending.json";
     private const string RevisionFile = ".revision.json";
     internal static readonly string[] Names = ["settings.json", "interface.json", "notifications.json",
-        "roots.json", "accounts.json", "scripts.json", "bindings.json", "queues.json", "schedules.json"];
+        .. AutomationConfigStore.Files];
     private static readonly ConcurrentDictionary<string, object> Gates = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConditionalWeakTable<SqliteTransaction, DatabasePublication> Publications = new();
     private readonly object _gate;
@@ -96,6 +96,7 @@ internal sealed class RuntimeConfigStore : IDisposable
                 "settings.json" => RuntimeDocumentFile.Encode(HostSettings.Default),
                 "interface.json" => InterfacePreferences.InitialBytes(_instance.InstanceId),
                 NotificationConfigDocument.FileName => RuntimeDocumentFile.Encode(NotificationConfigDocument.Empty),
+                "emulators.json" => RuntimeDocumentFile.Encode(AutomationConfigStore.EmulatorDocument.Empty),
                 _ => RuntimeDocumentFile.Encode(Array.Empty<object>())
             }, StringComparer.Ordinal);
             Publish(defaults.ToDictionary(pair => pair.Key, pair => (byte[]?)pair.Value), new Dictionary<string, Content>(), default, null, false);

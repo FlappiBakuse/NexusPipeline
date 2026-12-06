@@ -30,7 +30,7 @@ internal sealed class InstalledEmulatorPort(PreparedExtensionActivation source, 
             var result = await inner.DiscoverAsync(inventory, supportsAndroid, lifetime.Token).ConfigureAwait(false);
             use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested(); return result;
         }
-        public EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string endpoint, bool supportsAndroid)
+        public EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string? endpoint, bool supportsAndroid)
         {
             using var use = consumption.Begin();
             var result = inner.Select(sources, targetId, endpoint, supportsAndroid); use.RequireCurrent(); return result;

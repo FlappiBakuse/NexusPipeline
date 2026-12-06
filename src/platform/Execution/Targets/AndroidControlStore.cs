@@ -190,13 +190,13 @@ internal sealed class AndroidControlStore : IDisposable
 
     internal void RequireLive() { _lease.VerifyHeld(_instance); _root.VerifyHeld(); _prepared.RequireLive(); }
 
-    internal ValueTask RequireTargetAsync(CancellationToken cancellation, bool beforeConnect)
+    internal ValueTask RequireTargetAsync(CancellationToken cancellation, bool beforeConnect, bool managerCommand = false)
     {
         RequireLive(); var step = _prepared.Total.Plan.ReadWire().Steps.Single(value => value.StepId == _stepId);
         if (step.Target?.Android?.Emulator is not { } emulator) return ValueTask.CompletedTask;
         var waitForRunning = beforeConnect && step.Target.WaitSeconds > 0 && ExecutionAndroidCommands.SupportsDevicePower(emulator);
         return (_prepared.Emulators ?? throw new IOException("emulator_runtime_owner_unavailable"))
-            .RequireRuntimeAsync(step.Target.Android, Guid.Parse(step.ScriptId), cancellation, waitForRunning);
+            .RequireRuntimeAsync(step.Target.Android, Guid.Parse(step.ScriptId), cancellation, waitForRunning, managerCommand);
     }
 
     internal void RequireUnregistered(AndroidControlProcess node, OwnedWorkerJob job) =>

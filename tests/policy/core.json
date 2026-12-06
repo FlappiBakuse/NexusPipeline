@@ -37,7 +37,7 @@
     "NexusPipeline.CoreTests.JudgementGenerationTests",
     "NexusPipeline.CoreTests.LauncherFactsTests",
     "NexusPipeline.CoreTests.ManualWorkTests",
-    "NexusPipeline.CoreTests.MuMuScreenshotTests",
+    "NexusPipeline.CoreTests.EmulatorCatalogTests",
     "NexusPipeline.CoreTests.NativeClientTests",
     "NexusPipeline.CoreTests.OwnSecretTests",
     "NexusPipeline.CoreTests.PayloadCompletionTests",

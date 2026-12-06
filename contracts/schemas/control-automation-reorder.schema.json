@@ -9,8 +9,12 @@
     "version": {"const": 1},
     "operationId": {"$ref": "common.schema.json#/$defs/uuid"},
     "expectedCatalogRevision": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-    "kind": {"enum": ["script", "user", "queue"]},
+    "kind": {"enum": ["script", "user", "queue", "emulatorGroup", "emulatorInstance"]},
+    "groupId": {"$ref": "common.schema.json#/$defs/uuid"},
     "ids": {"type": "array", "minItems": 1, "maxItems": 4096, "uniqueItems": true,
       "items": {"$ref": "common.schema.json#/$defs/uuid"}}
-  }
+  },
+  "if": {"properties": {"kind": {"const": "emulatorInstance"}}},
+  "then": {"required": ["groupId"]},
+  "else": {"not": {"required": ["groupId"]}}
 }

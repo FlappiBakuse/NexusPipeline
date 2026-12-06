@@ -25,6 +25,10 @@ public sealed record ControlAutomationReorder
     /// <summary>Schema field <c>kind</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("kind")]
     public required string Kind { get; init; }
+    /// <summary>Schema field <c>groupId</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
+    [JsonPropertyName("groupId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GroupId { get; init; }
     /// <summary>Schema field <c>ids</c>; constraints are owned by control-automation-reorder.schema.json.</summary>
     [JsonPropertyName("ids")]
     public required IReadOnlyList<string> Ids { get; init; }

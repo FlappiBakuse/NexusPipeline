@@ -18,7 +18,7 @@ public sealed class AutomationExchangeTests
         "arguments":["--read-only"],"configurationPaths":[],"logPaths":[],"adapterResources":[],
         "limits":{"maximumAttempts":1,"stallTimeoutSeconds":60,"totalTimeoutSeconds":600},
         "updateConfigurationAtFinish":true,"judgement":{"successKeywords":["完成"],"failureKeywords":["失败"],"language":"keywords"}}],
-        "users":[],"bindings":[],"queues":[],"schedules":[],"attachments":[]}
+        "users":[],"bindings":[],"queues":[],"schedules":[],"emulatorGroups":[],"emulatorInstances":[],"attachments":[]}
         """;
 
     [Fact(DisplayName = "Portable Template Preserves Unicode Relative Paths And Arguments")]

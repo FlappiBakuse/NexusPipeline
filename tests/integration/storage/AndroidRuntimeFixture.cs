@@ -41,7 +41,7 @@ internal sealed class AndroidRuntimeFixture : IDisposable
         string? stdout = null, string? stderr = null, int exitCode = 0, bool hang = false, string? overflowAction = null,
         string? serverAction = null, bool hooks = false, int mainExit = 0, int waitSeconds = 15, string? failAction = null, bool mumu = false,
         bool mainWait = false, bool postWait = false, bool sharedOutput = false, bool accept = true, bool capture = false, string? captureMode = null,
-        bool pairedCapture = false, int stopSeconds = 60, bool importConfiguration = false)
+        bool pairedCapture = false, int stopSeconds = 60, bool importConfiguration = false, string? targetPackage = Package)
     {
         var captureRuntime = capture ? new ExecutionJudgementRuntime(Environment.GetEnvironmentVariable("NEXUS_TEST_HOST_EXE") ??
             throw new IOException("capture_fixture_host_missing"), Environment.GetEnvironmentVariable("NEXUS_TEST_PYTHON_EXE")) : null;
@@ -84,22 +84,22 @@ internal sealed class AndroidRuntimeFixture : IDisposable
             ImmutableArray<string> Arguments(string role, int code) =>
                 ["execution-hook", role, Marker, configuration && hooks ? Source.Configuration : "-", code.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     (role == "main" && mainWait || role == "post" && postWait).ToString()];
+            var (emulatorGroup, emulatorInstance) = EmulatorRegistrationFixture.Adb(image, Endpoint);
             var script = catalog.Scripts.Single(item => item.Id == Source.ScriptId) with
             {
                 RootId = mainRoot.Id, Executable = new(mainRoot.Id, Path.GetFileName(main)), Arguments = Arguments("main", mainExit),
                 LogPaths = sharedOutput ? [new(catalog.Roots.Single(item => item.Path == Path.GetDirectoryName(Source.Log)).Id, Path.GetFileName(Source.Log))] : [],
                 ConfigurationPaths = configuration ? catalog.Scripts.Single(item => item.Id == Source.ScriptId).ConfigurationPaths : [],
                 Limits = new(1, 30, 600), Judgement = new(AutomationJudgementLanguage.Keywords, ["done"], ["failed"], null),
-                Target = new(AutomationTargetKind.Android, launch, waitSeconds, forceClose, null,
-                    new(mumu ? AutomationAndroidDriver.Mumu : AutomationAndroidDriver.GenericAdb, new(root.Id, Path.GetFileName(image)), Endpoint, Package, ["-n", Package + "/.Main"])
-                    { ScreenshotTool = pairedImage is null ? null : new(root.Id, "paired ADB 独立/" + Path.GetFileName(pairedImage)) })
+                Target = new(AutomationTargetKind.Android, launch, 0, forceClose, null, new(emulatorInstance.Id, waitSeconds, targetPackage))
             };
             var binding = catalog.Bindings.Single(item => item.Id == Source.BindingA) with
             {
                 PreHook = hooks ? new(new(mainRoot.Id, Path.GetFileName(main)), Arguments("pre", 0)) : null,
                 PostHook = hooks ? new(new(mainRoot.Id, Path.GetFileName(main)), Arguments("post", 0)) : null
             };
-            var changes = new AutomationChanges(catalog.Revision, [root, mainRoot], [script], [], [binding], [], [], []);
+            var changes = new AutomationChanges(catalog.Revision, [root, mainRoot], [script], [], [binding], [], [], [])
+                { EmulatorGroups = [emulatorGroup], EmulatorInstances = [emulatorInstance] };
             Source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, DateTimeOffset.UtcNow);
             LiveMedia = new(Source.Instance.InstanceId);
             Consumer = new(Source.Instance, Source.Database, new(), Source.Lease, Base.Resources, Base.Index, Base.Inbox, liveMedia: LiveMedia, terminalObserver: null, configurationFactory: null);

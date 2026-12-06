@@ -7,5 +7,5 @@ public static class SdkIdentity
     /// <summary>SDK package version, independent of Host and format versions.</summary>
     public const string Version = "0.1.0";
     /// <summary>SHA256 of the public semantic schema and compiled API description.</summary>
-    public const string ContractFingerprint = "296d8371fe8c9d2578ed0780d086a11d1f7407166ca410222f7f446159aacb0b";
+    public const string ContractFingerprint = "ec774e87eb2f7cd11dae3f061155b2fea6cf970a6ddbca6994c0632f77101a5d";
 }

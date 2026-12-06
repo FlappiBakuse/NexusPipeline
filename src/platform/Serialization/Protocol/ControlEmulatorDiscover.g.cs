@@ -16,13 +16,12 @@ public sealed record ControlEmulatorDiscover
     /// <summary>Schema field <c>version</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("version")]
     public required long Version { get; init; }
-    /// <summary>Schema field <c>scriptId</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
-    [JsonPropertyName("scriptId")]
-    public required string ScriptId { get; init; }
     /// <summary>Schema field <c>expectedCatalogRevision</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("expectedCatalogRevision")]
-    public required long ExpectedCatalogRevision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ExpectedCatalogRevision { get; init; }
     /// <summary>Schema field <c>rootIds</c>; constraints are owned by control-emulator-discover.schema.json.</summary>
     [JsonPropertyName("rootIds")]
-    public required IReadOnlyList<string> RootIds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? RootIds { get; init; }
 }

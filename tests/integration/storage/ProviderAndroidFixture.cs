@@ -39,12 +39,12 @@ internal sealed class ProviderAndroidFixture(ProviderRuntimeFixture runtime, str
             }));
             var catalog = source.Definitions.Read();
             var root = new AutomationRoot(Guid.NewGuid(), 0, "Owned provider Android tool", AutomationRootKind.External, directory);
+            var (group, emulator) = EmulatorRegistrationFixture.Adb(image, "127.0.0.1:16384");
             var script = catalog.Scripts.Single(value => value.Id == source.OtherScriptId) with {
-                Target = new(AutomationTargetKind.Android, false, 10, false, null,
-                    new(mumu ? AutomationAndroidDriver.Mumu : AutomationAndroidDriver.GenericAdb, new(root.Id, Path.GetFileName(image)), "127.0.0.1:16384", "com.nexus.fixture", ["-n", "com.nexus.fixture/.Main"])
-                    { ScreenshotTool = mumu ? new(root.Id, "paired-adb/" + Path.GetFileName(image)) : null })
+                Target = new(AutomationTargetKind.Android, false, 0, false, null, new(emulator.Id, 10, "com.nexus.fixture"))
             };
-            var changes = new AutomationChanges(catalog.Revision, [root], [script], [], [], [], [], []);
+            var changes = new AutomationChanges(catalog.Revision, [root], [script], [], [], [], [], [])
+                { EmulatorGroups = [group], EmulatorInstances = [emulator] };
             source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "provider-android-fixture", changes), changes, DateTimeOffset.UtcNow);
             if (mumu)
             {

@@ -8,7 +8,7 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Emulation;
 
-internal sealed record EmulatorRoot(Guid Id, string Name, string Path, bool IsDeclared);
+internal sealed record EmulatorRoot(Guid Id, string Name, string Path, bool IsDeclared, bool IsInstallationCandidate);
 
 [SupportedOSPlatform("windows")]
 internal static class EmulatorRoots
@@ -22,21 +22,36 @@ internal static class EmulatorRoots
         {
             var path = PhysicalPathPolicy.NormalizeWithoutLinks(root.Path);
             if (!Directory.Exists(path)) throw new IOException("emulator_root_missing");
-            result[path] = new(root.Id, root.Name, path, true);
+            result[path] = new(root.Id, root.Name, path, true, false);
         }
-        var automatic = (registry ?? (() => RegistryRoots(layouts ?? [])))()
-            .Append(sharedDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
-        if (desktop is not null) automatic = automatic.Concat([desktop.InstallRoot, desktop.EngineRoot, desktop.GuestRoot]);
-        foreach (var candidate in automatic)
+        var installations = (registry ?? (() => RegistryRoots(layouts ?? [])))();
+        var shared = sharedDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var data = new List<string> { shared };
+        if (registry is null && layouts?.Any(layout => layout.Vendor.Equals("MuMu", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            installations = installations.Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Netease", "MuMu"));
+            data.Add(Path.Combine(shared, "Netease", "MuMuPlayer"));
+        }
+        if (desktop is not null)
+        {
+            installations = installations.Append(desktop.InstallRoot);
+            data.AddRange([desktop.EngineRoot, desktop.GuestRoot]);
+        }
+        foreach (var (candidate, installation) in installations.Select(path => (path, true)).Concat(data.Select(path => (path, false))))
         {
             try
             {
                 if (!Path.IsPathFullyQualified(candidate)) continue;
                 var path = PhysicalPathPolicy.NormalizeWithoutLinks(candidate);
-                if (!Directory.Exists(path) || Path.GetDirectoryName(path) is null || result.ContainsKey(path)) continue;
+                if (!Directory.Exists(path) || Path.GetDirectoryName(path) is null) continue;
+                if (result.TryGetValue(path, out var prior))
+                {
+                    if (installation) result[path] = prior with { IsInstallationCandidate = true };
+                    continue;
+                }
                 var identity = PhysicalObjectIdentity.Read(path);
                 var id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("nexus.emulator.root/1\n" + path + "\n" + identity))[..16]);
-                result.Add(path, new(id, Path.GetFileName(path), path, false));
+                result.Add(path, new(id, Path.GetFileName(path), path, false, installation));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
         }
@@ -65,10 +80,14 @@ internal static class EmulatorRoots
                             layout.InstallHints.Any(value => label.Contains(value, StringComparison.OrdinalIgnoreCase))).ToArray();
                         if (entry is null || matching.Length == 0) continue;
                         if (entry.GetValue("InstallLocation") is string path && !string.IsNullOrWhiteSpace(path)) result.Add(path);
-                        else if (matching.Any(layout => layout.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase)) &&
-                                 entry.GetValue("DisplayIcon") is string icon &&
-                                 DisplayIconRoot(icon, ["dnplayer.exe"]) is { } directory)
-                            result.Add(directory);
+                        else if (entry.GetValue("DisplayIcon") is string icon)
+                        {
+                            if (matching.Any(layout => layout.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase)) &&
+                                DisplayIconRoot(icon, ["dnplayer.exe"]) is { } ldplayer) result.Add(ldplayer);
+                            if (matching.Any(layout => layout.Vendor.Equals("MuMu", StringComparison.OrdinalIgnoreCase)) &&
+                                DisplayIconRoot(icon, ["MuMuNxMain.exe", "MuMuManager.exe"]) is { } mumu &&
+                                Path.GetDirectoryName(mumu) is { } parent) result.Add(parent);
+                        }
                     }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }

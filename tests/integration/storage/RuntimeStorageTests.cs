@@ -319,6 +319,9 @@ public sealed class RuntimeStorageTests
                 Assert.Equal("ok", query.ExecuteScalar());
                 query.CommandText = "SELECT started_at_utc_ticks FROM binding_history_successes WHERE run_id=$run;";
                 Assert.Equal(start.AddMinutes(1).UtcTicks, query.ExecuteScalar());
+                query.CommandText = "SELECT business_outcome FROM script_run_records WHERE run_id=$run AND script_id=$script;";
+                query.Parameters.AddWithValue("$script", script.ToString("D"));
+                Assert.Equal((long)BusinessOutcome.Succeeded, query.ExecuteScalar());
             }
             Assert.StartsWith("data/logs/runs/" + start.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), summaryPath);
             using (var restored = JsonDocument.Parse(await client.GetStringAsync($"/control/v1/records/{run:D}/attempts/{facts.AttemptId:D}/report")))
@@ -328,6 +331,12 @@ public sealed class RuntimeStorageTests
                     .GetProperty("finalAttempt").GetProperty("runId").GetGuid());
             using (var restoredRecord = JsonDocument.Parse(await client.GetStringAsync($"/control/v1/records/{run:D}")))
                 Assert.Equal(run, restoredRecord.RootElement.GetProperty("finalAttempt").GetProperty("runId").GetGuid());
+            using (var chart = JsonDocument.Parse(await client.GetStringAsync($"/control/v1/records/summary/scripts/days?scriptIds={script:D}")))
+            {
+                var item = Assert.Single(chart.RootElement.GetProperty("items").EnumerateArray());
+                Assert.Equal(script, item.GetProperty("scriptId").GetGuid());
+                Assert.Equal(1, item.GetProperty("succeeded").EnumerateArray().Sum(point => point.GetInt64()));
+            }
             var tailPath = $"/control/v1/records/{run:D}/attempts/{facts.AttemptId:D}/logs/step-1/main/tail?maximumBytes=6";
             using var httpTail = JsonDocument.Parse(await client.GetStringAsync(tailPath));
             AssertTail(httpTail.RootElement, "octets");

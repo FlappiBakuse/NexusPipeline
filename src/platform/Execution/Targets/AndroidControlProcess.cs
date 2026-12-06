@@ -68,7 +68,10 @@ internal sealed class AndroidControlProcess : IDisposable
 
     internal async Task StartAsync(CancellationToken cancellation)
     {
-        await _store.RequireTargetAsync(cancellation, beforeConnect: Request.Action == ExecutionAndroidAction.Connect).ConfigureAwait(false);
+        var request = Request;
+        await _store.RequireTargetAsync(cancellation, beforeConnect: request.Action == ExecutionAndroidAction.Connect,
+            managerCommand: request.ManagedMuMuIndex is not null || request.Action is ExecutionAndroidAction.LaunchDevice or
+                ExecutionAndroidAction.Shutdown).ConfigureAwait(false);
         cancellation.ThrowIfCancellationRequested();
         lock (_gate)
         {

@@ -1,4 +1,5 @@
 using NexusPipeline.Core.Control;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Automation;
 using NexusPipeline.Host.Control.Configuration;
 using NexusPipeline.Host.Control.Notifications;
@@ -60,7 +61,7 @@ internal sealed class AutomationControl(ControlAuthentication authority, Automat
             var query = new ControlQueryValues(context.Request.Query); query.Validate(256);
             using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             var command = codec.ReadParsed(body.Root);
-            return Results.Json(useCases.Change(request, command, null, null), NotificationUseCases.Json);
+            return Change(request, command, null);
         });
         app.MapPost("/control/v1/automation/reorder", async (HttpContext context) =>
         {
@@ -81,9 +82,15 @@ internal sealed class AutomationControl(ControlAuthentication authority, Automat
                 values.GetArrayLength() is < 1 or > 32)
                 throw new ControlRequestException(400, "configuration_draft_selection_invalid");
             var ids = values.EnumerateArray().Select(value => ControlRequestBody.Uuid(value)).ToArray();
-            return Results.Json(useCases.Change(request, codec.ReadParsed(change), ids, drafts ??
-                throw new ControlRequestException(503, "configuration_draft_unavailable")), NotificationUseCases.Json);
+            if (drafts is null) throw new ControlRequestException(503, "configuration_draft_unavailable");
+            return Change(request, codec.ReadParsed(change), ids);
         });
+    }
+    private IResult Change(AuthenticatedControlRequest request, AutomationControlChange command, IReadOnlyList<Guid>? ids)
+    {
+        try { return Results.Json(useCases.Change(request, command, ids, drafts), NotificationUseCases.Json); }
+        catch (EmulatorInUseException error)
+        { return ControlErrors.EmulatorInUse(error, request.Visible().Any(item => item.Id == ControlCapability.AutomationRead)); }
     }
 }
 

@@ -286,20 +286,6 @@ public sealed class AutomationHookTests
 
 public sealed class AutomationTargetTests
 {
-    [Theory]
-    [InlineData("custom-engine", true)]
-    [InlineData("engine.variant-2", true)]
-    [InlineData("../engine", false)]
-    [InlineData("", false)]
-    public void AcceptsProviderVendor(string vendor, bool valid)
-    {
-        var root = Guid.NewGuid();
-        var target = new AutomationTarget(AutomationTargetKind.Android, true, 10, false, null,
-            new(AutomationAndroidDriver.GenericAdb, new(root, "device.exe"), "127.0.0.1:5555", "test.game", [])
-            { Emulator = new(vendor, root, new string('a', 64), new string('b', 64), "arbitrary-provider", "devices") });
-        var error = Record.Exception(() => AutomationTargetPolicy.Validate(target, new HashSet<Guid> { root }));
-        if (valid) Assert.Null(error); else Assert.IsType<AutomationDefinitionException>(error);
-    }
     [Theory(DisplayName = "Invalid Targets Cannot Enter The Definition Graph")]
     [InlineData("root")]
     [InlineData("escape")]
@@ -320,7 +306,7 @@ public sealed class AutomationTargetTests
             "wildcard" => target with { Pc = target.Pc! with { ReadyExecutable = new(root, "*.exe") } },
             "ready-script" => target with { Pc = target.Pc! with { ReadyExecutable = new(root, "game.cmd") } },
             "missing-kind" => target with { Pc = null },
-            "both-kinds" => target with { Android = new(AutomationAndroidDriver.GenericAdb, new(root, "adb.exe"), "127.0.0.1:5555", "test.game", []) },
+            "both-kinds" => target with { Android = new(Guid.NewGuid(), 30, "test.game") },
             "wait" => target with { WaitSeconds = -1 },
             "arguments" => target with { Pc = target.Pc! with { Arguments = default } },
             _ => throw new InvalidOperationException()
@@ -329,20 +315,15 @@ public sealed class AutomationTargetTests
             AutomationTargetPolicy.Validate(target, new HashSet<Guid> { root })).Message);
     }
 
-    [Theory(DisplayName = "Android Definitions Require An Explicit Endpoint And A Literal Package")]
-    [InlineData("127.0.0.1:5555", "test.game", true)]
-    [InlineData("[::1]:5555", "test.game", true)]
-    [InlineData("device.local:5555", "test.game", true)]
-    [InlineData("device.local", "test.game", false)]
-    [InlineData("user@device.local:5555", "test.game", false)]
-    [InlineData("device.local:5555/path", "test.game", false)]
-    [InlineData("device.local:5555", "test.game;id", false)]
-    public void RequiresExplicitEndpoints(string endpoint, string package, bool valid)
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("test.game", true)]
+    [InlineData("test.game;id", false)]
+    public void ValidatesOptionalPackage(string? package, bool valid)
     {
-        var root = Guid.NewGuid();
-        var target = new AutomationTarget(AutomationTargetKind.Android, true, 10, false, null,
-            new(AutomationAndroidDriver.GenericAdb, new(root, "adb.exe"), endpoint, package, []));
-        var error = Record.Exception(() => AutomationTargetPolicy.Validate(target, new HashSet<Guid> { root }));
+        var target = new AutomationTarget(AutomationTargetKind.Android, true, 0, false, null, new(Guid.NewGuid(), 15, package));
+        var error = Record.Exception(() => AutomationTargetPolicy.Validate(target, new HashSet<Guid>()));
         if (valid) Assert.Null(error); else Assert.IsType<AutomationDefinitionException>(error);
     }
 
@@ -366,46 +347,4 @@ public sealed class AutomationTargetTests
 
     private static AutomationTarget Pc(Guid root) => new(AutomationTargetKind.Pc, true, 30, false,
         new(new(root, "launch.cmd"), ["literal argument"], new(root, "game.exe"), AutomationPcReadiness.VisibleWindow), null);
-}
-
-public sealed class MuMuScreenshotTests
-{
-    [Theory(DisplayName = "Only An Explicit Mu Mu Executable Inside A Declared Literal Root Can Be The Paired Screenshot Tool")]
-    [InlineData("generic")]
-    [InlineData("unknownRoot")]
-    [InlineData("escape")]
-    [InlineData("script")]
-    [InlineData("wildcard")]
-    public void RequiresExplicitTool(string damage)
-    {
-        var root = Guid.NewGuid();
-        var android = new AutomationAndroidTarget(AutomationAndroidDriver.Mumu, new(root, "manager.exe"),
-            "127.0.0.1:16384", "com.nexus.fixture", []) { ScreenshotTool = new(root, "paired/adb.exe") };
-        android = damage switch
-        {
-            "generic" => android with { Driver = AutomationAndroidDriver.GenericAdb },
-            "unknownRoot" => android with { ScreenshotTool = new(Guid.NewGuid(), "adb.exe") },
-            "escape" => android with { ScreenshotTool = new(root, "../adb.exe") },
-            "script" => android with { ScreenshotTool = new(root, "adb.cmd") },
-            _ => android with { ScreenshotTool = new(root, "*.exe") }
-        };
-        var target = new AutomationTarget(AutomationTargetKind.Android, true, 15, false, null, android);
-        Assert.Throws<AutomationDefinitionException>(() => AutomationTargetPolicy.Validate(target, new HashSet<Guid> { root }));
-    }
-
-    [Fact(DisplayName = "Pairing Adds Its Own Frozen Root Without Making The Optional Mu Mu Tool Mandatory")]
-    public void FreezesOptionalTool()
-    {
-        var manager = Guid.NewGuid(); var screenshot = Guid.NewGuid();
-        var target = new AutomationTarget(AutomationTargetKind.Android, false, 0, false, null,
-            new(AutomationAndroidDriver.Mumu, new(manager, "manager.exe"), "127.0.0.1:16384", "com.nexus.fixture", []));
-        var roots = new HashSet<Guid> { manager, screenshot };
-        AutomationTargetPolicy.Validate(target, roots);
-        Assert.Single(AutomationTargetPolicy.Paths(target));
-        target = target with { Android = target.Android! with { ScreenshotTool = new(screenshot, "adb.exe") } };
-        AutomationTargetPolicy.Validate(target, roots);
-        var frozen = AutomationTargetPolicy.Freeze(target)!;
-        Assert.Equal(target.Android!.ScreenshotTool, frozen.Android!.ScreenshotTool);
-        Assert.Contains(AutomationTargetPolicy.Paths(frozen), path => path.RootId == screenshot);
-    }
 }

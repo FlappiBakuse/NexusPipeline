@@ -43,7 +43,8 @@ internal sealed record ExecutionPlanFixture(string Root, string Image, RuntimeIn
             users = new[] { new { id = userId, name = "Test", order = 0 } },
             bindings = new[] { new { id = bindingId, userId, scriptId, enabled = true, priority = 1,
                 notifyEnabled = false, notificationTaskIds = Array.Empty<string>() } },
-            queues = Array.Empty<object>(), schedules = Array.Empty<object>(), attachments = Array.Empty<object>()
+            queues = Array.Empty<object>(), schedules = Array.Empty<object>(), attachments = Array.Empty<object>(),
+            emulatorGroups = Array.Empty<object>(), emulatorInstances = Array.Empty<object>()
         })!.AsObject();
         var blobs = new RuntimePayloadStore(instance, contracts);
         var content = PersistBundle(root, bundle, blobs);

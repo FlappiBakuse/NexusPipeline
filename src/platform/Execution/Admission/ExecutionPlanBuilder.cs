@@ -143,20 +143,18 @@ public sealed class ExecutionPlanBuilder
                 var configurations = adapter?.Configurations ?? (item.Script.Kind == AutomationKind.Generic ? item.Script.ConfigurationPaths.Select(path =>
                     GenericConfigurationPolicy.RequireSaved(item.Binding, item.Script, path, revisions)).ToArray() :
                     providerInputs.Configurations(item, revisions));
-                PreparedMuMuDiscovery? discovery = null;
-                if (discoveries is not null)
+                NexusPipeline.Platform.Emulation.EmulatorPlanSource? emulator = null;
+                if (!initialize && item.Script.Target?.Android is { } target)
                 {
                     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                    discoveries.TryGetValue(item.Script.Id, out discovery);
+                    var managed = catalog.EmulatorInstances.Single(value => value.Id == target.EmulatorInstanceId);
+                    var vendor = catalog.EmulatorGroups.Single(value => value.Id == managed.GroupId).Vendor;
+                    emulator = vendor == EmulatorVendor.Adb
+                        ? NexusPipeline.Platform.Emulation.EmulatorTargetService.CaptureManual(managed)
+                        : (_emulators ?? throw new IOException("emulator_service_unavailable")).Capture(item.Script, managed, vendor);
+                    emulators.Add(item.Ordinal, emulator);
                 }
-                NexusPipeline.Platform.Serialization.Protocol.EmulatorTargetFrozen? emulator = null;
-                if (!initialize && item.Script.Target?.Android?.Emulator is not null)
-                {
-                    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                    var captured = (_emulators ?? throw new IOException("emulator_service_unavailable")).Capture(item.Script, item.Roots);
-                    emulators.Add(item.Ordinal, captured); emulator = captured.Target;
-                }
-                var input = ExecutionStepInputs.Read(item, configurations, new(_instance, _contracts), lease, _judgementRuntime, discovery, emulator, initialize);
+                var input = ExecutionStepInputs.Read(item, configurations, new(_instance, _contracts), lease, _judgementRuntime, emulator, initialize);
                 if (adapter is not null)
                 {
                     input = input with { Step = input.Step with { ExtensionId = item.Script.ExtensionId, Adapter = adapter.Descriptor, ExclusiveProgram = adapter.ExclusiveProgram ? true : null,
@@ -199,7 +197,7 @@ public sealed class ExecutionPlanBuilder
         var definitions = new AutomationBundleCodec(_contracts).Encode(Subset(catalog, selection), createdAt, default, null);
         var plan = Build(selection, explanation, inputs, definitions, createdAt, settings.Values, origin, captureRuntime) with
         { ExtensionLocks = providerInputs.Locks.Concat(adapted.Where(item => runnable.Contains(item.Key)).SelectMany(item => item.Value.CompilerLocks.Prepend(item.Value.Lock)))
-            .Concat(emulators.Where(item => runnable.Contains(item.Key)).Select(item => item.Value.Lock))
+            .Concat(emulators.Where(item => runnable.Contains(item.Key)).Select(item => item.Value.Lock).OfType<ExecutionPlanExtensionLocksItem>())
             .Where(item => inputs.Values.Any(input => input.Step.ExtensionId == item.ExtensionId || input.Step.Provider?.ExtensionId == item.ExtensionId || input.Step.Adapter?.CompiledProvider == item.ExtensionId || input.Step.Target?.Android?.Emulator?.ExtensionId == item.ExtensionId))
             .Distinct().OrderBy(value => value.ExtensionId, StringComparer.Ordinal).ToArray() };
         var extensionInputs = providerInputs.Manifests.Concat(adapted.Values.SelectMany(value => value.Inputs)).GroupBy(pair => pair.Key, StringComparer.Ordinal)
@@ -398,12 +396,14 @@ public sealed class ExecutionPlanBuilder
     private static AutomationCatalog Subset(AutomationCatalog catalog, ExecutionSelection selection)
     {
         var revisions = selection.SourceRevisions.Select(item => (item.Kind, item.EntityId)).ToHashSet();
+        var scripts = catalog.Scripts.Where(item => revisions.Contains((AutomationDefinitionKind.Script, item.Id))).ToImmutableArray();
+        var (groups, instances) = AutomationBundleCodec.EmulatorClosure(catalog, scripts, onlyReferenced: true);
         return new(catalog.Revision, catalog.Roots.Where(item => revisions.Contains((AutomationDefinitionKind.Root, item.Id))).ToImmutableArray(),
-            catalog.Scripts.Where(item => revisions.Contains((AutomationDefinitionKind.Script, item.Id))).ToImmutableArray(),
+            scripts,
             catalog.Users.Where(item => revisions.Contains((AutomationDefinitionKind.User, item.Id)))
                 .Select(item => item with { BindingOverrides = new() }).ToImmutableArray(),
             selection.Items.Select(item => item.Binding).DistinctBy(item => item.Id).ToImmutableArray(),
-            selection.Queue is null ? [] : [selection.Queue], []);
+            selection.Queue is null ? [] : [selection.Queue], []) { EmulatorGroups = groups, EmulatorInstances = instances };
     }
 
     private static string Utc(DateTimeOffset value) => value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'");

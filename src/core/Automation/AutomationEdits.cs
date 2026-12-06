@@ -42,9 +42,71 @@ public static class AutomationEdits
             throw new AutomationDefinitionException("automation_deletion_reference_conflict");
         schedules = schedules.Where(value => !deletedQueues.Contains(value.QueueId)).ToImmutableArray();
         var next = new AutomationCatalog(checked(current.Revision + 1), roots, scripts, users, bindings, queues, schedules);
+        next = ApplyEmulators(current, next, changes);
         AutomationCatalogPolicy.Validate(next);
         RequireQueueRunModes(current, next, priorQueues);
         return next;
+    }
+
+    private static AutomationCatalog ApplyEmulators(AutomationCatalog current, AutomationCatalog next, AutomationChanges changes)
+    {
+        var groups = Merge(current.EmulatorGroups, changes.EmulatorGroups, changes.Removed, AutomationDefinitionKind.EmulatorGroup,
+            value => value.Id, value => value.Revision, (value, revision) => value with { Revision = revision }).ToList();
+        var instances = Merge(current.EmulatorInstances, changes.EmulatorInstances, changes.Removed, AutomationDefinitionKind.EmulatorInstance,
+            value => value.Id, value => value.Revision, (value, revision) => value with { Revision = revision }).ToList();
+        var removedGroups = Removed(changes, AutomationDefinitionKind.EmulatorGroup);
+        var removedInstances = Removed(changes, AutomationDefinitionKind.EmulatorInstance);
+        removedInstances.UnionWith(current.EmulatorInstances.Where(value => removedGroups.Contains(value.GroupId)).Select(value => value.Id));
+        if (changes.EmulatorInstances.Any(value => removedGroups.Contains(value.GroupId) || removedInstances.Contains(value.Id)))
+            throw new AutomationDefinitionException("automation_deletion_reference_conflict");
+        var references = next.Scripts.Where(value => value.Target?.Android is { } android && removedInstances.Contains(android.EmulatorInstanceId))
+            .Select(value => new EmulatorScriptReference(value.Id, value.Name)).ToImmutableArray();
+        if (!references.IsEmpty) throw new EmulatorInUseException(references);
+        instances.RemoveAll(value => removedInstances.Contains(value.Id));
+        var removedKeys = current.RemovedEmulatorKeys.ToHashSet(StringComparer.Ordinal);
+        removedKeys.UnionWith(current.EmulatorInstances.Where(value => removedInstances.Contains(value.Id))
+            .Select(value => EmulatorCatalogPolicy.DiscoveryKey(value.Identification)).OfType<string>());
+        MergeDiscovered(groups, instances, removedKeys, changes);
+        return next with { EmulatorGroups = groups.OrderBy(value => value.Order).ThenBy(value => value.Id).ToImmutableArray(),
+            EmulatorInstances = instances.OrderBy(value => value.GroupId).ThenBy(value => value.Order).ThenBy(value => value.Id).ToImmutableArray(),
+            RemovedEmulatorKeys = removedKeys.Order(StringComparer.Ordinal).ToImmutableArray() };
+    }
+
+    private static void MergeDiscovered(List<EmulatorGroup> groups, List<ManagedEmulatorInstance> instances, HashSet<string> removed,
+        AutomationChanges changes)
+    {
+        if (changes.MergeEmulators.IsDefault || changes.MergeEmulators.Length > 4096)
+            throw new AutomationDefinitionException("automation_changes_limit");
+        var existing = instances.Where(value => value.Identification?.TargetId is not null)
+            .ToLookup(value => EmulatorCatalogPolicy.DiscoveryKey(value.Identification), StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var candidate in changes.MergeEmulators)
+        {
+            if (candidate is null || candidate.Vendor == EmulatorVendor.Adb || !Enum.IsDefined(candidate.Vendor) ||
+                !EmulatorCatalogPolicy.ValidIdentification(candidate.Vendor, candidate.Identification))
+                throw new AutomationDefinitionException("emulator_discovery_candidate_invalid");
+            var key = EmulatorCatalogPolicy.DiscoveryKey(candidate.Identification)!;
+            if (!seen.Add(key) || removed.Contains(key) && !changes.RestoreRemovedEmulators) continue;
+            var group = groups.FirstOrDefault(value => value.Vendor == candidate.Vendor);
+            if (group is null)
+            {
+                var name = candidate.Vendor switch { EmulatorVendor.Mumu => "MuMu", EmulatorVendor.LdPlayer => "LDPlayer", _ => "BlueStacks" };
+                group = new(Guid.NewGuid(), 1, candidate.Vendor, name, "", groups.Select(value => value.Order).DefaultIfEmpty(-1).Max() + 1);
+                groups.Add(group);
+            }
+            var prior = existing[key].FirstOrDefault();
+            if (prior is null)
+            {
+                var order = instances.Where(value => value.GroupId == group.Id).Select(value => value.Order).DefaultIfEmpty(-1).Max() + 1;
+                instances.Add(new(Guid.NewGuid(), group.Id, 1, candidate.DisplayName, "", order, candidate.Identification));
+            }
+            else if (prior.GroupId == group.Id && prior.Identification.Generation == candidate.Identification.Generation &&
+                prior.Identification != candidate.Identification && !changes.EmulatorInstances.Any(value => value.Id == prior.Id))
+            {
+                instances[instances.IndexOf(prior)] = prior with { Identification = candidate.Identification, Revision = checked(prior.Revision + 1) };
+            }
+            removed.Remove(key);
+        }
     }
 
     private static void RequireQueueRunModes(AutomationCatalog current, AutomationCatalog next,
@@ -116,10 +178,14 @@ public sealed record AutomationImportResult(Guid OperationId, Guid? JournalId, A
 
 public sealed record AutomationReorder(long ExpectedCatalogRevision, AutomationDefinitionKind Kind, ImmutableArray<Guid> Ids)
 {
+    public Guid? GroupId { get; init; }
+
     public void Validate()
     {
         if (ExpectedCatalogRevision is < 0 or > 9007199254740991 ||
-            Kind is not (AutomationDefinitionKind.Script or AutomationDefinitionKind.User or AutomationDefinitionKind.Queue) ||
+            Kind is not (AutomationDefinitionKind.Script or AutomationDefinitionKind.User or AutomationDefinitionKind.Queue or
+                AutomationDefinitionKind.EmulatorGroup or AutomationDefinitionKind.EmulatorInstance) ||
+            (Kind == AutomationDefinitionKind.EmulatorInstance) != GroupId.HasValue || GroupId == Guid.Empty ||
             Ids.IsDefaultOrEmpty || Ids.Length > 4096 || Ids.Contains(Guid.Empty) || Ids.ToHashSet().Count != Ids.Length)
             throw new AutomationDefinitionException("automation_reorder_invalid");
     }
@@ -137,6 +203,13 @@ public sealed record AutomationReorder(long ExpectedCatalogRevision, AutomationD
                 value => value.Id, (value, order) => value with { Order = order, Revision = Advance(value.Revision) }) },
             AutomationDefinitionKind.Queue => catalog with { Revision = revision, Queues = Order(catalog.Queues,
                 value => value.Id, (value, order) => value with { Order = order, Revision = Advance(value.Revision) }) },
+            AutomationDefinitionKind.EmulatorGroup => catalog with { Revision = revision, EmulatorGroups = Order(catalog.EmulatorGroups,
+                value => value.Id, (value, order) => value with { Order = order, Revision = Advance(value.Revision) }) },
+            AutomationDefinitionKind.EmulatorInstance => catalog with { Revision = revision,
+                EmulatorInstances = catalog.EmulatorInstances.Where(value => value.GroupId != GroupId).Concat(
+                    Order(catalog.EmulatorInstances.Where(value => value.GroupId == GroupId).ToImmutableArray(),
+                        value => value.Id, (value, order) => value with { Order = order, Revision = Advance(value.Revision) }))
+                    .OrderBy(value => value.GroupId).ThenBy(value => value.Order).ToImmutableArray() },
             _ => throw new AutomationDefinitionException("automation_reorder_invalid")
         };
     }

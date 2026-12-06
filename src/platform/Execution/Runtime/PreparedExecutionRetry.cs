@@ -32,7 +32,8 @@ internal static class ExecutionRetrySelection
             imported.Scripts.Select(item => item with { Revision = Rev("script", item.Id) }).ToImmutableArray(),
             imported.Users.Select(item => item with { Revision = Rev("user", item.Id) }).ToImmutableArray(),
             imported.Bindings.Select(item => item with { Revision = Rev("binding", item.Id) }).ToImmutableArray(),
-            imported.Queues.Select(item => item with { Revision = Rev("queue", item.Id) }).ToImmutableArray(), []);
+            imported.Queues.Select(item => item with { Revision = Rev("queue", item.Id) }).ToImmutableArray(), []) { EmulatorGroups = imported.EmulatorGroups.Select(value => value with { Revision = 1 }).ToImmutableArray(),
+                EmulatorInstances = imported.EmulatorInstances.Select(value => value with { Revision = 1 }).ToImmutableArray() };
         var selection = ExecutionSelectionPolicy.Select(catalog, settings, request, null);
         if (!selection.Items.Select(item => item.Binding.Id.ToString("D")).SequenceEqual(total.Selection.Select(item => item.BindingId)))
             throw Invalid();

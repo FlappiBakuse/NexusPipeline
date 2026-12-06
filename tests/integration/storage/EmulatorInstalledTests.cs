@@ -31,7 +31,7 @@ public sealed class EmulatorInstalledTests
                 Assert.Equal("discovered", found.State);
                 var source = Assert.Single(found.Sources); var instance = Assert.Single(source.Enumeration.Instances);
                 Assert.Equal(vendor, source.Installation.Vendor); Assert.NotNull(instance.TargetId);
-                Assert.Single(found.Diagnostics, item => item.Code == "emulator_vendor_not_installed");
+                Assert.Equal(2, found.Diagnostics.Count(item => item.Code == "emulator_vendor_not_installed"));
                 var endpoint = "127.0.0.1:" + Assert.Single(instance.CandidatePorts, port => port == inventory.Port);
                 var target = provider.Select(found.Sources, instance.TargetId, endpoint, true);
                 Assert.Equal(instance.TargetId, target.Id);

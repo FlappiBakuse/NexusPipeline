@@ -32,7 +32,7 @@ public sealed class MaaEditorTests
         var source = fixture.Source;
         var directory = Path.Combine(source.Root, "maas-editor");
         Directory.CreateDirectory(Path.Combine(directory, "config", "instances"));
-        InstalledEditorPackage.PrepareImage(directory, "MFAAvalonia.exe");
+        InstalledEditorPackage.PrepareImage(directory, "MaaStellaSora.exe");
         File.WriteAllText(Path.Combine(directory, "interface.json"), "{}");
         File.WriteAllText(Path.Combine(directory, "config/config.json"), "{}");
         if (!missingInstance) File.WriteAllText(Path.Combine(directory, "config/instances/A.json"), "{}");
@@ -45,7 +45,7 @@ public sealed class MaaEditorTests
         var catalog = source.Definitions.Read();
         var root = new AutomationRoot(Guid.NewGuid(), 0, "Controlled Maa editor", AutomationRootKind.Script, directory);
         var script = catalog.Scripts[0] with { Id = Guid.NewGuid(), Revision = 0, Kind = AutomationKind.Specialized,
-            RootId = root.Id, Executable = new(root.Id, "MFAAvalonia.exe"), Arguments = ["--instance", "A"],
+            RootId = root.Id, Executable = new(root.Id, "MaaStellaSora.exe"), Arguments = ["--instance", "A"],
             ConfigurationPaths = [new(root.Id, "appsettings.json")], LogPaths = [],
             ExtensionId = "maas", AdapterResources = [resource], UpdateConfigurationAtFinish = true };
         var binding = new AutomationBinding(Guid.NewGuid(), 0, source.UserA, script.Id, true, 0);

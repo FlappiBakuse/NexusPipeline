@@ -28,7 +28,7 @@
       "additionalProperties": false,
       "required": ["kind", "id", "revision"],
       "properties": {
-        "kind": {"enum": ["root", "script", "user", "binding", "queue", "schedule"]},
+        "kind": {"enum": ["root", "script", "user", "binding", "queue", "schedule", "emulatorGroup", "emulatorInstance"]},
         "id": {"$ref": "common.schema.json#/$defs/uuid"},
         "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
       }

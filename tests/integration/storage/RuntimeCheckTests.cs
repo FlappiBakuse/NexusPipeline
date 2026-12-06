@@ -16,12 +16,12 @@ public sealed class RuntimeCheckTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "runtime-check-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var source = Guid.NewGuid();
-        var tool = new AutomationPath(source, "selected-adb.exe");
+        var (group, emulator) = EmulatorRegistrationFixture.Adb(Path.Combine(root, "selected-adb.exe"), "127.0.0.1:5555");
         var script = new AutomationScript(Guid.NewGuid(), 1, canary, AutomationKind.Generic, source, null,
             new(source, "unused.exe"), [], [], [], new(1, 0, 0), new(AutomationJudgementLanguage.Python, [], [], null))
         { Target = new(AutomationTargetKind.Android, false, 1, false, null,
-            new(AutomationAndroidDriver.GenericAdb, tool, canary, "fixture.package", [])) };
-        var catalog = AutomationCatalog.Empty with { Roots = [new(source, 1, canary, AutomationRootKind.External, root)], Scripts = [script] };
+            new(emulator.Id, 1, "fixture.package")) };
+        var catalog = AutomationCatalog.Empty with { Roots = [new(source, 1, canary, AutomationRootKind.External, root)], Scripts = [script], EmulatorGroups = [group with { Revision = 1 }], EmulatorInstances = [emulator with { Revision = 1 }] };
         var extension = new DiagnosticExtension("fixture-extension", "0.5.0", "managed-code", default, default, default);
         var details = new RuntimeDiagnosticDetails(Environment.Version.ToString(), "X64", "ready", 0, 0, 1, 1, 0, [])
         { Extensions = [extension], OpenConfigurationCount = 1, PendingUpdateCount = 1, PendingExtensionCount = 1 };
@@ -56,6 +56,22 @@ public sealed class RuntimeCheckTests
             Assert.Empty(Directory.GetFiles(root, ".nexus-doctor-*"));
         }
         finally { Environment.SetEnvironmentVariable("PATH", originalPath); }
+    }
+
+    [Theory]
+    [InlineData(EmulatorVendor.Mumu, "nx_main/adb.exe")]
+    [InlineData(EmulatorVendor.LdPlayer, "adb.exe")]
+    [InlineData(EmulatorVendor.BlueStacks, "HD-Adb.exe")]
+    public void RequiresBundledAdbExecutable(EmulatorVendor vendor, string relativePath)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!,
+            "vendor-adb-" + Guid.NewGuid().ToString("N"))).FullName;
+        var identification = new EmulatorIdentification(InstallPath: root);
+        Assert.False(RuntimeChecks.ToolExists(identification, vendor));
+        var tool = Path.Combine(root, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(tool)!);
+        File.WriteAllBytes(tool, []);
+        Assert.True(RuntimeChecks.ToolExists(identification, vendor));
     }
 
     private static string Check(RuntimeDoctorReport report, string id) => report.Details!.Checks.Single(value => value.Id == id).Status;

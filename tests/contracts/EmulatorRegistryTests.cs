@@ -84,7 +84,7 @@ public sealed class EmulatorRegistryTests
         public IReadOnlyList<EmulatorLayout> Layouts => [];
         public EmulatorTargetDescription Describe(EmulatorTarget target) => throw new NotSupportedException();
         public ValueTask<EmulatorDiscoveryResult> DiscoverAsync(IEmulatorInventory inventory, bool supportsAndroid, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string endpoint, bool supportsAndroid) => throw new NotSupportedException();
+        public EmulatorTarget Select(IReadOnlyList<EmulatorSource> sources, string targetId, string? endpoint, bool supportsAndroid) => throw new NotSupportedException();
         public IEmulatorSession Open(IEmulatorHost host, EmulatorTarget target) => throw new NotSupportedException();
     }
 }

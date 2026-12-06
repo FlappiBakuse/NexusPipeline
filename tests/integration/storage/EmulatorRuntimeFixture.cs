@@ -23,7 +23,8 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
     internal ExecutionAdmissionService Admission { get; }
     internal string VmDirectory { get; }
     internal string Adb { get; }
-    internal EmulatorTargetOption Selected { get; }
+    internal DiscoveredEmulatorView Selected { get; }
+    internal ManagedEmulatorInstance Managed { get; }
     internal AttemptAcceptanceResult? Accepted { get; private set; }
     internal AttemptWriterState State => AttemptWriterState.Read(Runtime.Source.Instance, Runtime.Source.Database, new(), Accepted!.JournalId);
     private readonly ExtensionCatalogFixture _catalog;
@@ -52,16 +53,20 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
         var port = runtime.GetProperty("port").GetInt32();
         Device(node => { node["online"] = false; node["endpoint"] = "127.0.0.1:" + port; node["port"] = port; });
         var shared = Path.Combine(source.Root, "shared-emulator-data"); Directory.CreateDirectory(shared);
-        Emulators = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Installed.Roots, Installed.Activator, () => [], shared, null);
+        Emulators = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Installed.Roots, Installed.Activator,
+            () => [Runtime.Directory], shared, null, (layout, root, path) =>
+                layout.Vendor == "LdPlayer" && root == Runtime.Directory && path == Path.Combine(root, control));
         var catalog = source.Definitions.Read();
-        var found = Emulators.DiscoverAsync(source.ScriptId, catalog.Revision, [_rootId], () => { }, default).AsTask().GetAwaiter().GetResult();
-        Assert.True(found.Targets.Any(target => target.Endpoint == "127.0.0.1:" + port), JsonSerializer.Serialize(found));
-        Selected = Assert.Single(found.Targets, target => target.Endpoint == "127.0.0.1:" + port); Assert.Equal(Vendor, Selected.Selection.Vendor);
+        var found = Emulators.DiscoverAsync(catalog.Revision, [_rootId], () => { }, default).AsTask().GetAwaiter().GetResult();
+        var options = found.Vendors.Single(group => group.Vendor == Vendor).Instances;
+        Assert.True(options.Any(target => target.Port == port), JsonSerializer.Serialize(found));
+        Selected = Assert.Single(options, target => target.Port == port);
+        var group = new EmulatorGroup(Guid.NewGuid(), 0, EmulatorVendor.LdPlayer, "LDPlayer", "", 0);
+        Managed = new(Guid.NewGuid(), group.Id, 0, Selected.DisplayName, "", 0, Selected.Identification);
         var script = catalog.Scripts.Single(script => script.Id == source.ScriptId);
-        var android = script.Target!.Android! with { Tool = new(_rootId, adb), Endpoint = Selected.Endpoint,
-            Emulator = new(Vendor, _rootId, Selected.Selection.TargetId, Selected.Selection.Generation,
-                Selected.Selection.ExtensionId, Selected.Selection.ProviderId) };
-        var changes = new AutomationChanges(catalog.Revision, [], [script with { Target = script.Target with { Android = android } }], [], [], [], [], []);
+        var target = script.Target! with { Android = script.Target.Android! with { EmulatorInstanceId = Managed.Id } };
+        var changes = new AutomationChanges(catalog.Revision, [], [script with { Target = target }], [], [], [], [], [])
+            { EmulatorGroups = [group], EmulatorInstances = [Managed] };
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "emulator-fixture", changes), changes, DateTimeOffset.UtcNow);
         Admission = new(source.Instance, source.Database, new(), source.Lease, Runtime.Base.Resources, Runtime.Base.Index,
             Runtime.Base.Inbox, new(60, 6, 7), payloadRoots: Installed.Roots,

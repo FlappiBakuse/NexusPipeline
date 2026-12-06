@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.nexuspipeline.invalid/1/emulator-catalog.schema.json",
+  "$defs": {
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "vendor",
+        "displayName",
+        "remark",
+        "order"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "vendor": {
+          "enum": [
+            "mumu",
+            "ldplayer",
+            "bluestacks",
+            "adb"
+          ]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "remark": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        }
+      }
+    },
+    "instance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "groupId",
+        "displayName",
+        "remark",
+        "order",
+        "identification"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "groupId": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "remark": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        },
+        "identification": {
+          "$ref": "#/$defs/identification"
+        }
+      }
+    },
+    "identification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "extensionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "providerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "installPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32767
+        },
+        "nativeSelector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "targetId": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "generation": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "adbPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32767
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "displayName",
+        "identification"
+      ],
+      "properties": {
+        "vendor": {
+          "enum": [
+            "mumu",
+            "ldplayer",
+            "bluestacks"
+          ]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "identification": {
+          "$ref": "#/$defs/identification"
+        }
+      }
+    }
+  }
+}

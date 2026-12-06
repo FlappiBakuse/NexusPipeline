@@ -298,6 +298,93 @@ public sealed class ImportServiceTests
 
     private static byte[] Encode(Fixture fixture, AutomationImportAttachment? attachment = null) =>
         new AutomationBundleCodec(new()).Encode(fixture.Definitions, DateTimeOffset.UtcNow, selectedAttachments: attachment is null ? [] : [attachment], templateScriptId: default);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RequiresLocalAdbRootAndSameExecutableAtApply(bool withAttachment)
+    {
+        using var fixture = Create();
+        var directory = Directory.CreateDirectory(Path.Combine(fixture.Root, "adb-tools")).FullName;
+        var adb = Path.Combine(directory, "adb.exe");
+        File.WriteAllBytes(adb, [1, 2, 3]);
+        var (group, emulator) = EmulatorRegistrationFixture.Adb(adb, "127.0.0.1:5555");
+        (AutomationImportAttachment Asset, string Path)? asset = withAttachment ? Attachment(fixture) : null;
+        var selectedAssets = asset is { } selected ? new Dictionary<Guid, string> { [selected.Asset.Id] = selected.Path } : new();
+        var bundle = Template(fixture, group, emulator, asset?.Asset);
+        var rootId = AutomationTemplateIdentity.EmulatorToolRootId(emulator.Id);
+        var other = Directory.CreateDirectory(Path.Combine(fixture.Root, "other-tools")).FullName;
+        var unbound = new Dictionary<Guid, string>(fixture.Roots) { [rootId] = other };
+        var operation = Guid.NewGuid();
+        var blocked = fixture.Service.Preview(operation, bundle, unbound, 0);
+        Assert.False(blocked.CanApply);
+        Assert.Contains(blocked.Problems, problem => problem.Code == "automation_import_emulator_tool_unavailable");
+        Assert.Equal("automation_import_source_unavailable", Assert.Throws<AutomationDefinitionException>(() =>
+            fixture.Service.Apply(operation, "fixture", bundle, unbound, 0, blocked.PreviewDigest, selectedAssets, default)).Message);
+
+        var roots = new Dictionary<Guid, string>(fixture.Roots) { [rootId] = directory };
+        var preview = fixture.Service.Preview(operation, bundle, roots, 0);
+        Assert.True(preview.CanApply);
+        Assert.Contains(preview.Paths, path => path.Role == "emulatorAdbExecutable" && path.ResolvedPath == adb && path.IsAvailable);
+        File.WriteAllBytes(adb, [3, 2, 1]);
+        Assert.Equal("automation_import_preview_changed", Assert.Throws<AutomationDefinitionException>(() =>
+            fixture.Service.Apply(operation, "fixture", bundle, roots, 0, preview.PreviewDigest, selectedAssets, default)).Message);
+        preview = fixture.Service.Preview(operation, bundle, roots, 0);
+        File.Move(adb, Path.Combine(directory, "previous.exe"));
+        File.WriteAllBytes(adb, [3, 2, 1]);
+        Assert.Equal("automation_import_preview_changed", Assert.Throws<AutomationDefinitionException>(() =>
+            fixture.Service.Apply(operation, "fixture", bundle, roots, 0, preview.PreviewDigest, selectedAssets, default)).Message);
+
+        preview = fixture.Service.Preview(operation, bundle, roots, 0);
+        var applied = fixture.Service.Apply(operation, "fixture", bundle, roots, 0, preview.PreviewDigest, selectedAssets, default);
+        Assert.Equal(AutomationImportState.Published, applied.State);
+        Assert.Equal(adb, Assert.Single(new AutomationDefinitionStore(fixture.Database).Read().EmulatorInstances).Identification.AdbPath);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void TemplateReusesLocalEmulatorMetadata(bool differentIdentifiers, bool withAttachment)
+    {
+        using var fixture = Create();
+        var (group, emulator) = EmulatorRegistrationFixture.Adb(null, "127.0.0.1:5555");
+        var localGroup = group with { DisplayName = "Local group", Remark = "Keep group note", Order = 4 };
+        var localInstance = emulator with { DisplayName = "Local instance", Remark = "Keep instance note", Order = 6 };
+        var store = new AutomationDefinitionStore(fixture.Database);
+        var edits = new AutomationChanges(0, [], [], [], [], [], [], []) { EmulatorGroups = [localGroup], EmulatorInstances = [localInstance] };
+        store.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "fixture", edits), edits, DateTimeOffset.UtcNow);
+        var saved = store.Read();
+        var importedGroup = differentIdentifiers ? group with { Id = Guid.NewGuid() } : group;
+        var importedInstance = differentIdentifiers ? emulator with { Id = Guid.NewGuid(), GroupId = importedGroup.Id } : emulator;
+        (AutomationImportAttachment Asset, string Path)? asset = withAttachment ? Attachment(fixture) : null;
+        var selectedAssets = asset is { } selected ? new Dictionary<Guid, string> { [selected.Asset.Id] = selected.Path } : new();
+        var bundle = Template(fixture, importedGroup, importedInstance, asset?.Asset);
+        var operation = Guid.NewGuid();
+        var preview = fixture.Service.Preview(operation, bundle, fixture.Roots, saved.Revision);
+        Assert.Empty(preview.Bundle.Definitions.EmulatorGroups);
+        Assert.Empty(preview.Bundle.Definitions.EmulatorInstances);
+        var applied = fixture.Service.Apply(operation, "fixture", bundle, fixture.Roots, saved.Revision, preview.PreviewDigest,
+            selectedAssets, default);
+        Assert.Equal(AutomationImportState.Published, applied.State);
+        var after = store.Read();
+        Assert.Equal(Assert.Single(saved.EmulatorGroups), Assert.Single(after.EmulatorGroups));
+        Assert.Equal(Assert.Single(saved.EmulatorInstances), Assert.Single(after.EmulatorInstances));
+        Assert.Equal(emulator.Id, Assert.Single(after.Scripts).Target!.Android!.EmulatorInstanceId);
+    }
+
+    private static byte[] Template(Fixture fixture, EmulatorGroup group, ManagedEmulatorInstance emulator, AutomationImportAttachment? attachment)
+    {
+        var script = fixture.Definitions.Scripts.Single() with
+        {
+            Target = new(AutomationTargetKind.Android, true, 0, false, null, new(emulator.Id, 5))
+        };
+        var catalog = fixture.Definitions with
+        {
+            Scripts = [script], EmulatorGroups = [group with { Revision = 1 }], EmulatorInstances = [emulator with { Revision = 1 }]
+        };
+        return new AutomationBundleCodec(new()).Encode(catalog, DateTimeOffset.UtcNow, script.Id, attachment is null ? null : [attachment]);
+    }
+
     private static AutomationImportResult Import(Fixture fixture, byte[] input, (AutomationImportAttachment Asset, string Path) attachment, long revision)
     {
         var operation = Guid.NewGuid();

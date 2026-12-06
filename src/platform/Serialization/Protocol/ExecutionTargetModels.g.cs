@@ -53,9 +53,14 @@ public sealed record ExecutionTargetAndroid
     /// <summary>Schema field <c>endpoint</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("endpoint")]
     public required string Endpoint { get; init; }
+    /// <summary>Schema field <c>emulatorInstanceId</c>; constraints are owned by execution-target.schema.json.</summary>
+    [JsonPropertyName("emulatorInstanceId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EmulatorInstanceId { get; init; }
     /// <summary>Schema field <c>package</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("package")]
-    public required string Package { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Package { get; init; }
     /// <summary>Schema field <c>startArguments</c>; constraints are owned by execution-target.schema.json.</summary>
     [JsonPropertyName("startArguments")]
     public required IReadOnlyList<string> StartArguments { get; init; }

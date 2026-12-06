@@ -2,14 +2,14 @@ using NexusPipeline.Core.Automation;
 using NexusPipeline.Extensibility.Protocol;
 using WireTarget = NexusPipeline.Platform.Serialization.Protocol.ExecutionTarget;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Emulation;
 
 namespace NexusPipeline.Platform.Execution;
 
 internal static class ExecutionTargetInputs
 {
     internal static WireTarget? Capture(NexusPipeline.Core.Automation.AutomationTarget? target, IReadOnlyDictionary<Guid, AutomationRoot> roots,
-        RuntimePayloadStore blobs, Guid instanceId, PreparedMuMuDiscovery? discovery,
-        NexusPipeline.Platform.Serialization.Protocol.EmulatorTargetFrozen? emulator, PlanInputLease? inputs)
+        EmulatorPlanSource? emulator, PlanInputLease? inputs)
     {
         if (target is null) return null;
         using var temporary = inputs is null ? new PlanInputLease() : null;
@@ -32,45 +32,29 @@ internal static class ExecutionTargetInputs
             };
         }
         var android = target.Android ?? throw Invalid();
-        if ((android.Emulator is null) != (emulator is null)) throw Invalid();
-        var endpoint = ExecutionAndroidCommands.Endpoint(android.Endpoint);
-        _ = ExecutionAndroidCommands.Generic(endpoint, target.LaunchByHost ? ExecutionAndroidAction.StartApplication :
-            ExecutionAndroidAction.DeviceState, android.StartArguments, android.Package);
-        var manager = ExecutionHookImages.Capture(Resolve(android.Tool), runtime: true, lease);
-        ExecutionTargetAndroidMapping? mapping = null;
-        if (android.Driver == AutomationAndroidDriver.Mumu)
-        {
-            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-            if (discovery is null) throw new IOException("execution_mumu_discovery_required");
-            mapping = discovery.Use(endpoint, manager, proof =>
-            {
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                var saved = MuMuDiscoveryEvidence.RequireMapping(blobs, proof.InfoEvidence, endpoint, manager, proof.Index);
-                if (saved.InstanceId != instanceId) throw new IOException("execution_mumu_instance_unbound");
-                return new ExecutionTargetAndroidMapping
-                {
-                    Index = proof.Index, EndpointPort = new Uri("http://" + endpoint).Port,
-                    InfoEvidence = new() { RelativePath = proof.InfoEvidence.RelativePath,
-                        SizeBytes = proof.InfoEvidence.SizeBytes, Sha256 = proof.InfoEvidence.Sha256 },
-                    ManagerImageSha256 = proof.ManagerImageSha256
-                };
-            });
-        }
+        if (emulator?.InstanceId != android.EmulatorInstanceId) throw Invalid();
+        var package = string.IsNullOrEmpty(android.Package) ? null : android.Package;
+        var arguments = StartArguments(package);
+        _ = ExecutionAndroidCommands.Generic(emulator.Endpoint, package is not null && target.LaunchByHost ?
+            ExecutionAndroidAction.StartApplication : ExecutionAndroidAction.DeviceState, arguments, package);
+        var adb = ExecutionHookImages.Capture(emulator.AdbPath, runtime: true, lease);
         return new()
         {
-            Kind = "android", LaunchByHost = target.LaunchByHost, WaitSeconds = target.WaitSeconds, ForceCloseAtEnd = target.ForceCloseAtEnd,
+            Kind = "android", LaunchByHost = target.LaunchByHost, WaitSeconds = android.WaitSeconds, ForceCloseAtEnd = target.ForceCloseAtEnd,
             Android = new()
             {
-                Driver = android.Driver == AutomationAndroidDriver.Mumu ? "mumu" : "genericAdb", Tool = manager,
-                Endpoint = endpoint, Package = android.Package, StartArguments = android.StartArguments.ToArray(), Mapping = mapping, Emulator = emulator,
-                ScreenshotTool = android.ScreenshotTool is { } screenshot
-                    ? ExecutionHookImages.Capture(Resolve(screenshot), runtime: true, lease) : null
+                Driver = "genericAdb", Tool = adb, Endpoint = emulator.Endpoint, EmulatorInstanceId = android.EmulatorInstanceId.ToString("D"),
+                Package = package, StartArguments = arguments, Emulator = emulator.Target
             }
         };
     }
 
+    private static string[] StartArguments(string? package) => package is null ? [] :
+        ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", package];
+
     internal static void Require(WireTarget? target, NexusPipeline.Platform.Serialization.Protocol.AutomationTarget? definition,
-        IReadOnlyDictionary<string, ExecutionPlanRootBindingsItem> roots)
+        IReadOnlyDictionary<string, ExecutionPlanRootBindingsItem> roots,
+        IReadOnlyDictionary<string, EmulatorCatalogInstance> instances, IReadOnlyDictionary<string, EmulatorCatalogGroup> groups)
     {
         if (definition is null)
         {
@@ -78,7 +62,7 @@ internal static class ExecutionTargetInputs
             return;
         }
         if (target is null || target.Kind != definition.Kind || target.LaunchByHost != definition.LaunchByHost ||
-            target.WaitSeconds != definition.WaitSeconds || target.ForceCloseAtEnd != definition.ForceCloseAtEnd) throw Invalid();
+            target.WaitSeconds != (definition.Android?.WaitSeconds ?? definition.WaitSeconds) || target.ForceCloseAtEnd != definition.ForceCloseAtEnd) throw Invalid();
         if (definition.Pc is { } pc)
         {
             if (target.Pc is not { } frozen || target.Android is not null || frozen.ReadinessMode != pc.ReadinessMode) throw Invalid();
@@ -92,25 +76,25 @@ internal static class ExecutionTargetInputs
         }
         else if (definition.Android is { } android)
         {
-            if (target.Android is not { } frozen || target.Pc is not null || frozen.Driver != android.Driver ||
-                frozen.Tool.Path != ExecutionLaunchInputs.Resolve(android.Tool, roots) ||
-                frozen.Endpoint != ExecutionAndroidCommands.Endpoint(android.Endpoint) || frozen.Package != android.Package ||
-                !frozen.StartArguments.SequenceEqual(android.StartArguments)) throw Invalid();
+            if (target.Android is not { } frozen || target.Pc is not null || frozen.Driver != "genericAdb" ||
+                frozen.EmulatorInstanceId != android.EmulatorInstanceId || frozen.Mapping is not null || frozen.ScreenshotTool is not null ||
+                frozen.Package != (string.IsNullOrEmpty(android.Package) ? null : android.Package) ||
+                !frozen.StartArguments.SequenceEqual(StartArguments(frozen.Package)) ||
+                !instances.TryGetValue(android.EmulatorInstanceId, out var instance) || !groups.TryGetValue(instance.GroupId, out var group)) throw Invalid();
             ExecutionLaunchInputs.RequireImage(frozen.Tool);
-            if ((frozen.Emulator is null) != (android.Emulator is null) || frozen.Emulator is { } emulator && emulator.Selection != android.Emulator) throw Invalid();
-            if ((frozen.ScreenshotTool is null) != (android.ScreenshotTool is null)) throw Invalid();
-            if (frozen.ScreenshotTool is { } screenshot)
+            var source = instance.Identification;
+            if (source.Endpoint is not null && frozen.Endpoint != ExecutionAndroidCommands.Endpoint(source.Endpoint)) throw Invalid();
+            if (group.Vendor == EmulatorCatalogPolicy.Vendor(EmulatorVendor.Adb))
             {
-                if (frozen.Driver != "mumu" || android.ScreenshotTool is null ||
-                    screenshot.Path != ExecutionLaunchInputs.Resolve(android.ScreenshotTool, roots)) throw Invalid();
-                ExecutionLaunchInputs.RequireImage(screenshot);
+                if (frozen.Emulator is not null || source.AdbPath is not null &&
+                    !StringComparer.OrdinalIgnoreCase.Equals(frozen.Tool.Path, PhysicalPathPolicy.NormalizeSyntax(source.AdbPath))) throw Invalid();
             }
-            _ = ExecutionAndroidCommands.Generic(frozen.Endpoint, target.LaunchByHost ? ExecutionAndroidAction.StartApplication :
-                ExecutionAndroidAction.DeviceState, frozen.StartArguments, frozen.Package);
-            if (frozen.Driver == "genericAdb" && frozen.Mapping is not null || frozen.Driver == "mumu" &&
-                (frozen.Mapping is null || frozen.Mapping.ManagerImageSha256 != frozen.Tool.Sha256 ||
-                    frozen.Mapping.EndpointPort != new Uri("http://" + frozen.Endpoint).Port ||
-                    !new Uri("http://" + frozen.Endpoint).IsLoopback)) throw Invalid();
+            else if (frozen.Emulator is not { } vendor || vendor.Selection.EmulatorInstanceId != instance.Id ||
+                vendor.Selection.Vendor != group.Vendor || vendor.Selection.TargetId != source.TargetId ||
+                vendor.Selection.Generation != source.Generation || vendor.ExtensionId != source.ExtensionId || vendor.ProviderId != source.ProviderId)
+                throw Invalid();
+            _ = ExecutionAndroidCommands.Generic(frozen.Endpoint, frozen.Package is not null && target.LaunchByHost ?
+                ExecutionAndroidAction.StartApplication : ExecutionAndroidAction.DeviceState, frozen.StartArguments, frozen.Package);
         }
         else throw Invalid();
     }

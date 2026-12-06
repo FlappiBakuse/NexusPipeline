@@ -76,9 +76,9 @@ public sealed record EmulatorTargetSelection
     /// <summary>Schema field <c>vendor</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("vendor")]
     public required string Vendor { get; init; }
-    /// <summary>Schema field <c>rootId</c>; constraints are owned by emulator-target.schema.json.</summary>
-    [JsonPropertyName("rootId")]
-    public required string RootId { get; init; }
+    /// <summary>Schema field <c>emulatorInstanceId</c>; constraints are owned by emulator-target.schema.json.</summary>
+    [JsonPropertyName("emulatorInstanceId")]
+    public required string EmulatorInstanceId { get; init; }
     /// <summary>Schema field <c>targetId</c>; constraints are owned by emulator-target.schema.json.</summary>
     [JsonPropertyName("targetId")]
     public required string TargetId { get; init; }

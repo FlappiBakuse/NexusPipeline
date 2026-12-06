@@ -21,6 +21,7 @@ internal sealed record BlueStacksDesktopInstallation(string InstallRoot, string 
                 !Path.IsPathFullyQualified(install) || !Path.IsPathFullyQualified(engine)) return null;
             var profile = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!Path.IsPathFullyQualified(profile)) return null;
+            if (!File.Exists(Path.Combine(engine, "Manager", "BstkGlobal.xml"))) engine = Path.Combine(engine, "Engine");
             return new(PhysicalPathPolicy.NormalizeWithoutLinks(Path.TrimEndingDirectorySeparator(install)),
                 PhysicalPathPolicy.NormalizeWithoutLinks(Path.TrimEndingDirectorySeparator(engine)),
                 PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(profile, "BlueStacks_polar", "instances")));
@@ -38,7 +39,8 @@ internal sealed record BlueStacksDesktopInstallation(string InstallRoot, string 
         var indexPath = Path.Combine(EngineRoot, "Manager", "BstkGlobal.xml");
         if (!Directory.Exists(GuestRoot) || !File.Exists(indexPath)) return [];
         var index = source.Config(PhysicalPathPolicy.NormalizeWithoutLinks(indexPath), "Manager/BstkGlobal.xml");
-        string? guest = null;
+        var guests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var configurations = new List<EmulatorConfig>();
         using var bytes = new MemoryStream(index.Bytes.ToArray(), writable: false);
         using var entries = XmlReader.Create(bytes, new() { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 2_097_152 });
         try
@@ -54,13 +56,19 @@ internal sealed record BlueStacksDesktopInstallation(string InstallRoot, string 
                 var expected = Path.Combine(GuestRoot, id, id + ".bstk");
                 if (!string.Equals(machine, expected, StringComparison.OrdinalIgnoreCase) || !File.Exists(machine)) continue;
                 _ = PhysicalPathPolicy.NormalizeWithoutLinks(machine);
-                if (guest is not null) throw new EmulatorException("bluestacks_instance_ambiguous");
-                guest = id;
+                if (!guests.Add(id)) throw new EmulatorException("bluestacks_instance_ambiguous");
+                if (guests.Count > 4096) throw new EmulatorException("emulator_config_count_limit");
+                var relative = id + "/" + id + ".conf";
+                var config = Path.Combine(GuestRoot, relative);
+                if (!File.Exists(config))
+                {
+                    relative = id + ".conf";
+                    config = Path.Combine(GuestRoot, relative);
+                }
+                if (File.Exists(config)) configurations.Add(source.Config(PhysicalPathPolicy.NormalizeWithoutLinks(config), relative));
             }
         }
         catch (XmlException) { throw new EmulatorException("bluestacks_machine_index_invalid"); }
-        if (guest is null) return [];
-        var config = Path.Combine(GuestRoot, guest + ".conf");
-        return File.Exists(config) ? [source.Config(PhysicalPathPolicy.NormalizeWithoutLinks(config), Path.GetFileName(config))] : [];
+        return configurations.OrderBy(value => value.RelativePath, StringComparer.Ordinal).ToArray();
     }
 }

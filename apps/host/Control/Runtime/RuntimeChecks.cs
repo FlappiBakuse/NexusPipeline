@@ -6,6 +6,7 @@ using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Execution.Judgement;
+using NexusPipeline.Platform.Emulation;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Host.Control.Runtime;
@@ -61,9 +62,10 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         var python = catalog.Scripts.Count(value => value.Judgement.Language == AutomationJudgementLanguage.Python);
         checks.Add(new("dependency.python", python == 0 ? "notRequired" : JudgementRuntimeDiscovery.FindPython() is not null ? "pass" : "fail",
             "python.available", python));
-        var targets = catalog.Scripts.Where(value => value.Target?.Kind == AutomationTargetKind.Android)
-            .Select(value => value.Target!.Android!).ToArray();
-        var missing = targets.Count(value => !ToolExists(catalog, value.Tool) || value.ScreenshotTool is { } screenshot && !ToolExists(catalog, screenshot));
+        var selected = catalog.Scripts.Select(value => value.Target?.Android?.EmulatorInstanceId).OfType<Guid>().ToHashSet();
+        var targets = catalog.EmulatorInstances.Where(value => selected.Contains(value.Id)).ToArray();
+        var vendors = catalog.EmulatorGroups.ToDictionary(group => group.Id, group => group.Vendor);
+        var missing = targets.Count(value => !ToolExists(value.Identification, vendors[value.GroupId]));
         checks.Add(new("dependency.adb", targets.Length == 0 ? "notRequired" : missing == 0 ? "pass" : "fail", "adb.selected", missing));
     }
 
@@ -108,14 +110,14 @@ internal sealed class RuntimeChecks(string payloadRoot, int webPort, int? mcpPor
         }
     }
 
-    private static bool ToolExists(AutomationCatalog catalog, AutomationPath path)
+    internal static bool ToolExists(EmulatorIdentification identification, EmulatorVendor vendor)
     {
-        var root = catalog.Roots.Single(value => value.Id == path.RootId).Path;
         try
         {
-            var source = PhysicalPathPolicy.NormalizeWithoutLinks(root);
-            var tool = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(source, path.RelativePath));
-            return tool.StartsWith(source.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && File.Exists(tool);
+            var path = identification.InstallPath is { } installation
+                ? EmulatorVendorInstallation.AdbPath(EmulatorCatalogPolicy.Vendor(vendor), installation)
+                : EmulatorTargetService.ManagedAdbPath(identification.AdbPath);
+            return path is not null && File.Exists(PhysicalPathPolicy.NormalizeWithoutLinks(path));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }

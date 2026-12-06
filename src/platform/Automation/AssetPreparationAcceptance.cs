@@ -53,7 +53,8 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
         {
             var acceptance = OperationRows.Accept(connection, transaction, operation, acceptedAt);
             if (!acceptance.IsNew) return ReadAccepted(connection, transaction, operation.OperationId, false);
-            _ = AutomationEdits.Apply(database.AutomationConfig.Read(connection, transaction).Catalog, bundle.Definitions);
+            var before = database.AutomationConfig.Read(connection, transaction).Catalog;
+            _ = AutomationEdits.Apply(before, ReuseTemplateEmulators(before, bundle));
             VerifyAssetIds(connection, transaction, plan);
             OperationRecoveryStore.RegisterInside(connection, transaction, journal, effects, writer, default);
             DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.automation_imports VALUES($0,$1,0,NULL,'asset_preparation_pending');",
@@ -77,14 +78,25 @@ public sealed class AssetPreparationAcceptance(RuntimeInstance instance, Contrac
 
     internal ParsedAutomationBundle ReadDefinitions(AssetPreparationPlan plan)
     {
+        var bytes = ReadInput(plan);
+        var parsed = new AutomationBundleCodec(contracts).Decode(bytes, SelectedRoots(plan), plan.ExpectedCatalogRevision);
+        return AssetDefinitionRevisions.Restore(AutomationTemplateIdentity.Remap(parsed, Guid.Parse(plan.OperationId)), plan.DefinitionRevisions);
+    }
+
+    internal static AutomationChanges ReuseTemplateEmulators(AutomationCatalog before, ParsedAutomationBundle bundle) =>
+        bundle.IsScriptTemplate ? AutomationImportPreviewer.ReuseTemplateEmulators(before, bundle.Definitions) : bundle.Definitions;
+
+    internal static IReadOnlyDictionary<Guid, string> SelectedRoots(AssetPreparationPlan plan) =>
+        plan.Roots.ToDictionary(value => Guid.Parse(value.SourceRootId), value => value.Path);
+
+    internal byte[] ReadInput(AssetPreparationPlan plan)
+    {
         var blobs = new RuntimePayloadStore(instance, contracts);
         using var input = blobs.OpenVerified(AssetPlanCodec.Reference(plan.Input));
         if (input.Length > StrictJson.MaximumBytes) throw new IOException("asset_preparation_input_size_invalid");
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
-        var selected = plan.Roots.ToDictionary(value => Guid.Parse(value.SourceRootId), value => value.Path);
-        var parsed = new AutomationBundleCodec(contracts).Decode(bytes, selected, plan.ExpectedCatalogRevision);
-        return AssetDefinitionRevisions.Restore(AutomationTemplateIdentity.Remap(parsed, Guid.Parse(plan.OperationId)), plan.DefinitionRevisions);
+        return bytes;
     }
 
     internal static AssetAcceptanceResult ReadAccepted(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, bool isNew)

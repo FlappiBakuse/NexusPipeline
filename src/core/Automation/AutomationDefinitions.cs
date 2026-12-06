@@ -7,7 +7,7 @@ public enum AutomationKind { Generic, Specialized }
 public enum AutomationRootKind { Script, External }
 public enum AutomationJudgementLanguage { Keywords, JavaScript, Python }
 public enum AutomationCompletionAction { None, Shutdown, Hibernate, Restart, Exit }
-public enum AutomationDefinitionKind { Root, Script, User, Binding, Queue, Schedule }
+public enum AutomationDefinitionKind { Root, Script, User, Binding, Queue, Schedule, EmulatorGroup, EmulatorInstance }
 
 public sealed record AutomationPath(Guid RootId, string RelativePath);
 public sealed record AutomationAdapterResource(string ResourceId, int DeclarationIndex, string RelativePath, long DefinitionRevision,
@@ -67,6 +67,10 @@ public sealed record AutomationCatalog(long Revision, ImmutableArray<AutomationR
     ImmutableArray<AutomationBinding> Bindings, ImmutableArray<AutomationQueue> Queues,
     ImmutableArray<AutomationSchedule> Schedules)
 {
+    public ImmutableArray<EmulatorGroup> EmulatorGroups { get; init; } = [];
+    public ImmutableArray<ManagedEmulatorInstance> EmulatorInstances { get; init; } = [];
+    public ImmutableArray<string> RemovedEmulatorKeys { get; init; } = [];
+
     public static AutomationCatalog Empty { get; } = new(0, [], [], [], [], [], []);
 }
 
@@ -74,7 +78,13 @@ public sealed record RemoveAutomationDefinition(AutomationDefinitionKind Kind, G
 public sealed record AutomationChanges(long ExpectedCatalogRevision, ImmutableArray<AutomationRoot> Roots,
     ImmutableArray<AutomationScript> Scripts, ImmutableArray<AutomationUser> Users,
     ImmutableArray<AutomationBinding> Bindings, ImmutableArray<AutomationQueue> Queues,
-    ImmutableArray<AutomationSchedule> Schedules, ImmutableArray<RemoveAutomationDefinition> Removed);
+    ImmutableArray<AutomationSchedule> Schedules, ImmutableArray<RemoveAutomationDefinition> Removed)
+{
+    public ImmutableArray<EmulatorGroup> EmulatorGroups { get; init; } = [];
+    public ImmutableArray<ManagedEmulatorInstance> EmulatorInstances { get; init; } = [];
+    public ImmutableArray<DiscoveredEmulator> MergeEmulators { get; init; } = [];
+    public bool RestoreRemovedEmulators { get; init; }
+}
 
 public sealed class AutomationConflictException() : Exception("automation_revision_conflict");
 public sealed class AutomationDefinitionException(string code) : Exception(code);

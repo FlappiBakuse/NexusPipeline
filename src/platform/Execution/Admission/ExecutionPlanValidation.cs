@@ -13,6 +13,8 @@ internal static class ExecutionPlanSources
     {
         var initialize = ProjectInitializationPlan.IsInitialization(plan);
         var roots = Unique(bundle.Roots, item => item.Id);
+        var emulatorGroups = Unique(bundle.EmulatorGroups, item => item.Id);
+        var emulatorInstances = Unique(bundle.EmulatorInstances, item => item.Id);
         var scripts = Unique(bundle.Scripts, item => item.Id);
         var users = Unique(bundle.Users, item => item.Id);
         var bindings = Unique(bundle.Bindings.Select(binding => NexusPipeline.Platform.Automation.AutomationPolicyCodec.Resolve(
@@ -40,7 +42,7 @@ internal static class ExecutionPlanSources
             if (!scripts.TryGetValue(step.ScriptId, out var script) || !revisions.Contains(("script", step.ScriptId)) ||
                 !physical.ContainsKey(script.RootId)) throw new IOException("execution_script_unbound");
             script = NexusPipeline.Platform.Automation.BindingSourceCodec.Resolve(bundle, step);
-            ValidateStep(plan, step, script, physical);
+            ValidateStep(plan, step, script, physical, emulatorInstances, emulatorGroups);
             if (step.UserId is not null && (!users.ContainsKey(step.UserId) || !bindings.TryGetValue(step.BindingId!, out var binding) ||
                 !binding.Enabled || binding.ScriptId != step.ScriptId || binding.UserId != step.UserId ||
                 !revisions.Contains(("user", step.UserId)) || !revisions.Contains(("binding", step.BindingId!))))
@@ -99,13 +101,15 @@ internal static class ExecutionPlanSources
             throw new IOException("execution_selection_steps_unbound");
     }
 
-    private static void ValidateStep(ExecutionPlan plan, ExecutionPlanStep step, AutomationScriptScript script, Dictionary<string, ExecutionPlanRootBindingsItem> roots)
+    private static void ValidateStep(ExecutionPlan plan, ExecutionPlanStep step, AutomationScriptScript script,
+        Dictionary<string, ExecutionPlanRootBindingsItem> roots, Dictionary<string, EmulatorCatalogInstance> emulatorInstances,
+        Dictionary<string, EmulatorCatalogGroup> emulatorGroups)
     {
         var initialize = step.Purpose == "initialization";
         if (step.Provider is null && (step.ImageSha256 is not null || step.ImageIdentity is not null ||
             step.ImageSizeBytes is not null || step.ParentIdentity is not null))
             throw new IOException("execution_image_proof_unbound");
-        if (!initialize) ExecutionTargetInputs.Require(step.Target, script.Target, roots);
+        if (!initialize) ExecutionTargetInputs.Require(step.Target, script.Target, roots, emulatorInstances, emulatorGroups);
         if (initialize || script.Judgement.Language == "keywords")
         {
             if (step.JudgementWorker is not null) throw new IOException("execution_judgement_worker_unbound");

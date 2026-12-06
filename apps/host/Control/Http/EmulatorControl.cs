@@ -20,8 +20,8 @@ internal sealed class EmulatorControl(ControlAuthentication authority, EmulatorT
             body.RequireSchema(contracts, "control-emulator-discover.schema.json");
             var value = System.Text.Json.JsonSerializer.Deserialize<ControlEmulatorDiscover>(body.Root.GetRawText())
                 ?? throw new ControlRequestException(400, "emulator_request_invalid");
-            var result = await emulators.DiscoverAsync(Guid.Parse(value.ScriptId), value.ExpectedCatalogRevision,
-                value.RootIds.Select(Guid.Parse).ToArray(), () => request.Require(ControlCapability.AutomationRead), context.RequestAborted);
+            var result = await emulators.DiscoverAsync(value.ExpectedCatalogRevision,
+            value.RootIds?.Select(Guid.Parse).ToArray() ?? [], () => request.Require(ControlCapability.AutomationRead), context.RequestAborted);
             request.Require(ControlCapability.AutomationRead);
             return Results.Json(result, NotificationUseCases.Json);
         });
