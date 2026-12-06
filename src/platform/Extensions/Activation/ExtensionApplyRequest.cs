@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
@@ -49,32 +48,6 @@ internal sealed record ExtensionApplyRequest(PayloadAction Action, string Extens
     private byte[] CanonicalBytes()
     {
         using var document = StrictJson.Parse(BoundedJson.Serialize(this, null));
-        using var output = new MemoryStream();
-        using var writer = new Utf8JsonWriter(output);
-        Write(document.RootElement, writer);
-        writer.Flush();
-        return output.ToArray();
+        return StrictJson.CanonicalBytes(document.RootElement);
     }
-
-    private static void Write(JsonElement value, Utf8JsonWriter writer)
-    {
-        if (value.ValueKind == JsonValueKind.Object)
-        {
-            writer.WriteStartObject();
-            foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
-            {
-                writer.WritePropertyName(property.Name);
-                Write(property.Value, writer);
-            }
-            writer.WriteEndObject();
-        }
-        else if (value.ValueKind == JsonValueKind.Array)
-        {
-            writer.WriteStartArray();
-            foreach (var item in value.EnumerateArray()) Write(item, writer);
-            writer.WriteEndArray();
-        }
-        else value.WriteTo(writer);
-    }
-
 }

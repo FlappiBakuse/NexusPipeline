@@ -100,7 +100,7 @@ internal sealed class ExtensionInstallRegistry(RuntimeInstance instance)
     }
 
     private static byte[] Digest(RegisteredExtension[] entries) =>
-        SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(entries, RuntimeDocumentFile.Json));
+        SHA256.HashData(StrictJson.CanonicalBytes(JsonSerializer.SerializeToElement(entries, RuntimeDocumentFile.Json)));
 
     private static IOException Invalid() => new("extension_registry_unrecognized");
 }

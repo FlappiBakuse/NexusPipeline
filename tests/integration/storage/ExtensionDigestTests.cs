@@ -12,6 +12,36 @@ namespace NexusPipeline.StorageTests;
 public sealed class ExtensionDigestTests
 {
     [Fact]
+    public void RegistrySealSurvivesLocaleHashOrderAndPreferenceWrite()
+    {
+        using var fixture = new PayloadSourceFixture();
+        var locales = Enumerable.Range(0, 12).ToImmutableDictionary(
+            index => "x-fixture-" + index, index => new ExtensionLocaleText("Plugin " + index, "Game", "Summary"));
+        var reversed = locales.Reverse().ToImmutableDictionary(pair => pair.Key, pair => pair.Value, new CollidingLocaleKeys());
+        Assert.False(locales.Keys.SequenceEqual(reversed.Keys));
+        var package = fixture.Source.Package!;
+        var metadata = new ExtensionMetadata("x-fixture-0", "Plugin", "Game", "Summary", null, [], reversed, null, null);
+        var instance = fixture.Package.Catalog.Instance;
+        ExtensionReceiptFiles.SavePackage(instance, fixture.Package.Archive, package.Archive, CancellationToken.None);
+        new ExtensionInstallRegistry(instance).Record(fixture.Source with
+        {
+            Package = package with { Entry = package.Entry with { Metadata = metadata } }
+        }, installed: true);
+        var registry = new ExtensionInstallRegistry(instance);
+        var installed = Assert.Single(registry.Read());
+        Assert.Equal(metadata, installed.Package.Entry.Metadata);
+        Assert.False(installed.Enabled);
+        registry.RecordPreferences([new(installed.ExtensionId, false)], [new(installed.ExtensionId, true)]);
+        Assert.True(Assert.Single(new ExtensionInstallRegistry(instance).Read()).Enabled);
+    }
+
+    private sealed class CollidingLocaleKeys : IEqualityComparer<string>
+    {
+        public bool Equals(string? left, string? right) => StringComparer.Ordinal.Equals(left, right);
+        public int GetHashCode(string value) => 0;
+    }
+
+    [Fact]
     public async Task BindsAcrossProcesses()
     {
         using var fixture = new PayloadSourceFixture();

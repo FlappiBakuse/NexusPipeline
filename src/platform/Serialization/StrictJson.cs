@@ -54,6 +54,36 @@ public static class StrictJson
     public const int MaximumDepth = 64;
     public const int MaximumStringBytes = 256 * 1024;
 
+    internal static byte[] CanonicalBytes(JsonElement value)
+    {
+        using var output = new MemoryStream();
+        using var writer = new Utf8JsonWriter(output);
+        WriteCanonical(value, writer);
+        writer.Flush();
+        return output.ToArray();
+    }
+
+    private static void WriteCanonical(JsonElement value, Utf8JsonWriter writer)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            writer.WriteStartObject();
+            foreach (var property in value.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+            {
+                writer.WritePropertyName(property.Name);
+                WriteCanonical(property.Value, writer);
+            }
+            writer.WriteEndObject();
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in value.EnumerateArray()) WriteCanonical(item, writer);
+            writer.WriteEndArray();
+        }
+        else value.WriteTo(writer);
+    }
+
     public static JsonDocument Parse(ReadOnlyMemory<byte> bytes)
         => Parse(bytes, MaximumBytes, MaximumStringBytes, false);
 
