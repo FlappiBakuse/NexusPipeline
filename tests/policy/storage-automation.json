@@ -15,6 +15,7 @@
     "NexusPipeline.StorageTests.DefinitionTargetTests",
     "NexusPipeline.StorageTests.ExistingImportTests",
     "NexusPipeline.StorageTests.ImportServiceTests",
-    "NexusPipeline.StorageTests.MuMuInputsTests"
+    "NexusPipeline.StorageTests.MuMuInputsTests",
+    "NexusPipeline.StorageTests.TransparentAutomationTests"
   ]
 }

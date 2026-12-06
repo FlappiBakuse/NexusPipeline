@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -11,6 +12,8 @@ using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Automation;
+using NexusPipeline.Platform.Storage;
 using Xunit;
 
 namespace NexusPipeline.StorageTests;
@@ -19,6 +22,52 @@ namespace NexusPipeline.StorageTests;
 public sealed class ExecutionAdmissionTests
 {
     private const string Subject = "execution-admission";
+
+    [Theory]
+    [InlineData("logs/nested/ok-script.log", "file", "logs")]
+    [InlineData("log/*.log", "latestMatchingFile", "log")]
+    public void PreviewsLogTargetsWithMissingDirectories(string declaration, string selector, string missingEntry)
+    {
+        using var fixture = new ExecutionAdmissionFixture();
+        var source = fixture.Source;
+        var catalog = source.Definitions.Read();
+        var script = catalog.Scripts.Single(item => item.Id == source.ScriptId);
+        var root = catalog.Roots.Single(item => item.Id == script.RootId).Path;
+        var changes = new AutomationChanges(catalog.Revision, [], [script with { LogPaths = [new(script.RootId, declaration)] }],
+            [], [], [], [], []);
+        source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), Subject, changes), changes, PlanBuilderFixture.CreatedAt);
+        using var preview = fixture.Service.DryRun(source.Request(new BindingTarget(source.BindingB)), PlanBuilderFixture.CreatedAt);
+        var plan = Assert.IsType<FrozenExecutionPlan>(preview.ReadPlan()).ReadWire();
+        Assert.True(preview.Explanation.HasRunnable);
+        Assert.Equal(selector, Assert.Single(Assert.Single(plan.Steps).LogTargets).Selector);
+        var entryKey = PhysicalResourceAdmission.EntryKey(PhysicalObjectIdentity.Read(root), missingEntry);
+        Assert.Contains(plan.PhysicalClaims, claim => claim.ResourceKey == entryKey && claim.Mode == "mutation");
+        Assert.False(Directory.Exists(Path.Combine(root, missingEntry)));
+        Assert.Equal(0, fixture.Inbox.PendingCount);
+        var operation = Guid.NewGuid();
+        Assert.True(fixture.Service.Start(operation, Subject, source.Request(new BindingTarget(source.BindingB)), PlanBuilderFixture.CreatedAt).Acceptance.IsNew);
+        using var owned = fixture.Take(operation);
+        Assert.Equal(Assert.Single(Assert.Single(plan.Steps).LogTargets).ScopePath,
+            Assert.Single(owned.Prepared.Attempt.Plan.ReadWire().InitialLogs).Path);
+        Assert.False(Directory.Exists(Path.Combine(root, missingEntry)));
+    }
+
+    [Fact]
+    public void LogMutationScopeKeepsLiteralBracesInTheValidatedRoot()
+    {
+        using var fixture = new ProjectSourceFixture();
+        var root = Path.Combine(fixture.Path, "literal-{yyyy-MM-dd}");
+        Directory.CreateDirectory(root);
+        var declaration = ExecutionLogSelectors.Declaration(root, "missing/nested/{yyyy-MM-dd}*.log");
+        var target = ExecutionLogSelectors.Capture(0, declaration);
+        var selector = new ExecutionLogSelector(target with { TimeZoneId = TimeZoneInfo.Utc.Id }, declaration);
+        Assert.Equal(Path.Combine(root, "missing", "nested"), target.ScopePath);
+        var expanded = Path.Combine(target.ScopePath, "1970-01-01*.log");
+        Assert.Equal(expanded, selector.Expand(new DateTimeOffset(1970, 1, 1, 12, 0, 0, TimeSpan.Zero)));
+        Assert.Equal(Path.Combine(root, "missing"), ExecutionLogSelectors.ClaimPath(root, target.ScopePath));
+        Assert.Throws<IOException>(() => ExecutionLogSelectors.ClaimPath(root, fixture.Path));
+        Assert.Equal("file", ExecutionLogSelectors.Capture(0, ExecutionLogSelectors.Declaration(root, "plain.log")).Selector);
+    }
 
     [Fact(DisplayName = "A Real Admission Transfers Its Frozen Inputs And Borrowed Configurations To The Run Owner While The Caller Receives Only A Receipt")]
     public void TransfersFrozenOwnership()

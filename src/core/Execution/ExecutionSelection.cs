@@ -57,7 +57,7 @@ public sealed class ExecutionSelection
     public ImmutableArray<ExecutionDisabledBinding> DisabledQueueBindings { get; }
     public ImmutableArray<ExecutionSelectionRevision> SourceRevisions { get; }
     public bool HasCandidates => Items.Any(item => item.Disposition == ExecutionSelectionDisposition.Candidate);
-    public bool HasBlockedItems => Items.Any(item => item.Disposition == ExecutionSelectionDisposition.Blocked);
+    public bool HasBlockedItems => ReasonCode == AutomationCatalogPolicy.MixedQueueRunModes || Items.Any(item => item.Disposition == ExecutionSelectionDisposition.Blocked);
     public string ReasonCode { get; }
 
     internal ExecutionSelection(ExecutionSelectionRequest request, long catalogRevision, long settingsRevision, AutomationQueue? queue,
@@ -79,17 +79,20 @@ public sealed class ExecutionPlanExplanation
     public ImmutableArray<ExecutionItemExplanation> Items { get; }
     public ImmutableArray<ExecutionGroupExplanation> Groups { get; }
     public bool HasRunnable => Items.Any(item => item.Disposition == ExecutionExplanationDisposition.Runnable);
-    public bool HasBlockedItems => Items.Any(item => item.Disposition == ExecutionExplanationDisposition.Blocked);
+    public bool HasBlockedItems => ReasonCode == AutomationCatalogPolicy.MixedQueueRunModes || Items.Any(item => item.Disposition == ExecutionExplanationDisposition.Blocked);
     public string ReasonCode { get; }
 
     internal ExecutionPlanExplanation(ExecutionSelection selection, ImmutableArray<ExecutionItemExplanation> items, string reasonCode)
     {
         Selection = selection; Items = items; ReasonCode = reasonCode;
-        Groups = selection.Queue is { } queue ? DescribeGroups(queue, items) : [];
+        Groups = selection.Queue is { } queue ? DescribeGroups(queue, items, reasonCode) : [];
     }
 
-    private static ImmutableArray<ExecutionGroupExplanation> DescribeGroups(AutomationQueue queue, ImmutableArray<ExecutionItemExplanation> items)
+    private static ImmutableArray<ExecutionGroupExplanation> DescribeGroups(AutomationQueue queue, ImmutableArray<ExecutionItemExplanation> items, string reasonCode)
     {
+        if (reasonCode == AutomationCatalogPolicy.MixedQueueRunModes)
+            return queue.ScriptIds.Select(scriptId => new ExecutionGroupExplanation(scriptId,
+                ExecutionExplanationDisposition.Blocked, reasonCode)).ToImmutableArray();
         var repetitions = queue.ScriptIds.GroupBy(id => id).ToDictionary(group => group.Key, group => group.Count());
         var members = items.GroupBy(item => item.Source.Script.Id).ToDictionary(group => group.Key, group => group.ToArray());
         var offsets = new Dictionary<Guid, int>();
@@ -169,6 +172,9 @@ public static class ExecutionSelectionPolicy
                 sources.Add(new(AutomationDefinitionKind.Queue, queue.Id, queue.Revision));
                 queue = queue with { ScriptIds = queue.ScriptIds.Select(id => id).ToImmutableArray() };
                 sources.AddRange(queue.ScriptIds.Select(id => new ExecutionSelectionRevision(AutomationDefinitionKind.Script, id, scripts[id].Revision)));
+                if (AutomationCatalogPolicy.HasMixedRunModes(queue, id => scripts[id].Limits.StallTimeoutSeconds == 0))
+                    return new(request, catalog.Revision, settings.Revision, queue, [], Revisions(sources), [],
+                        AutomationCatalogPolicy.MixedQueueRunModes);
                 var queueRoots = queue.ScriptIds.Select(id => scripts[id]).SelectMany(value => value.ConfigurationPaths.Concat(value.LogPaths)
                     .Append(value.Executable).Concat(AutomationTargetPolicy.Paths(value.Target)).Select(path => path.RootId).Append(value.RootId)).ToHashSet();
                 sources.AddRange(queueRoots.Select(id => roots.GetValueOrDefault(id)).OfType<AutomationRoot>().Select(root =>
@@ -263,6 +269,9 @@ public static class ExecutionSelectionPolicy
         }
         var reason = items.Any(item => item.Disposition == ExecutionExplanationDisposition.Runnable) ? "execution_has_runnable_items" :
             items.Any(item => item.Disposition == ExecutionExplanationDisposition.Blocked) ? "execution_no_runnable_targets" : selection.ReasonCode;
+        var attempted = items.Where(item => item.Source.Disposition != ExecutionSelectionDisposition.Skipped).ToArray();
+        if (attempted.Length > 0 && attempted.All(item => item.ReasonCode == "configuration_access_denied"))
+            reason = "configuration_access_denied";
         return new(selection, items, reason);
     }
 

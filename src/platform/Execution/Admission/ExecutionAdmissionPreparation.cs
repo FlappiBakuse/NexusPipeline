@@ -83,8 +83,9 @@ internal sealed class ExecutionAdmissionPreparation(object owner, RuntimeInstanc
         var logs = wire.Steps.SelectMany(step => step.LogTargets).Select(log => log.ScopePath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
         {
             var before = archive.Capture(path, default);
-            var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!);
-            var guard = TreeReadLease.Acquire(path, parent, before); guards.Add(guard); held.Add(guard);
+            var claimPath = before.Snapshot.Shape == FileObjectKind.Missing ? ExecutionLogSelectors.ClaimPath(wire, path) : path;
+            var parent = PhysicalObjectIdentity.Read(Path.GetDirectoryName(claimPath)!);
+            var guard = TreeReadLease.Acquire(claimPath, parent, before); guards.Add(guard); held.Add(guard);
             return new RunAttemptPlanInitialLogsItem { Path = path, ParentIdentity = FileTreeProtocol.ToWire(parent),
                 Before = FileTreeProtocol.ToWire(before.Snapshot), OriginalObjects = before.OriginalObjects.Select(item =>
                     new FileTreePhysicalObject { RelativePath = item.RelativePath, Identity = FileTreeProtocol.ToWire(item.Identity) }).ToArray() };

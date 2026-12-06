@@ -70,7 +70,7 @@ internal sealed class NoEffectLease : IDisposable
             {
                 var objects = Array.AsReadOnly(log.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
                 var tree = FileTreeProtocol.FromWire(log.Before, objects);
-                lease._held.Add(TreeReadLease.Acquire(log.Path, FileTreeProtocol.FromWire(log.ParentIdentity), tree));
+                lease._held.Add(InitialLogLease.Hold(total, log, tree));
                 foreach (var content in tree.Contents) lease._held.Add(blobs.OpenVerified(content));
             }
             RequireMissing(scanner, Path.Combine(instance.RuntimeRoot, plan.OutputDirectory));

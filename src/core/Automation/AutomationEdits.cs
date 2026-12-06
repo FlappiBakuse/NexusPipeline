@@ -43,7 +43,22 @@ public static class AutomationEdits
         schedules = schedules.Where(value => !deletedQueues.Contains(value.QueueId)).ToImmutableArray();
         var next = new AutomationCatalog(checked(current.Revision + 1), roots, scripts, users, bindings, queues, schedules);
         AutomationCatalogPolicy.Validate(next);
+        RequireQueueRunModes(current, next, priorQueues);
         return next;
+    }
+
+    private static void RequireQueueRunModes(AutomationCatalog current, AutomationCatalog next,
+        Dictionary<Guid, AutomationQueue> priorQueues)
+    {
+        var longRunning = next.Scripts.Where(script => script.Limits.StallTimeoutSeconds == 0).Select(script => script.Id).ToHashSet();
+        var priorLongRunning = current.Scripts.Where(script => script.Limits.StallTimeoutSeconds == 0).Select(script => script.Id).ToHashSet();
+        foreach (var queue in next.Queues)
+        {
+            if (!AutomationCatalogPolicy.HasMixedRunModes(queue, longRunning.Contains)) continue;
+            if (priorQueues.GetValueOrDefault(queue.Id) != queue ||
+                queue.ScriptIds.Any(id => longRunning.Contains(id) != priorLongRunning.Contains(id)))
+                throw new AutomationDefinitionException(AutomationCatalogPolicy.MixedQueueRunModes);
+        }
     }
 
     private static void VerifyScriptIdentity(ImmutableArray<AutomationScript> current, ImmutableArray<AutomationScript> saved)

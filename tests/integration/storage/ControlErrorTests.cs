@@ -6,6 +6,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Http;
 using Xunit;
 
@@ -13,6 +15,46 @@ namespace NexusPipeline.StorageTests;
 
 public sealed class ControlErrorTests
 {
+    [Theory]
+    [InlineData("configuration_access_denied", 400)]
+    [InlineData("automation_queue_mixed_run_modes", 400)]
+    [InlineData("task_script_timeout", 409)]
+    public async Task PreservesActionableControlErrors(string code, int status)
+    {
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Response.Body = body;
+        Exception error = code switch
+        {
+            "configuration_access_denied" => new ExecutionSelectionException(code),
+            "automation_queue_mixed_run_modes" => new AutomationDefinitionException(code),
+            _ => new IOException(code)
+        };
+        await ControlExceptionBoundary.InvokeAsync(context, _ => throw error);
+        Assert.Equal(status, context.Response.StatusCode);
+        body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(body);
+        Assert.Equal(code, response.RootElement.GetProperty("code").GetString());
+    }
+
+    [Theory]
+    [InlineData("wallpaper_revision_conflict", "revision_conflict")]
+    [InlineData("extension_revision_conflict", "revision_conflict")]
+    [InlineData("wallpaper_publication_failed", "resource_unavailable")]
+    public async Task ReportsOnlyKnownIoRevisionConflicts(string message, string expected)
+    {
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Response.Body = body;
+        await ControlExceptionBoundary.InvokeAsync(context, _ => throw new IOException(message));
+        Assert.Equal(409, context.Response.StatusCode);
+        body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(body);
+        Assert.Equal(expected, response.RootElement.GetProperty("code").GetString());
+    }
+
     [Fact(DisplayName = "A permanent control failure correlates its response with one safe primary and cleanup diagnostic")]
     public async Task CorrelatesSanitizedFailure()
     {

@@ -82,7 +82,8 @@ internal sealed class ExecutionSequentialFixture : IDisposable
         var scripts = new[] { secondUser, thirdUser }.Select((_, index) => head with
         {
             Id = Guid.NewGuid(), Revision = 0, Name = "Limit successor " + (index + 1),
-            Arguments = ["process-output", "tail", marker], ConfigurationPaths = [], LogPaths = [], Limits = new(1, 30, 120),
+            Arguments = ["process-output", "tail", marker], ConfigurationPaths = [], LogPaths = [],
+            Limits = new(1, head.Limits.StallTimeoutSeconds == 0 ? 0 : 30, 120),
             Judgement = new(AutomationJudgementLanguage.Keywords, ["done"], ["failed"], null)
         }).ToArray();
         return (scripts, new[] { secondUser, thirdUser }.Select((user, index) =>

@@ -111,6 +111,7 @@ internal static class ControlExceptionBoundary
                 AutomationConflictException => (409, "revision_conflict"),
                 AutomationDefinitionException { Message: "automation_resource_conflict" } => (409, "resource_conflict"),
                 AutomationDefinitionException { Message: "automation_host_unavailable" } => (409, "host_unavailable"),
+                AutomationDefinitionException { Message: "automation_queue_mixed_run_modes" } => (400, error.Message),
                 InvalidOperationException { Message: "secret_revision_conflict" } => (403, "access_denied"),
                 HostSettingsException { Message: "settings_revision_conflict" } => (409, "revision_conflict"),
                 HostSettingsException { Message: "settings_resource_conflict" } => (409, "resource_conflict"),
@@ -128,6 +129,7 @@ internal static class ControlExceptionBoundary
                 ExecutionSelectionException { Message: "execution_catalog_revision_conflict" or "execution_settings_revision_conflict" } => (409, "revision_conflict"),
                 ExecutionSelectionException { Message: "execution_resource_conflict" } => (409, "resource_conflict"),
                 ExecutionSelectionException { Message: "execution_host_unavailable" } => (409, "host_unavailable"),
+                ExecutionSelectionException { Message: "configuration_access_denied" or AutomationCatalogPolicy.MixedQueueRunModes } => (400, error.Message),
                 ExecutionSelectionException => (400, "execution_selection_invalid"),
                 ConfigurationException { Message: "configuration_revision_conflict" or "configuration_binding_revision_conflict" or
                     "configuration_patch_binding_conflict" or "configuration_source_changed" } => (409, "revision_conflict"),
@@ -139,7 +141,9 @@ internal static class ControlExceptionBoundary
                 ConfigurationException { Message: "configuration_access_denied" } => (400, "configuration_access_denied"),
                 ConfigurationException => (400, "configuration_invalid"),
                 IOException { Message: "upstream_program_already_running" or "upstream_program_stop_unconfirmed" } => (409, error.Message),
+                IOException { Message: "task_script_timeout" } => (409, error.Message),
                 IOException { Message: ConfigurationRecoveryCodes.Pending or ConfigurationRecoveryCodes.Lost } => (409, error.Message),
+                IOException { Message: "wallpaper_revision_conflict" or "extension_revision_conflict" } => (409, "revision_conflict"),
                 IOException => (409, "resource_unavailable"),
                 _ => (500, "control_failed")
             };

@@ -7,6 +7,11 @@ namespace NexusPipeline.Core.Automation;
 
 public static class AutomationCatalogPolicy
 {
+    public const string MixedQueueRunModes = "automation_queue_mixed_run_modes";
+
+    internal static bool HasMixedRunModes(AutomationQueue queue, Func<Guid, bool> isLongRunning) =>
+        queue.ScriptIds.Any(isLongRunning) && queue.ScriptIds.Any(id => !isLongRunning(id));
+
     public static void Validate(AutomationCatalog catalog) => Validate(catalog, requireJudgementSource: true);
 
     public static void Validate(AutomationCatalog catalog, bool requireJudgementSource)

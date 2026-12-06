@@ -7,6 +7,28 @@ namespace NexusPipeline.CoreTests;
 
 public sealed class AutomationDefinitionTests
 {
+    [Theory]
+    [InlineData(30, 30)]
+    [InlineData(0, 0)]
+    [InlineData(30, 0)]
+    [InlineData(0, 30)]
+    public void ValidatesQueueRunModes(int firstTimeout, int secondTimeout)
+    {
+        var catalog = new ExecutionSelectionFixture().Catalog;
+        var first = catalog.Scripts[0];
+        var second = catalog.Scripts[1];
+        catalog = catalog with { Scripts = [first with { Limits = first.Limits with { StallTimeoutSeconds = firstTimeout } },
+            second with { Limits = second.Limits with { StallTimeoutSeconds = secondTimeout } }] };
+        AutomationCatalogPolicy.Validate(catalog);
+        var queue = Assert.Single(catalog.Queues);
+        var edit = new AutomationChanges(catalog.Revision, [], [], [], [], [queue with { Name = "Edited queue" }], [], []);
+        if ((firstTimeout == 0) == (secondTimeout == 0))
+            Assert.Equal("Edited queue", Assert.Single(AutomationEdits.Apply(catalog, edit).Queues).Name);
+        else
+            Assert.Equal("automation_queue_mixed_run_modes",
+                Assert.Throws<AutomationDefinitionException>(() => AutomationEdits.Apply(catalog, edit)).Message);
+    }
+
     [Theory(DisplayName = "Every Binding Override Group Independently Selects Its Saved Values Including Empty Hooks Lists And Limit Boundaries")]
     [InlineData(0)]
     [InlineData(1)]

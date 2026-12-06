@@ -13,15 +13,17 @@ namespace NexusPipeline.Platform.Execution;
 internal static class InitialLogLease
 {
     internal static IDisposable Acquire(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, RunAttemptPlan plan,
-        RunAttemptPlanInitialLogsItem log, bool recognizeConfigurationScenes)
+        ExecutionPlan total, RunAttemptPlanInitialLogsItem log, bool recognizeConfigurationScenes)
     {
+        var blobs = new RuntimePayloadStore(instance, contracts);
         var before = FileTreeProtocol.FromWire(log.Before, Array.AsReadOnly(log.OriginalObjects.Select(item =>
             new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray()));
-        if (!recognizeConfigurationScenes) return TreeReadLease.Acquire(log.Path, FileTreeProtocol.FromWire(log.ParentIdentity), before);
+        if (!recognizeConfigurationScenes || before.Snapshot.Shape == FileObjectKind.Missing &&
+            ExecutionLogSelectors.ClaimPath(total, log.Path) != log.Path) return Hold(total, log, before);
         var excluded = new List<string>(); var held = new Holds();
         try
         {
-            var blobs = new RuntimePayloadStore(instance, contracts); var codec = new ConfigurationPlanCodec(instance, blobs);
+            var codec = new ConfigurationPlanCodec(instance, blobs);
             var scanner = new FileTreeScanner(SnapshotBudget.Default); var swap = new ConfigurationSwap(scanner, new(scanner, blobs));
             var registry = new OperationRecoveryStore(database).ReadSnapshot(Guid.ParseExact(plan.JournalId, "D"));
             foreach (var item in plan.ConfigurationPlans)
@@ -78,6 +80,12 @@ internal static class InitialLogLease
             return held;
         }
         catch { held.Dispose(); throw; }
+    }
+
+    internal static TreeReadLease Hold(ExecutionPlan total, RunAttemptPlanInitialLogsItem log, ArchivedFileTree before)
+    {
+        var path = before.Snapshot.Shape == FileObjectKind.Missing ? ExecutionLogSelectors.ClaimPath(total, log.Path) : log.Path;
+        return TreeReadLease.Acquire(path, FileTreeProtocol.FromWire(log.ParentIdentity), before);
     }
 
     private static bool Overlaps(string left, string right) => Within(left, right) || Within(right, left);

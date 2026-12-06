@@ -45,7 +45,8 @@ public static class ExecutionPlanResources
                 Add(pc.ReadyExecutable, ResourceClaimMode.Reference);
             }
             if (step.Target?.Android?.Emulator is { } emulator) Add(emulator.InstanceDirectory, ResourceClaimMode.Reference);
-            foreach (var target in step.ConfigurationTargets.Concat(step.LogTargets.Select(log => log.ScopePath))) Add(target, ResourceClaimMode.Mutation);
+            foreach (var target in step.ConfigurationTargets) Add(target, ResourceClaimMode.Mutation);
+            foreach (var log in step.LogTargets) Add(ExecutionLogSelectors.ClaimPath(plan, log.ScopePath), ResourceClaimMode.Mutation);
         }
         using var directories = OperatingSystem.IsWindows()
             ? DirectoryAttributeScope.HoldDirectories(paths.Keys.Select(path => Path.GetDirectoryName(path)!)) : null;

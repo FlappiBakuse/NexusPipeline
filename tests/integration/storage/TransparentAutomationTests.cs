@@ -36,6 +36,38 @@ public sealed class TransparentAutomationTests
         Assert.Equal(fixture.OtherScriptId, Assert.Single(scripts.EnumerateArray()).GetGuid());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadsAndRepairsPersistedMixedQueue(bool remove)
+    {
+        using var fixture = new PlanBuilderFixture(saveConfigurations: false);
+        var config = new RuntimeLayout(fixture.Instance).Config;
+        var path = Path.Combine(config, "scripts.json");
+        var documents = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        documents.Single(row => row!["id"]!.GetValue<Guid>() == fixture.ScriptId)!["limits"]!["stallTimeoutSeconds"] = 0;
+        File.WriteAllText(path, documents.ToJsonString());
+        var current = fixture.Definitions.Read();
+        var queue = Assert.Single(current.Queues);
+        using var draft = fixture.Prepare(new NexusPipeline.Core.Execution.QueueTarget(queue.Id));
+        Assert.Null(draft.ReadPlan());
+        Assert.False(draft.Explanation.HasRunnable);
+        Assert.True(draft.Explanation.HasBlockedItems);
+        Assert.Equal("automation_queue_mixed_run_modes", draft.Explanation.ReasonCode);
+        Assert.Equal("automation_queue_mixed_run_modes", Assert.Throws<AutomationDefinitionException>(() => Commit(fixture,
+            new(current.Revision, [], [], [], [], [queue with { Name = "Still mixed" }], [], []))).Message);
+        Assert.Equal(current.Revision, fixture.Definitions.Read().Revision);
+        var user = current.Users[0];
+        Commit(fixture, new(current.Revision, [], [], [user with { Name = "Unrelated edit" }], [], [], [], []));
+        current = fixture.Definitions.Read();
+
+        Commit(fixture, new(current.Revision, [], [], [], [], remove ? [] : [queue with { ScriptIds = [fixture.ScriptId] }], [],
+            remove ? [new(AutomationDefinitionKind.Queue, queue.Id, queue.Revision)] : []));
+        var repaired = fixture.Definitions.Read();
+        if (remove) Assert.Empty(repaired.Queues);
+        else Assert.Equal(fixture.ScriptId, Assert.Single(Assert.Single(repaired.Queues).ScriptIds));
+    }
+
     [Fact]
     public void DetectsExternalAccountEditsAndRejectsAnOlderCatalogRevision()
     {
