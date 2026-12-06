@@ -50,7 +50,7 @@ internal static class ProjectControlChecks
             finally { Console.SetError(previous); }
             profiles.Writer.TryWrite(capture.ToString());
         });
-        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ProjectControl(authority, useCases).Map(app);
         var frontends = new ExtensionFrontendControl(authority, provider.Activator); frontends.Map(app);
@@ -224,6 +224,7 @@ internal static class ProjectControlChecks
             Assert.Equal(HttpStatusCode.OK, read.StatusCode);
             var result = await read.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("maas", result.GetProperty("extensionId").GetString()); Assert.Equal(4, result.GetProperty("selectionRevision").GetInt64());
+            Assert.False(result.GetProperty("sourcePreviewAllowed").GetBoolean());
         }
         var operation = Guid.NewGuid().ToString("D");
         body["input"] = new JsonObject { ["expectedBindingRevision"] = 1, ["expectedSelectionRevision"] = 4,

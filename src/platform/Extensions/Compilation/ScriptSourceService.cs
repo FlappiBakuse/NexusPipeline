@@ -37,9 +37,14 @@ internal sealed class ScriptSourceService(RuntimeInstance instance, NexusStateDa
         return (installed.Metadata.Revision, installed.Manifest.Specialized?.ExclusiveProgramInUserSession == true);
     }
 
+    internal ValueTask<T> UseAsync<T>(Guid operationId, string extensionId, long revision,
+        string rootPath, Action requireCaller, CancellationToken cancellation, Func<ScriptSource, Action, T> consume,
+        bool edit, ResourceOperationLease? owner) =>
+        UseAsync(operationId, extensionId, revision, rootPath, requireCaller, cancellation, consume, edit, owner, TimeSpan.FromSeconds(10));
+
     internal async ValueTask<T> UseAsync<T>(Guid operationId, string extensionId, long revision,
         string rootPath, Action requireCaller, CancellationToken cancellation, Func<ScriptSource, Action, T> consume,
-        bool edit, ResourceOperationLease? owner)
+        bool edit, ResourceOperationLease? owner, TimeSpan discoveryTimeout)
     {
         requireCaller(); lease.VerifyHeld(instance); cancellation.ThrowIfCancellationRequested();
         using var use = resources.TryAcquire(operationId, [new("extension:" + extensionId, ResourceClaimMode.Reference),
@@ -53,21 +58,54 @@ internal sealed class ScriptSourceService(RuntimeInstance instance, NexusStateDa
             if (!use.IsActive) throw new IOException("script_source_owner_ended");
             installed.RequireActive();
         }
-        using var source = new ScriptSourceDirectory(rootPath, resources, Current, cancellation, owner);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(discoveryTimeout);
+        using var source = OpenSource(rootPath, Current, deadline, cancellation, owner);
         var result = await activator.RequirePublishedRuntime(extensionId).InvokeAdapterAsync(use, Current,
             (adapter, current) =>
             {
                 void Check() { Current(); current(); }
-                var response = adapter.DiscoverSource(operationId, extensionId,
-                    path => { Check(); return source.List(path); }, path => { Check(); return source.Read(path); }, cancellation, edit);
-                Validate(response, source, installed.Manifest.Specialized?.Compiler is not null);
-                if ((response.Editor?.ExclusiveProgram == true || response.Candidates!.Any(candidate => candidate.ExclusiveProgram == true)) &&
-                    installed.Manifest.Specialized?.ExclusiveProgram != true)
-                    throw Invalid();
-                source.RequireCurrent(); installed.RequireCurrent(); Check();
+                void CheckDiscovery() { deadline.Token.ThrowIfCancellationRequested(); Check(); }
+                var response = RunDiscovery(adapter, installed, source, operationId, extensionId, edit, deadline, cancellation, CheckDiscovery);
+                deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+                    throw new IOException("task_script_timeout");
+                source.EndDiscoveryDeadline(cancellation);
                 return ValueTask.FromResult(consume(response, () => { source.RequireCurrent(); installed.RequireCurrent(); Check(); }));
             });
         return result;
+    }
+
+    private ScriptSourceDirectory OpenSource(string rootPath, Action current, CancellationTokenSource deadline,
+        CancellationToken cancellation, ResourceOperationLease? owner)
+    {
+        try { return new ScriptSourceDirectory(rootPath, resources, current, deadline.Token, owner); }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            throw new IOException("task_script_timeout", error);
+        }
+    }
+
+    private static ScriptSource RunDiscovery(TaskAdapterExecutor adapter, ProjectCompilerInstallation installed,
+        ScriptSourceDirectory source, Guid operationId, string extensionId, bool edit, CancellationTokenSource deadline,
+        CancellationToken cancellation, Action checkDiscovery)
+    {
+        try
+        {
+            var response = adapter.DiscoverSource(operationId, extensionId,
+                path => { checkDiscovery(); return source.List(path); },
+                path => { checkDiscovery(); return source.Read(path); }, deadline.Token, edit);
+            Validate(response, source, installed.Manifest.Specialized?.Compiler is not null);
+            if ((response.Editor?.ExclusiveProgram == true || response.Candidates!.Any(candidate => candidate.ExclusiveProgram == true)) &&
+                installed.Manifest.Specialized?.ExclusiveProgram != true)
+                throw Invalid();
+            source.RequireCurrent(); installed.RequireCurrent(); checkDiscovery();
+            return response;
+        }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            throw new IOException("task_script_timeout", error);
+        }
     }
 
     private static void Validate(ScriptSource response, ScriptSourceDirectory source, bool compiled)

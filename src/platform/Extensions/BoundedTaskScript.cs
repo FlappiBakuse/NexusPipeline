@@ -33,37 +33,44 @@ public sealed class BoundedTaskScript
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (request.Length is < 1 or > 2097152) throw new IOException("task_script_input_size_invalid");
-        var engine = new Engine(options => options
-            .Strict()
-            .LimitMemory(!discover && read is not null ? 128 * 1024 * 1024 : 32 * 1024 * 1024)
-            .MaxStatements(1_000_000)
-            .LimitRecursion(128)
-            .TimeoutInterval(TimeSpan.FromSeconds(2))
-            .CatchClrExceptions(error => discover && error is DecoderFallbackException)
-            .CancellationToken(cancellationToken));
-        engine.SetValue("__nexusInputJson", Utf8.GetString(request.Span));
-        if (readCompiled is not null)
+        var engine = new Engine(options =>
         {
-            engine.SetValue("nexusReadCompiled", readCompiled);
-            engine.Execute("Object.defineProperty(globalThis, 'nexusReadCompiled', { writable: false, configurable: false });");
-        }
-        if (list is not null && read is not null)
-        {
-            engine.SetValue("nexusListSource", list); engine.SetValue("nexusReadSource", read);
-            engine.Execute("for (const name of ['nexusListSource', 'nexusReadSource']) Object.defineProperty(globalThis, name, { writable: false, configurable: false });");
-        }
-        if (!discover && read is not null)
-        {
-            engine.SetValue("nexusReadSource", read);
-            engine.Execute("Object.defineProperty(globalThis, 'nexusReadSource', { writable: false, configurable: false });");
-        }
+            if (!discover) options.TimeoutInterval(TimeSpan.FromSeconds(2));
+            options
+                .Strict()
+                .LimitMemory(!discover && read is not null ? 128 * 1024 * 1024 : 32 * 1024 * 1024)
+                .MaxStatements(1_000_000)
+                .LimitRecursion(128)
+                .CatchClrExceptions(error => discover && error is DecoderFallbackException)
+                .CancellationToken(cancellationToken);
+        });
         string result;
         try
         {
+            engine.SetValue("__nexusInputJson", Utf8.GetString(request.Span));
+            if (readCompiled is not null)
+            {
+                engine.SetValue("nexusReadCompiled", readCompiled);
+                engine.Execute("Object.defineProperty(globalThis, 'nexusReadCompiled', { writable: false, configurable: false });");
+            }
+            if (list is not null && read is not null)
+            {
+                engine.SetValue("nexusListSource", list); engine.SetValue("nexusReadSource", read);
+                engine.Execute("for (const name of ['nexusListSource', 'nexusReadSource']) Object.defineProperty(globalThis, name, { writable: false, configurable: false });");
+            }
+            if (!discover && read is not null)
+            {
+                engine.SetValue("nexusReadSource", read);
+                engine.Execute("Object.defineProperty(globalThis, 'nexusReadSource', { writable: false, configurable: false });");
+            }
             engine.Execute("const __nexusInput = JSON.parse(__nexusInputJson); delete globalThis.__nexusInputJson;");
             engine.Execute(_script);
             result = engine.Evaluate(!discover ? "JSON.stringify(globalThis.nexusTaskAdapter(__nexusInput))"
                 : "JSON.stringify(globalThis.nexusDiscoverScript(__nexusInput))").AsString();
+        }
+        catch (Jint.Runtime.ExecutionCanceledException error) when (discover && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(error.Message, error, cancellationToken);
         }
         catch (TimeoutException error) { throw new IOException("task_script_timeout", error); }
         var bytes = Utf8.GetBytes(result);

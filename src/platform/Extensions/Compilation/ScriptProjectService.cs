@@ -37,16 +37,20 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateD
     }
 
     internal ValueTask<JsonElement> DiscoverAsync(Guid scriptId, long scriptRevision, string extensionId, JsonElement selection,
-        Action requireCaller, CancellationToken cancellation) => UseAsync(scriptId, scriptRevision, extensionId, requireCaller,
-        async (compiler, source, _, _, current) =>
-        {
-            using var port = new SelectedSourcePort(source, current, cancellation, null);
-            var result = await compiler.DiscoverAsync(port, selection, cancellation).ConfigureAwait(false);
-            using var parsed = StrictJson.Parse(BoundedJson.Serialize(result, null, 262144));
-            current(); source.RequireCurrent(); return parsed.RootElement.Clone();
-        }, cancellation);
+        Action requireCaller, CancellationToken cancellation)
+    {
+        ProjectCompilationService.RequireNonPreviewSelection(selection);
+        return UseAsync(scriptId, scriptRevision, extensionId, requireCaller,
+            async (compiler, source, _, _, current) =>
+            {
+                using var port = new SelectedSourcePort(source, current, cancellation, null);
+                var result = await compiler.DiscoverAsync(port, selection, cancellation).ConfigureAwait(false);
+                using var parsed = StrictJson.Parse(BoundedJson.Serialize(result, null, 262144));
+                current(); source.RequireCurrent(); return parsed.RootElement.Clone();
+            }, cancellation);
+    }
 
-    internal ValueTask<T> CompileAsync<T>(Guid scriptId, long scriptRevision, string extensionId, JsonElement selection,
+    private ValueTask<T> CompileAsync<T>(Guid scriptId, long scriptRevision, string extensionId, JsonElement selection,
         Action requireCaller, Func<SelectedProjectSource, FrozenCompilation, ProjectCompilerInstallation, ProjectCompilerInstallation,
             Action, ValueTask<T>> publish, CancellationToken cancellation) =>
         UseAsync(scriptId, scriptRevision, extensionId, requireCaller, async (compiler, source, consumer, provider, current) =>
@@ -59,11 +63,17 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateD
             return await publish(source, graph, consumer, provider, current).ConfigureAwait(false);
         }, cancellation);
 
+    internal ValueTask<T> PreviewAsync<T>(Guid scriptId, long scriptRevision, string extensionId, JsonElement selection,
+        Action requireCaller, Func<SelectedProjectSource, FrozenCompilation, ProjectCompilerInstallation, ProjectCompilerInstallation,
+            Action, ValueTask<T>> publish, CancellationToken cancellation) =>
+        CompileAsync(scriptId, scriptRevision, extensionId, selection, requireCaller, publish, cancellation);
+
     internal ValueTask<DocumentCommit> SaveAsync(Guid operationId, string subject, Guid scriptId, long scriptRevision,
         long expectedRevision, string extensionId, JsonElement selection, Action requireCaller, CancellationToken cancellation,
         string? providerId)
     {
         requireCaller(); cancellation.ThrowIfCancellationRequested(); lease.VerifyHeld(instance);
+        ProjectCompilationService.RequireNonPreviewSelection(selection);
         var expectedProvider = providerId ?? ReadContext(scriptId, requireCaller, null).ProviderId;
         if (ReadAccepted(operationId, subject, scriptId, scriptRevision, expectedRevision, extensionId, expectedProvider, selection, requireCaller) is { } saved)
             return ValueTask.FromResult(saved);
@@ -79,6 +89,7 @@ internal sealed class ScriptProjectService(RuntimeInstance instance, NexusStateD
         long expectedRevision, string extensionId, string providerId, JsonElement selection, Action requireCaller)
     {
         requireCaller(); lease.VerifyHeld(instance);
+        ProjectCompilationService.RequireNonPreviewSelection(selection);
         var saved = new ScriptChoiceStore(instance, database, lease, resources).ReadAccepted(operationId, subject,
             scriptId, scriptRevision, expectedRevision, extensionId, providerId, selection);
         requireCaller(); return saved;

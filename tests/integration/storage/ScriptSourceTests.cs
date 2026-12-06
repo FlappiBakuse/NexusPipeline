@@ -1,4 +1,6 @@
 using System.Text.Json;
+using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Extensions;
 using Xunit;
 
@@ -59,6 +61,56 @@ public sealed class ScriptSourceTests
         Assert.Equal("{}", source.Read("account.json")); cancellation.Cancel();
         Assert.Throws<OperationCanceledException>(() => source.List("")); source.Dispose();
         fixture.Write("account.json", "{\"changed\":true}"u8.ToArray());
+    }
+
+    [Fact]
+    public async Task ReleasesDiscoveryClaimsWhileDirectoryEnumerationIsStalled()
+    {
+        using var fixture = new ProjectSourceFixture();
+        using var deadline = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IEnumerable<string> Enumerate(string path)
+        {
+            entered.SetResult();
+            release.Task.GetAwaiter().GetResult();
+            return Directory.EnumerateFileSystemEntries(path);
+        }
+        const string code = "globalThis.nexusDiscoverScript = () => JSON.parse(nexusListSource(''));";
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
+        var script = new BoundedTaskScript(code, digest);
+        var discovery = Task.Run(() =>
+        {
+            using var source = new ScriptSourceDirectory(fixture.Path, fixture.Catalog.Resources, () => { },
+                deadline.Token, null, Enumerate);
+            return script.Discover("{}"u8.ToArray(), deadline.Token, source.List, source.Read);
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var claims = PhysicalResourceAdmission.Read(fixture.Path, ResourceClaimMode.Mutation, includeDescendants: false);
+            Assert.Null(fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), claims).Lease);
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await discovery.WaitAsync(TimeSpan.FromSeconds(5)));
+            using var recovered = fixture.Catalog.Resources.TryAcquire(Guid.NewGuid(), claims).Lease;
+            Assert.NotNull(recovered);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public void EndDiscoveryDeadlinePreservesCallerCancellationAfterDiscovery()
+    {
+        using var fixture = new ProjectSourceFixture(); fixture.Write("account.json", "{}"u8.ToArray());
+        using var caller = new CancellationTokenSource();
+        using var discovery = CancellationTokenSource.CreateLinkedTokenSource(caller.Token);
+        using var source = new ScriptSourceDirectory(fixture.Path, fixture.Catalog.Resources, () => { }, discovery.Token, null);
+        Assert.Equal("{}", source.Read("account.json"));
+        source.EndDiscoveryDeadline(caller.Token);
+        discovery.Cancel();
+        source.RequireCurrent();
+        caller.Cancel();
+        Assert.Throws<OperationCanceledException>(source.RequireCurrent);
     }
 
     [Fact]

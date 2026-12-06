@@ -40,11 +40,17 @@ internal sealed class ProjectCompilationService
         _saves = ProjectSaveFlights.For(lease);
     }
 
+    internal static void RequireNonPreviewSelection(JsonElement selection)
+    {
+        if (selection.ValueKind != JsonValueKind.Object || selection.TryGetProperty("SourcePreview", out _))
+            throw new IOException("project_selection_invalid");
+    }
+
     internal async ValueTask<JsonElement> DiscoverAsync(Guid bindingId, long bindingRevision, string extensionId,
         JsonElement selection, Action requireCaller, CancellationToken cancellation, ProjectBindingDraft? draft)
     {
         requireCaller(); cancellation.ThrowIfCancellationRequested();
-        if (selection.ValueKind != JsonValueKind.Object) throw new IOException("project_selection_invalid");
+        RequireNonPreviewSelection(selection);
         using var parsed = StrictJson.Parse(BoundedJson.Serialize(selection, null, 65536));
         var choice = parsed.RootElement.Clone();
         using var root = Hold(extensionId); using var consumer = Installation(extensionId);
@@ -86,7 +92,7 @@ internal sealed class ProjectCompilationService
         using var selected = new SelectedProjectSource(_instance, _database, _lease, _resources, binding.Id, binding.Revision, extension, requireCaller, draft: draft?.Owner, actualRoot: null);
         if (draft is not null)
         {
-            var change = draft.Batch?.Changes.Single(item => item.Address == ProjectChoiceStore.Address(binding.Id));
+            var change = draft.Batch?.Changes.SingleOrDefault(item => item.Address == ProjectChoiceStore.Address(binding.Id));
             JsonElement? staged = null;
             if (change is not null)
             {
@@ -103,7 +109,8 @@ internal sealed class ProjectCompilationService
                 }
             }
             selected.RequireCurrent(); consumer.RequireCurrent(); provider.RequireCurrent(); requireCaller();
-            return new(binding.Id, binding.Revision, extension, use.ExtensionId, use.CompilerId, script.Name, change is null ? 0 : 1, staged)
+            return new(binding.Id, binding.Revision, extension, use.ExtensionId, use.CompilerId, script.Name, change is null ? 0 : 1, staged,
+                selected.Script.AdapterResources.IsEmpty)
                 { IsDraft = true, ProtectedInputs = readSelection ? draft.Secrets?.States ?? [] : [] };
         }
         var saved = new ConfigurationRevisionStore(_instance, _database, _contracts).ReadStored(ProjectChoiceStore.Address(binding.Id));
@@ -118,7 +125,8 @@ internal sealed class ProjectCompilationService
             }
         }
         selected.RequireCurrent(); consumer.RequireCurrent(); provider.RequireCurrent(); requireCaller();
-        return new(binding.Id, binding.Revision, extension, use.ExtensionId, use.CompilerId, script.Name, revision, selection)
+        return new(binding.Id, binding.Revision, extension, use.ExtensionId, use.CompilerId, script.Name, revision, selection,
+            selected.Script.AdapterResources.IsEmpty)
             { ProtectedInputs = readSelection ? ProjectInputStates.Read(_instance, _database, _contracts, use.ExtensionId, binding.Id) : [] };
     }
 
@@ -127,6 +135,7 @@ internal sealed class ProjectCompilationService
         Action requireCaller, CancellationToken cancellation)
     {
         requireCaller(); _lease.VerifyHeld(_instance);
+        RequireNonPreviewSelection(selection);
         ExtensionIdentifiers.Require(providerId);
         var digest = ProjectSaveClosure.Digest(bindingId, bindingRevision, expectedRevision, extensionId, providerId, selection, intents);
         using var closing = _saves.Close(operationId, subject, digest);
@@ -148,6 +157,7 @@ internal sealed class ProjectCompilationService
         string extensionId, string providerId, JsonElement selection, IReadOnlyList<ProjectInputIntent> intents, Action requireCaller)
     {
         requireCaller(); _lease.VerifyHeld(_instance);
+        RequireNonPreviewSelection(selection);
         var digest = ProjectSaveClosure.Digest(bindingId, bindingRevision, expectedRevision, extensionId, providerId, selection, intents);
         if (ProjectSaveClosure.IsClosed(_database, operationId, subject, digest)) return new("notAccepted", null);
         try
@@ -161,14 +171,17 @@ internal sealed class ProjectCompilationService
 
     internal ValueTask<T> UseAsync<T>(Guid bindingId, long expectedBindingRevision, string extensionId, JsonElement selection,
         Action requireCaller, Func<CompiledProjectSnapshot, Action, Action, ValueTask<T>> publish, CancellationToken cancellation,
-        ProjectChoiceLease? choice, ResourceOperationLease? actualRoot) =>
-        CompileAsync(bindingId, expectedBindingRevision, extensionId, selection, requireCaller,
+        ProjectChoiceLease? choice, ResourceOperationLease? actualRoot)
+    {
+        RequireNonPreviewSelection(selection);
+        return CompileAsync(bindingId, expectedBindingRevision, extensionId, selection, requireCaller,
             (selected, configurations, consumer, provider, compilerId, chosen, graph, current, live) =>
             {
                 var snapshot = Capture(selected, configurations, consumer, provider, compilerId, chosen, graph, cancellation, choice);
                 current(); return publish(snapshot, current, live);
             },
             cancellation, choice, actualRoot, null);
+    }
 
     internal async ValueTask<T> PreviewAsync<T>(Guid bindingId, long bindingRevision, string extensionId, JsonElement? selection,
         Action requireCaller, Func<ProjectPreviewSource, Action, ValueTask<T>> publish, CancellationToken cancellation, ProjectBindingDraft? draft)
@@ -254,6 +267,7 @@ internal sealed class ProjectCompilationService
         IReadOnlyList<ProjectProtectedEdit>? protectedInputs, string? providerId)
     {
         requireCaller(); cancellation.ThrowIfCancellationRequested(); _lease.VerifyHeld(_instance);
+        RequireNonPreviewSelection(selection);
         if (operationId == Guid.Empty || string.IsNullOrWhiteSpace(subject) || subject.Length > 256 || subject.Any(char.IsControl) ||
             expectedRevision is < 0 or >= 9007199254740991) throw new ArgumentException("project_selection_request_invalid");
         var provider = ProviderId(extensionId);
@@ -290,6 +304,7 @@ internal sealed class ProjectCompilationService
         ProjectProtectedEdits edits, bool submit, bool finish, Action requireCaller, CancellationToken cancellation)
     {
         requireCaller(); cancellation.ThrowIfCancellationRequested();
+        RequireNonPreviewSelection(selection);
         var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(BoundedJson.Serialize(new
         {
             draft.Owner, draft.CandidateId, request = ProjectSaveClosure.Digest(bindingId, 1, expectedChoice, extensionId, providerId, selection, edits.Intents)
@@ -312,7 +327,8 @@ internal sealed class ProjectCompilationService
             drafts.ReadProtections(operationId, subject, bindingId, draft.Owner)?.RequireProofs(proofs);
             return "staged";
         }
-        if (expectedChoice != (draft.Batch is null ? 0 : 1)) throw new ConfigurationException("configuration_revision_conflict");
+        var hasChoice = draft.Batch?.Changes.Any(change => change.Address == ProjectChoiceStore.Address(bindingId)) == true;
+        if (expectedChoice != (hasChoice ? 1 : 0)) throw new ConfigurationException("configuration_revision_conflict");
         return await CompileAsync(bindingId, 1, extensionId, selection, requireCaller,
             (source, mounts, consumer, provider, compilerId, chosen, graph, current, _) =>
             {
@@ -456,7 +472,7 @@ internal sealed class ProjectCompilationService
 }
 
 internal sealed record ProjectEditorContext(Guid BindingId, long BindingRevision, string ExtensionId, string ProviderId,
-    string CompilerId, string ScriptName, long SelectionRevision, JsonElement? Selection)
+    string CompilerId, string ScriptName, long SelectionRevision, JsonElement? Selection, bool SourcePreviewAllowed)
 {
     public IReadOnlyList<ProjectInputState> ProtectedInputs { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]

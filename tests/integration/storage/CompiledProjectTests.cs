@@ -27,6 +27,18 @@ public sealed class CompiledProjectTests
     [Fact(DisplayName = "Installed Script Compilation Uses Independent Choices And Shared Preview Lifetime Without Account Execution Authority")]
     public Task EditsScriptProject() => FreezesInstalledProject("script");
 
+    [Theory]
+    [InlineData("save")]
+    [InlineData("draft")]
+    [InlineData("script-save")]
+    [InlineData("execute")]
+    public Task RejectsSourcePreviewOutsidePreview(string path) => FreezesInstalledProject("source-preview-" + path);
+
+    [Theory]
+    [InlineData("context-mounted")]
+    [InlineData("context-unmounted")]
+    public Task SourcePreviewContextReflectsActualMounts(string mode) => FreezesInstalledProject(mode);
+
     [Fact(DisplayName = "Installed Adapter Projection Creates Actual Frozen Configuration Candidates Without Reading Live Bytes")]
     public Task ProjectsInstalledTasks() => FreezesInstalledProject("projection");
 
@@ -35,6 +47,9 @@ public sealed class CompiledProjectTests
 
     [Fact]
     public Task BlocksPartiallyWritableTaskProjection() => FreezesInstalledProject("projection-partial-write");
+
+    [Fact]
+    public Task RejectsExecutionStartWithConfigurationAccessDenied() => FreezesInstalledProject("projection-denied-start");
 
     [Fact(DisplayName = "Owned Configuration Binding Reuses Its Frozen Adapter Definitions While Cold And Released Reads Recheck Bytes")]
     public Task ReusesOwnedConfigurationDefinitions() => FreezesInstalledProject("owned-configuration");
@@ -73,11 +88,11 @@ public sealed class CompiledProjectTests
         var projection = mode.StartsWith("projection", StringComparison.Ordinal);
         ImmutableArray<ConfigurationAccessGrant>? writeAccess = mode switch
         {
-            "projection-read-only" => [],
+            "projection-read-only" or "projection-denied-start" => [],
             "projection-partial-write" => [new(new([new ConfigurationProperty("taskA")]), false)],
             _ => null
         };
-        using var project = new ProjectSourceFixture(configuration: true, file: false,
+        using var project = new ProjectSourceFixture(configuration: mode != "context-unmounted", file: false,
             enabled: mode is "accepted" or "owned-configuration" || projection || worker || retainedProfile,
             taskProjection: projection || protectedWorker || mode is "owned-configuration" or "worker-task-retry" or "worker-owned-history",
             taskRetry: mode == "worker-task-retry", catalog: null, configurationName: "local.json", extensionId: "maas",
@@ -129,6 +144,16 @@ public sealed class CompiledProjectTests
             var service = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
                 catalog.Contracts, provider.Roots, provider.Activator, protectedWorker ? new SecretDocumentService(catalog.Instance,
                     catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, null, null) : null);
+            if (mode is "context-mounted" or "context-unmounted")
+            {
+                AssertSourcePreviewContext(service, project, mode == "context-mounted");
+                return;
+            }
+            if (mode.StartsWith("source-preview-", StringComparison.Ordinal))
+            {
+                await AssertSourcePreviewRejected(service, project, provider, mode["source-preview-".Length..]);
+                return;
+            }
             if (mode == "script") { await ScriptProjectChecks.VerifyAsync(project, provider); return; }
             if (mode == "preview-deadline") { await AssertPreviewDeadline(service, provider, project); return; }
             if (retainedProfile) { await AssertRetainedProfile(project, provider, service); return; }
@@ -151,6 +176,7 @@ public sealed class CompiledProjectTests
                 Assert.Equal(64, (await running).Length); await AssertSavedChoice(service, project);
                 var adapters = await AssertAdapterService(provider, project);
                 if (projection) AssertProjectionReadiness(project, adapters, writeAccess.HasValue);
+                if (mode == "projection-denied-start") AssertDeniedStart(project, provider, adapters);
                 if (writeAccess.HasValue) return;
                 if (mode is "accepted" or "projection" or "owned-configuration" || worker)
                     await AssertAcceptedPlan(service, adapters, provider, project, worker ? providers : null, workerMode, mode == "owned-configuration", mode == "worker-owned-history");
@@ -164,6 +190,83 @@ public sealed class CompiledProjectTests
             if (retained is not null) Assert.Throws<ObjectDisposedException>(retained);
         }
         finally { await provider.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    private static void AssertSourcePreviewContext(ProjectCompilationService service, ProjectSourceFixture project, bool mounted)
+    {
+        var context = service.ReadContext(project.Binding, () => { }, "fixture-plugin", true, null);
+        Assert.Equal(0, context.SelectionRevision);
+        Assert.Equal(!mounted, context.SourcePreviewAllowed);
+
+        var script = Assert.Single(new AutomationDefinitionStore(project.Catalog.Database).Read().Scripts);
+        var draftBinding = Guid.NewGuid();
+        var owner = new DraftBindingIdentity(Guid.NewGuid(), script.Id, script.Revision);
+        ConfigurationRevisionBatch? batch = null;
+        if (mounted)
+        {
+            var saved = project.Revisions.Read(project.Address)!;
+            batch = new([new(new(draftBinding, saved.Address.ResourceId), 0, 1, saved.Contract,
+                saved.Tree, ConfigurationUpdateKind.Manual)]);
+        }
+        context = service.ReadContext(draftBinding, () => { }, "fixture-plugin", true, new(owner, batch, null, null));
+        Assert.True(context.IsDraft);
+        Assert.Equal(0, context.SelectionRevision);
+        Assert.Equal(!mounted, context.SourcePreviewAllowed);
+    }
+
+    private static async Task AssertSourcePreviewRejected(ProjectCompilationService service, ProjectSourceFixture project,
+        InstallRuntimeFixture provider, string path)
+    {
+        var catalog = project.Catalog;
+        var selection = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets" });
+        var preview = JsonSerializer.SerializeToElement(new { mount = true, resourcePath = "assets", SourcePreview = true });
+        var now = DateTimeOffset.UtcNow;
+        var script = Assert.Single(new AutomationDefinitionStore(catalog.Database).Read().Scripts);
+        var scripts = new ScriptProjectService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
+            catalog.Contracts, provider.Roots, provider.Activator);
+        if (path == "script-save")
+        {
+            await scripts.SaveAsync(Guid.NewGuid(), "fixture", script.Id, script.Revision, 0, "maas", selection, () => { }, default, "fixture-plugin");
+            var error = await Assert.ThrowsAsync<IOException>(async () => await scripts.SaveAsync(Guid.NewGuid(), "fixture",
+                script.Id, script.Revision, 1, "maas", preview, () => { }, default, "fixture-plugin"));
+            Assert.Equal("project_selection_invalid", error.Message);
+            var saved = scripts.ReadContext(script.Id, () => { }, "fixture-plugin");
+            Assert.Equal(1, saved.SelectionRevision);
+            Assert.True(JsonElement.DeepEquals(selection, saved.Selection!.Value));
+            return;
+        }
+        await service.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", selection, () => { }, now, default, null, null);
+        var rejected = await Assert.ThrowsAsync<IOException>(async () =>
+        {
+            switch (path)
+            {
+                case "save":
+                    await service.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 1, "maas", preview, () => { }, now, default, null, null);
+                    break;
+                case "draft":
+                    using (var drafts = new BindingDrafts(catalog.Instance, catalog.Database, catalog.Contracts, null))
+                    using (var edits = ProjectProtectedEdits.Read(JsonSerializer.SerializeToElement(new { }), true))
+                    {
+                        var operation = Guid.NewGuid();
+                        var owner = new DraftBindingIdentity(Guid.NewGuid(), script.Id, script.Revision);
+                        try
+                        {
+                            await service.DraftOperationAsync(drafts, new(owner, null, null, null), operation, "fixture", Guid.NewGuid(),
+                                0, "maas", "fixture-plugin", preview, edits, true, false, () => { }, default);
+                        }
+                        finally { Assert.False(drafts.HasStagedResult(operation, "fixture", Guid.Empty, "")); }
+                    }
+                    break;
+                default:
+                    await service.UseAsync(project.Binding, 1, "maas", preview, () => { },
+                        (_, _, _) => ValueTask.FromResult(true), default, null, null);
+                    break;
+            }
+        });
+        Assert.Equal("project_selection_invalid", rejected.Message);
+        var context = service.ReadContext(project.Binding, () => { }, "fixture-plugin", true, null);
+        Assert.Equal(1, context.SelectionRevision);
+        Assert.True(JsonElement.DeepEquals(selection, context.Selection!.Value));
     }
 
     private static async Task AssertRetainedProfile(ProjectSourceFixture project, InstallRuntimeFixture provider, ProjectCompilationService compilation)
@@ -316,6 +419,23 @@ public sealed class CompiledProjectTests
         Assert.Equal(blocked ? ExecutionExplanationDisposition.Blocked : ExecutionExplanationDisposition.Runnable, item.Disposition);
         Assert.Equal(blocked ? "configuration_access_denied" : ExecutionSelectionPolicy.InputsVerified, item.ReasonCode);
         Assert.Equal(blocked, draft.PlanDigest is null);
+    }
+
+    private static void AssertDeniedStart(ProjectSourceFixture project, InstallRuntimeFixture provider, TaskAdapterService adapters)
+    {
+        var catalog = project.Catalog;
+        var inbox = new ExecutionAdmissionInbox();
+        var service = new ExecutionAdmissionService(catalog.Instance, catalog.Database, new(), catalog.Lease, catalog.Resources,
+            catalog.Index, inbox, new(5, 6, 7), null, provider.Roots, null, null);
+        service.ConfigureTaskAdapters(adapters);
+        var definitions = new AutomationDefinitionStore(catalog.Database).Read();
+        var settings = new HostSettingsStore(catalog.Database).Read();
+        var request = new ExecutionSelectionRequest(new BindingTarget(project.Binding), definitions.Revision, settings.Revision);
+        var original = File.ReadAllBytes(project.ConfigurationFile!);
+        var error = Assert.Throws<ExecutionSelectionException>(() => service.Start(Guid.NewGuid(), "fixture", request, DateTimeOffset.UtcNow));
+        Assert.Equal("configuration_access_denied", error.Message);
+        Assert.Equal(0, inbox.PendingCount);
+        Assert.Equal(original, File.ReadAllBytes(project.ConfigurationFile!));
     }
 
     private static async Task<TaskAdapterService> AssertAdapterService(InstallRuntimeFixture provider, ProjectSourceFixture project)

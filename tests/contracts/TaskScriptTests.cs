@@ -124,6 +124,17 @@ public sealed class TaskScriptTests
         Assert.Equal("task_script_timeout", error.Message);
     }
 
+    [Fact]
+    public void AllowsSlowHostReadsDuringDiscovery()
+    {
+        const string source = "globalThis.nexusDiscoverScript = () => JSON.parse(nexusReadSource('fixture.json'));";
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source)));
+        var script = new BoundedTaskScript(source, digest);
+        var output = script.Discover("{}"u8.ToArray(), default, _ => "[]",
+            _ => { Thread.Sleep(2100); return "{\"ready\":true}"; });
+        Assert.Equal("{\"ready\":true}", System.Text.Encoding.UTF8.GetString(output));
+    }
+
     [Fact(DisplayName = "Retry Proposal Cannot Upgrade Frozen Unknown Safety")]
     public async Task PreservesFrozenSafety()
     {

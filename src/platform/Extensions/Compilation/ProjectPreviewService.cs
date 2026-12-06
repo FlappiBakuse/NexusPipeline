@@ -62,7 +62,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
         CancellationToken ownerLifetime)
     {
         RequireSubject(subject); requireCaller();
-        return compilation.CompileAsync(scriptId, scriptRevision, extensionId, selection, requireCaller,
+        return compilation.PreviewAsync(scriptId, scriptRevision, extensionId, selection, requireCaller,
             (source, graph, consumer, provider, current) => ValueTask.FromResult(Publish(subject,
                 ProjectPreviewSource.Script(source, graph, consumer, provider, selection, cancellation),
                 current, ownerLifetime)), cancellation);
