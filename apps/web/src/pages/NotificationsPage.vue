@@ -65,6 +65,7 @@ watch(
     if (visible && !editor.value) void load();
     else readOwner?.abort();
     if (!visible) {
+      if (editor.value && editorPort.value.readDraft()?.pendingAction === 'test') restoredEditor = session.editorTarget;
       editor.value = false;
       if (!restoredEditor) delete session.editorTarget;
       choosing.value = false;
@@ -360,6 +361,7 @@ async function reorder(ids: string[], itemId: string): Promise<void> {
         :task="editing"
         :channel="channel"
         :catalog-revision="catalog.revision"
+        :visible="visible"
         @close="closeEditor()"
         @saved="closeEditor"
       />

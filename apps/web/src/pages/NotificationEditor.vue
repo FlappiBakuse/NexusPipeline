@@ -9,7 +9,7 @@ import { observationLabel, usePendingObservation } from './pending-observation';
 import { validateForm } from '../components/form-validation';
 import { t } from '../app/locale';
 import { copyDraft } from '../app/editor-drafts';
-import './notification-messages';
+import { notificationTestMessage } from './notification-messages';
 import {
   newNotification,
   type NotificationCatalog,
@@ -23,6 +23,7 @@ const props = defineProps<{
   task: NotificationTask | null;
   channel: NotificationChannel;
   catalogRevision: number;
+  visible: boolean;
 }>();
 
 const emit = defineEmits<{ close: []; saved: [catalog?: NotificationCatalog] }>();
@@ -63,6 +64,7 @@ port.drafts.retain('pending-guard', () => {
 });
 const { draft, baseline, pending, busy, error, notice } = toRefs(session);
 let alive = true;
+const observationOwner = new AbortController();
 let latestRead: AbortController | undefined;
 const credentials = new NotificationCredentials(
   port,
@@ -92,6 +94,7 @@ watch(
 if (props.task && !credentialsReady.value) void loadCredentials(props.task.id);
 onBeforeUnmount(() => {
   alive = false;
+  observationOwner.abort();
   latestRead?.abort();
   credentials.dispose();
   if (!dirty.value && !pending.value && !busy.value) port.removeDraft('disposed');
@@ -102,12 +105,13 @@ async function save(): Promise<void> {
   if (saved && alive && port.current()) emit('saved', saved);
 }
 async function checkPending(): Promise<void> {
-  const saved = await commands.checkPending();
+  const saved = await commands.checkPending(observationOwner.signal);
   if (saved && alive && port.current()) emit('saved', saved);
 }
 const observation = usePendingObservation({
-  key: () => pending.value, visible: () => alive && port.current(),
-  allowed: () => port.can('operations.read') && (session.pendingAction !== 'save' || port.can('notifications.read')), busy: () => busy.value, read: checkPending
+  key: () => pending.value, visible: () => props.visible && alive && port.current(),
+  allowed: () => port.can('notifications.read') && (session.pendingAction === 'test' || port.can('operations.read')),
+  busy: () => busy.value, read: checkPending
 });
 function caption(action: 'test' | 'save', label: string): string {
   if (session.pendingAction !== action) return t(label);
@@ -177,6 +181,8 @@ function cancel(): void {
       />
       <nexus-toast v-if="error" :tone="pending ? 'warning' : 'danger'" :message.prop="t(error)" />
       <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
+      <nexus-toast v-else-if="session.testResult" :tone="session.testResult.state === 'failed' ? 'danger' : session.testResult.state === 'succeeded' ? 'success' : 'warning'"
+        :message.prop="notificationTestMessage(session.testResult, draft.kind)" @nexus-close="session.testResult = undefined" />
       <nexus-toast v-else-if="pending && !busy" tone="warning" :message.prop="observationLabel(observation)" />
     </div>
     <div slot="footer" class="actions">

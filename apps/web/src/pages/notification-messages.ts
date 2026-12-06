@@ -1,4 +1,5 @@
-import { registerMessages } from '../app/locale';
+import { registerMessages, t } from '../app/locale';
+import type { NotificationTestResult } from './notification-commands';
 
 registerMessages({
   通知任务: 'Notifications',
@@ -43,7 +44,14 @@ registerMessages({
   缺少新值: 'New value is required',
   '保存失败；草稿已保留': 'Save failed; draft preserved',
   '先保存当前修改，再测试已保存的任务。': 'Save your changes before testing the saved notification.',
-  '已将已保存任务送入测试队列。': 'Saved notification queued for testing.',
+  '测试通知已送达。': 'Test notification delivered.',
+  '已跳过测试通知发送。请检查通知任务是否启用。': 'Test notification skipped. Check whether the notification task is enabled.',
+  '未能确认送达。请检查连接和接收端记录，再决定是否重试。':
+    'Delivery could not be confirmed. Check the connection and recipient logs before retrying.',
+  'Webhook 返回 HTTP {status}，请检查接收服务的状态。': 'The webhook returned HTTP {status}. Check the receiving service.',
+  'Webhook 发送失败。请检查通知地址和接收服务的状态。': 'Webhook delivery failed. Check the notification URL and receiving service.',
+  'SMTP 返回状态码 {status}，请检查服务器、账号和收件人。': 'SMTP returned status {status}. Check the server, account, and recipients.',
+  'SMTP 发送失败。请检查服务器、账号和收件人。': 'SMTP delivery failed. Check the server, account, and recipients.',
   测试请求失败: 'Test request failed',
   编辑通知: 'Edit notification',
   任务名称: 'Task name',
@@ -71,3 +79,14 @@ registerMessages({
   '通知任务已删除，当前草稿已保留。': 'The notification was deleted; your draft is preserved.',
   '无法读取最新通知任务，草稿已保留。': 'Could not read the latest notification; your draft is preserved.'
 });
+
+export function notificationTestMessage(result: NotificationTestResult, kind: 'smtp' | 'webhook'): string {
+  if (result.state === 'succeeded') return t('测试通知已送达。');
+  if (result.state === 'skipped') return t('已跳过测试通知发送。请检查通知任务是否启用。');
+  if (result.state === 'unknown') return t('未能确认送达。请检查连接和接收端记录，再决定是否重试。');
+  const status = result.protocolStatusCode;
+  if (kind === 'smtp') return status === null ? t('SMTP 发送失败。请检查服务器、账号和收件人。') :
+    t('SMTP 返回状态码 {status}，请检查服务器、账号和收件人。').replace('{status}', String(status));
+  return status === null ? t('Webhook 发送失败。请检查通知地址和接收服务的状态。') :
+    t('Webhook 返回 HTTP {status}，请检查接收服务的状态。').replace('{status}', String(status));
+}
