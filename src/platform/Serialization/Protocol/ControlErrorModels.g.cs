@@ -37,6 +37,10 @@ public sealed record ControlError
     [JsonPropertyName("details")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ControlErrorDetailsItem>? Details { get; init; }
+    /// <summary>Schema field <c>totalCount</c>; constraints are owned by control-error.schema.json.</summary>
+    [JsonPropertyName("totalCount")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? TotalCount { get; init; }
     /// <summary>Schema field <c>referencingScripts</c>; constraints are owned by control-error.schema.json.</summary>
     [JsonPropertyName("referencingScripts")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
