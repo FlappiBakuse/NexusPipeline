@@ -19,6 +19,7 @@
     "NexusPipeline.StorageTests.CaptureWorkerTests",
     "NexusPipeline.StorageTests.CatalogCapacityTests",
     "NexusPipeline.StorageTests.ControlAdmissionTests",
+    "NexusPipeline.StorageTests.DailyOutcomeTests",
     "NexusPipeline.StorageTests.DateFilterTests",
     "NexusPipeline.StorageTests.DeliveryReferenceTests",
     "NexusPipeline.StorageTests.HistoryReadTests",

@@ -75,6 +75,13 @@ CREATE INDEX run_records_user_ended ON run_records(user_id,ended_at_utc_ticks DE
 
 CREATE INDEX run_records_business_ended ON run_records(business_outcome,ended_at_utc_ticks DESC,run_id DESC);
 
+CREATE TABLE script_run_records (
+    run_id TEXT NOT NULL REFERENCES run_records(run_id),
+    script_id TEXT NOT NULL CHECK(length(script_id)=36),
+    business_outcome INTEGER NOT NULL CHECK(business_outcome BETWEEN 0 AND 5),
+    PRIMARY KEY(run_id,script_id)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE account_run_records (
     ended_at_utc_ticks INTEGER NOT NULL,
     run_id TEXT NOT NULL REFERENCES run_records(run_id),
@@ -184,6 +191,8 @@ CREATE INDEX ix_notification_deliveries_acceptance ON notification_deliveries(ac
 CREATE UNIQUE INDEX ix_notification_deliveries_document ON notification_deliveries(sha256);
 CREATE INDEX notification_delivery_state ON notification_deliveries(state,operation_id);
 CREATE INDEX notification_delivery_due ON notification_deliveries(next_attempt_at_utc_ticks,operation_id) WHERE state='Pending';
+CREATE INDEX IF NOT EXISTS notification_deliveries_terminal_summary
+    ON notification_deliveries(updated_at,task_id,state,operation_id) WHERE state IN ('Sent','Failed');
 CREATE INDEX notification_delivery_source ON notification_deliveries(source_operation_id,state,operation_id);
 CREATE TABLE notification_task_ids (task_id TEXT PRIMARY KEY CHECK (length(task_id)=36)) STRICT;
 CREATE TABLE notification_config_publication (

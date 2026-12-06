@@ -8,7 +8,7 @@
 
 ## JSON 配置
 
-`data/config` 包含 `settings.json`、`interface.json`、`notifications.json`、`roots.json`、`accounts.json`、`scripts.json`、`bindings.json`、`queues.json` 和 `schedules.json`。文件采用缩进的 UTF-8 JSON 和 LF 换行。单文件写入先同步同目录的暂存文件，再原子重命名。跨文件更新先写完全部暂存文件，再发布 `.commit-pending.json` 并逐一重命名，完成后记录目录修订并移除提交标记。重启按标记和已发布的文件内容继续，随后验证引用关系。
+`data/config` 包含 `settings.json`、`interface.json`、`notifications.json`、`roots.json`、`accounts.json`、`scripts.json`、`bindings.json`、`queues.json`、`schedules.json` 和 `emulators.json`。文件采用缩进的 UTF-8 JSON 和 LF 换行。单文件写入先同步同目录的暂存文件，再原子重命名。跨文件更新先写完全部暂存文件，再发布 `.commit-pending.json` 并逐一重命名，完成后记录目录修订并移除提交标记。重启按标记和已发布的文件内容继续，随后验证引用关系。
 
 宿主设置和自动化定义从配置文件读取。删除账号会同时更新账号与绑定文件。删除脚本会同时更新脚本、绑定及引用该脚本的队列。判断源码位于 `data/judgements`，`scripts.json` 用 `judgementScriptPath` 记录文件名。Host 将源码内容计入定义修订，自动调度遇到缺失或无法读取的源码时暂停。执行尝试使用准备时冻结的源码文本。
 
@@ -47,6 +47,7 @@ Job 关闭回执随 writer 归属写入 `journal_writer_job_closures`。编辑�
 
 ## 历史记录、账号投影、退役与清理
 
+- **每日统计投影**：`script_run_records` 以 `(run_id, script_id)` 为主键，在历史归档索引事务中从冻结步骤和最终尝试选择重建每个脚本的业务结果。脚本统计用 `run_records_ended` 限定结束时间，并排除已退役历史。通知终态统计使用 `notification_deliveries_terminal_summary` 部分覆盖索引按更新时间查找 `Sent` 和 `Failed`，通过 `notification_saved_tests.delivery_operation_id` 的唯一索引排除手动测试投递。
 - **历史与账号投影**：`attempt_receipts` 不可变追加每次尝试的四维事实；`run_records` 存全局最终结果，`account_run_records` 与 `account_history` 在同一终态事务按冻结 `userId` 发布账号投影（单账号启动亦记冻结账号，详情按冻结 `stepIds` 过滤，日志支持 `invocationOrdinal` 按次过滤）。列表按结束时间与 `runId` 升序使用 keyset 游标（默认 50、最多 200 项，时间区间左闭右开）；元数据查询不打开原始大文件并及时释放读取事务。日志目录按有界分段流读取；图片目录按 attempt 与位置分页，保存每帧独立 capture 身份、尺寸、摘要与状态，原 PNG 独立存储不重编码。资产关系在持有已校验原句柄时提交。
 - **媒体留存**　直接按运行退役日志或截图，先在 `run.json` 和状态库发布退役事实，再删除受控目录中的对应媒体文件。历史结果和媒体元数据继续可读。活动执行、待展开的通知、状态为 `Pending`、`Sending` 或 `Unknown` 的投递以及打开的媒体读取租约保护对应运行。
 

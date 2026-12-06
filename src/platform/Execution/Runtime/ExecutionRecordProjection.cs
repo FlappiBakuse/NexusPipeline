@@ -157,15 +157,17 @@ internal static class BindingRecordProjection
     }
 
     internal static IReadOnlyList<ExecutionStepView> Select(IReadOnlyList<ExecutionStepView> final,
-        IEnumerable<IReadOnlyList<ExecutionStepView>> earlier)
+        IEnumerable<IReadOnlyList<ExecutionStepView>> earlier, bool includeUnbound = false)
     {
-        var selected = final.Where(step => step.BindingId is not null).ToDictionary(step => step.StepId, StringComparer.Ordinal);
+        var selected = final.Where(step => includeUnbound || step.BindingId is not null)
+            .ToDictionary(step => step.StepId, StringComparer.Ordinal);
         if (selected.Values.All(step => step.Phase == "collected")) return selected.Values.ToArray();
         foreach (var steps in earlier)
         {
-            foreach (var step in steps.Where(step => step.BindingId is not null && step.Phase == "collected"))
+            foreach (var step in steps.Where(step => (includeUnbound || step.BindingId is not null) && step.Phase == "collected"))
                 if (selected.TryGetValue(step.StepId, out var current) && current.Phase != "collected" &&
-                    step.UserId == current.UserId && step.ScriptId == current.ScriptId) selected[step.StepId] = step;
+                    step.UserId == current.UserId && step.ScriptId == current.ScriptId &&
+                    (!includeUnbound || step.BindingId == current.BindingId)) selected[step.StepId] = step;
             if (selected.Values.All(step => step.Phase == "collected")) break;
         }
         return selected.Values.ToArray();

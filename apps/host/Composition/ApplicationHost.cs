@@ -269,10 +269,14 @@ internal static class ApplicationHost
         new ControlQueries(controlAuthority, operations, instance.InstanceId, () => desktop?.VerificationKeyBase64, availableCapabilities).Map(app);
         new LocalTokenControl(controlAuthority, controlTokens, instance.InstanceId).Map(app);
         new HostSecretsControl(controlAuthority, secretService, instance.InstanceId).Map(app);
+        var notificationCatalog = new NexusPipeline.Platform.Notifications.NotificationCatalogService(instance, runtime.Database,
+            instanceLease, resources, runtime.Recovery, contracts, null);
         var notificationUseCases = new NexusPipeline.Host.Control.Notifications.NotificationUseCases(instance.InstanceId,
-            new NexusPipeline.Platform.Notifications.NotificationCatalogService(instance, runtime.Database,
-                instanceLease, resources, runtime.Recovery, contracts, null), services.Notifications, secretService);
+            notificationCatalog, services.Notifications, secretService);
         new NotificationControl(controlAuthority, notificationUseCases, contracts).Map(app);
+        new DailyOutcomeControl(controlAuthority, new NexusPipeline.Platform.Records.DailyOutcomeReader(runtime.Database, TimeProvider.System),
+            () => definitions.Read().Scripts.Select(script => script.Id),
+            () => notificationCatalog.Read().Tasks.Select(task => task.Id)).Map(app);
         new ServiceSettingsControl(controlAuthority, settingsService, contracts).Map(app);
         new HostSettingsControl(controlAuthority, new NexusPipeline.Host.Control.Settings.SettingsUseCases(settingsService), contracts).Map(app);
         var interfacePreferences = new InterfacePreferences(instanceLease, resources, configuration);

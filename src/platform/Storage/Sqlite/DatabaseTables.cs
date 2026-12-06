@@ -35,6 +35,7 @@ internal static class DatabaseTables
         ["secret_fields"] = DatabaseDomain.System,
         ["secret_retirements"] = DatabaseDomain.System,
         ["run_records"] = DatabaseDomain.Records,
+        ["script_run_records"] = DatabaseDomain.Records,
         ["account_run_records"] = DatabaseDomain.Records,
         ["attempt_receipts"] = DatabaseDomain.Records,
         ["history_dirty_attempts"] = DatabaseDomain.Records,

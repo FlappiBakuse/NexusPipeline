@@ -240,7 +240,8 @@ internal static class RunSummaryArchive
         var tone = binding.Parameters.Add("$tone", SqliteType.Text);
         var reason = binding.Parameters.Add("$reason", SqliteType.Text);
         var selected = BindingRecordProjection.Select(summary.Attempts[^1].Report.Steps,
-            summary.Attempts.Reverse().Skip(1).Select(item => item.Report.Steps));
+            summary.Attempts.Reverse().Skip(1).Select(item => item.Report.Steps), includeUnbound: true);
+        IndexScripts(connection, transaction, summary.Record.FinalAttempt, run, selected);
         foreach (var entry in BindingRecordProjection.Latest(selected))
         {
             bindingId.Value = Guid.Parse(entry.BindingId!).ToString("D");
@@ -262,6 +263,24 @@ internal static class RunSummaryArchive
             succeededBinding.Value = item.BindingId.ToString("D");
             started.Value = item.StartedAtUtcTicks;
             success.ExecuteNonQuery();
+        }
+    }
+
+    private static void IndexScripts(SqliteConnection connection, SqliteTransaction transaction, AttemptFacts facts,
+        string run, IReadOnlyList<ExecutionStepView> selected)
+    {
+        DatabaseConnections.Execute(connection, transaction, "DELETE FROM main.script_run_records WHERE run_id=$0;", run);
+        using var insert = DatabaseConnections.Command(connection, transaction, """
+            INSERT INTO main.script_run_records(run_id,script_id,business_outcome) VALUES($run,$script,$business);
+            """);
+        insert.Parameters.AddWithValue("$run", run);
+        var script = insert.Parameters.Add("$script", SqliteType.Text);
+        var business = insert.Parameters.Add("$business", SqliteType.Integer);
+        foreach (var group in selected.Where(step => step.Phase == "collected").GroupBy(step => Guid.ParseExact(step.ScriptId, "D")))
+        {
+            script.Value = group.Key.ToString("D");
+            business.Value = (int)AccountRecordProjection.Facts(facts, group).Business;
+            insert.ExecuteNonQuery();
         }
     }
 
@@ -296,7 +315,8 @@ internal static class RunSummaryArchive
                 attempt.Facts.RunId != final.RunId || attempt.Facts.Ordinal != index + 1 || attempt.Facts.AttemptId == Guid.Empty ||
                 attempt.Report.RunId != final.RunId || attempt.Report.AttemptId != attempt.Facts.AttemptId ||
                 attempt.Report.Ordinal != attempt.Facts.Ordinal || attempt.Report.Phase != "committed" ||
-                attempt.Report.Steps.Any(step => step is null || !OptionalId(step.UserId) || !OptionalId(step.BindingId))) throw Invalid();
+                attempt.Report.Steps.Any(step => step is null || step.ScriptId is null || !OptionalId(step.ScriptId) ||
+                    !OptionalId(step.UserId) || !OptionalId(step.BindingId))) throw Invalid();
             foreach (var log in attempt.Logs)
             {
                 RunLogIndex.Require(log);
