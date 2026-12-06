@@ -199,14 +199,14 @@ async function queueAvatar(parent: HTMLElement, check: Check) {
     await prepareExtensionIcons(client, ['baah', 'bettergi'].map(extensionId => ({ extensionId, installedRevision: 1 })),
       new AbortController().signal, undefined); await settle();
     const avatar = () => holder.querySelector<HTMLImageElement>('.automation-row .script-avatar img');
-    const stack = () => [...holder.querySelectorAll<HTMLImageElement>('.avatar-stack img')].map(item => item.getAttribute('src'));
+    const pillIcons = () => [...holder.querySelectorAll<HTMLImageElement>('.named-pill img')].map(item => item.getAttribute('src'));
     check(avatar()?.getAttribute('src') === extensionIcon('baah'), 'a queue shows the icon of its first script instance');
-    check(stack().join(',') === [extensionIcon('baah'), extensionIcon('bettergi')].join(','),
-      'the queue avatar stack displays icons in execution order');
+    check(pillIcons().join(',') === [extensionIcon('baah'), extensionIcon('bettergi')].join(','),
+      'the named queue pills display script icons in execution order');
     publish([secondId, firstId]); await settle();
     check(avatar()?.getAttribute('src') === extensionIcon('bettergi'), 'reordering the queue changes its icon to its new first script');
-    check(stack().join(',') === [extensionIcon('bettergi'), extensionIcon('baah')].join(','),
-      'the memoized queue card updates its execution-order stack');
+    check(pillIcons().join(',') === [extensionIcon('bettergi'), extensionIcon('baah')].join(','),
+      'the memoized queue card updates its execution-order pills');
     publish([]); await settle();
     check(!avatar() && holder.querySelector('.script-avatar')?.textContent?.trim() === '👩‍💻',
       'an empty queue shows the first visible character of its own name');
@@ -422,17 +422,17 @@ async function emulatorSelection(parent: HTMLElement, check: Check): Promise<voi
     'onUpdate:modelValue': (value: Script) => { edited.value = value; } }) });
   app.mount(holder);
   try {
-    const select = holder.querySelector('select')!;
-    check(select.required && select.options[0]?.text.includes('请先在模拟器管理'), 'empty Android selection directs users to emulator management');
+    const select = holder.querySelector('nexus-select')!;
+    check(select.getAttribute('aria-required') === 'true' && select.getAttribute('placeholder')?.includes('请先在模拟器管理'),
+      'empty Android selection directs users to emulator management');
     store.state.automation = { ...store.state.automation, bundle: { ...emptyBundle,
       emulatorGroups: [{ id: groupId, vendor: 'adb', displayName: 'Test connections', remark: '', order: 0 }],
       emulatorInstances: [{ id: instanceId, groupId, displayName: 'Remote fixture', remark: '', order: 0,
         identification: { endpoint: '192.168.20.11:5555' } }] } };
     await settle();
-    check(select.querySelector('optgroup')?.label.includes('Test connections') && select.options[1]?.text.includes('ADB 5555'),
+    check(select.options[0]?.label.includes('Test connections · Remote fixture · ADB 5555'),
       'the instance selection groups registered endpoints and displays the port');
-    select.value = instanceId;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    select.dispatchEvent(new CustomEvent('nexus-change', { detail: { value: '0' } }));
     check(requests === 0 && edited.value.target?.android?.emulatorInstanceId === instanceId &&
       edited.value.target.android.package === undefined, 'selection stores only the managed instance and leaves package optional');
   } finally { app.unmount(); store.dispose(); holder.remove(); }

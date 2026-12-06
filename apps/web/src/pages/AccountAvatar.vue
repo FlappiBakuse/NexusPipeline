@@ -83,27 +83,26 @@ async function choose(event: Event): Promise<void> {
 .avatar-control {
   display: inline-flex;
   flex: none;
-  margin-right: 4px;
 }
 button {
   display: grid;
   place-items: center;
   position: relative;
   padding: 0;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
   border: 1px solid var(--border);
-  border-radius: var(--nx-radius-sm);
-  background: var(--content-control);
+  border-radius: 10px;
+  background: var(--accent-soft);
   color: var(--accent);
   box-shadow: var(--nx-surface-shadow);
 }
 img {
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 38px;
   object-fit: cover;
-  border-radius: var(--nx-radius-compact);
+  border-radius: 9px;
 }
 small {
   display: grid;

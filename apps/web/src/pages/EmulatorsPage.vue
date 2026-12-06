@@ -2,14 +2,15 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { AutomationStore } from '../app/store';
 import { errorMessage, locale, t } from '../app/locale';
-import AvatarStack from '../components/AvatarStack.vue';
+import CardRemark from '../components/CardRemark.vue';
 import ModalTransition from '../components/ModalTransition.vue';
 import { ControlFailure } from '../control/client';
-import { discoverEmulators, emulatorKey, type EmulatorInventory } from '../control/emulators';
+import { discoverEmulators, emulatorKey, type EmulatorInventory, type EmulatorVendor } from '../control/emulators';
 import { createIdentity } from '../control/identity';
 import type { ControlAutomationChange, ControlAutomationReorder, EmulatorCatalogGroup, EmulatorCatalogInstance } from '../control/wire.generated';
 import EmulatorRegistrationForm from './EmulatorRegistrationForm.vue';
-import { emulatorObservations, emulatorScope, instancePresentation, publishEmulatorInventory, vendorName } from './emulator-presentation';
+import { emulatorObservations, emulatorScope, instancePresentation, publishEmulatorInventory,
+  summarizeEmulatorScan, type EmulatorScanOutcome, vendorName } from './emulator-presentation';
 
 const props = defineProps<{ store: AutomationStore; visible: boolean }>();
 const store = props.store;
@@ -30,6 +31,7 @@ const registered = computed(() => new Set((snapshot.value?.bundle.emulatorInstan
 const scope = computed(() => emulatorScope(store));
 const observations = emulatorObservations(store);
 const inventory = shallowRef<EmulatorInventory>();
+const lastScan = shallowRef<EmulatorScanOutcome>();
 const diagnostics = computed(() => inventory.value?.filter(group => group.diagnostics.length) ?? []);
 const editing = ref<{ id: string; revision: number; displayName: string; remark: string }>();
 const editedGroup = computed(() => groups.value.find(group => group.id === editing.value?.id));
@@ -60,6 +62,7 @@ function show(next?: typeof mode.value): void {
   modalEpoch++;
   error.value = '';
   emptyDiscovery.value = false;
+  lastScan.value = undefined;
   mode.value = next;
 }
 function close(): void {
@@ -82,18 +85,12 @@ function present(instance: EmulatorCatalogInstance) {
     ? observations.value.items.get(emulatorKey(instance.identification)) : undefined;
   return instancePresentation(instance, observed?.identification.generation === instance.identification.generation ? observed : undefined);
 }
-function avatars(group: EmulatorCatalogGroup) {
-  return (instances.value.get(group.id) ?? []).map(instance => {
-    const { online, label } = present(instance);
-    return { id: instance.id, name: instance.displayName, fallback: instance.displayName.trim().slice(0, 1),
-      status: { label, tone: online ? 'success' as const : 'neutral' as const } };
-  });
-}
-function portLabel(group: EmulatorCatalogGroup): { label: string; title: string } | undefined {
-  const entries = [...new Set((instances.value.get(group.id) ?? []).map(instance => present(instance).port))];
-  if (!entries.length) return;
-  return { label: entries[0]! + (entries.length > 1 ? ' +' + (entries.length - 1) : ''), title: entries.join(' · ') };
-}
+const groupCards = computed(() => groups.value.map(group => {
+  const entries = (instances.value.get(group.id) ?? []).map(item => ({ ...item, ...present(item) }));
+  return { group, count: entries.length, running: entries.filter(item => item.online).length,
+    shown: entries.slice(0, entries.length > 4 ? 3 : 4), overflow: Math.max(0, entries.length > 4 ? entries.length - 3 : 0) };
+}));
+const instanceCount = (n: number) => t('{n} 个实例').replace('{n}', String(n));
 function failure(reason: unknown): string {
   if (reason instanceof ControlFailure && reason.status === 409 && reason.code === 'emulator_in_use') {
     const references = reason.referencingScripts ?? [];
@@ -128,7 +125,7 @@ async function write(body: ControlAutomationChange | ControlAutomationReorder, s
     busy.value = false;
   }
 }
-async function scan(action: 'merge' | 'select' | 'status'): Promise<void> {
+async function scan(action: 'merge' | 'select' | 'status', vendor?: EmulatorVendor): Promise<void> {
   if (!snapshot.value || !canRead.value || !props.visible || busy.value) return;
   if (discoveryOwner && scanning.value) return;
   if (action === 'merge' && !canRegister.value) return;
@@ -148,6 +145,9 @@ async function scan(action: 'merge' | 'select' | 'status'): Promise<void> {
     if (!current()) return;
     inventory.value = result;
     publishEmulatorInventory(store, currentScope, result);
+    if (action === 'select' && vendor) lastScan.value = {
+      ...summarizeEmulatorScan(vendor, result, registered.value), at: new Date().toISOString()
+    };
     if (action !== 'merge') return;
     const discovered = result.flatMap(group => {
       const vendor = group.vendor;
@@ -163,7 +163,12 @@ async function scan(action: 'merge' | 'select' | 'status'): Promise<void> {
       notice.value = diagnostics.value.length ? '模拟器已登记，部分厂商有发现诊断。' : '已登记发现的模拟器。';
     });
   } catch (reason) {
-    if (current() && action !== 'status') error.value = failure(reason);
+    if (!current()) return;
+    if (action === 'select' && vendor) lastScan.value = {
+      ...summarizeEmulatorScan(vendor, [], registered.value), at: new Date().toISOString(),
+      failed: true, diagnostics: [reason instanceof Error ? reason.message : 'request_failed']
+    };
+    if (action === 'merge') error.value = failure(reason);
   } finally {
     if (discoveryOwner === owner) {
       discoveryOwner = undefined;
@@ -249,27 +254,52 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
     <nexus-sortable-list v-if="groups.length" class="entity-card-grid"
       :aria-label="t('模拟器管理')" :ids.prop="groups.map(group => group.id)" :disabled.prop="busy || !canWrite"
       @nexus-reorder="reorder($event)">
-      <article v-for="group in groups" :key="group.id" class="entity-card" :data-item-id="group.id">
+      <article v-for="{ group, count, running, shown, overflow } in groupCards" :key="group.id" class="entity-card" :data-item-id="group.id">
         <div class="entity-card-top">
           <nexus-drag-handle :item-id="group.id" :label="t('拖动或使用方向键排序')" :disabled.prop="busy || !canWrite" />
           <span class="entity-card-avatar" aria-hidden="true">{{ vendorName(group.vendor).slice(0, 1) }}</span>
           <div class="entity-card-copy">
-            <h2 class="entity-card-name">{{ group.displayName }}</h2>
-            <p v-if="group.remark">{{ group.remark }}</p>
+            <h2 class="entity-card-name" :title="group.displayName">{{ group.displayName }}</h2>
             <div class="entity-card-meta">
-              <nexus-badge :label="vendorName(group.vendor)" />
-              <nexus-badge v-if="portLabel(group)" v-bind="portLabel(group)" />
+              <nexus-badge :label="vendorName(group.vendor)" tone="info" />
+              <nexus-badge :label="instanceCount(count)" />
+              <nexus-badge v-if="running" :label="t('{n} 运行中').replace('{n}', String(running))" tone="success" />
             </div>
           </div>
         </div>
-        <div class="entity-card-middle">
-          <AvatarStack :items="avatars(group)" />
-          <span v-if="!instances.get(group.id)?.length">{{ t('暂未登记实例') }}</span>
+        <div class="entity-card-middle" :class="{ 'empty-well': !count }">
+          <template v-if="!count">
+            <span class="entity-card-empty-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round">
+                <rect x="4" y="1.5" width="8" height="13" rx="1.5" /><path d="M7 12h2" />
+              </svg>
+            </span>
+            <div class="entity-card-empty-copy">
+              <strong>{{ t('暂未登记多开实例') }}</strong><span>{{ t('点击编辑扫描本机或添加多开') }}</span>
+            </div>
+          </template>
+          <div v-else :class="count === 1 ? 'emu-single' : 'emu-grid'">
+            <div v-for="item in shown" :key="item.id" class="emu-chip" :title="`${item.displayName} · ${item.port} · ${item.label}`">
+              <div class="emu-chip-main">
+                <span class="status-dot" :class="{ success: item.online }" aria-hidden="true" />
+                <div class="emu-chip-copy">
+                  <strong class="emu-chip-name">{{ item.displayName }}</strong>
+                  <small v-if="count === 1" class="emu-chip-port">{{ item.endpoint || item.port }}</small>
+                </div>
+              </div>
+              <nexus-badge v-if="count === 1" :label="item.label" :tone="item.online ? 'success' : 'neutral'" />
+              <span v-else class="emu-chip-port">{{ item.portNumber ?? '—' }}</span>
+            </div>
+            <div v-if="overflow" class="emu-chip overflow-chip">+{{ instanceCount(overflow) }}</div>
+          </div>
         </div>
         <div class="entity-card-actions">
-          <nexus-icon-button icon="edit" :label="t('编辑模拟器')" :disabled.prop="busy || !canWrite" @click="openEdit(group)" />
-          <nexus-icon-button icon="trash" class="danger-action" :label="t('删除模拟器')" :disabled.prop="busy || !canDelete"
-            @click="askDelete('emulatorGroup', group.id, group.displayName)" />
+          <CardRemark :text="group.remark" />
+          <div class="entity-card-action-group">
+            <nexus-icon-button icon="edit" :label="t('编辑模拟器')" :disabled.prop="busy || !canWrite" @click="openEdit(group)" />
+            <nexus-icon-button icon="trash" class="danger-action" :label="t('删除模拟器')" :disabled.prop="busy || !canDelete"
+              @click="askDelete('emulatorGroup', group.id, group.displayName)" />
+          </div>
         </div>
       </article>
     </nexus-sortable-list>
@@ -285,6 +315,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 
     <ModalTransition>
       <nexus-modal v-if="mode" :open.prop="visible"
+        :size="mode === 'choose' ? 'normal' : 'wide'"
         :title="t(mode === 'choose' ? '添加模拟器' : mode === 'edit' ? '编辑模拟器' : editing ? '添加实例' : '手动添加模拟器')"
         @nexus-close="close">
         <div v-if="mode === 'choose'" class="channel-choices">
@@ -300,29 +331,35 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
         </div>
         <EmulatorRegistrationForm v-else-if="mode === 'register' && !groupMissing()"
           form-id="emulator-register" :group="editedGroup" :busy="busy" :scanning="scanning"
-          :inventory="inventory" :registered="registered" @scan="scan('select')" @register="register" />
+          :inventory="inventory" :registered="registered" :last-scan="lastScan"
+          @scan="scan('select', $event)" @vendor-change="lastScan = undefined" @register="register" />
         <template v-else-if="editing && editedGroup">
           <form id="emulator-edit" class="edit-fields" @submit.prevent="saveGroup">
-            <label>{{ t('模拟器名称') }} <input v-model="editing.displayName" required maxlength="512" :disabled="busy" /></label>
+            <div class="edit-grid">
+              <label><span>{{ t('模拟器名称') }} <em aria-hidden="true">*</em></span><input v-model="editing.displayName" required maxlength="512" :disabled="busy" /></label>
+              <label>{{ t('厂商') }} <input :value="vendorName(editedGroup.vendor)" readonly /></label>
+            </div>
             <label>{{ t('备注') }} <textarea v-model="editing.remark" rows="2" maxlength="4000" :disabled="busy" /></label>
           </form>
           <div class="instance-header">
-            <h3>{{ t('已登记的实例') }}</h3>
+            <h3>{{ t('已登记的实例') }} <nexus-badge :label="String(instances.get(editedGroup.id)?.length ?? 0)" /></h3>
             <button type="button" :disabled="busy || !canRegister" @click="show('register')">{{ t('添加实例') }}</button>
           </div>
-          <nexus-sortable-list :aria-label="t('已登记的实例')" :disabled.prop="busy || !canWrite"
+          <nexus-sortable-list v-if="instances.get(editedGroup.id)?.length" class="registered-instance-list"
+            :aria-label="t('已登记的实例')" :disabled.prop="busy || !canWrite"
             :ids.prop="(instances.get(editedGroup.id) ?? []).map(item => item.id)" @nexus-reorder="reorder($event, editedGroup.id)">
             <div v-for="item in instances.get(editedGroup.id)" :key="item.id" :data-item-id="item.id" class="registered-instance">
               <nexus-drag-handle :item-id="item.id" :label="t('拖动或使用方向键排序')" :disabled.prop="busy || !canWrite" />
+              <span class="status-dot" :class="{ success: present(item).online }" aria-hidden="true" />
               <span>{{ item.displayName }} <small>{{ present(item).port }} · {{ present(item).label }}</small></span>
               <nexus-icon-button icon="trash" class="danger-action" :label="t('移除实例')" :disabled.prop="busy || !canDelete"
                 @click="askDelete('emulatorInstance', item.id, item.displayName)" />
             </div>
           </nexus-sortable-list>
-          <p v-if="!instances.get(editedGroup.id)?.length">{{ t('暂未登记实例') }}</p>
+          <p v-else class="registered-instance-list empty-instance-list">{{ t('暂未登记实例') }}</p>
         </template>
         <p v-if="emptyDiscovery" role="status">{{ t('未发现可登记的模拟器。你可以手动添加 ADB 连接。') }}</p>
-        <ul v-if="diagnostics.length && mode !== 'edit'" class="discovery-diagnostics">
+        <ul v-if="diagnostics.length && mode === 'choose'" class="discovery-diagnostics">
           <li v-for="group in diagnostics" :key="group.vendor">
             {{ vendorName(group.vendor) }} · {{ group.diagnostics.map(errorMessage).join(' · ') }}
           </li>
@@ -348,14 +385,42 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 
 <style scoped>
 .emulators-page, .edit-fields, .edit-fields label { display: grid; gap: 12px; min-width: 0; }
+.edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.edit-fields label { gap: var(--nx-form-label-gap); color: var(--muted); font-size: 12px; font-weight: 600; }
+.edit-fields em { color: var(--bad); font-style: normal; }
 .registered-instance, .instance-header, .dialog-actions { display: flex; align-items: center; gap: 8px; }
 .dialog-actions { justify-content: flex-end; }
 .dialog-actions > button { min-width: 80px; }
-.instance-header { justify-content: space-between; margin-block-start: 16px; }
-.instance-header h3 { font-size: 14px; }
-.registered-instance { padding-block: 6px; border-bottom: 1px solid var(--border); }
-.registered-instance > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.instance-header { justify-content: space-between; margin-block: 18px 10px; padding-top: 18px; border-top: 1px solid var(--border); }
+.instance-header h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
+.registered-instance-list { display: block; border: 1px solid var(--border); border-radius: var(--nx-radius-md); }
+.empty-instance-list { margin: 0; padding: 10px 12px; color: var(--muted); }
+.registered-instance { padding: 6px 10px; }
+.registered-instance + .registered-instance { border-top: 1px solid var(--border); }
+.registered-instance > span:not(.status-dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .registered-instance small { display: block; color: var(--muted); }
+.registered-instance nexus-icon-button { --size: 34px; flex: none; --nx-color-text: var(--bad); }
+.emu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.emu-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-width: 0; min-height: 32px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--nx-radius-sm); background: var(--panel); font-size: 12px;
+}
+.emu-single .emu-chip { padding: 8px 11px; gap: 10px; }
+.emu-chip-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.emu-single .emu-chip-main { gap: 9px; }
+.emu-chip-copy { min-width: 0; }
+.emu-chip-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.emu-chip-port { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.status-dot.success { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.overflow-chip { justify-content: center; color: var(--muted); font-weight: 600; }
 .discovery-diagnostics { color: var(--muted); padding-inline-start: 20px; overflow-wrap: anywhere; }
 .emulator-error { color: var(--bad); }
+@media (max-width: 600px) {
+  .edit-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 600px) or (pointer: coarse) {
+  .registered-instance nexus-icon-button { --size: 44px; }
+}
 </style>

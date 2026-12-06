@@ -1,61 +1,109 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { registerMessages, t } from '../app/locale';
 import type { OutcomeTrendState } from '../control/records';
 
 registerMessages({
   '近 15 天结果': 'Last 15 days',
+  '近 15 天暂无执行记录': 'No runs in the last 15 days',
+  '近 15 天暂无推送记录': 'No deliveries in the last 15 days',
   '统计加载中…': 'Loading statistics…',
   统计不可用: 'Statistics unavailable',
-  '{date} · 成功 {success} · 失败 {failure}': '{date} · Success {success} · Failure {failure}'
+  今日: 'Today',
+  '成功 {n}': 'Success {n}',
+  '失败 {n}': 'Failure {n}'
 });
-const props = defineProps<{ series: OutcomeTrendState }>();
-const active = ref<number>();
+const props = defineProps<{ series: OutcomeTrendState; kind?: 'scripts' | 'notifications' }>();
+const gradientId = useId();
+const keyboardDay = ref<number>();
+const pointerDay = ref<number>();
+const width = 420, inset = 4, baseline = 34;
 const plot = computed(() => {
   const series = props.series;
   if (typeof series === 'string') return;
+  const success = series.succeeded.reduce((total, n) => total + n, 0);
+  const failure = series.failed.reduce((total, n) => total + n, 0);
   const maximum = Math.max(1, ...series.succeeded, ...series.failed);
-  return series.dates.map((date, index) => {
-    const success = series.succeeded[index]!, failure = series.failed[index]!;
-    return { date, success, failure, x: 8 + 16 * index, sy: 34 - 28 * success / maximum, fy: 34 - 28 * failure / maximum };
-  });
+  const step = (width - inset * 2) / (series.dates.length - 1);
+  const y = (count: number) => baseline - 26 * count / maximum;
+  const days = series.dates.map((date, index) => ({ date, x: inset + index * step,
+    success: series.succeeded[index]!, failure: series.failed[index]!,
+    sy: y(series.succeeded[index]!), fy: y(series.failed[index]!) }));
+  const nonzero = days.filter(day => day.success || day.failure);
+  return { days, step, success, failure, sparse: nonzero.length <= 3 ? nonzero : [],
+    successes: days.map(day => `${day.x},${day.sy}`).join(' '),
+    failures: days.map(day => `${day.x},${day.fy}`).join(' ') };
 });
-const point = computed(() => plot.value?.[active.value ?? -1]);
-const label = (day: NonNullable<typeof point.value>) =>
-  t('{date} · 成功 {success} · 失败 {failure}').replace('{date}', day.date)
-    .replace('{success}', String(day.success)).replace('{failure}', String(day.failure));
+const point = computed(() => plot.value?.days[pointerDay.value ?? keyboardDay.value ?? -1]);
+const heading = computed(() => point.value?.date ?? t('近 15 天结果'));
+const successLabel = computed(() => t('成功 {n}').replace('{n}', String(point.value?.success ?? plot.value?.success ?? 0)));
+const failureLabel = computed(() => t('失败 {n}').replace('{n}', String(point.value?.failure ?? plot.value?.failure ?? 0)));
+const lastDay = () => (plot.value?.days.length ?? 1) - 1;
+const clamp = (day: number) => Math.max(0, Math.min(lastDay(), day));
+
 function inspect(event: KeyboardEvent): void {
   if (!plot.value || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const end = plot.value.length - 1;
-  const next = (active.value ?? end) + (event.key === 'ArrowLeft' ? -1 : 1);
-  active.value = event.key === 'Home' ? 0 : event.key === 'End' ? end : Math.max(0, Math.min(end, next));
+  const day = point.value ? plot.value.days.indexOf(point.value) : lastDay();
+  pointerDay.value = undefined;
+  keyboardDay.value = event.key === 'Home' ? 0 : event.key === 'End' ? lastDay() :
+    clamp(day + (event.key === 'ArrowLeft' ? -1 : 1));
 }
-function leave(event: PointerEvent): void {
-  active.value = event.currentTarget === document.activeElement ? (plot.value?.length ?? 1) - 1 : undefined;
+function hover(event: PointerEvent): void {
+  if (!plot.value) return;
+  const { left, width: pixels } = (event.currentTarget as SVGElement).getBoundingClientRect();
+  const x = (event.clientX - left) * width / pixels;
+  pointerDay.value = clamp(Math.round((x - inset) / plot.value.step));
 }
 </script>
 
 <template>
   <div class="outcome-trend">
     <template v-if="plot">
-      <svg viewBox="0 0 240 40" tabindex="0" role="img" :aria-label="point ? label(point) : t('近 15 天结果')"
-        @focus="active ??= plot.length - 1" @blur="active = undefined" @keydown="inspect"
-        @pointerleave="leave">
-        <path v-if="point" class="trend-cursor" :d="'M' + point.x + ' 2V38'" />
-        <g class="trend-success">
-          <polyline :points="plot.map(day => day.x + ',' + day.sy).join(' ')" />
-          <rect v-for="day in plot" :key="day.date" :x="day.x - 2.5" :y="day.sy - 2.5" width="5" height="5" />
-        </g>
-        <g class="trend-failure">
-          <polyline stroke-dasharray="3 3" :points="plot.map(day => day.x + ',' + day.fy).join(' ')" />
-          <polygon v-for="day in plot" :key="day.date"
-            :points="`${day.x},${day.fy - 3} ${day.x + 3},${day.fy} ${day.x},${day.fy + 3} ${day.x - 3},${day.fy}`" />
-        </g>
-        <rect v-for="(day, index) in plot" :key="day.date" :x="day.x - 8" y="0" width="16" height="40"
-          fill="transparent" @pointerenter="active = index" />
-      </svg>
-      <span class="trend-label">{{ point ? label(point) : t('近 15 天结果') }}</span>
+      <div class="trend-head" aria-hidden="true">
+        <span class="trend-label">{{ heading }}</span>
+        <span class="trend-legend">
+          <span class="trend-success">● {{ successLabel }}</span>
+          <span class="trend-failure">● {{ failureLabel }}</span>
+        </span>
+      </div>
+      <div class="trend-wrap">
+        <svg viewBox="0 0 420 42" preserveAspectRatio="none" tabindex="0" role="img"
+          :aria-label="`${heading} · ${successLabel} · ${failureLabel}`"
+          @focus="keyboardDay ??= lastDay()" @blur="keyboardDay = undefined" @keydown="inspect"
+          @pointermove="hover" @pointerleave="pointerDay = undefined">
+          <defs>
+            <linearGradient :id="gradientId" x2="0" y2="1">
+              <stop offset="0" stop-color="var(--ok)" stop-opacity=".24" />
+              <stop offset="1" stop-color="var(--ok)" stop-opacity=".02" />
+            </linearGradient>
+          </defs>
+          <path class="trend-guide" d="M0 8H420" stroke-dasharray="4 3" />
+          <path class="trend-guide" d="M0 34H420" />
+          <template v-if="plot.success || plot.failure">
+            <polygon v-if="plot.success" :points="`4,34 ${plot.successes} 416,34`" :fill="`url(#${gradientId})`" />
+            <polyline class="trend-success-line" :points="plot.successes" />
+            <polyline v-if="plot.failure" class="trend-failure-line" :points="plot.failures" stroke-dasharray="4 3" />
+            <g v-for="day in plot.sparse" :key="day.date">
+              <circle v-if="day.success" class="trend-success-dot" :cx="day.x" :cy="day.sy" r="3" />
+              <circle v-if="day.failure" class="trend-failure-dot" :cx="day.x" :cy="day.fy" r="3" />
+            </g>
+          </template>
+          <g v-if="point" class="trend-active">
+            <path class="trend-cursor" :d="`M${point.x} 2V38`" stroke-dasharray="3 3" />
+            <circle v-if="plot.success" class="trend-success-dot" :cx="point.x" :cy="point.sy" r="3.5" />
+            <circle v-if="plot.failure && (point.failure || !plot.success)" class="trend-failure-dot" :cx="point.x" :cy="point.fy" r="3.5" />
+          </g>
+        </svg>
+        <div v-if="!plot.success && !plot.failure" class="trend-empty-pill">
+          <span>{{ t(kind === 'notifications' ? '近 15 天暂无推送记录' : '近 15 天暂无执行记录') }}</span>
+        </div>
+      </div>
+      <div class="trend-axis" aria-hidden="true">
+        <span>{{ plot.days[0]?.date.slice(5) }}</span>
+        <span>{{ plot.days[Math.floor(plot.days.length / 2)]?.date.slice(5) }}</span>
+        <span>{{ t('今日') }}</span>
+      </div>
     </template>
     <span v-else class="trend-label" :aria-busy="series === 'loading'">
       {{ t(series === 'loading' ? '统计加载中…' : '统计不可用') }}
@@ -64,11 +112,23 @@ function leave(event: PointerEvent): void {
 </template>
 
 <style scoped>
-.outcome-trend { display: grid; align-content: center; min-height: 54px; gap: 2px; min-width: 0; }
-.outcome-trend svg { display: block; width: min(240px, 100%); height: auto; overflow: visible; }
-.outcome-trend polyline { stroke: currentColor; fill: none; stroke-width: 1.5; }
-.trend-success { color: var(--ok); fill: currentColor; }
-.trend-failure { color: var(--bad); fill: currentColor; stroke: var(--panel); stroke-width: .6; }
-.trend-cursor { stroke: var(--muted); stroke-width: .6; }
-.trend-label { color: var(--muted); font-size: 11px; }
+.outcome-trend { display: grid; align-content: center; gap: 7px; min-width: 0; }
+.trend-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; font-size: 11px; }
+.trend-label, .trend-axis { color: var(--muted); font-size: 11px; }
+.trend-legend { display: flex; gap: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.trend-success { color: var(--ok); }
+.trend-failure { color: var(--bad); }
+.trend-wrap { position: relative; }
+.trend-wrap svg { display: block; width: 100%; height: 42px; overflow: visible; }
+.trend-wrap polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.trend-guide { stroke: var(--border); }
+.trend-success-line { stroke: var(--ok); stroke-width: 2; }
+.trend-failure-line { stroke: var(--bad); stroke-width: 1.6; }
+.trend-success-dot { fill: var(--ok); }
+.trend-failure-dot { fill: var(--bad); }
+.trend-active circle { stroke: var(--panel); stroke-width: 1; }
+.trend-cursor { stroke: var(--muted); stroke-width: .8; }
+.trend-empty-pill { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.trend-empty-pill span { padding: 2px 10px; border: 1px dashed var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 11px; }
+.trend-axis { display: flex; justify-content: space-between; font-size: 10px; opacity: .8; margin-top: -2px; }
 </style>

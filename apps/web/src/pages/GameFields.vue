@@ -140,15 +140,7 @@ function waitSeconds(value: number): void {
         "
       />
     </div>
-    <label class="launch-mode" v-help="t('PC 客户端使用游戏可执行文件；安卓脚本使用已登记的模拟器实例。')">
-      <span class="field-help-caption"><span>{{ t('启动方式') }}</span></span>
-      <FormSelect
-        data-draft-field="GameFields/target.kind" :value="target.kind" @change="mode(($event.target as HTMLSelectElement).value)">
-        <option value="pc">{{ t('PC 客户端') }}</option>
-        <option value="android" :disabled="policy?.supportsAndroid === false">{{ t('安卓模拟器') }}</option>
-      </FormSelect>
-    </label>
-    <div class="game-grid" :class="{ 'android-fields': target.kind === 'android' }">
+    <div class="game-grid">
       <template v-if="target.kind === 'pc'">
         <label v-help="t('游戏路径用于启动与进程身份核验；清理仅作用于本次持有的目标。')">
           <span class="field-help-caption"><span>{{ t('游戏路径') }} </span><em v-if="target.launchByHost || target.forceCloseAtEnd">*</em></span>
@@ -174,7 +166,25 @@ function waitSeconds(value: number): void {
           />
         </label>
       </template>
-      <EmulatorFields v-else :model-value="modelValue" :store="store" @update:model-value="emit('update:modelValue', $event)" />
+      <template v-else>
+        <EmulatorFields :model-value="modelValue" :store="store" @update:model-value="emit('update:modelValue', $event)" />
+        <label v-help="t('选填。填写安卓游戏的应用包名后，宿主可启动并核验该应用。')">
+          <span class="field-help-caption"><span>{{ t('游戏包名') }}</span></span>
+          <nexus-text-input
+            data-draft-field="GameFields/target.android?.package || ''"
+            :aria-label="t('游戏包名')"
+            :value.prop="target.android?.package || ''"
+            @nexus-change="android({ package: $event.detail.value })"
+          />
+        </label>
+      </template>
+      <label v-help="t('PC 客户端使用游戏可执行文件；安卓脚本使用已登记的模拟器实例。')">
+        <span class="field-help-caption"><span>{{ t('启动方式') }}</span></span>
+        <FormSelect data-draft-field="GameFields/target.kind" :aria-label="t('启动方式')" :value="target.kind" @update:model-value="mode">
+          <option value="pc">{{ t('PC 客户端') }}</option>
+          <option value="android" :disabled="policy?.supportsAndroid === false">{{ t('安卓模拟器') }}</option>
+        </FormSelect>
+      </label>
       <label v-help="t(target.kind === 'android' ? '等待模拟器完成启动的最长时间。' : '宿主启动游戏后等待指定秒数，再继续运行脚本；客户端由脚本自身启动时停用。')">
         <span class="field-help-caption"><span>{{ t('启动后等待秒数') }}</span></span>
         <nexus-number-input
@@ -185,15 +195,6 @@ function waitSeconds(value: number): void {
           :value.prop="readinessSeconds"
           :disabled.prop="policyPending || selfManagedPc"
           @nexus-change="waitSeconds($event.detail.value)"
-        />
-      </label>
-      <label v-if="target.kind === 'android'" v-help="t('选填。填写安卓游戏的应用包名后，宿主可启动并核验该应用。')">
-        <span class="field-help-caption"><span>{{ t('游戏包名') }}</span></span>
-        <nexus-text-input
-          data-draft-field="GameFields/target.android?.package || ''"
-          :aria-label="t('游戏包名')"
-          :value.prop="target.android?.package || ''"
-          @nexus-change="android({ package: $event.detail.value })"
         />
       </label>
     </div>
@@ -228,8 +229,6 @@ h3 {
   gap: var(--nx-form-group-gap) 16px;
   margin-block-start: var(--nx-form-group-gap);
 }
-.game-grid.android-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.launch-mode { margin-block-start: var(--nx-form-group-gap); max-inline-size: 320px; }
 label {
   display: flex;
   flex-wrap: wrap;
@@ -249,8 +248,7 @@ em {
 }
 @media (max-width: 650px) {
   .switch-grid,
-  .game-grid,
-  .game-grid.android-fields {
+  .game-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -364,7 +364,7 @@ async function support(): Promise<void> {
 .diagnostic-overview {
   display: grid;
   gap: 10px;
-  padding-block: 14px;
+  padding-block: 0 14px;
 }
 .diagnostics :is(h3, h4, h5, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
 .diagnostic-title h3 { font-size: 17px; }

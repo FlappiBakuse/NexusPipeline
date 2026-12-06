@@ -11,6 +11,7 @@ import ModalTransition from '../components/ModalTransition.vue';
 import { copyDraft } from '../app/editor-drafts';
 import { t } from '../app/locale';
 import OutcomeTrend from '../components/OutcomeTrend.vue';
+import CardRemark from '../components/CardRemark.vue';
 import { useOutcomeTrends } from './outcome-trends';
 import './notification-messages';
 import {
@@ -333,8 +334,7 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
           />
           <span class="avatar entity-card-avatar" aria-hidden="true">{{ task.name.slice(0, 1) }}</span>
           <div class="copy entity-card-copy">
-            <h2 class="entity-card-name">{{ task.name }}</h2>
-            <p v-if="task.remark">{{ task.remark }}</p>
+            <h2 class="entity-card-name" :title="task.name">{{ task.name }}</h2>
             <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)"
               role="status">{{ observation === 'idle' ? t(session.pending.action === 'reorder' ? '正在保存顺序…' : '删除中…') : observationLabel(observation) }}</p>
             <div class="badges entity-card-meta">
@@ -346,16 +346,15 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
             </div>
           </div>
         </div>
-        <div class="entity-card-middle"><OutcomeTrend :series="trend(task.id)" /></div>
+        <div class="entity-card-middle"><OutcomeTrend kind="notifications" :series="trend(task.id)" /></div>
         <div class="entity-card-actions">
-          <nexus-icon-button icon="edit" :label="t('编辑通知')"
-            :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
-            @click="openEdit(task)"
-          />
-          <nexus-icon-button icon="trash" class="danger-action" :label="t('删除')"
-            :disabled.prop="session.busy || !!session.pending || !store.can('notifications.delete')"
-            @click="deleting = task"
-          />
+          <CardRemark :text="task.remark" />
+          <div class="entity-card-action-group">
+            <nexus-icon-button icon="edit" :label="t('编辑通知')"
+              :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')" @click="openEdit(task)" />
+            <nexus-icon-button icon="trash" class="danger-action" :label="t('删除')"
+              :disabled.prop="session.busy || !!session.pending || !store.can('notifications.delete')" @click="deleting = task" />
+          </div>
         </div>
       </article>
     </nexus-sortable-list>

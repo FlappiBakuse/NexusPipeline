@@ -5,7 +5,7 @@ import './draft-presentation.css';
 
 type Field = HTMLElement & { value: unknown; checked?: boolean; type?: string };
 type Baseline = { value: unknown; changed: boolean; sensitive: boolean; itemId: string };
-const fields = 'input:not([type=hidden]):not([type=button]):not([type=submit]),textarea,select,nexus-text-input,nexus-text-area,nexus-number-input,nexus-switch,nexus-switch-setting,nexus-select,nexus-path-picker,nexus-file-picker,nexus-color-picker,nexus-range,nexus-date-range-picker,nexus-time-picker';
+const fields = 'input:not([type=hidden]):not([type=button]):not([type=submit]),textarea,select,nexus-text-input,nexus-text-area,nexus-number-input,nexus-switch,nexus-switch-setting,nexus-select,nexus-path-picker,nexus-file-picker,nexus-color-picker,nexus-range,nexus-date-range-picker,nexus-time-picker,[data-draft-control]';
 const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;

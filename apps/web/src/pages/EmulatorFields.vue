@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import type { AutomationBundle } from '../control/wire.generated';
 import type { AutomationStore } from '../app/store';
 import { t } from '../app/locale';
+import FormSelect from '../components/FormSelect';
 import { emulatorKey } from '../control/emulators';
 import { emulatorObservations, emulatorScope, instancePresentation, vendorName } from './emulator-presentation';
 
@@ -26,12 +27,12 @@ const options = computed(() => {
     if (group) group.push(entry);
     else byGroup.set(instance.groupId, [entry]);
   }
-  return [...bundle.emulatorGroups].sort((a, b) => a.order - b.order)
-    .filter(group => byGroup.has(group.id)).map(group => ({
-      id: group.id,
-      label: group.displayName === vendorName(group.vendor) ? group.displayName : vendorName(group.vendor) + ' · ' + group.displayName,
-      instances: byGroup.get(group.id)!.sort((a, b) => a.order - b.order)
-    }));
+  return [...bundle.emulatorGroups].sort((a, b) => a.order - b.order).flatMap(group => {
+    const vendor = vendorName(group.vendor);
+    const label = vendor === group.displayName ? vendor : `${vendor} · ${group.displayName}`;
+    return (byGroup.get(group.id) ?? []).sort((a, b) => a.order - b.order).map(instance =>
+      ({ id: instance.id, label: `${label} · ${instance.label}` }));
+  });
 });
 
 function select(emulatorInstanceId: string): void {
@@ -43,20 +44,18 @@ function select(emulatorInstanceId: string): void {
 
 <template>
   <label>
-    <span class="field-help-caption">{{ t('模拟器实例') }}</span>
-    <select name="emulatorInstanceId" required
+    <span class="field-help-caption">{{ t('模拟器实例') }} <em aria-hidden="true">*</em></span>
+    <FormSelect name="emulatorInstanceId" required :aria-label="t('模拟器实例')"
       data-draft-field="EmulatorFields/modelValue.target?.android?.emulatorInstanceId"
+      :placeholder="t(options.length ? '请选择已登记的实例' : '请先在模拟器管理中登记实例')"
       :value="modelValue.target?.android?.emulatorInstanceId || ''"
-      @change="select(($event.target as HTMLSelectElement).value)">
-      <option value="" disabled>{{ t(options.length ? '请选择已登记的实例' : '请先在模拟器管理中登记实例') }}</option>
-      <optgroup v-for="group in options" :key="group.id" :label="group.label">
-        <option v-for="instance in group.instances" :key="instance.id" :value="instance.id">{{ instance.label }}</option>
-      </optgroup>
-    </select>
+      @update:model-value="select">
+      <option v-for="instance in options" :key="instance.id" :value="instance.id">{{ instance.label }}</option>
+    </FormSelect>
   </label>
 </template>
 
 <style scoped>
-label { display: grid; align-content: start; gap: var(--nx-form-label-gap); min-width: 0; }
-select { width: 100%; }
+label { display: grid; align-content: start; gap: var(--nx-form-label-gap); min-width: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+em { color: var(--bad); font-style: normal; }
 </style>

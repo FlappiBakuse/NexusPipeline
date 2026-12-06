@@ -7,14 +7,22 @@ import type { AutomationBundle } from '../control/wire.generated';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 import AccountAvatar from './AccountAvatar.vue';
 import AvatarStack from '../components/AvatarStack.vue';
+import CardRemark from '../components/CardRemark.vue';
 import OutcomeTrend from '../components/OutcomeTrend.vue';
 import type { OutcomeTrendState } from '../control/records';
 import { orderedBindings } from '../app/script-icon-preparation';
-import { locale, t } from '../app/locale';
+import { locale, registerMessages, t } from '../app/locale';
 import { completionLabels } from './execution-plan';
 import type { AccountSummary } from '../control/automation';
 import type { ExtensionState } from '../control/extensions';
 import { metadataText } from '../control/extension-metadata';
+
+registerMessages({
+  暂未编排脚本任务: 'No script tasks queued',
+  暂未绑定脚本: 'No scripts bound',
+  点击编辑按顺序添加要执行的脚本: 'Edit the queue to add scripts in execution order',
+  点击用户管理添加脚本绑定: 'Open user management to bind scripts'
+});
 type Row = AutomationEntity;
 type Badge = { label: string; tone: string };
 const props = defineProps<{
@@ -85,7 +93,7 @@ function rowDependencies(row: Row): unknown[] {
   if (isUser(row)) {
     const summary = props.summaries.get(row.id);
     return [...shared, props.store.can('automation.write'), props.store.state.automation?.catalogRevision,
-      revisions.value.get(row.id), bindingCounts.value.get(row.id), stacks.value.get(row.id), summary, summary?.nextRunAt && props.summaryNow];
+      revisions.value.get(row.id), bindingCounts.value.get(row.id), stacks.value.get(row.id), row.notes, summary, summary?.nextRunAt && props.summaryNow];
   }
   if ('scriptIds' in row) return [...shared, avatars.value.get(row.id), stacks.value.get(row.id), props.bundle.schedules];
   return [...shared, avatars.value.get(row.id), props.trend?.(row.id), !!props.scriptCatalog,
@@ -196,8 +204,7 @@ async function openSummary(row: Row): Promise<void> {
           <template v-else>{{ initial(row.name) }}</template>
         </span>
         <div class="row-main entity-card-copy">
-          <h2 class="entity-card-name">{{ row.name }}</h2>
-          <p v-if="isUser(row) && row.notes">{{ row.notes }}</p>
+          <h2 class="entity-card-name" :title="row.name">{{ row.name }}</h2>
           <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="row-feedback">{{ feedback.label }}</span>
           <div class="row-meta entity-card-meta">
             <button v-if="kind === 'users'" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
@@ -222,20 +229,33 @@ async function openSummary(row: Row): Promise<void> {
           </div>
         </div>
       </div>
-      <div class="entity-card-middle">
+      <div class="entity-card-middle" :class="{ 'empty-well': kind !== 'scripts' && !stacks.get(row.id)?.length }">
         <OutcomeTrend v-if="kind === 'scripts'" :series="trend?.(row.id) ?? 'unavailable'" />
-        <AvatarStack v-else :items="stacks.get(row.id) || []" />
+        <AvatarStack v-else-if="stacks.get(row.id)?.length" :kind="kind" :items="stacks.get(row.id)!" />
+        <template v-else>
+          <span class="entity-card-empty-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round">
+              <path v-if="kind === 'queues'" d="M5 4h9M5 8h9M5 12h9M2 4h.5M2 8h.5M2 12h.5" />
+              <path v-else d="M7 5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 9M5 7l-1.2 1.2a2.8 2.8 0 0 0 4 4L9 11M6 10l4-4" />
+            </svg>
+          </span>
+          <div class="entity-card-empty-copy">
+            <strong>{{ t(kind === 'queues' ? '暂未编排脚本任务' : '暂未绑定脚本') }}</strong>
+            <span>{{ t(kind === 'queues' ? '点击编辑按顺序添加要执行的脚本' : '点击用户管理添加脚本绑定') }}</span>
+          </div>
+        </template>
       </div>
       <div class="entity-card-actions">
-        <nexus-icon-button :icon="kind === 'users' ? 'user' : 'edit'" :disabled.prop="controlsLocked"
-          :label="t(kind === 'users' ? '用户管理' : kind === 'scripts' ? '编辑脚本' : '编辑队列')" @click="emit('edit', row)" />
-        <nexus-icon-button v-if="kind === 'users'" icon="settings" :label="t('全局管理')"
-          :disabled.prop="controlsLocked" @click="emit('global', row)" />
-        <nexus-icon-button icon="trash" class="danger-action"
-          :label="t(kind === 'users' ? '删除用户' : kind === 'scripts' ? '删除脚本' : '删除队列')"
-          :disabled.prop="controlsLocked || !store.can('automation.delete')"
-          @click="emit('remove', row)"
-        />
+        <CardRemark :text="isUser(row) ? row.notes : undefined" />
+        <div class="entity-card-action-group">
+          <nexus-icon-button :icon="kind === 'users' ? 'user' : 'edit'" :disabled.prop="controlsLocked"
+            :label="t(kind === 'users' ? '用户管理' : kind === 'scripts' ? '编辑脚本' : '编辑队列')" @click="emit('edit', row)" />
+          <nexus-icon-button v-if="kind === 'users'" icon="settings" :label="t('全局管理')"
+            :disabled.prop="controlsLocked" @click="emit('global', row)" />
+          <nexus-icon-button icon="trash" class="danger-action"
+            :label="t(kind === 'users' ? '删除用户' : kind === 'scripts' ? '删除脚本' : '删除队列')"
+            :disabled.prop="controlsLocked || !store.can('automation.delete')" @click="emit('remove', row)" />
+        </div>
       </div>
     </article>
   </nexus-sortable-list>

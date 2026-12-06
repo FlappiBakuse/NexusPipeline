@@ -1,4 +1,4 @@
-import { defineComponent, h, ref, type VNode, type PropType } from 'vue';
+import { computed, defineComponent, h, ref, watch, type VNode, type PropType } from 'vue';
 import { useFormLabel } from './form-validation';
 
 type Choice = { value: unknown; label: string; disabled: boolean };
@@ -33,30 +33,40 @@ export default defineComponent({
     modelValue: null,
     value: null,
     disabled: Boolean,
+    required: Boolean,
     modelModifiers: { type: Object as PropType<{ number?: boolean }>, default: () => ({}) }
   },
   emits: ['update:modelValue', 'change'],
   setup(props, { attrs, slots, emit }) {
     const root = ref<HTMLElement>();
     const label = useFormLabel(root, attrs);
+    const value = computed(() => String((props.modelValue === undefined ? props.value : props.modelValue) ?? ''));
+    watch(value, () => {
+      const element = root.value;
+      if (element?.hasAttribute('data-observe-value'))
+        element.dispatchEvent(new Event('nexus-value-updated', { bubbles: true }));
+    }, { flush: 'post' });
     return () => {
       const items = choices(slots.default?.() || [], false);
-      const value = props.modelValue === undefined ? props.value : props.modelValue;
-      const selected = items.findIndex((item) => String(item.value) === String(value ?? ''));
+      const selected = items.findIndex((item) => String(item.value) === value.value);
       return h(
         'span',
         {
           ...attrs,
           ref: root,
           class: ['form-select', attrs.class],
+          'data-draft-control': '',
+          '.value': value.value,
           inert: props.disabled,
           'aria-disabled': String(props.disabled),
           onChange: (event: Event) => emit('change', event)
         },
         [
           h('nexus-select', {
-            value: selected < 0 ? '' : String(selected),
+            value: selected < 0 || (props.required && value.value === '') ? '' : String(selected),
+            'data-draft-ignore': '',
             'aria-label': label.value,
+            'aria-required': props.required ? 'true' : attrs['aria-required'],
             placeholder: attrs.placeholder || '',
             searchable: items.length > 80,
             options: items.map((item, index) => ({

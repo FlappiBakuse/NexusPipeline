@@ -3,7 +3,9 @@ import { page } from 'vitest/browser';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createApp, h, nextTick, ref } from 'vue';
 import AvatarStack from '../../apps/web/src/components/AvatarStack.vue';
+import CardRemark from '../../apps/web/src/components/CardRemark.vue';
 import OutcomeTrend from '../../apps/web/src/components/OutcomeTrend.vue';
+import { DraftPresentation } from '../../apps/web/src/app/draft-presentation';
 import { locale } from '../../apps/web/src/app/locale';
 import { createStore } from '../../apps/web/src/app/store';
 import { ControlClient } from '../../apps/web/src/control/client';
@@ -12,6 +14,7 @@ import type { ControlAutomationChange, ControlAutomationReorder, EmulatorCatalog
 import PageActions from '../../apps/web/src/components/PageActions.vue';
 import FormSelect from '../../apps/web/src/components/FormSelect';
 import EmulatorsPage from '../../apps/web/src/pages/EmulatorsPage.vue';
+import EmulatorFields from '../../apps/web/src/pages/EmulatorFields.vue';
 import AutomationRows from '../../apps/web/src/pages/AutomationRows.vue';
 import GameFields from '../../apps/web/src/pages/GameFields.vue';
 import { prepareScript, scriptPaths } from '../../apps/web/src/pages/script-paths';
@@ -118,6 +121,19 @@ function setField(input: HTMLInputElement, value: string): void {
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+function selectOption(control: UiElement<'nexus-select'>, label: string): void {
+  const value = control.options.find(option => option.label.includes(label))!.id;
+  control.dispatchEvent(new CustomEvent('nexus-change', { detail: { value } }));
+}
+function androidScript(rootId: string, emulatorInstanceId: string): AutomationSnapshot['bundle']['scripts'][number] {
+  return {
+    id: crypto.randomUUID(), name: 'Game', kind: 'generic', rootId, executable: { rootId, relative: 'game.exe' },
+    arguments: [], configurationPaths: [], logPaths: [], adapterResources: [], updateConfigurationAtFinish: false,
+    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] },
+    limits: { maximumAttempts: 1, stallTimeoutSeconds: 1, totalTimeoutSeconds: 1 },
+    target: { kind: 'android', launchByHost: true, forceCloseAtEnd: false, android: { emulatorInstanceId, waitSeconds: 60, package: '' } }
+  };
+}
 function confirm(root: HTMLElement): void {
   root.querySelector('nexus-confirm-dialog')!.shadowRoot!.querySelector<HTMLButtonElement>('[data-action="confirm"]')!.click();
 }
@@ -126,9 +142,9 @@ function icon(root: ParentNode, name: string): void {
     .shadowRoot!.querySelector('button')!.click();
 }
 
-test('dims an account avatar using its effective binding enablement', async () => {
+test('dims an account pill using effective binding enablement and keeps remarks in the footer', async () => {
   const snapshot = catalog(), rootId = crypto.randomUUID(), scriptId = crypto.randomUUID(), userId = crypto.randomUUID();
-  const user = { id: userId, name: 'Account', order: 0, bindingOverrides: {
+  const user = { id: userId, name: 'Account', notes: 'Account note', order: 0, bindingOverrides: {
     general: { syncEnabled: true, enabled: false, runDays: -1, maximumSuccessfulRunsPerDay: -1 },
     notification: { syncEnabled: false, notifyEnabled: false, notificationTaskIds: [] },
     advanced: { syncEnabled: false, preOnceAfterSuccess: false, postFinalOnly: false }
@@ -149,11 +165,15 @@ test('dims an account avatar using its effective binding enablement', async () =
     store, visible: true, locked: false, summaries: new Map(), summaryNow: Date.now() }));
   app.mount(root);
   try {
-    expect(root.querySelector('.stack-avatar.dimmed')).not.toBeNull();
+    expect(root.querySelector('.named-pill.dimmed')).not.toBeNull();
+    expect(root.querySelector('.entity-card-top')?.textContent).not.toContain(user.notes);
+    expect(root.querySelector('.entity-card-actions .remark-viewport')?.getAttribute('title')).toBe(user.notes);
     bundle.value.users[0]!.bindingOverrides.general.syncEnabled = false;
+    bundle.value.users[0]!.notes = 'Updated account note';
     await nextTick();
-    expect(root.querySelector('.stack-avatar')).not.toBeNull();
-    expect(root.querySelector('.stack-avatar.dimmed')).toBeNull();
+    expect(root.querySelector('.named-pill')).not.toBeNull();
+    expect(root.querySelector('.named-pill.dimmed')).toBeNull();
+    expect(root.querySelector('.entity-card-actions .remark-viewport')?.getAttribute('title')).toBe('Updated account note');
   } finally { app.unmount(); root.remove(); store.dispose(); }
 });
 
@@ -207,6 +227,9 @@ test('registers a remote ADB address and converts a portable directory to its ex
     await view.add();
     view.root.querySelector<HTMLButtonElement>('.channel-choices > button:nth-child(2)')!.click();
     await nextTick();
+    expect(view.root.querySelector<UiElement<'nexus-modal'>>('nexus-modal')?.size).toBe('wide');
+    expect(view.root.querySelector('#emulator-register nexus-select[aria-required="true"]')).toBeTruthy();
+    expect(view.root.querySelector('#emulator-register select, #emulator-register fieldset')).toBeNull();
     const inputs = view.root.querySelectorAll<HTMLInputElement>('#emulator-register input');
     setField(inputs[0]!, 'Remote Android');
     setField(inputs[1]!, '192.168.20.11:5555');
@@ -220,6 +243,31 @@ test('registers a remote ADB address and converts a portable directory to its ex
   } finally { view.dispose(); }
 });
 
+test('switching emulator vendors clears the manual scan timestamp and retains discovered choices', async () => {
+  const fixture = emulatorFixture(), view = mountEmulators(fixture);
+  try {
+    await view.add();
+    view.root.querySelector<HTMLButtonElement>('.channel-choices > button:nth-child(2)')!.click();
+    await nextTick();
+    const vendor = view.root.querySelector<UiElement<'nexus-select'>>('#emulator-register nexus-select')!;
+    selectOption(vendor, 'MuMu');
+    await nextTick();
+    view.button('扫描厂商实例').click();
+    fixture.discovery.resolve(fixture.reply());
+    await expect.poll(() => view.root.querySelector<HTMLTimeElement>('.scan-feedback time')?.dateTime).toBeTruthy();
+
+    selectOption(vendor, '雷电');
+    await nextTick();
+    expect(view.root.querySelector('.scan-feedback time')).toBeNull();
+    selectOption(vendor, 'MuMu');
+    await nextTick();
+    expect(view.root.querySelector('.scan-feedback time')).toBeNull();
+    expect(view.root.querySelector('.scan-feedback')?.textContent).toContain('其中 1 个可登记');
+    expect(view.root.querySelector<UiElement<'nexus-select'>>('.scan-row nexus-select')?.options[0]?.label).toContain('MuMu One');
+    expect(fixture.scans()).toBe(1);
+  } finally { view.dispose(); }
+});
+
 test('adds, reorders and unregisters vendor instances, and names scripts protecting group deletion', async () => {
   const fixture = emulatorFixture(), view = mountEmulators(fixture);
   try {
@@ -229,14 +277,19 @@ test('adds, reorders and unregisters vendor instances, and names scripts protect
     await expect.poll(() => view.cards().length).toBe(1);
     icon(view.cards()[0]!, 'edit');
     await nextTick();
+    expect(view.root.querySelector<UiElement<'nexus-modal'>>('nexus-modal')?.size).toBe('wide');
+    expect(view.root.querySelector<HTMLInputElement>('#emulator-edit input[readonly]')?.value).toBe('MuMu');
     view.button('添加实例').click();
     await nextTick();
+    expect(view.root.querySelector('.scan-feedback')?.textContent).toContain('均已登记');
+    view.button('扫描厂商实例').click();
+    await expect.poll(() => view.root.querySelector('.scan-feedback')?.textContent).toContain('暂无新增可登记实例');
     fixture.inventory([fixture.initial, fixture.second]);
     view.button('扫描厂商实例').click();
-    await expect.poll(() => view.root.querySelectorAll('#emulator-register select option').length).toBe(2);
-    const dropdown = view.root.querySelector<HTMLSelectElement>('#emulator-register select')!;
-    dropdown.selectedIndex = 1;
-    dropdown.dispatchEvent(new Event('change'));
+    await expect.poll(() => view.root.querySelector('.scan-feedback')?.textContent).toContain('发现 1 个可登记新实例');
+    expect(view.root.querySelector('.scan-feedback time')?.textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
+    const dropdown = view.root.querySelector('#emulator-register nexus-select')!;
+    dropdown.dispatchEvent(new CustomEvent('nexus-change', { detail: { value: '0' } }));
     await nextTick();
     view.button('保存').click();
     await expect.poll(() => view.root.querySelectorAll('.registered-instance').length).toBe(2);
@@ -294,35 +347,106 @@ test('reorders emulator cards across the two columns and collapses to one column
   } finally { view.dispose(); }
 });
 
-test('Android launch has three fields, with a grouped required instance and an optional game package', async () => {
+test('Android and PC share launch and wait positions, with a required custom instance select', async () => {
   const store = createStore(new ControlClient(location.origin, fetch));
   const state = catalog(), id = crypto.randomUUID(), rootId = crypto.randomUUID(), groupId = crypto.randomUUID();
   const instance = { ...vendorInstance('1', 'MuMu One', 5555), id, groupId, remark: '', order: 0 };
   store.state.automation = { ...state, roots: [{ id: rootId, revision: 1, path: 'D:\\Scripts' }], bundle: { ...state.bundle,
     roots: [{ id: rootId, name: 'Scripts', kind: 'script' }],
     emulatorGroups: [{ id: groupId, displayName: 'MuMu', vendor: 'mumu', remark: '', order: 0 }], emulatorInstances: [instance] } };
-  const script: AutomationSnapshot['bundle']['scripts'][number] = {
-    id: crypto.randomUUID(), name: 'Game', kind: 'generic', rootId, executable: { rootId, relative: 'game.exe' },
-    arguments: [], configurationPaths: [], logPaths: [], adapterResources: [], updateConfigurationAtFinish: false,
-    judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] },
-    limits: { maximumAttempts: 1, stallTimeoutSeconds: 1, totalTimeoutSeconds: 1 },
-    target: { kind: 'android', launchByHost: true, forceCloseAtEnd: false, android: { emulatorInstanceId: id, waitSeconds: 60, package: '' } }
-  };
+  const script = androidScript(rootId, id);
   const root = document.createElement('div');
-  const app = createApp(() => h(GameFields, { modelValue: script, store }));
+  const current = ref(script);
+  const app = createApp(() => h(GameFields, { modelValue: current.value, store }));
   app.component('FormSelect', FormSelect);
+  document.body.append(root);
   app.mount(root);
   try {
-    const fields = root.querySelector('.android-fields')!;
-    expect(fields.children).toHaveLength(3);
-    expect(fields.querySelector('select')?.required).toBe(true);
-    expect(fields.querySelector('optgroup')?.label).toBe('MuMu');
-    expect(fields.querySelector('optgroup option')?.text).toContain('ADB 5555');
+    const fields = root.querySelector('.game-grid')!;
+    expect(fields.children).toHaveLength(4);
+    expect(fields.querySelector('select')).toBeNull();
+    const instance = fields.children[0]?.querySelector('nexus-select');
+    expect(instance?.getAttribute('aria-required')).toBe('true');
+    expect(instance?.options[0]?.label).toContain('MuMu · MuMu One · ADB 5555');
     expect(fields.querySelector('nexus-text-input')?.hasAttribute('required')).toBe(false);
+    expect(fields.children[2]?.querySelector('nexus-select')).toBeTruthy();
+    expect(fields.children[3]?.querySelector('nexus-number-input')).toBeTruthy();
+    const launchTop = fields.children[2]!.getBoundingClientRect().top;
     expect(prepareScript(store, script).value.target?.android).toEqual({ emulatorInstanceId: id, waitSeconds: 60 });
     scriptPaths(store, script);
     expect(prepareScript(store, script).value.target?.android).toEqual({ emulatorInstanceId: id, waitSeconds: 60 });
-  } finally { app.unmount(); store.dispose(); }
+    current.value = { ...script, target: undefined };
+    await nextTick();
+    expect(fields.children[0]?.querySelector('nexus-path-picker')).toBeTruthy();
+    expect(fields.children[2]!.getBoundingClientRect().top).toBe(launchTop);
+  } finally { app.unmount(); store.dispose(); root.remove(); }
+});
+
+test('reordering registered emulator options keeps an unchanged script draft clean', async () => {
+  const store = createStore(new ControlClient(location.origin, fetch));
+  const state = catalog(), groupId = crypto.randomUUID();
+  const instances = [vendorInstance('1', 'MuMu One', 5555), vendorInstance('2', 'MuMu Two', 5557)].map((item, order) =>
+    ({ ...item, id: crypto.randomUUID(), groupId, remark: '', order }));
+  const [first, second] = instances;
+  store.state.automation = { ...state, bundle: { ...state.bundle,
+    emulatorGroups: [{ id: groupId, displayName: 'MuMu', vendor: 'mumu', remark: '', order: 0 }], emulatorInstances: instances } };
+  const script = androidScript(crypto.randomUUID(), first!.id);
+  const current = ref(script);
+  const root = document.createElement('div');
+  document.body.append(root);
+  const app = createApp(() => h(EmulatorFields, { modelValue: current.value, store,
+    'onUpdate:modelValue': value => { current.value = value; } }));
+  const presentation = new DraftPresentation(true);
+  app.mount(root);
+  presentation.attach(root);
+  try {
+    const control = root.querySelector<UiElement<'nexus-select'>>('nexus-select')!;
+    expect(control.options[0]?.label).toContain('MuMu One');
+    expect(presentation.state.changed).toBe(false);
+
+    const automation = store.state.automation!;
+    store.state.automation = { ...automation, bundle: { ...automation.bundle,
+      emulatorInstances: [{ ...first!, order: 1 }, { ...second!, order: 0 }] } };
+    await nextTick();
+    expect(control.options[0]?.label).toContain('MuMu Two');
+    expect(current.value.target?.android?.emulatorInstanceId).toBe(first!.id);
+    expect(presentation.state.changed).toBe(false);
+
+    selectOption(control, 'MuMu Two');
+    await nextTick();
+    expect(current.value.target?.android?.emulatorInstanceId).toBe(second!.id);
+    expect(presentation.state.changed).toBe(true);
+    current.value = script;
+    await nextTick();
+    expect(presentation.state.changed).toBe(false);
+  } finally { presentation.detach(); app.unmount(); store.dispose(); root.remove(); }
+});
+
+test('FormSelect tracks empty and duplicate options by their form value', async () => {
+  const value = ref('');
+  const root = document.createElement('div');
+  const app = createApp(() => h(FormSelect, { modelValue: value.value, 'aria-label': 'Selection',
+    'onUpdate:modelValue': next => { value.value = String(next); } }, { default: () => [
+    h('option', { value: '' }, 'None'), h('option', { value: 'shared' }, 'First choice'),
+    h('option', { value: 'shared' }, 'Second choice')
+  ] }));
+  const presentation = new DraftPresentation(true);
+  document.body.append(root);
+  app.mount(root);
+  presentation.attach(root);
+  try {
+    const control = root.querySelector<UiElement<'nexus-select'>>('nexus-select')!;
+    expect(new Set(control.options.map(option => option.id)).size).toBe(3);
+    expect(presentation.state.changed).toBe(false);
+    selectOption(control, 'Second choice');
+    await nextTick();
+    expect(value.value).toBe('shared');
+    expect(presentation.state.changed).toBe(true);
+    selectOption(control, 'None');
+    await nextTick();
+    expect(value.value).toBe('');
+    expect(presentation.state.changed).toBe(false);
+  } finally { presentation.detach(); app.unmount(); root.remove(); }
 });
 
 test('caps the avatar stack while preserving the accessible execution order', () => {
@@ -330,7 +454,7 @@ test('caps the avatar stack while preserving the accessible execution order', ()
     id: String(i), name: 'Script ' + i, fallback: String(i)
   }));
   const root = document.createElement('div');
-  const app = createApp(() => h(AvatarStack, { items }));
+  const app = createApp(() => h(AvatarStack, { items, kind: 'queues' }));
   app.mount(root);
   try {
     expect(root.querySelector('.avatar-stack')?.getAttribute('aria-label')).toBe(items.map(item => item.name).join(' · '));
@@ -339,6 +463,26 @@ test('caps the avatar stack while preserving the accessible execution order', ()
   } finally {
     app.unmount();
   }
+});
+
+test('remarks only scroll on overflow and render a spacer for whitespace', async () => {
+  const root = document.createElement('div');
+  root.style.width = '140px';
+  document.body.append(root);
+  const text = ref('  ');
+  const app = createApp(() => h(CardRemark, { text: text.value }));
+  app.mount(root);
+  try {
+    expect(root.querySelector('.card-remark')?.childElementCount).toBe(0);
+    text.value = 'Short remark';
+    await nextTick();
+    expect(root.querySelector('.remark-viewport')?.getAttribute('title')).toBe(text.value);
+    expect(root.querySelector('.scrolling')).toBeNull();
+    text.value = 'Long remark with enough text to scroll across the footer. '.repeat(3);
+    await expect.poll(() => root.querySelector('.scrolling')?.getAttribute('tabindex')).toBe('0');
+    text.value = 'Short again';
+    await expect.poll(() => root.querySelector('.scrolling')).toBeNull();
+  } finally { app.unmount(); root.remove(); }
 });
 
 test('charts both outcomes for 15 days and removes the chart on a read error', async () => {
@@ -352,12 +496,14 @@ test('charts both outcomes for 15 days and removes the chart on a read error', a
   app.mount(root);
   try {
     expect(root.querySelectorAll('svg')).toHaveLength(1);
-    expect(root.querySelectorAll('.trend-success rect')).toHaveLength(15);
-    expect(root.querySelectorAll('.trend-failure polygon')).toHaveLength(15);
-    expect(root.querySelector('.trend-failure polyline')?.getAttribute('stroke-dasharray')).toBeTruthy();
+    expect(root.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 420 42');
+    expect(root.querySelector('.trend-legend')?.textContent).toContain('Success 105');
+    expect(root.querySelectorAll('svg circle')).toHaveLength(0);
+    expect(root.querySelector('.trend-failure-line')?.getAttribute('stroke-dasharray')).toBe('4 3');
     root.querySelector('svg')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
     await nextTick();
-    expect(root.querySelector('.trend-label')?.textContent).toBe('2026-11-01 · Success 0 · Failure 0');
+    expect(root.querySelector('svg')?.getAttribute('aria-label')).toBe('2026-11-01 · Success 0 · Failure 0');
+    expect(root.querySelector('.trend-cursor')).toBeTruthy();
     current.value = 'unavailable';
     await nextTick();
     expect(root.querySelector('svg')).toBeNull();

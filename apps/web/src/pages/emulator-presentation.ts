@@ -48,12 +48,46 @@ registerMessages({
   '运行中': 'Running',
   '已停止': 'Stopped',
   '雷电': 'LDPlayer',
-  '通用 ADB': 'Generic ADB'
+  '通用 ADB': 'Generic ADB',
+  厂商: 'Vendor',
+  暂未登记多开实例: 'No emulator instances registered',
+  点击编辑扫描本机或添加多开: 'Edit to scan this Host or add instances',
+  '{n} 个实例': '{n} instances',
+  '{n} 运行中': '{n} running',
+  识别设置: 'Identification settings',
+  厂商实例识别: 'Vendor instance identification',
+  '正在扫描…': 'Scanning…',
+  '扫描完成：': 'Scan complete: ',
+  '扫描失败：': 'Scan failed: ',
+  '未检测到本机 {vendor} 实例。': 'No local {vendor} instances detected.',
+  '检测到 {n} 个 {vendor} 实例，均已登记（暂无新增可登记实例）。':
+    '{n} {vendor} instances detected. All are already registered.',
+  '检测到 {n} 个 {vendor} 实例，均已登记。': '{n} {vendor} instances detected. All are already registered.',
+  '已检测到 {n} 个 {vendor} 实例，其中 {available} 个可登记。':
+    '{n} {vendor} instances detected, including {available} available to register.',
+  '发现 {available} 个可登记新实例，已更新下拉列表。':
+    '{available} new instances are available to register. The selection list has been updated.'
 });
 
 const vendorNames: Record<EmulatorVendor, string> = { mumu: 'MuMu', ldplayer: '雷电', bluestacks: 'BlueStacks', adb: '通用 ADB' };
 export const vendorName = (vendor: EmulatorVendor): string => t(vendorNames[vendor]);
 type Observed = EmulatorInventory[number]['instances'][number];
+export type EmulatorScanSummary = {
+  vendor: EmulatorVendor;
+  totalFound: number;
+  availableCount: number;
+  alreadyRegisteredCount: number;
+  diagnostics: string[];
+};
+export type EmulatorScanOutcome = EmulatorScanSummary & { at: string; failed?: boolean };
+
+export function summarizeEmulatorScan(vendor: EmulatorVendor, inventory: EmulatorInventory, registered: ReadonlySet<string>): EmulatorScanSummary {
+  const result = inventory.find(group => group.vendor === vendor);
+  const totalFound = result?.instances.length ?? 0;
+  const alreadyRegisteredCount = result?.instances.filter(item => registered.has(emulatorKey(item.identification))).length ?? 0;
+  return { vendor, totalFound, alreadyRegisteredCount, availableCount: totalFound - alreadyRegisteredCount,
+    diagnostics: result?.diagnostics ?? [] };
+}
 type Observations = {
   scope: string;
   items: ReadonlyMap<string, Observed>;
@@ -77,7 +111,8 @@ export function instancePresentation(instance: EmulatorCatalogInstance, observed
   const status = observed?.status ?? 'unknown';
   const label = t(status === 'online' ? '运行中' : status === 'stopped' ? '已停止' : '未检测');
   const port = observed?.port ?? instance.identification.endpoint?.split(':').at(-1);
-  return { label, port: port ? 'ADB ' + port : t('ADB 端口未知'), online: status === 'online' };
+  return { label, port: port ? 'ADB ' + port : t('ADB 端口未知'), portNumber: port,
+    endpoint: observed?.identification.endpoint ?? instance.identification.endpoint, online: status === 'online' };
 }
 
 export function publishEmulatorInventory(store: object, scope: string, groups: EmulatorInventory): void {
