@@ -44,6 +44,26 @@ node tooling/web_contracts.mjs --root <源码根> --modules <上述modules> --su
 
 ## 浏览器与成品场景
 
+### Host 回归 Vitest
+
+在仓外构建槽用 `web_build.py --prepare-only` 准备 Web 输入。将 `tests/frontend/phase5.vitest.config.mts` 和 `tests/frontend/phase5-regressions.test.ts` 复制到构建槽的 `web-workspace/tests/frontend`。在 `web-workspace` 安装以下测试依赖，设置 `NEXUS_TEST_BROWSER_EXE` 为测试浏览器的绝对路径，再执行 Vitest。
+
+```text
+npm install --no-save --package-lock=false --ignore-scripts vitest@5.1.2 @vitest/browser-playwright@5.1.2 vite@8.3.0 vue@3.5.42
+node node_modules/vitest/vitest.mjs run --config tests/frontend/phase5.vitest.config.mts
+```
+
+在同一 `web-workspace` 中运行 phase-6 可同时覆盖 phase-5、控制面、执行计划和 Class B 场景。复制上述 phase-5 文件及下列输入时，保留各文件的相对路径。
+
+- `tests/frontend/` 下的 `phase6.vitest.config.mts`、`phase6-control-regressions.test.ts`、`execution-plan.test.ts`、`class-b-regressions.test.ts`、`class-b-browser-fixtures.mts`。
+- `apps/host/Control/Http/MaintenanceControl.cs`。Class B 夹具从该文件读取生产重启观察 Worker，并在另一回环端口提供受控响应。
+
+```text
+node node_modules/vitest/vitest.mjs run --config tests/frontend/phase6.vitest.config.mts
+```
+
+### 运行中心与实时日志
+
 运行中心与实时日志场景基于真实的 `RunningExecution`、`LiveLogPanel` 及页面组件验证以下行为：
 
 | 场景 | 可观察结果 |

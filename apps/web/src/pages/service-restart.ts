@@ -2,34 +2,42 @@ import { integerValue, objectValue, type ControlClient } from '../control/client
 import { createIdentity } from '../control/identity';
 import { desktop } from '../app/desktop';
 
-function waitFor(worker: Worker, expected: string, timeout: number): Promise<void> {
+function waitFor(worker: Worker, lifetime: AbortSignal, timeout: number): Promise<unknown> {
+  lifetime.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const signal = AbortSignal.timeout(timeout);
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(timeout)]);
     const owner = new AbortController();
-    const finish = (success: boolean) => {
+    const failed = () => {
       owner.abort();
-      if (success) resolve();
-      else reject(new Error('host_restart_observer_unavailable'));
+      reject(new Error('host_restart_observer_unavailable'));
     };
     const options = { once: true, signal: owner.signal };
-    worker.addEventListener('message', event => finish(event.data === expected), options);
-    worker.addEventListener('error', () => finish(false), options);
-    signal.addEventListener('abort', () => finish(false), options);
+    worker.addEventListener('message', event => { owner.abort(); resolve(event.data); }, options);
+    worker.addEventListener('error', failed, options);
+    signal.addEventListener('abort', failed, options);
   });
 }
 
-function waitForDesktopRefresh(): Promise<void> {
+function waitForDesktopRefresh(lifetime: AbortSignal): Promise<void> {
+  lifetime.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const signal = AbortSignal.timeout(50000);
-    window.addEventListener('pagehide', () => resolve(), { once: true, signal });
-    signal.addEventListener('abort', () => reject(new Error('host_restart_observer_unavailable')), { once: true });
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(50000)]);
+    const owner = new AbortController();
+    const options = { once: true, signal: owner.signal };
+    window.addEventListener('pagehide', () => { owner.abort(); resolve(); }, options);
+    signal.addEventListener('abort', () => { owner.abort(); reject(new Error('host_restart_observer_unavailable')); }, options);
   });
 }
 
-export async function restartService(client: ControlClient, instanceId: string, accepted: () => void): Promise<void> {
+export async function restartService(client: ControlClient, instanceId: string, signal: AbortSignal, accepted: () => void): Promise<void> {
+  const lifetime = AbortSignal.any([client.authoritySignal, signal]);
+  lifetime.throwIfAborted();
   const worker = desktop ? undefined : new Worker('/control/v1/maintenance/restart-observer.js');
+  const stop = () => worker?.terminate();
+  lifetime.addEventListener('abort', stop, { once: true });
   try {
-    if (worker) await waitFor(worker, 'listening', 5000);
+    if (worker && await waitFor(worker, lifetime, 5000) !== 'listening')
+      throw new Error('host_restart_observer_unavailable');
     const operationId = createIdentity();
     await client.restartHost(operationId, input => {
       const value = objectValue(input);
@@ -38,18 +46,22 @@ export async function restartService(client: ControlClient, instanceId: string, 
       if (value.state !== 'restarting' || value.operationId !== operationId || value.instanceId !== instanceId ||
           port < 1 || port > 65535 || processId < 1) throw new Error('host_restart_response_invalid');
       return { operationId, instanceId, port, processId };
-    }, async reply => {
+    }, lifetime, async (reply, authorization) => {
       accepted();
-      if (!worker) return await waitForDesktopRefresh();
-      const ready = waitFor(worker, 'ready', 50000);
-      worker.postMessage(reply);
-      await ready;
+      if (!worker) return await waitForDesktopRefresh(lifetime);
+      const observation = waitFor(worker, lifetime, 50000);
+      worker.postMessage({ reply, authorization });
+      const result = await observation;
+      lifetime.throwIfAborted();
+      if (result === 'denied') throw new Error('host_restart_observer_denied');
+      if (result !== 'ready') throw new Error('host_restart_observer_unavailable');
       const url = new URL(location.href);
       url.port = String(reply.port);
       if (url.href === location.href) location.reload();
       else location.replace(url);
     });
   } finally {
-    worker?.terminate();
+    lifetime.removeEventListener('abort', stop);
+    stop();
   }
 }

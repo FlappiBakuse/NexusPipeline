@@ -9,6 +9,7 @@ const props = defineProps<{
   category: string;
   value: ControlHostSettingsValues;
   disabled: boolean;
+  remote?: boolean;
   locale: InterfaceValues['locale'];
   localeDisabled: boolean;
   feedback?: '' | 'waiting' | 'saving';
@@ -170,7 +171,7 @@ function updates(value: Partial<Values['updates']>): void {
       <nexus-switch-list>
         <nexus-switch-setting
           :title="[t('远程访问'), status('allowRemoteAccess')].filter(Boolean).join(' · ')"
-          :description="t('绑定所有网卡，API 需要访问令牌；本地 127.0.0.1 请求豁免') + '\n' + t('其他设备请使用本机局域网 IP 与实际 Web 端口，并提供访问令牌。localhost 与 0.0.0.0 用于本机地址或监听配置。')"
+          :description="t('绑定所有网卡，API 需要访问令牌；本地 127.0.0.1 请求豁免') + '\n' + t('其他设备请使用本机局域网 IP 与实际 Web 端口，并提供访问令牌。localhost 与 0.0.0.0 用于本机地址或监听配置。') + (remote ? '\n' + t('关闭后会立即断开远程访问。如需重启，请在宿主本机打开设置。') : '')"
           :value.prop="value.service.allowRemoteAccess"
           :disabled.prop="disabled"
           @nexus-change="service({ allowRemoteAccess: $event.detail.value })"

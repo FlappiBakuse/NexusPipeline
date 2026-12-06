@@ -34,9 +34,11 @@ export function createStore(client: ControlClient) {
     state.capabilities?.capabilities.toSorted()]);
   const directoryScope = (name: EditorDirectory) => {
     const mutation = state.events?.mutationSequence, activation = state.events?.extensionGeneration;
-    const reusable = state.visible && !state.feedError && Number.isSafeInteger(mutation) &&
-      (name === 'notifications' || typeof activation === 'string');
-    const key = JSON.stringify([snapshots.streamId, directoryAccess(), mutation, name === 'extensions' ? activation : null, reusable]);
+    const extensions = name === 'extensions';
+    const reusable = state.visible && !state.feedError &&
+      (extensions ? typeof activation === 'string' : Number.isSafeInteger(mutation));
+    const revision = extensions ? [activation, state.events?.initialExtensions] : mutation;
+    const key = JSON.stringify([snapshots.streamId, directoryAccess(), revision, reusable]);
     return { key, reusable };
   };
   const readEditorDirectory = async <T>(name: EditorDirectory, decode: Decoder<T>, signal: AbortSignal): Promise<T> => {
@@ -53,7 +55,7 @@ export function createStore(client: ControlClient) {
         authority.throwIfAborted();
         if (directoryScope(name).key === scope.key) return value;
       } catch (error) {
-        if (!(error instanceof PreparedReadRevoked) || directoryScope(name).key === scope.key) throw error;
+        if (!(error instanceof PreparedReadRevoked)) throw error;
       }
     }
     throw new PreparedReadRevoked();

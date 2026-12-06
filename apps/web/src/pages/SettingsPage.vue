@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { fieldHelp as vHelp } from '../components/form-validation';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import type { InterfaceCategory } from '../control/interface';
 import { ControlFailure } from '../control/client';
@@ -29,6 +29,17 @@ watch(() => props.visible, (visible, _, onCleanup) => {
 }, { immediate: true });
 const restarting = ref(false);
 const restartError = ref('');
+const restartOwner = new AbortController();
+onBeforeUnmount(() => restartOwner.abort());
+const remote = computed(() => props.store.state.capabilities !== null && props.store.client.hasBearer);
+const remoteAccessOff = '远程访问已关闭。如需重启，请在宿主本机打开设置。';
+const remoteAccessDenied = '远程访问被拒绝。请在宿主本机重新连接并检查设置。';
+watch(() => props.store.state.settings?.saved.values.service.allowRemoteAccess, (allowed, previous) => {
+  if (remote.value && previous === true && allowed === false) {
+    restartError.value = '';
+    notice.value = remoteAccessOff;
+  }
+}, { flush: 'sync' });
 const categories: { id: InterfaceCategory; label: string; description: string }[] = [
   { id: 'service', label: '服务行为', description: '服务启动、历史记录与日志选项' },
   { id: 'remote', label: '远程访问和 MCP', description: '远程管理入口与本机 Agent 服务' },
@@ -38,6 +49,8 @@ const categories: { id: InterfaceCategory; label: string; description: string }[
 ];
 const host = reactive(useSettingsSession(props.store, category =>
   category === 'proxy' || validateForm(form.value?.querySelector<HTMLElement>('#settings-' + category) ?? undefined)));
+const settingsError = computed(() => remote.value && host.session.confirmationDenial
+  ? remoteAccessDenied : host.session.error);
 const categoryIds = reactive(categories.map(item => item.id));
 const view = reactive(useSettingsView(props.store, categoryIds));
 const categoryOwner = useSettingsCategories(form, categoryIds, view);
@@ -79,15 +92,26 @@ async function setPassword(value: string): Promise<void> {
   await secrets.saveSecret();
 }
 async function restart(): Promise<void> {
-  if (restarting.value || !props.store.can('maintenance.write')) return;
+  if (restarting.value || !props.store.can('maintenance.restart')) return;
   restarting.value = true;
   restartError.value = '';
+  const authority = props.store.client.authoritySignal;
+  let accepted = false;
   try {
     const instance = props.store.state.capabilities?.instanceId;
     if (!instance) throw new Error('control_instance_changed');
-    await restartService(props.store.client, instance, () => { notice.value = '服务正在重启，界面将自动刷新。'; });
+    await restartService(props.store.client, instance, restartOwner.signal, () => {
+      accepted = true;
+      notice.value = '服务正在重启，界面将自动刷新。';
+    });
   } catch (reason) {
-    restartError.value = reason instanceof ControlFailure && !reason.uncertain
+    if (authority.aborted || restartOwner.signal.aborted) return;
+    notice.value = '';
+    if (reason instanceof Error && reason.message === 'host_restart_observer_denied' ||
+        reason instanceof ControlFailure && (reason.status === 401 || reason.status === 403))
+      restartError.value = remoteAccessDenied;
+    else if (accepted) restartError.value = '已接受重启请求；如果新端口无法访问，请在宿主本机重新连接核对。';
+    else restartError.value = reason instanceof ControlFailure && !reason.uncertain
       ? reason.code : '重启未确认，请检查当前服务状态。';
   } finally {
     restarting.value = false;
@@ -98,14 +122,14 @@ async function restart(): Promise<void> {
 <template>
   <main ref="form" class="settings-page" @nexus-toggle="categoryOwner.toggle">
     <template v-if="visible">
-      <nexus-toast v-if="host.session.error" tone="danger" :message.prop="t(host.session.error)" />
+      <nexus-toast v-if="settingsError" tone="danger" :message.prop="t(settingsError)" />
       <nexus-toast v-if="view.state.error" tone="danger" :message.prop="t(view.state.error)" />
       <nexus-toast v-if="restartError" tone="danger" :message.prop="t(restartError)" @nexus-close="restartError = ''" />
       <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
     </template>
     <section v-if="store.state.settings?.restartReasons.length" class="warning restart-notice">
       <p role="status">{{ t('有改动需要重启服务后生效。') }}</p>
-      <button type="button" class="primary" :disabled="restarting || !store.can('maintenance.write')"
+      <button type="button" class="primary" :disabled="restarting || (remote && !host.session.values.service.allowRemoteAccess) || !store.can('maintenance.restart')"
         :aria-busy="restarting" @click="restart">{{ t(restarting ? '正在重启…' : '重启服务') }}</button>
     </section>
     <nav class="categories" :aria-label="t('设置类别')">
@@ -143,6 +167,7 @@ async function restart(): Promise<void> {
           :category="item.id"
           :value="host.session.values"
           :disabled="!canEdit"
+          :remote="remote"
           :locale="view.state.values.locale"
           :locale-disabled="view.state.unknown"
           :feedback="host.session.unknown ? 'waiting' : host.session.busy ? 'saving' : ''"

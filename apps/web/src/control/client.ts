@@ -17,9 +17,10 @@ export class ControlFailure extends Error {
 export type Decoder<T> = (value: unknown) => T;
 
 export class ControlClient {
-  private readonly reads = new ControlReads((path, signal) => this.request(path, undefined, signal, undefined, false));
+  private readonly reads = new ControlReads((path, signal) => this.request(path, undefined, signal, undefined, undefined, false));
   clearPrepared(): void { this.reads.clear(); }
   invalidatePrepared(): void { this.reads.invalidatePrepared(); }
+  invalidateSnapshotPreparations(): void { this.reads.invalidateSnapshotPreparations(); }
   invalidateDirectories(): void { this.reads.invalidateDirectories(); }
   readEditorDirectory<T>(name: EditorDirectory, scope: string, reusable: boolean, decode: Decoder<T>, signal: AbortSignal): Promise<T> {
     return this.reads.readDirectory(name, scope, reusable, decode, signal);
@@ -41,6 +42,7 @@ export class ControlClient {
     return this.writes;
   }
   get authoritySignal(): AbortSignal { return this.authority.signal; }
+  get hasBearer(): boolean { return this.token !== ''; }
   setExitBlocked(value: boolean): void { this.exitBlocked = value; }
   private requireWrite(): void {
     if (this.exitBlocked) throw new ControlFailure(409, 'desktop_exit_in_progress', undefined, undefined, false);
@@ -62,14 +64,14 @@ export class ControlClient {
     return this.reads.read(path, decode, signal);
   }
   async query<T>(path: string, body: unknown, decode: Decoder<T>, signal?: AbortSignal): Promise<T> {
-    return decode(await this.request(path, body, signal, undefined, false));
+    return decode(await this.request(path, body, signal, undefined, undefined, false));
   }
-  async write<T>(path: string, body: unknown, decode: Decoder<T>, operationId?: string, signal?: AbortSignal): Promise<T> {
+  async write<T>(path: string, body: unknown, decode: Decoder<T>, operationId?: string, signal?: AbortSignal, status?: number): Promise<T> {
     this.requireWrite();
     this.clearPrepared();
     this.writes++;
     try {
-      const response = await this.request(path, body, signal, operationId, body !== undefined);
+      const response = await this.request(path, body, signal, operationId, status, body !== undefined);
       try {
         return decode(response);
       } catch {
@@ -90,16 +92,21 @@ export class ControlClient {
       this.writes--;
     }
   }
-  async restartHost<T>(operationId: string, decode: Decoder<T>, observe: (reply: T) => Promise<void>): Promise<void> {
+  async restartHost<T>(operationId: string, decode: Decoder<T>, signal: AbortSignal,
+    observe: (reply: T, authorization: string | null) => Promise<void>): Promise<void> {
     if (
       this.writes || this.restarting ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId)
     )
       throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
-    const submission = this.write('/control/v1/maintenance/restart/' + operationId, null, decode, operationId);
+    const authority = AbortSignal.any([this.authoritySignal, signal]);
+    authority.throwIfAborted();
+    const submission = this.write('/control/v1/maintenance/restart/' + operationId, null, decode, operationId, authority, 202);
     this.restarting = true;
     try {
-      await observe(await submission);
+      const reply = await submission;
+      authority.throwIfAborted();
+      await observe(reply, this.headers().get('Authorization'));
     } finally {
       this.restarting = false;
     }
@@ -148,6 +155,7 @@ export class ControlClient {
     body: unknown | undefined,
     signal: AbortSignal | undefined,
     operationId: string | undefined,
+    status: number | undefined,
     isWrite: boolean | undefined
   ): Promise<unknown> {
     if (!path.startsWith('/control/v1/') || path.includes('..') || path.includes('\\'))
@@ -167,6 +175,8 @@ export class ControlClient {
       };
       const response = await (isWrite ? this.send(url, init) : readTransport(() => this.send(url, init), signal));
       if (!response.ok) throw await this.failure(response, operationId, isWrite);
+      if (status !== undefined && response.status !== status)
+        throw new ControlFailure(response.status, 'control_response_invalid', undefined, operationId, isWrite);
       if (response.status === 204) return null;
       const text = new TextDecoder().decode(await boundedBytes(response, 16 * 1024 * 1024, signal));
       try {

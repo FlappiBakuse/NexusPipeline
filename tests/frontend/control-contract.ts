@@ -46,19 +46,20 @@ async function maintenanceExitContract(checks: string[]): Promise<void> {
   const id = '70000000-0000-4000-8000-000000000001';
   const ordinary = client.write('/control/v1/automation/change', { operationId: 'ordinary' }, objectValue);
   const noObservation = async () => {};
-  const refused = await client.restartHost(id, objectValue, noObservation).catch(error => error);
+  const signal = new AbortController().signal;
+  const refused = await client.restartHost(id, objectValue, signal, noObservation).catch(error => error);
   assert(refused instanceof ControlFailure && held.length === 1,
     'a pending write blocks restart before any mutation is sent', checks);
   held[0]!.resolve(jsonResponse({ saved: true }));
   await ordinary;
   const accepted = Promise.withResolvers<void>();
   const readiness = Promise.withResolvers<void>();
-  const restarting = client.restartHost(id, objectValue, async () => {
+  const restarting = client.restartHost(id, objectValue, signal, async () => {
     accepted.resolve();
     await readiness.promise;
   });
   assert(client.pendingWrites === 1, 'the restart RPC remains an ordinary pending write', checks);
-  const duplicate = await client.restartHost(id, objectValue, noObservation).catch(error => error);
+  const duplicate = await client.restartHost(id, objectValue, signal, noObservation).catch(error => error);
   assert(duplicate instanceof ControlFailure && Number(held.length) === 2,
     'a second restart issues no duplicate request', checks);
   held[1]!.resolve(jsonResponse({ state: 'restarting' }, 202));
@@ -70,7 +71,7 @@ async function maintenanceExitContract(checks: string[]): Promise<void> {
   await restarting;
   await client.trackExternalWrite(async () => {});
   const offline = new ControlClient('http://control.test', async () => { throw new TypeError('offline'); });
-  const unknown = await offline.restartHost(id, objectValue, noObservation).catch(error => error);
+  const unknown = await offline.restartHost(id, objectValue, signal, noObservation).catch(error => error);
   assert(unknown instanceof ControlFailure && unknown.uncertain && unknown.operationId === id && offline.pendingWrites === 0,
     'a lost restart response preserves its uncertain operation without replay or a stuck guard', checks);
   let rejectSecret!: (error: unknown) => void;

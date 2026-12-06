@@ -39,8 +39,9 @@ export class SettingsWrites<T extends object> {
   constructor(private readonly port: SettingsPort<T>) {
     this.confirmed = copyDraft(port.current());
     this.state = reactive({ values: copyDraft(this.confirmed.values), busy: false,
-      pending: null as SettingsSubmission<T> | null, error: '', unknown: false }) as {
+      pending: null as SettingsSubmission<T> | null, error: '', unknown: false, confirmationDenial: null }) as {
         values: T; busy: boolean; pending: SettingsSubmission<T> | null; error: string; unknown: boolean;
+        confirmationDenial: 401 | 403 | null;
       };
   }
 
@@ -91,7 +92,8 @@ export class SettingsWrites<T extends object> {
         let saved: SettingsSnapshot<T>;
         try { saved = await this.port.write(submitted); }
         catch (reason) {
-          if (!(reason instanceof ControlFailure && reason.status === 409 && !reason.uncertain)) throw reason;
+          if (!(reason instanceof ControlFailure && reason.status === 409 &&
+            reason.code === 'revision_conflict' && !reason.uncertain)) throw reason;
           current = await this.port.read();
           values = rebaseSettings(current.values, change.before, change.after);
           submitted = { id: createIdentity(), revision: current.revision, values };
@@ -122,6 +124,7 @@ export class SettingsWrites<T extends object> {
     this.state.pending = null;
     this.state.unknown = false;
     this.state.error = '';
+    this.state.confirmationDenial = null;
     if (!this.queued) this.state.values = copyDraft(this.port.current().values);
   }
 
@@ -136,11 +139,14 @@ export class SettingsWrites<T extends object> {
       try {
         const saved = await this.port.inspect(this.state.pending);
         if (saved) { this.accept(saved); return; }
-      } catch {
+      } catch (reason) {
+        this.state.confirmationDenial = reason instanceof ControlFailure && (reason.status === 401 || reason.status === 403)
+          ? reason.status : null;
         this.state.error = '设置结果待确认，请稍后查看。';
         return;
       }
     }
+    this.state.confirmationDenial = null;
     this.state.error = '设置结果待确认，请稍后查看。';
   }
 

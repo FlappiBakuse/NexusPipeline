@@ -4,16 +4,21 @@ import { ControlClient } from '../../apps/web/src/control/client';
 import { createStore } from '../../apps/web/src/app/store';
 
 export async function completionRefresh(check: (value: unknown, name: string) => void): Promise<void> {
-  const originalInterval = globalThis.setInterval, originalClear = globalThis.clearInterval, originalNow = Date.now;
-  const timers = new Map<number, { period: number; next: number; run: () => void }>();
+  const originalInterval = globalThis.setInterval, originalClearInterval = globalThis.clearInterval;
+  const originalTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout;
+  const originalNow = Date.now;
+  const timers = new Map<number, { period?: number; next: number; run: () => void }>();
   let identifier = 70000, requests = 0, pending = false, fail = false, time = originalNow();
   Date.now = () => time;
-  globalThis.setInterval = ((run: () => void, delay: number) => {
-    const id = ++identifier; timers.set(id, { period: delay, next: time + delay, run }); return id;
-  }) as typeof setInterval;
-  globalThis.clearInterval = ((id: number) => {
-    if (!timers.delete(id)) originalClear(id);
-  }) as typeof clearInterval;
+  const schedule = (run: () => void, delay: number, repeat: boolean) => {
+    const id = ++identifier;
+    timers.set(id, { period: repeat ? delay : undefined, next: time + delay, run });
+    return id;
+  };
+  globalThis.setInterval = ((run: () => void, delay: number) => schedule(run, delay, true)) as typeof setInterval;
+  globalThis.setTimeout = ((run: () => void, delay: number) => schedule(run, delay, false)) as typeof setTimeout;
+  globalThis.clearInterval = ((id: number) => { if (!timers.delete(id)) originalClearInterval(id); }) as typeof clearInterval;
+  globalThis.clearTimeout = ((id: number) => { if (!timers.delete(id)) originalClearTimeout(id); }) as typeof clearTimeout;
   const client = new ControlClient(location.origin, async input => {
     check(new URL(String(input)).pathname === '/control/v1/completion/pending', 'completion refresh uses the current readonly endpoint');
     requests++;
@@ -28,14 +33,16 @@ export async function completionRefresh(check: (value: unknown, name: string) =>
   store.state.events = { mutationSequence: 0, pendingOperations: 0, completedRuns: 0, recoveryRevision: 0 };
   const root = document.createElement('div'); document.body.append(root);
   const app = createApp({ render: () => h(CompletionNotice, { store, visible: visible.value }) });
-  const settle = async () => { await nextTick(); await new Promise(resolve => setTimeout(resolve, 0)); await nextTick(); };
+  const settle = async () => { await nextTick(); await new Promise(resolve => originalTimeout(resolve, 0)); await nextTick(); };
   const advance = async (milliseconds: number) => {
     const end = time + milliseconds;
     while (true) {
-      const timer = [...timers.values()].filter(candidate => candidate.next <= end).sort((a, b) => a.next - b.next)[0];
-      if (!timer) break;
+      const due = [...timers].filter(([, timer]) => timer.next <= end).sort(([, a], [, b]) => a.next - b.next)[0];
+      if (!due) break;
+      const [id, timer] = due;
       time = timer.next;
-      timer.next += timer.period;
+      if (timer.period === undefined) timers.delete(id);
+      else timer.next += timer.period;
       timer.run();
       await settle();
     }
@@ -75,6 +82,8 @@ export async function completionRefresh(check: (value: unknown, name: string) =>
   } finally {
     if (root.hasChildNodes()) app.unmount();
     root.remove(); store.dispose();
-    Date.now = originalNow; globalThis.setInterval = originalInterval; globalThis.clearInterval = originalClear;
+    Date.now = originalNow;
+    globalThis.setInterval = originalInterval; globalThis.clearInterval = originalClearInterval;
+    globalThis.setTimeout = originalTimeout; globalThis.clearTimeout = originalClearTimeout;
   }
 }

@@ -97,7 +97,8 @@ export class HostSnapshots {
     const newStream = this.stream !== snapshot.streamId;
     if (!newStream && snapshot.sequence < this.state.revision) return { accepted: false, newStream: false };
     if (!newStream && snapshot.sequence === this.state.revision) return { accepted: true, newStream: false };
-    this.client.invalidatePrepared();
+    if (newStream) this.client.invalidatePrepared();
+    else this.client.invalidateSnapshotPreparations();
     this.stream = snapshot.streamId;
     this.state.eventStreamId = snapshot.streamId;
     this.state.revision = snapshot.sequence;

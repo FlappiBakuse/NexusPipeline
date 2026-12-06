@@ -38,9 +38,20 @@ export class ControlReads {
     this.directories.clear();
   }
   invalidatePrepared(): void {
+    this.revokePreparations(false);
+  }
+  invalidateSnapshotPreparations(): void {
+    this.revokePreparations(true);
+  }
+  private revokePreparations(preserveExtensions: boolean): void {
     this.preparationGeneration++;
-    this.prepared.clear();
+    for (const [path, item] of this.prepared) {
+      if (preserveExtensions && item.directoryScope !== undefined && path.endsWith('/extensions'))
+        item.preparationGeneration = this.preparationGeneration;
+      else this.prepared.delete(path);
+    }
     for (const [path, item] of this.shared) if (item.prepared) {
+      if (this.prepared.get(path) === item) continue;
       item.controller.abort(new PreparedReadRevoked());
       this.shared.delete(path);
     }
@@ -100,7 +111,11 @@ export class ControlReads {
     if (!current) {
       const prepared = this.prepared.get(path);
       const matches = prepared?.directoryScope === scope && !prepared.controller.signal.aborted && (reusable || !prepared.settled);
-      if (matches) this.prepared.delete(path);
+      if (matches) {
+        this.prepared.delete(path);
+        if (this.shared.get(path) === prepared) this.shared.delete(path);
+        prepared.prepared = false;
+      }
       const item = matches ? prepared : this.open(path, false);
       current = { scope, item };
       this.directories.set(name, current);
