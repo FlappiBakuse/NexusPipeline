@@ -151,12 +151,12 @@ test.each([
   try {
     const first = prepared ? store.prepareEditorDirectory('extensions', objectValue, signal)
       : store.readEditorDirectory('extensions', objectValue, signal);
-    const started = await fetch('/phase6/directory/' + key + '/started');
+    const started = await fetch('/fixtures/editor-directory/' + key + '/started');
     expect(started.ok).toBe(true);
     store.state.events = { ...store.state.events, [field]: value };
     if (prepared) store.client.invalidateSnapshotPreparations();
     const read = prepared ? store.readEditorDirectory('extensions', objectValue, signal) : first;
-    await fetch('/phase6/directory/' + key + '/release', { method: 'POST' });
+    await fetch('/fixtures/editor-directory/' + key + '/release', { method: 'POST' });
     await expect(read).resolves.toEqual({ request: expectedRequests });
     if (prepared) await expect(first).resolves.toEqual({ request: 1 });
   } finally {
@@ -175,7 +175,7 @@ test.each([['resource_conflict', 1, 0], ['revision_conflict', 2, 1]] as const)(
       signal,
       current: () => saved,
       write: async submission => {
-        await client.write('/control/v1/phase6/settings/' + code + '/' + ++submissions,
+        await client.write('/control/v1/fixtures/settings/' + code + '/' + ++submissions,
           submission, objectValue, submission.id, signal);
         return { revision: submission.revision + 1, values: submission.values };
       },

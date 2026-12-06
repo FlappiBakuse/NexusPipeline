@@ -11,7 +11,7 @@ export default defineConfig({
   root: fileURLToPath(new URL('../..', import.meta.url)),
   resolve: { ...webConfig.resolve, dedupe: ['vue'] },
   test: {
-    include: ['tests/frontend/phase5-regressions.test.ts'],
+    include: ['tests/frontend/script-project-editor.test.ts'],
     browser: {
       enabled: true,
       headless: true,

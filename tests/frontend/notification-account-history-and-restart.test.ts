@@ -73,13 +73,13 @@ test.each([
     expect(button.disabled).toBe(true);
     const visibleMessage = () => view.node.querySelector('nexus-toast')?.shadowRoot?.querySelector('span')?.textContent;
     expect(visibleMessage()).not.toBe(message);
-    const release = await fetch(`/class-b/notifications/${instanceId}`, { method: 'POST' });
+    const release = await fetch(`/fixtures/notifications/${instanceId}`, { method: 'POST' });
     expect(release.ok).toBe(true);
     await expect.poll(visibleMessage, { timeout: 5000 }).toBe(message);
     expect(button.disabled).toBe(false);
     expect(posts).toHaveLength(1);
     expect(new Set(reads)).toEqual(new Set([`${notificationTestPath}/${posts[0]}`]));
-    const counts = await fetch(`/class-b/notifications/${instanceId}`).then(response => response.json());
+    const counts = await fetch(`/fixtures/notifications/${instanceId}`).then(response => response.json());
     expect(counts.posts).toBe(1);
   } finally { view.dispose(); store.dispose(); locale.value = previous; }
 });
@@ -91,7 +91,7 @@ test('mixed account summary opens the exact successful run and account', async (
     bindings: [{ runId, tone: 'ok' }, { runId: null, tone: 'muted' }] } satisfies AccountSummary & { bindings: unknown[] };
   const bundle: AutomationBundle = { format: 'nexus.automation.bundle', version: 1, bundleId: crypto.randomUUID(),
     createdAt: new Date().toISOString(), exportKind: 'definitions', users: [user], roots: [], scripts: [],
-    queues: [], schedules: [], attachments: [], bindings: [] };
+    queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [], bindings: [] };
   const store = createStore(new ControlClient(location.origin, fetch));
   const navigation = { ...store, async navigate(page: AppRoute) { store.state.page = page; } };
   const original = location.href;
@@ -132,7 +132,7 @@ test.each([['ready', 1], ['stale', 2]] as const)('authenticates the cross-port W
       worker.postMessage({ reply, authorization });
       await expect(observed).resolves.toBe('ready');
     });
-    const counts = await fetch(`/class-b/restart/${operationId}`).then(response => response.json());
+    const counts = await fetch(`/fixtures/restart/${operationId}`).then(response => response.json());
     expect(counts).toEqual({ preflights: expect.any(Number), reads: count, authenticated: count });
     expect(counts.preflights).toBeGreaterThan(0);
   } finally { worker.terminate(); }
@@ -146,7 +146,7 @@ test.each(['401', '403'])('ends the restart observation after %s', async mode =>
   await expect(restartService(client, instanceId, new AbortController().signal, () => { accepted = true; }))
     .rejects.toThrow('host_restart_observer_denied');
   expect(accepted).toBe(true);
-  const counts = await fetch(`/class-b/restart/${operationId}`).then(response => response.json());
+  const counts = await fetch(`/fixtures/restart/${operationId}`).then(response => response.json());
   expect(counts).toEqual({ preflights: 1, reads: 1, authenticated: 1 });
 });
 
@@ -193,7 +193,7 @@ test.each([
     await expect.poll(feedback, { timeout: 5000 }).toContain(message);
     expect(store.state.settings?.saved.values.service.allowRemoteAccess).toBe(mode !== 'disable-confirmed');
     if (mode === '401' || mode === '403') {
-      const counts = await fetch(`/class-b/restart/${restartId}`).then(response => response.json());
+      const counts = await fetch(`/fixtures/restart/${restartId}`).then(response => response.json());
       expect(counts).toEqual({ preflights: 1, reads: 1, authenticated: 1 });
       expect(restart.disabled).toBe(false);
     } else {

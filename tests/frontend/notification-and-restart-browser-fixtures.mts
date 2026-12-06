@@ -31,7 +31,7 @@ function json(response: ServerResponse, status: number, body: unknown): void {
   response.end(JSON.stringify(body));
 }
 
-export function classBBrowserFixtures(): Plugin {
+export function notificationAndRestartBrowserFixtures(): Plugin {
   const source = readFileSync(new URL('../../apps/host/Control/Http/MaintenanceControl.cs', import.meta.url), 'utf8');
   const script = /private const string RestartObserver = """\r?\n([\s\S]*?)\r?\n\s*""";/.exec(source)?.[1];
   if (!script) throw new Error('Production restart observer script missing');
@@ -66,7 +66,7 @@ export function classBBrowserFixtures(): Plugin {
   });
 
   return {
-    name: 'class-b-http-fixtures',
+    name: 'notification-and-restart-http-fixtures',
     async configureServer(server) {
       await new Promise<void>((resolve, reject) => {
         target.once('error', reject);
@@ -90,13 +90,13 @@ export function classBBrowserFixtures(): Plugin {
           json(response, 202, { operationId, instanceId, processId: 321, port, state: 'restarting' });
           return;
         }
-        if (url.pathname.startsWith('/class-b/restart/')) {
+        if (url.pathname.startsWith('/fixtures/restart/')) {
           const attempt = restarts.get(url.pathname.split('/').at(-1)!);
           if (!attempt) { response.writeHead(404).end(); return; }
           json(response, 200, { preflights: attempt.preflights, authenticated: attempt.authenticated, reads: attempt.reads });
           return;
         }
-        if (url.pathname.startsWith('/class-b/notifications/')) {
+        if (url.pathname.startsWith('/fixtures/notifications/')) {
           const accepted = notifications.get(url.pathname.split('/').at(-1)!);
           if (!accepted) { response.writeHead(404).end(); return; }
           if (request.method === 'POST') accepted.released = true;

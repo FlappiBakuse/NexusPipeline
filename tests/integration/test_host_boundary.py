@@ -153,7 +153,7 @@ class HostBoundaryTests(unittest.TestCase):
         process.terminate()
         process.wait(timeout=15)
         database = runtime / "state" / "nexus.db"
-        damaged = b"phase5 owned database recovery fixture"
+        damaged = b"damaged owned database recovery fixture"
         database.write_bytes(damaged)
         _, fresh = self.start(runtime)
         address = fresh["address"]

@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
 import webConfig from '../../apps/web/vite.config.ts';
-import { classBBrowserFixtures } from './class-b-browser-fixtures.mts';
+import { notificationAndRestartBrowserFixtures } from './notification-and-restart-browser-fixtures.mts';
 
 const browser = process.env.NEXUS_TEST_BROWSER_EXE;
 if (!browser) throw new Error('Set NEXUS_TEST_BROWSER_EXE to the sandbox browser executable.');
@@ -18,8 +18,8 @@ export default defineConfig({
   root: fileURLToPath(new URL('../..', import.meta.url)),
   server: { ...webConfig.server, host: '127.0.0.1' },
   resolve: { ...webConfig.resolve, dedupe: ['vue'] },
-  plugins: [...webConfig.plugins ?? [], classBBrowserFixtures(), {
-    name: 'phase6-http-fixtures',
+  plugins: [...webConfig.plugins ?? [], notificationAndRestartBrowserFixtures(), {
+    name: 'control-client-http-fixtures',
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {
         const url = new URL(request.url!, 'http://localhost');
@@ -31,9 +31,9 @@ export default defineConfig({
           response.end(JSON.stringify({ rootPath, isDirectory: true }));
           return;
         }
-        const directory = /^\/phase6\/directory\/([^/]+)\/(started|release)$/.exec(url.pathname);
+        const directory = /^\/fixtures\/editor-directory\/([^/]+)\/(started|release)$/.exec(url.pathname);
         const key = directory?.[1] ?? (url.pathname === '/control/v1/extensions' ? url.searchParams.get('directory') : null);
-        const settings = /^\/control\/v1\/phase6\/settings\/(resource_conflict|revision_conflict)\/(\d+)$/.exec(url.pathname);
+        const settings = /^\/control\/v1\/fixtures\/settings\/(resource_conflict|revision_conflict)\/(\d+)$/.exec(url.pathname);
         if (settings) {
           response.setHeader('Content-Type', 'application/json');
           response.statusCode = settings[2] === '1' ? 409 : 200;
@@ -62,8 +62,9 @@ export default defineConfig({
   }],
   test: {
     include: [
-      'tests/frontend/phase5-regressions.test.ts', 'tests/frontend/phase6-control-regressions.test.ts',
-      'tests/frontend/execution-plan.test.ts', 'tests/frontend/class-b-regressions.test.ts'
+      'tests/frontend/script-project-editor.test.ts', 'tests/frontend/control-client-and-script-settings.test.ts',
+      'tests/frontend/execution-plan.test.ts', 'tests/frontend/notification-account-history-and-restart.test.ts',
+      'tests/frontend/management-cards.test.ts'
     ],
     browser: {
       enabled: true,

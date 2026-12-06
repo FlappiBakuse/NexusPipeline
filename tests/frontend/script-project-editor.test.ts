@@ -52,11 +52,11 @@ function storeFor(send: typeof fetch) {
     'configuration.read', 'execution.preview', 'execution.start'
   ] };
   store.state.automation = {
-    catalogRevision: 1, revisions: [], roots: [{ id: rootId, revision: 1, path: 'D:/phase5/fixture' }],
+    catalogRevision: 1, revisions: [], roots: [{ id: rootId, revision: 1, path: 'D:/script-project-editor/fixture' }],
     bundle: { format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions',
       bundleId: crypto.randomUUID(), createdAt: new Date().toISOString(),
       roots: [{ id: rootId, name: 'Root', kind: 'script' }], scripts: [script],
-      users: [], bindings: [], queues: [], schedules: [], attachments: [] }
+      users: [], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [] }
   };
   return store;
 }
@@ -114,7 +114,7 @@ test('maa-framework creation and editing use the project driver flow', async () 
   editor.createScript(extension.extensionId);
   const holder = mount(() => h(ScriptFields, { store, scriptType: extension, modelValue: editor.draft.value as typeof script }));
   holder.querySelector('nexus-path-picker')!.dispatchEvent(new CustomEvent('nexus-change', {
-    detail: { value: 'D:/phase5/fixture' }
+    detail: { value: 'D:/script-project-editor/fixture' }
   }));
   await expect.poll(() => calls.includes('/control/v1/automation/scripts/root')).toBe(true);
   expect(holder.querySelectorAll('nexus-path-picker').length).toBeGreaterThanOrEqual(3);
