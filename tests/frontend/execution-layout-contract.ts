@@ -6,6 +6,7 @@ import { createStore } from '../../apps/web/src/app/store';
 import { ControlClient } from '../../apps/web/src/control/client';
 import type { ActiveRun } from '../../apps/web/src/control/execution';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
+import { errorMessage } from '../../apps/web/src/app/locale';
 
 export async function executionLayoutContract(fixture: HTMLElement, check: (value: unknown, name: string) => void): Promise<void> {
   await executionSubmissionContract(fixture, check);
@@ -132,10 +133,10 @@ async function executionSubmissionContract(fixture: HTMLElement, check: (value: 
       getComputedStyle(title()!).textAlign === 'center' && active() === 0,
       'the same centered empty card shows the outstanding start request');
 
-    requests[0]!.resolve(Response.json({ code: 'fixture_rejected' }, { status: 409 }));
+    requests[0]!.resolve(Response.json({ code: 'resource_unavailable' }, { status: 409 }));
     await settle();
     check(card() === idle && title()?.textContent === '当前没有正在运行的任务' &&
-      mount.querySelector('nexus-toast')?.shadowRoot?.textContent?.includes('fixture_rejected'),
+      mount.querySelector('nexus-toast')?.shadowRoot?.textContent?.includes(errorMessage('resource_unavailable')),
       'a rejected start restores the original empty card and exposes the failure');
 
     await submit();

@@ -89,9 +89,14 @@ export function registerMessages(messages: Readonly<Record<string, string>>): vo
   for (const [key, value] of Object.entries(messages)) english[key] = value;
 }
 export function t(text: string): string {
-  const error = errorMessages[text];
+  const error = Object.hasOwn(errorMessages, text) ? errorMessages[text] : undefined;
   if (error) return error[locale.value === 'en-US' ? 1 : 0];
   for (const prefix of ['Invalid pre-upgrade element property: ', 'Public element already has another owner: ', 'Invalid '])
     if (text.startsWith(prefix)) return errorMessages[prefix]![locale.value === 'en-US' ? 1 : 0] + text.slice(prefix.length);
   return locale.value === 'en-US' ? english[text] || text : text;
+}
+
+export function errorMessage(text: string): string {
+  const translated = t(text);
+  return /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(translated) ? t('request_failed') : translated;
 }

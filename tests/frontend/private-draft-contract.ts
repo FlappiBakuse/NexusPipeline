@@ -59,7 +59,7 @@ async function notification(parent: HTMLElement, check: Check) {
     reads++; return secretFields.map(field => ({ field, revision: reads === 1 ? 7 : 99, isConfigured: false, isReadable: false }));
   } };
   const app = createApp({ render: () => visible.value ? h(NotificationEditor,
-    { port, task, channel: 'smtp', catalogRevision: 5, onClose: () => { visible.value = false; } }) : null });
+    { port, task, channel: 'smtp', catalogRevision: 5, visible: true, onClose: () => { visible.value = false; } }) : null });
   app.mount(holder); await settle();
   const password = () => holder.querySelector<HTMLInputElement>('[data-secret-field="smtp-password"] input')!;
   const edit = (input: HTMLInputElement, value: string) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); };

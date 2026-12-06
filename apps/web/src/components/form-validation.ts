@@ -11,6 +11,16 @@ function mark(element: HTMLElement, valid: boolean): void {
     tree.host.setAttribute('aria-invalid', String(!valid));
 }
 
+export function invalidFieldMessage(field: HTMLElement): string {
+  const tree = field.getRootNode();
+  const control = tree instanceof ShadowRoot ? tree.host : field;
+  const label = field.getAttribute('aria-label') || control.getAttribute('aria-label') ||
+    control.closest('label')?.textContent?.trim();
+  return label
+    ? t('请先修正无效字段「{field}」后再保存。').replace('{field}', () => label)
+    : t('请修正无效字段后再保存。');
+}
+
 export function validateForm(root: HTMLElement | undefined): boolean {
   if (!root) return true;
   let first: HTMLElement | undefined;
@@ -54,7 +64,7 @@ export function validateForm(root: HTMLElement | undefined): boolean {
     document.body.append(toast);
   }
   toast.message = '';
-  toast.message = t('请修正无效字段后再保存。');
+  toast.message = invalidFieldMessage(first);
   return false;
 }
 

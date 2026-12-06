@@ -18,6 +18,48 @@ interface PlanAccount {
 }
 
 const reasons: Record<string, string> = {
+  execution_binding_missing: '账号绑定已移除，请重新选择账号绑定。',
+  execution_user_missing: '账号已移除，请重新选择账号。',
+  execution_inputs_required: '需要检查运行所需的文件与配置。',
+  execution_has_runnable_items: '此计划包含可运行的任务。',
+  execution_group_partial: '此组仅有部分账号符合运行条件。',
+  execution_extension_provider_unavailable: '专项插件的执行能力不可用，请检查插件是否已安装并启用。',
+  execution_configuration_resource_limit: '配置资源超过数量上限，请减少此脚本实例声明的配置资源。',
+  execution_mumu_discovery_required: '请先在目标设置中检测并选择 MuMu 模拟器实例。',
+  execution_provider_configuration_unavailable: '专项插件配置不可用，请在账号与配置中检查此绑定。',
+  execution_input_unavailable: '无法准备运行输入，请检查脚本实例的程序路径、配置来源和目标设置。',
+  execution_journal_capacity_exceeded: '计划超出单次运行容量，请减少任务或拆分队列。',
+  automation_queue_mixed_run_modes: '队列混用了标准运行和长时运行脚本，请将其中一类移到另一个队列。',
+  configuration_owner_changed: '配置与当前脚本或账号绑定不匹配，请重新保存此绑定的配置。',
+  configuration_adapter_owner_unbound: '配置与当前脚本或账号绑定不匹配，请重新保存此绑定的配置。',
+  configuration_provider_owner_unbound: '配置与当前脚本或账号绑定不匹配，请重新保存此绑定的配置。',
+  configuration_generic_definition_unbound: '配置与当前脚本或账号绑定不匹配，请重新保存此绑定的配置。',
+  configuration_adapter_resource_unbound: '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。',
+  configuration_adapter_source_missing: '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。',
+  configuration_run_task_resource_missing: '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。',
+  configuration_provider_declaration_coverage: '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。',
+  configuration_generic_path_invalid: '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。',
+  configuration_document_empty: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_document_invalid: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_span_invalid: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_document_duplicate_key: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_yaml_reference_unsupported: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_yaml_key_unsupported: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_number_invalid: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_resource_opaque: '配置文件无法用于任务选择，请修复文件格式后重新导入。',
+  configuration_document_limit: '配置文件超出大小或结构限制，请精简文件后重新导入。',
+  configuration_document_node_limit: '配置文件超出大小或结构限制，请精简文件后重新导入。',
+  configuration_scalar_limit: '配置文件超出大小或结构限制，请精简文件后重新导入。',
+  configuration_read_set_limit: '配置文件超出大小或结构限制，请精简文件后重新导入。',
+  configuration_selector_not_found: '任务选择规则无法匹配配置，请检查脚本声明与绑定配置。',
+  configuration_selector_ambiguous: '任务选择规则无法匹配配置，请检查脚本声明与绑定配置。',
+  configuration_patch_absence_invalid: '任务选择规则无法匹配配置，请检查脚本声明与绑定配置。',
+  configuration_patch_expected_mismatch: '任务选择规则无法匹配配置，请检查脚本声明与绑定配置。',
+  configuration_address_invalid: '配置来源已失效或有变更，请重新打开并保存此绑定的配置。',
+  configuration_contract_invalid: '配置来源已失效或有变更，请重新打开并保存此绑定的配置。',
+  configuration_instance_selection_required: '配置来源已失效或有变更，请重新打开并保存此绑定的配置。',
+  configuration_source_changed: '配置来源已失效或有变更，请重新打开并保存此绑定的配置。',
+  configuration_revision_conflict: '配置来源已失效或有变更，请重新打开并保存此绑定的配置。',
   execution_inputs_verified: '符合当前运行条件',
   execution_capture_runtime_unbound: '截图助手校验失败，请检查 Host 安装文件。',
   execution_binding_disabled: '账号绑定未启用',
@@ -37,6 +79,10 @@ const reasons: Record<string, string> = {
 };
 
 const nextSteps: Record<string, string> = {
+  execution_input_unavailable: '修正脚本路径、配置或目标后，重新检查运行计划。',
+  execution_extension_provider_unavailable: '在插件中心检查专项插件及其执行能力。',
+  execution_journal_capacity_exceeded: '在计划与队列中减少任务或拆分队列。',
+  automation_queue_mixed_run_modes: '在计划与队列中按运行模式拆分脚本。',
   execution_daily_success_limit: '今天无需重复运行，可等到下次计划。',
   execution_extension_disabled: '在插件中心启用对应的专项插件后重新检查。',
   execution_binding_disabled: '在账号与配置中核对该脚本实例的绑定状态。',
@@ -47,7 +93,7 @@ const nextSteps: Record<string, string> = {
 };
 
 export function planReason(code: string): string {
-  return t(reasons[code] || code);
+  return t(Object.hasOwn(reasons, code) ? reasons[code] : '无法检查运行条件，请查看系统诊断。');
 }
 
 export function planAccounts(preview: ExecutionPreview): PlanAccount[] {
@@ -154,7 +200,7 @@ export const planLabel = (state: PlanAccount['state']) =>
 export const planTone = (state: PlanAccount['state']) =>
   state === 'ready' ? 'success' : state === 'attention' ? 'warning' : 'danger';
 export const planAccountLabel = (account: PlanAccount) => t(account.skipped ? '将跳过' : account.state === 'ready' ? '可运行' : '无法运行');
-export const planNextStep = (code: string) => nextSteps[code] ? t(nextSteps[code]) : '';
+export const planNextStep = (code: string) => Object.hasOwn(nextSteps, code) ? t(nextSteps[code]) : '';
 export const planRound = (round: number) => t('第 {number} 轮').replace('{number}', String(round));
 export const planDependency = (order: number, name: string) => t('第 {number} 组「{name}」').replace('{number}', String(order)).replace('{name}', name);
 
@@ -163,6 +209,29 @@ export const completionLabels: Record<ExecutionPreview['completionAction'], stri
 };
 
 registerMessages({
+  '账号绑定已移除，请重新选择账号绑定。': 'The account binding was removed. Select an account binding again.',
+  '账号已移除，请重新选择账号。': 'The account was removed. Select an account again.',
+  '需要检查运行所需的文件与配置。': 'The required files and configuration need to be checked.',
+  '此计划包含可运行的任务。': 'This plan has runnable tasks.',
+  '此组仅有部分账号符合运行条件。': 'Only some accounts in this group are eligible to run.',
+  '专项插件的执行能力不可用，请检查插件是否已安装并启用。': 'The specialized plugin’s execution provider is unavailable. Check that the plugin is installed and enabled.',
+  '配置资源超过数量上限，请减少此脚本实例声明的配置资源。': 'This script instance declares too many configuration resources. Reduce the number of resources.',
+  '请先在目标设置中检测并选择 MuMu 模拟器实例。': 'Detect and select a MuMu emulator instance in the target settings.',
+  '专项插件配置不可用，请在账号与配置中检查此绑定。': 'The specialized plugin configuration is unavailable. Check this binding in Accounts and Configuration.',
+  '无法准备运行输入，请检查脚本实例的程序路径、配置来源和目标设置。': 'Run inputs could not be prepared. Check the script instance’s executable path, configuration source, and target settings.',
+  '计划超出单次运行容量，请减少任务或拆分队列。': 'The plan exceeds the capacity of one run. Reduce the task count or split the queue.',
+  '队列混用了标准运行和长时运行脚本，请将其中一类移到另一个队列。': 'This queue mixes standard and long-running scripts. Move one run mode to a separate queue.',
+  '配置与当前脚本或账号绑定不匹配，请重新保存此绑定的配置。': 'The configuration does not match the current script or account binding. Save the binding’s configuration again.',
+  '配置资源与脚本声明不匹配，请检查脚本配置路径并重新保存绑定配置。': 'The configuration resources do not match the script declarations. Check the configuration paths and save the binding configuration again.',
+  '配置文件无法用于任务选择，请修复文件格式后重新导入。': 'The configuration file cannot be used for task selection. Correct the file format and import it again.',
+  '配置文件超出大小或结构限制，请精简文件后重新导入。': 'The configuration exceeds size or structure limits. Simplify the file and import it again.',
+  '任务选择规则无法匹配配置，请检查脚本声明与绑定配置。': 'Task selection rules could not match the configuration. Check the script declarations and the binding configuration.',
+  '配置来源已失效或有变更，请重新打开并保存此绑定的配置。': 'The configuration source changed or is invalid. Reopen and save this binding’s configuration.',
+  '修正脚本路径、配置或目标后，重新检查运行计划。': 'Correct the script path, configuration, or target, then check the run plan again.',
+  '在插件中心检查专项插件及其执行能力。': 'Check the specialized plugin and its execution capability in Extensions.',
+  '在计划与队列中减少任务或拆分队列。': 'Reduce the task count or split the queue in Schedules & queues.',
+  '在计划与队列中按运行模式拆分脚本。': 'Separate the scripts by run mode in Schedules & queues.',
+  '无法检查运行条件，请查看系统诊断。': 'Run conditions could not be checked. See System Diagnostics.',
   休眠: 'Hibernate',
   重启: 'Restart',
   退出程序: 'Exit application',

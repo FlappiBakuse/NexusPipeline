@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
-import { arrayValue, objectValue, stringValue } from '../control/client';
-import { t } from '../app/locale';
+import { ControlFailure, arrayValue, objectValue, stringValue } from '../control/client';
+import { errorMessage, t } from '../app/locale';
 
 const props = defineProps<{ store: AppStore; visible: boolean; channel: 'stable' | 'prerelease' }>();
+const feedFailures = new Set(['update_feed_unavailable', 'resource_unavailable', 'host_unavailable', 'request_failed', 'control_failed']);
 const busy = ref(false);
 const message = ref('尚未检查更新。');
 const error = ref('');
@@ -56,9 +57,11 @@ async function check(): Promise<void> {
       (value) => value
     );
     if (props.visible && props.channel === channel) show(value);
-  } catch {
+  } catch (failure) {
     if (props.visible && props.channel === channel) {
-      error.value = '更新检查失败，请重试。';
+      error.value = failure instanceof ControlFailure && !feedFailures.has(failure.code)
+        ? errorMessage(failure.code)
+        : '未能连接更新源或读取更新清单，请检查网络、代理设置或切换更新通道后重试。';
     }
   } finally {
     busy.value = false;

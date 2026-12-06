@@ -3,7 +3,7 @@ import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import type { AppStore } from '../app/store';
 import { objectValue, arrayValue, ControlFailure } from '../control/client';
 import { recordRow } from '../control/records';
-import { t, registerMessages } from '../app/locale';
+import { errorMessage, t, registerMessages } from '../app/locale';
 import ExtensionOutlet from '../extensions/ExtensionOutlet.vue';
 import DispatchActivity from './DispatchActivity.vue';
 import { executionPreview, executionRun, type ExecutionPreview, type ActiveRun } from '../control/execution';
@@ -271,10 +271,10 @@ onBeforeUnmount(() => {
   </section>
   <template v-if="visible">
     <nexus-toast v-if="!commands.state.sending && actionError" class="dispatch-hint"
-      :tone="pending ? 'warning' : 'danger'" :message.prop="t(actionError)"
+      :tone="pending ? 'warning' : 'danger'" :message.prop="errorMessage(actionError)"
       @nexus-close="targetHint = commands.state.error = ''" />
     <nexus-toast v-else-if="pending && !commands.state.sending" tone="warning" :message.prop="observationLabel(observation)" />
-    <nexus-toast v-else-if="!pending && readError" tone="danger" :message.prop="t(readError)" />
+    <nexus-toast v-else-if="!pending && readError" tone="danger" :message.prop="errorMessage(readError)" />
   </template>
   <nexus-modal
     :open.prop="visible && planOpen"
@@ -283,7 +283,7 @@ onBeforeUnmount(() => {
     @nexus-close="closePlan"
   >
     <nexus-spinner v-if="busy" class="plan-feedback" :label="t('正在检查运行计划…')" />
-    <p v-else-if="planError" class="plan-feedback" role="alert">{{ t(planError) }}</p>
+    <p v-else-if="planError" class="plan-feedback" role="alert">{{ errorMessage(planError) }}</p>
     <ExecutionPlan
       v-else-if="preview"
       :preview="preview"

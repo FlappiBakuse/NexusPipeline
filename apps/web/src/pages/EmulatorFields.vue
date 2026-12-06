@@ -4,7 +4,7 @@ import type { AutomationBundle, ControlEmulatorDiscover, EmulatorTargetSelection
 import type { AutomationStore } from '../app/store';
 import { objectValue } from '../control/client';
 import { matchesSchema, schemaAt } from '../control/schema';
-import { locale } from '../app/locale';
+import { errorMessage, locale } from '../app/locale';
 import { scriptPaths, scriptPathKey } from './script-paths';
 type Script = AutomationBundle['scripts'][number];
 interface Root { id: string; name: string; path: string; isDeclared: boolean }
@@ -111,8 +111,7 @@ function select(value: string): void {
         </FormSelect>
       </label>
       <p v-if="selectedEmulator">{{ selectedEmulator.vendor }} · {{ modelValue.target?.android?.endpoint }} · {{ providerLabel(selectedEmulator) }}</p>
-      <nexus-toast v-if="diagnostics.length" tone="warning" :message.prop="diagnostics.map(message =>
-        message === 'emulator_no_bindable_instances' ? text('未发现可绑定实例。', 'No bindable instances found.') : message).join(' · ')" />
+      <nexus-toast v-if="diagnostics.length" tone="warning" :message.prop="[...new Set(diagnostics.map(errorMessage))].join(' · ')" />
     </div>
   </div>
 </template>

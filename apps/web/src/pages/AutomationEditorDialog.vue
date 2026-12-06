@@ -9,7 +9,7 @@ import type { AutomationBundle } from '../control/wire.generated';
 import { AutomationEditor, type EntityKind, type AutomationSession } from './automation-editor';
 import { initialValue, schemaAt } from '../control/schema';
 import { createIdentity } from '../control/identity';
-import { validateForm } from '../components/form-validation';
+import { invalidFieldMessage, validateForm } from '../components/form-validation';
 import BindingDetail from './BindingDetail.vue';
 import BindingPolicyFields from './BindingPolicyFields.vue';
 import QueueFields from './QueueFields.vue';
@@ -166,7 +166,7 @@ watch([bindingId, () => props.visible], async () => {
       const invalid = limits && [...limits].find(input => input.max === 9999 && input.value === 0);
       if (invalid) {
         invalid.setAttribute('aria-invalid', 'true');
-        error.value = '请修正无效字段后再保存。';
+        error.value = invalidFieldMessage(invalid);
         invalid.focus();
         return;
       }
@@ -274,6 +274,7 @@ onBeforeUnmount(() => {
             v-else-if="activeKind === 'scripts'"
             :model-value="draft as AutomationBundle['scripts'][number]"
             :store="store"
+            :script-type="scriptType"
             @update:model-value="draft = $event as AutomationDraft"
           />
           <ExtensionOutlet

@@ -144,6 +144,7 @@ export const fieldMessages: Readonly<Record<string, string>> = {
   清空令牌: 'Clear token',
   游戏包名: 'Game package name',
   游戏启动参数: 'Game launch arguments',
+  '请先修正无效字段「{field}」后再保存。': 'Correct the invalid field "{field}" before saving.',
   游戏联动设置: 'Game integration settings',
   游戏路径: 'Game path',
   '点击日期下的用户查看当天运行记录。': 'Select an account below a date to view its runs that day.',

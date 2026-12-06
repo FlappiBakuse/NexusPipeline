@@ -1,5 +1,6 @@
 import { createApp, h, nextTick, ref } from 'vue';
 import { createStore } from '../../apps/web/src/app/store';
+import { t } from '../../apps/web/src/app/locale';
 import { ControlClient } from '../../apps/web/src/control/client';
 import { initialValue, schemaAt } from '../../apps/web/src/control/schema';
 import ScriptSourceFields from '../../apps/web/src/pages/ScriptSourceFields.vue';
@@ -19,7 +20,8 @@ export async function scriptSourceContract(): Promise<string[]> {
     const client = new ControlClient(location.origin, async (input, init) => {
       const path = new URL(String(input)).pathname; calls.push(path);
       if (path === '/control/v1/extensions') return json({ hasReleaseTrust: true, items: [{ extensionId: 'maaend',
-        installedRevision: 3, isInstalled: true, desiredEnabled: true, activationId: 'active', unavailableReason: null, capabilities: [] }] });
+        installedRevision: 3, isInstalled: true, desiredEnabled: true, activationId: 'active', unavailableReason: null,
+        kind: 'data-specialized', capabilities: [] }] });
       if (path.endsWith('/details')) return mode === 'diagnostics-only' || mode === 'revision-changed' ? json({ extensionId: 'maaend', installedRevision: mode === 'revision-changed' ? 4 : 3,
         packageVersion: '1.0.0', documents: {}, diagnosticLocales: { 'zh-CN': { fixture_diagnostic: '未找到可用配置文件。' } },
         manifest: { extensionId: 'maaend', format: 'nexus.extension.manifest',
@@ -61,7 +63,7 @@ export async function scriptSourceContract(): Promise<string[]> {
           'diagnostic details failure retains its error gate and does not publish a candidate', checks);
       } else if (mode === 'revision-changed') {
         check(!emitted.length && !paths.executable &&
-          mount.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message.includes('extension_details_revision_changed'),
+          mount.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message === t('extension_details_revision_changed'),
           'a changed extension revision prevents applying discovery from the old installation', checks);
       } else if (mode === 'empty') {
         check(!emitted.length && !!mount.querySelector('nexus-toast') && !paths.executable,
@@ -81,7 +83,8 @@ export async function scriptSourceContract(): Promise<string[]> {
     const client = new ControlClient(location.origin, async (input, init) => {
       if (new URL(String(input)).pathname === '/control/v1/extensions')
         return json({ hasReleaseTrust: true, items: [{ extensionId: 'maaend', installedRevision: 3,
-          isInstalled: true, desiredEnabled: true, activationId: 'active', unavailableReason: null, capabilities: [] }] });
+          isInstalled: true, desiredEnabled: true, activationId: 'active', unavailableReason: null,
+          kind: 'data-specialized', capabilities: [] }] });
       const request = JSON.parse(String(init!.body));
       const current = ++discovery;
       if (current === 1) {

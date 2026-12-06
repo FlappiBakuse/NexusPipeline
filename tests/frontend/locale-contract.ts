@@ -54,9 +54,9 @@ export async function localeContract(fixture: HTMLElement, check: (condition: un
           language + ': known feedback has a localized explanation: ' + code);
       }
       toast.message = 'unknown_fixture_failure';
-      check(toast.shadowRoot!.querySelector('span')!.textContent?.includes(language === 'en-US'
-        ? 'Diagnostic code: unknown_fixture_failure' : '错误码：unknown_fixture_failure'),
-        language + ': an unknown toast code keeps a localized explanation and its diagnostic identity');
+      const unknown = toast.shadowRoot!.querySelector('span')!.textContent;
+      check(unknown?.includes(language === 'en-US' ? 'system diagnostics' : '系统诊断') && !unknown.includes('unknown_fixture_failure'),
+        language + ': an unknown failure directs users to diagnostics without exposing its code');
     }
   } finally {
     date.dispose(); number.remove(); color.remove(); holder.remove(); toast.remove();

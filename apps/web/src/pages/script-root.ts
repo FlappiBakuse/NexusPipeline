@@ -13,7 +13,7 @@ export function useScriptRoot(store: AutomationStore, identity: () => string, pa
     checking: '正在核验 Host 上的脚本根目录。', invalid: '请选择 Host 上实际存在且可读取的完整脚本目录。',
     unavailable: '脚本根目录核验失败，请修改目录后重试。'
   }[state.value]));
-  watch(() => [store.state.capabilities?.instanceId, identity(), path(), store.can('automation.read')], () => {
+  watch([() => store.state.capabilities?.instanceId, identity, path, () => store.can('automation.read')], () => {
     owner?.abort(); clearTimeout(timer); pending = undefined;
     const rootPath = path().trim();
     if (!rootPath) { state.value = 'empty'; return; }

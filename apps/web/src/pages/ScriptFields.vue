@@ -2,6 +2,7 @@
 import { fieldHelp as vHelp } from '../components/form-validation';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import type { AutomationBundle } from '../control/wire.generated';
+import type { ExtensionState } from '../control/extensions';
 import type { AutomationStore } from '../app/store';
 import { desktop } from '../app/desktop';
 import { usePathPicker } from './editor-path-picker';
@@ -15,13 +16,16 @@ registerMessages({
   '选择脚本在 Host 上的安装目录，系统会自动读取配置。': 'Choose the script installation directory on the Host to read its configuration.'
 });
 type Script = AutomationBundle['scripts'][number];
-const props = defineProps<{ modelValue: Script; store: AutomationStore }>();
+const props = defineProps<{ modelValue: Script; store: AutomationStore; scriptType?: ExtensionState }>();
 const emit = defineEmits<{ 'update:modelValue': [value: Script] }>();
 const paths = computed(() => readScriptPaths(props.store, props.modelValue));
+const dataSpecialized = computed(() => props.modelValue.kind === 'specialized' && props.scriptType?.kind === 'data-specialized');
+const manualExecutable = computed(() => props.modelValue.kind === 'generic' ||
+  props.scriptType?.kind === 'managed-code' && props.scriptType.capabilities.includes('execution.drive'));
 const choosePath = usePathPicker();
 const rootInput = ref<HTMLElement>();
 const { rootReady, rootMessage, checkSelected } = useScriptRoot(props.store, () => props.modelValue.id,
-  () => props.modelValue.kind === 'generic' ? paths.value.root : '', rootInput);
+  () => manualExecutable.value ? paths.value.root : '', rootInput);
 const uploadInput = ref<HTMLInputElement>();
 let fileRevision = 0;
 onBeforeUnmount(() => fileRevision++);
@@ -111,7 +115,7 @@ async function upload(event: Event): Promise<void> {
           @nexus-change="update('name', $event.detail.value)"
         />
       </label>
-      <label v-help="rootMessage || t(modelValue.kind === 'generic'
+      <label v-help="rootMessage || t(manualExecutable
         ? '填写 Host 上实际存在的完整脚本目录，例如 D:\\Scripts\\Example；核验通过后才能编辑下方四项。'
         : '选择脚本在 Host 上的安装目录，系统会自动读取配置。')">
         <span class="field-help-caption"><span>{{ t('脚本根目录') }} </span><em>*</em></span>
@@ -127,7 +131,7 @@ async function upload(event: Event): Promise<void> {
           @nexus-browse="browse('root', $event.detail.kind)"
         />
       </label>
-      <template v-if="modelValue.kind === 'generic'">
+      <template v-if="manualExecutable">
         <label v-help="t('先填写脚本根目录，再选择主程序。')">
           <span class="field-help-caption"><span>{{ t('脚本主程序路径') }} </span><em>*</em></span>
           <nexus-path-picker
@@ -142,6 +146,8 @@ async function upload(event: Event): Promise<void> {
             @nexus-browse="browse('executable', $event.detail.kind)"
           />
         </label>
+      </template>
+      <template v-if="modelValue.kind === 'generic'">
         <label v-help="t('启动时传给脚本主程序的命令行参数；包含空格的参数使用双引号，留空表示不追加参数。')">
           <span class="field-help-caption"><span>{{ t('脚本自启动参数') }}</span></span>
           <nexus-text-input
@@ -183,7 +189,7 @@ async function upload(event: Event): Promise<void> {
         </label>
       </template>
     </div>
-    <ScriptSourceFields v-if="modelValue.kind === 'specialized'" :store="store" :model-value="modelValue"
+    <ScriptSourceFields v-if="dataSpecialized" :store="store" :model-value="modelValue"
       @update:model-value="emit('update:modelValue', $event)" />
     <GameFields
       :model-value="modelValue"

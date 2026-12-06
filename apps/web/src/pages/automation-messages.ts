@@ -25,7 +25,7 @@ registerMessages({
   长时策略: 'Long-running policy',
   由专用插件自动适配配置: 'Configuration is adapted by the specialized plugin',
   '脚本类型已变化，请重新打开。': 'Script types changed; reopen this dialog.',
-  '脚本类型加载失败，请重新打开。': 'Could not load script types; reopen this dialog.',
+  '未能读取可用脚本类型列表，请刷新页面或检查宿主服务状态后重试。': 'Could not load available script types. Refresh the page or check the Host service status, then try again.',
   '请选择每个任务的脚本实例。': 'Choose a script instance for each task.',
   '请选择新版通用脚本模板。': 'Choose a current generic script template.',
   '导出结果与脚本不匹配。': 'The export does not match the selected script.',

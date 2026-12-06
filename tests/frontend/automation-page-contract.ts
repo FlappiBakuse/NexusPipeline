@@ -1,5 +1,6 @@
 import { createApp, h, ref } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
+import { errorMessage } from '../../apps/web/src/app/locale';
 import { createStore } from '../../apps/web/src/app/store';
 import PageActions from '../../apps/web/src/components/PageActions.vue';
 import FormSelect from '../../apps/web/src/components/FormSelect';
@@ -399,6 +400,7 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
 
 async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<void> {
   const rootId = crypto.randomUUID();
+  const diagnostic = 'emulator_adb_mapping_missing';
   const script: Script = { id: crypto.randomUUID(), name: 'Fixture script', kind: 'generic', rootId,
     executable: { rootId, relative: 'script.exe' }, arguments: [], configurationPaths: [], logPaths: [], adapterResources: [],
     limits: { maximumAttempts: 1, stallTimeoutSeconds: 60, totalTimeoutSeconds: 600 }, updateConfigurationAtFinish: false,
@@ -415,7 +417,7 @@ async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<voi
       name, endpoint: '127.0.0.1:5555', adb: { rootId, relativePath: 'adb.exe' },
       selection: { vendor: 'fixture', rootId, targetId: 'a'.repeat(64), generation: 'b'.repeat(64), extensionId, providerId: 'devices' }
     })),
-    diagnostics: [{ code: name }] });
+    diagnostics: [{ code: diagnostic }] });
   const client = new ControlClient(location.origin, async (_url, init) => {
     reads++;
     if (reads === 1 || reads === 3) {
@@ -443,7 +445,7 @@ async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<voi
     discover.click();
     respond?.(Response.json({ code: 'obsolete_discovery' }, { status: 500 }));
     await settle();
-    check(!store.state.error && holder.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message?.includes('current_discovery'),
+    check(!store.state.error && holder.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message === errorMessage(diagnostic),
       'a late emulator failure cannot obscure the current discovery diagnostic');
     const select = () => holder.querySelectorAll<UiElement<'nexus-select'>>('nexus-select')[1]!;
     const choices = () => select().options;

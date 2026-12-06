@@ -59,8 +59,8 @@ export class NexusToastElement extends NexusElement {
     const code = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(message);
     this.root.querySelector('span')!.textContent = code
       ? (this.ownerDocument.documentElement.lang === 'en-US'
-        ? 'The operation could not be completed. Diagnostic code: '
-        : '操作未完成，请查看诊断详情。错误码：') + message
+        ? 'The operation could not be completed. Check system diagnostics for details and try again.'
+        : '操作未完成，请在系统诊断中查看详情后重试。')
       : message;
     this.setAttribute('role', this.values.tone === 'danger' ? 'alert' : 'status');
     if (message === this.lastMessage) return;

@@ -51,7 +51,7 @@ async function refresh(): Promise<void> {
       await prepareExtensionIcons(props.store.client, catalog.items.filter(item => item.isInstalled), current.signal, iconIds)
         .catch(reason => { if (!current.signal.aborted) console.warn('Script type icons could not all be prepared', reason); });
   } catch {
-    if (!current.signal.aborted) error.value = '脚本类型加载失败，请重新打开。';
+    if (!current.signal.aborted) error.value = '未能读取可用脚本类型列表，请刷新页面或检查宿主服务状态后重试。';
   } finally {
     if (owner === current) loading.value = false;
   }

@@ -159,7 +159,7 @@ function android(key: string, value: string): void {
           />
         </label>
         <label v-help="selfManagedPc ? t('客户端由脚本自身启动时，此项停用。') : t('启动游戏时传给游戏主程序的命令行参数；包含空格的参数使用双引号。')">
-          <span class="field-help-caption"><span>{{ t('脚本自启动参数') }}</span></span>
+          <span class="field-help-caption"><span>{{ t('游戏启动参数') }}</span></span>
           <nexus-text-input
         data-draft-field="GameFields/paths.gameArguments"
             :aria-label="t('游戏启动参数')"

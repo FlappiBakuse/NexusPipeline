@@ -58,7 +58,7 @@ async function discover(): Promise<void> {
     const installed = await props.store.readEditorDirectory('extensions', extensionList, operation.signal);
     if (!current()) return;
     const extension = installed.items.find(item => item.extensionId === extensionId && item.isInstalled &&
-      item.desiredEnabled && item.activationId && !item.unavailableReason);
+      item.kind === 'data-specialized' && item.desiredEnabled && item.activationId && !item.unavailableReason);
     if (!extension) throw new Error('专项插件尚未就绪。');
     const operationId = createIdentity();
     const result = await props.store.client.query('/control/v1/automation/scripts/discover', {

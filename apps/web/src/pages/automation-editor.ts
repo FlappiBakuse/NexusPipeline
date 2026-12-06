@@ -562,6 +562,16 @@ export class AutomationSave {
       session.error = '请选择每个任务的脚本实例。';
       return;
     }
+    if (kind === 'queues') {
+      const queue = editor.draft.value as AutomationBundle['queues'][number];
+      const selected = new Set(queue.scriptIds);
+      const modes = new Set(editor.catalog.value?.bundle.scripts.filter(script => selected.has(script.id))
+        .map(script => script.limits.stallTimeoutSeconds === 0));
+      if (modes.size > 1) {
+        session.error = 'automation_queue_mixed_run_modes';
+        return;
+      }
+    }
     if (
       kind === 'users' &&
       !validAccountLimits(
