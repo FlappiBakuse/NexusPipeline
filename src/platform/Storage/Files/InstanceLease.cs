@@ -132,7 +132,9 @@ public sealed class InstanceLease : IDisposable
     internal Task WhenExecutionPublicationsReleased => _executionPublications.Released;
     internal Task WaitForNextExecutionPublication() => _executionPublications.WaitForNextEnqueue();
 
-    internal T PublishExecution<T>(Func<T> callback)
+    internal T PublishExecution<T>(Func<T> callback) => PublishExecution(callback, CancellationToken.None);
+
+    internal T PublishExecution<T>(Func<T> callback, CancellationToken cancellation)
     {
         VerifyHeld(Instance);
         return _executionPublications.Run(() =>
@@ -146,10 +148,12 @@ public sealed class InstanceLease : IDisposable
             using var journals = OperatingSystem.IsWindows() ? Services.HoldPublicationReads() : null;
             using var writes = OperatingSystem.IsWindows() ? new Sqlite.DatabaseWriteScope(Sqlite.DatabaseLayout.RuntimePath(Instance)) : null;
             return callback();
-        });
+        }, cancellation);
     }
 
     internal void PublishExecution(Action callback) => PublishExecution(() => { callback(); return true; });
+    internal void PublishExecution(Action callback, CancellationToken cancellation) =>
+        PublishExecution(() => { callback(); return true; }, cancellation);
 
     internal void VerifyHeld(RuntimeInstance instance)
     {

@@ -257,7 +257,7 @@ internal static class UpdateWindowHost
                 UpdateReleaseTrust.Configured(), network.CreateClient, () => settings.Read().Effective.Updates.SourceUrl);
             await using var app = WebApplication.CreateSlimBuilder().Build();
             await using var maintenance = new HostMaintenanceController(instance, runtime.Database, lease, contracts,
-                roots, lifecycle, resources, app.Lifetime, null, null, null, null, null, null, 0, default, false);
+                roots, lifecycle, resources, app.Lifetime, null, null, null, null, null, null, null, 0, default, false);
             var mode = settings.Read().Effective.Desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser;
             await ServeAsync(root, updates, maintenance, settings, new(mode, true, "/"), app.Lifetime.ApplicationStopping, caller);
             return 0;

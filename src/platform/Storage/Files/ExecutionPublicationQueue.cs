@@ -31,18 +31,29 @@ internal sealed class ExecutionPublicationQueue
             throw new IOException("execution_publication_reentrancy");
     }
 
-    internal T Run<T>(Func<T> callback)
+    internal T Run<T>(Func<T> callback) => Run(callback, CancellationToken.None);
+
+    internal T Run<T>(Func<T> callback, CancellationToken cancellation)
     {
         RequireNotReentrant();
+        cancellation.ThrowIfCancellationRequested();
         var context = ExecutionContext.Capture();
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var claimed = 0;
+        using var registration = cancellation.CanBeCanceled ? cancellation.UnsafeRegister(_ =>
+        {
+            if (Interlocked.Exchange(ref claimed, 1) == 0) completion.SetCanceled(cancellation);
+        }, null) : default;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
+            cancellation.ThrowIfCancellationRequested();
             if (_count == 64) throw new IOException("execution_publication_capacity_exceeded");
             _count++;
             _pending.Enqueue(new(neutral =>
             {
+                // A caller may leave while queued. A callback that started owns its result and cleanup.
+                if (cancellation.CanBeCanceled && Interlocked.Exchange(ref claimed, 1) != 0) return;
                 try
                 {
                     T result = default!;

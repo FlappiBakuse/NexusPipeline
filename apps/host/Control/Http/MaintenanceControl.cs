@@ -63,18 +63,21 @@ internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpd
 [SupportedOSPlatform("windows")]
 internal sealed class MaintenanceControl(ControlAuthentication authority, HostMaintenanceController maintenance, HostServiceRestart restart)
 {
+    internal sealed class RestartAdmissionAttribute : Attribute;
+
     internal void Map(WebApplication app)
     {
-        app.MapPost("/control/v1/maintenance/restart/{operationId}", async (HttpContext context, string operationId) =>
+        app.MapPost("/control/v1/maintenance/restart/{operationId}", [RestartAdmission] async (HttpContext context, string operationId) =>
         {
-            _ = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
+            var request = authority.Require(context, ControlCapability.MaintenanceRestart); Query(context);
             if (context.Request.ContentLength is not (null or 0) || context.Request.Headers.TransferEncoding.Count != 0)
                 throw new ControlRequestException(400, "request_body_invalid");
             var operation = ControlQueryValues.Id(operationId);
             try
             {
-                var origin = context.Request.Scheme + "://" + context.Request.Host.Value;
-                return Results.Json(await maintenance.RestartAsync(operation, origin, context.Response, context.RequestAborted),
+                var origin = context.Request.Headers.Origin.Count == 1 ? context.Request.Headers.Origin[0]!
+                    : new Uri(context.Request.Scheme + "://" + context.Request.Host.Value).GetLeftPart(UriPartial.Authority);
+                return Results.Json(await maintenance.RestartAsync(operation, origin, request, context.Response, request.Cancellation),
                     NotificationUseCases.Json, statusCode: 202);
             }
             catch (IOException error) when (error.Message == "maintenance_handoff_unavailable")
@@ -84,19 +87,13 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
         });
         app.MapGet("/control/v1/maintenance/restart/{operationId}", (HttpContext context, string operationId) =>
         {
-            _ = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
+            _ = authority.Require(context, ControlCapability.MaintenanceRestart); Query(context);
             var ready = restart.Read(ControlQueryValues.Id(operationId));
-            if (ready is null) return Results.NotFound();
-            if (restart.Previous!.AllowsObserver(context))
-            {
-                context.Response.Headers.AccessControlAllowOrigin = restart.Previous.Origin;
-                context.Response.Headers.Vary = "Origin";
-            }
-            return Results.Json(ready, NotificationUseCases.Json);
+            return ready is null ? Results.NotFound() : Results.Json(ready, NotificationUseCases.Json);
         });
         app.MapGet("/control/v1/maintenance/restart-observer.js", (HttpContext context) =>
         {
-            _ = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
+            Query(context);
             var origin = new Uri(context.Request.Scheme + "://" + context.Request.Host.Value);
             context.Response.Headers.ContentSecurityPolicy =
                 $"default-src 'none'; connect-src 'self' {origin.Scheme}://{origin.IdnHost}:*";
@@ -125,14 +122,25 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
     { if (context.Request.QueryString.HasValue) throw new ControlRequestException(400, "request_query_invalid"); }
 
     private const string RestartObserver = """
-        self.onmessage = async ({ data: expected }) => {
+        self.onmessage = async ({ data: { reply: expected, authorization } }) => {
+          self.onmessage = null;
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(expected.operationId) ||
+              !Number.isInteger(expected.port) || expected.port < 1 || expected.port > 65535) {
+            self.postMessage('unavailable');
+            return;
+          }
           const url = new URL('/control/v1/maintenance/restart/' + expected.operationId, self.location.origin);
           url.port = expected.port;
-          const deadline = performance.now() + 45000;
-          while (performance.now() < deadline) {
+          const deadline = AbortSignal.timeout(45000);
+          const headers = authorization ? { Authorization: authorization } : {};
+          while (!deadline.aborted) {
             try {
-              const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error',
-                signal: AbortSignal.timeout(2500) });
+              const response = await fetch(url, { headers, cache: 'no-store', credentials: 'omit', redirect: 'error',
+                signal: AbortSignal.any([deadline, AbortSignal.timeout(2500)]) });
+              if (response.status === 401 || response.status === 403) {
+                self.postMessage('denied');
+                return;
+              }
               if (response.ok) {
                 const actual = await response.json();
                 if (actual.state === 'ready' && ['instanceId', 'operationId', 'processId', 'port']
@@ -141,7 +149,13 @@ internal sealed class MaintenanceControl(ControlAuthentication authority, HostMa
                   return;
                 }
               }
-            } catch {}
+            } catch (error) {
+              if (deadline.aborted) break;
+              if (!(error instanceof TypeError || error instanceof SyntaxError || error.name === 'TimeoutError')) {
+                self.postMessage('unavailable');
+                return;
+              }
+            }
             await new Promise(resolve => setTimeout(resolve, 250));
           }
           self.postMessage('unavailable');

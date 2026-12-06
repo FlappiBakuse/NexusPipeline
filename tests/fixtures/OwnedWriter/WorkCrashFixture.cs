@@ -29,7 +29,7 @@ internal static class WorkCrashFixture
         var empty = input.Point == "empty-removed";
         var point = archive ? input.Point[(content ? "content-".Length : "archive-".Length)..] : input.Point switch
         { "empty-removed" or "replaced-root" => "root-removed", "unstarted-missing" => "accepted", _ => input.Point };
-        if (!adopted && point is not ("accepted" or "started" or "removed" or "root-removed")) return 2;
+        if (!adopted && point is not ("accepted" or "started" or "removed" or "root-removed" or "producer-committed")) return 2;
         var contracts = new ContractReader(); var instance = new InstanceRoot(contracts).OpenExisting(input.Instance.RuntimeRoot);
         if (instance != input.Instance) return 2;
         using var lease = InstanceLease.Acquire(instance, contracts);
@@ -70,6 +70,11 @@ internal static class WorkCrashFixture
         }
         var removed = await Apply(input.RemoveOperationId, PayloadAction.Remove);
         ExtensionProjectionPublication.PublishIfDirty(instance, database, lease, contracts, input.Roots, resources, index);
+        if (point == "producer-committed")
+        {
+            OwnedFixtureEvidence.WriteReport(input.Report, new { ProducerJournalId = removed.JournalId });
+            return 0;
+        }
         var producer = archive || empty ? installed : removed;
         var bound = new ExtensionPayloadBinding(instance, database, contracts, input.Roots).Read(producer.JournalId, producer.Plan);
         var barrier = new Barrier(input, point, instance, database, bound, expanded ?? bound.Source.Package?.Archive);

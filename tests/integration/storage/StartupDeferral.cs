@@ -44,7 +44,8 @@ internal static class StartupDeferral
         using var externalDesktop = new NativeClientBinding(Environment.ProcessId);
         var lifetime = new Lifetime();
         await using var maintenance = new HostMaintenanceController(fixture.Instance, fixture.Database, lease, contracts,
-            roots, lifecycle, resources, lifetime, externalDesktop, inheritedOrigin: null, ownedDesktop: null, scheduling: null, desktopControl: null, serviceRestart: null, webPort: 0, mcpPort: default, remote: false);
+            roots, lifecycle, resources, lifetime, externalDesktop, inheritedOrigin: null, ownedDesktop: null,
+            scheduling: null, desktopControl: null, serviceRestart: null, packages, webPort: 0, mcpPort: default, remote: false);
         await using var automatic = new HostAutomaticUpdates(fixture.Instance, fixture.Database, settings, updates,
             maintenance, packages, extensions, CancellationToken.None, null);
         Assert.False(await automatic.ApplyStartupAsync());

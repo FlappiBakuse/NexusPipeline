@@ -58,7 +58,7 @@ public sealed class ValueControlTests
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new ConfigurationValueControl(authority, new(service), new()).Map(app);
         await app.StartAsync();

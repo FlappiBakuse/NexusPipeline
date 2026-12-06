@@ -173,7 +173,8 @@ internal static class WebAssets
         { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/history", "/plugins", "/notifications", "/settings" };
 
     internal static bool IsPublic(HttpContext context) => context.Request.Method == "GET" &&
-        (Pages.Contains(context.Request.Path.Value ?? "") || Assets.ContainsKey(context.Request.Path.Value ?? ""));
+        (Pages.Contains(context.Request.Path.Value ?? "") || Assets.ContainsKey(context.Request.Path.Value ?? "") ||
+         context.Request.Path.Value == "/control/v1/maintenance/restart-observer.js" && !context.Request.QueryString.HasValue);
 
     internal static void Map(WebApplication app)
     {

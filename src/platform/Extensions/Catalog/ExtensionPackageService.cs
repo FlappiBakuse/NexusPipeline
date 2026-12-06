@@ -75,9 +75,20 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     public Task<LocalExtensionApply> EnableLocalAsync(string candidateId, Guid operationId, string subject) =>
         _intake.EnableAsync(candidateId, operationId, subject);
 
-    internal void StartCleanup() => _cleanupLoop = RunCleanupAsync(_stopping.Token);
+    internal void StartCleanup(ICleanupPersistenceObserver? observer) => _cleanupLoop = RunCleanupAsync(observer, _stopping.Token);
 
-    private async Task RunCleanupAsync(CancellationToken cancellation)
+    internal async Task<HostCompletionDrain?> AdmitRestartAsync(Func<HostCompletionDrain?> admit, CancellationToken cancellation)
+    {
+        await _applyAndCleanup.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return admit();
+        }
+        finally { _applyAndCleanup.Release(); }
+    }
+
+    private async Task RunCleanupAsync(ICleanupPersistenceObserver? observer, CancellationToken cancellation)
     {
         await Task.Yield();
         var availability = new ChangeSignal();
@@ -94,7 +105,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
                 await _intake.RunMaintenanceWhenIdleAsync(async () =>
                 {
                     await _runtime.ReconcileChangedFilesAsync(cancellation).ConfigureAwait(false);
-                    await _workCleanup.SweepAsync(1, cancellation).ConfigureAwait(false);
+                    await _workCleanup.SweepAsync(1, cancellation, observer).ConfigureAwait(false);
                 }, cancellation).ConfigureAwait(false);
                 var due = _workCleanup.NextDue;
                 if (due <= DateTimeOffset.UtcNow) await Task.Yield();

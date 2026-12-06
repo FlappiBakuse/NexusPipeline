@@ -24,7 +24,7 @@ public sealed class ControlEventFeedTests
         var instance = Guid.NewGuid();
         long revision = 0;
         var feed = new ControlEventFeed(instance, () => new(Interlocked.Read(ref revision), 0, 0L, 0L, "", false, ""), () => new { revision });
-        var authority = new ControlAuthentication(instance, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var authority = new ControlAuthentication(instance, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();

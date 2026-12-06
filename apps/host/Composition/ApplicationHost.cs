@@ -203,7 +203,7 @@ internal static class ApplicationHost
         await using var maintenance = new HostMaintenanceController(instance, runtime.Database, instanceLease, contracts,
             payloadRoots,
             lifecycle, resources, app.Lifetime, nativeBinding, maintenanceOrigin, ownedDesktop, services.Scheduling,
-            desktop, serviceRestart, port, mcpPort, controlStartup.AllowRemoteAccess);
+            desktop, serviceRestart, packages, port, mcpPort, controlStartup.AllowRemoteAccess);
         await using var automaticUpdates = new HostAutomaticUpdates(instance, runtime.Database, settingsService,
             updates, maintenance, packages, extensions, app.Lifetime.ApplicationStopping, null);
         var initialSource = Path.Combine(payloadRoots.HostPayloadRoot, "package-info", "initial-extensions");
@@ -216,7 +216,8 @@ internal static class ApplicationHost
         using var editShutdown = app.Lifetime.ApplicationStopping.Register(configurationEdits.PreventNewBegins);
         using var bearerVerifier = new ControlBearerVerifier(instance, runtime.Database, instanceLease, runtime.Recovery, secretService);
         var controlAuthority = new ControlAuthentication(instance.InstanceId, controlStartup.AllowRemoteAccess,
-            mcpPort, settingsService.ReadControlSettings, bearerVerifier, TimeProvider.System, serviceRestart.Previous);
+            mcpPort, settingsService.ReadControlSettings, bearerVerifier, TimeProvider.System, serviceRestart.Previous,
+            app.Lifetime.ApplicationStopping);
         await using var controlTokens = new ControlTokenService(instance, runtime.Database, instanceLease, resources,
             secretService, nativeBinding, app.Lifetime.ApplicationStopping);
         app.Use((HttpContext context, RequestDelegate next) => ControlExceptionBoundary.InvokeAsync(context, next, instance.InstanceId));
@@ -238,6 +239,7 @@ internal static class ApplicationHost
                 NexusPipeline.Core.Control.ControlCapability.DoctorRead,
                 NexusPipeline.Core.Control.ControlCapability.MaintenanceRead,
                 NexusPipeline.Core.Control.ControlCapability.MaintenanceWrite,
+                NexusPipeline.Core.Control.ControlCapability.MaintenanceRestart,
                 NexusPipeline.Core.Control.ControlCapability.AutomationRead,
                 NexusPipeline.Core.Control.ControlCapability.AutomationWrite,
                 NexusPipeline.Core.Control.ControlCapability.AutomationDeclare,
@@ -393,7 +395,7 @@ internal static class ApplicationHost
                 await extensions.StartAsync(CancellationToken.None);
             if (!showBeforeInitialExtensions) await StartControlAsync();
 
-            services.Start(app.Lifetime); packages.StartCleanup();
+            services.Start(app.Lifetime); packages.StartCleanup(null);
             initialStartup.Complete();
             _ = packages.ScanLocalIntakeAsync().ContinueWith(fault =>
                 app.Logger.LogWarning(fault.Exception, "Local extension scan failed"),

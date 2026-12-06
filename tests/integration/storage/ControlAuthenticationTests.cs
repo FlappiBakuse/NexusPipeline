@@ -25,14 +25,14 @@ public sealed class ControlAuthenticationTests
             "completion.local", "configuration.edit", "configuration.native.open", "configuration.read", "configuration.repair",
             "control.capabilities.read", "control.doctor.read", "control.status.read", "desktop.local",
             "execution.cancel", "execution.preview", "execution.start", "extensions.read", "extensions.write",
-            "maintenance.read", "maintenance.write", "media.preview.grant",
+            "maintenance.read", "maintenance.restart", "maintenance.write", "media.preview.grant",
             "notifications.delete", "notifications.read", "notifications.test", "notifications.write", "operations.read",
             "records.images.read", "records.logs.read", "records.read", "records.retire", "scheduling.read",
             "secrets.read", "secrets.status", "secrets.write", "settings.read", "settings.write"
         ];
         var reads = 0;
         await using var server = await StartAsync(port => new ControlAuthentication(Guid.NewGuid(), false, null,
-            () => { Interlocked.Increment(ref reads); return new(0, HostSettings.Default); }, null!, TimeProvider.System, null));
+            () => { Interlocked.Increment(ref reads); return new(0, HostSettings.Default); }, null!, TimeProvider.System, null, default));
         for (var index = 0; index < 200; index++)
         {
             using var response = await server.Client.GetAsync("control/v1/check");
@@ -50,7 +50,7 @@ public sealed class ControlAuthenticationTests
         var reads = 0;
         var values = HostSettings.Default;
         await using var server = await StartAsync(port => new ControlAuthentication(Guid.NewGuid(), false, port,
-            () => { Interlocked.Increment(ref reads); return new(0, values); }, null!, TimeProvider.System, null));
+            () => { Interlocked.Increment(ref reads); return new(0, values); }, null!, TimeProvider.System, null, default));
         var before = reads;
         using (var denied = await server.Client.GetAsync("control/v1/mcp"))
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -86,7 +86,7 @@ public sealed class ControlAuthenticationTests
         var values = HostSettings.Default;
         await using var app = WebApplication.CreateBuilder().Build();
         var authority = new ControlAuthentication(Guid.NewGuid(), true, null,
-            () => new(0, values), null!, TimeProvider.System, null);
+            () => new(0, values), null!, TimeProvider.System, null, default);
         async Task<int> Request()
         {
             var context = new DefaultHttpContext();

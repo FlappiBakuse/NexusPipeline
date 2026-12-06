@@ -223,7 +223,7 @@ public sealed class FileLogTests
                 Assert.Throws<IOException>(() => new ExecutionJudgementInputs(source.Instance, new()).ReadBundle(fixture.Total));
                 using (AttemptPlanReadScope.HoldAttempt(source.Instance, new(), source.Database, fixture.Binding.ParentJournalId))
                 {
-                    Assert.Equal(fixture.LogPath, Assert.Single(ExecutionLogSelectors.Read(source.Instance, new(), fixture.Total, fixture.Binding.StepId)).Declaration);
+                    Assert.Equal(fixture.LogPath, Assert.Single(ExecutionLogSelectors.Read(source.Instance, new(), fixture.Total, fixture.Binding.StepId)).Declaration.FullPath);
                     var changed = JsonSerializer.SerializeToNode(fixture.Total, StepResultCodec.Options)!;
                     changed["steps"]![0]!["logTargets"]![0]!["scopePath"] = fixture.LogPath + ".changed";
                     Assert.Throws<IOException>(() => new ExecutionJudgementInputs(source.Instance, new())

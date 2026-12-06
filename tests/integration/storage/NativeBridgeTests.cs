@@ -46,7 +46,7 @@ public sealed class NativeBridgeTests
         await using var app = builder.Build();
         await using var desktop = new DesktopControl(binding, catalog.Instance.InstanceId, new(), catalog.Lifecycle,
             new DesktopExitWatch(binding, catalog.Lifecycle, app.Lifetime, null), nativeClients: clients, signer: null, presence: null, publishMode: null, applicationStopping: default);
-        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var authority = new ControlAuthentication(catalog.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         var frontend = new ExtensionFrontendControl(authority, fixture.Activator); frontend.Map(app);
         desktop.Map(app); new NativeFrontendControl(authority, frontend.Clients, desktop, clients).Map(app);

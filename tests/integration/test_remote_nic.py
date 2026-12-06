@@ -94,11 +94,14 @@ class RemoteNicTests(unittest.TestCase):
         status, raw, headers = self.remote(address, path, token)
         self.assertEqual(200, status)
         capabilities = json.loads(raw)["capabilities"]
-        self.assertIn("execution.start", capabilities)
-        for allowed in ("settings.write", "extensions.write", "media.preview.grant"):
-            self.assertIn(allowed, capabilities)
-        for blocked in ("secrets.read", "configuration.native.open", "desktop.local", "maintenance.write"):
-            self.assertNotIn(blocked, capabilities)
+        self.assertCountEqual([
+            "automation.delete", "automation.exchange", "automation.read", "automation.write", "configuration.edit",
+            "configuration.read", "control.capabilities.read", "control.doctor.read", "control.status.read",
+            "execution.cancel", "execution.preview", "execution.start", "extensions.read", "extensions.write",
+            "maintenance.read", "maintenance.restart", "media.preview.grant", "notifications.delete", "notifications.read",
+            "notifications.test", "notifications.write", "operations.read", "records.images.read", "records.logs.read",
+            "records.read", "scheduling.read", "settings.read", "settings.write",
+        ], capabilities)
         self.assertEqual("no-store", headers.get("Cache-Control"))
         status, raw, _ = self.remote(address, path, token,
                                     {"X-Forwarded-For": "127.0.0.1", "Forwarded": "for=127.0.0.1;host=localhost"})

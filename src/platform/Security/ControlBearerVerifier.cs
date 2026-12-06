@@ -38,7 +38,9 @@ public sealed class ControlBearerVerifier : IDisposable
         service.BindControlBearer(instance, database, lease, this);
     }
 
-    public VerifiedControlBearer? Verify(ReadOnlySpan<char> presented)
+    public VerifiedControlBearer? Verify(ReadOnlySpan<char> presented) => Verify(presented, CancellationToken.None);
+
+    internal VerifiedControlBearer? Verify(ReadOnlySpan<char> presented, CancellationToken cancellation)
     {
         _lease.VerifyHeld(_instance);
         if (!ValidToken(presented)) return null;
@@ -49,6 +51,7 @@ public sealed class ControlBearerVerifier : IDisposable
         {
             return _lease.PublishExecution<VerifiedControlBearer?>(() =>
             {
+                cancellation.ThrowIfCancellationRequested();
                 lock (_gate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
@@ -64,15 +67,16 @@ public sealed class ControlBearerVerifier : IDisposable
                     if (!CryptographicOperations.FixedTimeEquals(candidate, loaded.Digest)) return null;
                     return new(this, reference);
                 }
-            });
+            }, cancellation);
         }
         finally { CryptographicOperations.ZeroMemory(utf8); CryptographicOperations.ZeroMemory(candidate); }
     }
 
-    internal void RequireCurrent(VerifiedControlBearer credential, SecretFieldReference reference)
+    internal void RequireCurrent(VerifiedControlBearer credential, SecretFieldReference reference, CancellationToken cancellation)
     {
         void Check()
         {
+            cancellation.ThrowIfCancellationRequested();
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -86,12 +90,12 @@ public sealed class ControlBearerVerifier : IDisposable
         {
             _lease.VerifyHeld(_instance); Check(); return;
         }
-        _lease.PublishExecution(Check);
+        _lease.PublishExecution(Check, cancellation);
     }
 
-    internal IDisposable EnterRequest(VerifiedControlBearer credential, SecretFieldReference reference)
+    internal IDisposable EnterRequest(VerifiedControlBearer credential, SecretFieldReference reference, CancellationToken cancellation)
     {
-        RequireCurrent(credential, reference);
+        RequireCurrent(credential, reference, cancellation);
         var previous = _requests.Value;
         ControlBearerRequest? request = null;
         request = new(credential, previous, () => { if (ReferenceEquals(_requests.Value, request)) _requests.Value = previous; });
@@ -295,14 +299,16 @@ public sealed class VerifiedControlBearer
     internal SecretFieldReference Reference => _reference;
     internal VerifiedControlBearer(ControlBearerVerifier owner, SecretFieldReference reference)
     { _owner = owner; _reference = reference; }
-    public void RequireCurrent() => _owner.RequireCurrent(this, _reference);
+    public void RequireCurrent() => RequireCurrent(CancellationToken.None);
+    internal void RequireCurrent(CancellationToken cancellation) => _owner.RequireCurrent(this, _reference, cancellation);
     public void RequireSameCurrent(VerifiedControlBearer original)
     {
         if (original is null || !ReferenceEquals(_owner, original._owner) || _reference != original._reference)
             throw new UnauthorizedAccessException("control_credential_identity_changed");
         RequireCurrent();
     }
-    public IDisposable EnterRequest() => _owner.EnterRequest(this, _reference);
+    public IDisposable EnterRequest() => EnterRequest(CancellationToken.None);
+    internal IDisposable EnterRequest(CancellationToken cancellation) => _owner.EnterRequest(this, _reference, cancellation);
 }
 
 internal sealed class ControlBearerRequest(VerifiedControlBearer credential, ControlBearerRequest? previous, Action release) : IDisposable

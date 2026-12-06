@@ -25,7 +25,7 @@ internal sealed class ExtensionWorkSweep(NexusStateDatabase database, PayloadApp
         _entries is not null ? DateTimeOffset.UtcNow :
         _retryAt > DateTimeOffset.UtcNow && _completedRevision is null ? _retryAt : null;
 
-    internal async Task SweepAsync(int pageLimit, CancellationToken cancellation)
+    internal async Task SweepAsync(int pageLimit, CancellationToken cancellation, ICleanupPersistenceObserver? observer)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!recovery.Current.IsReady) return;
@@ -48,7 +48,7 @@ internal sealed class ExtensionWorkSweep(NexusStateDatabase database, PayloadApp
                 var observed = writers.Observe(candidate.JournalId);
                 if (!observed.IsComplete || observed.State != WriterState.Stopped)
                 { if (!candidate.CurrentWriter) _unresolved = true; continue; }
-                if (!await cleanup.RunNextPageAsync(candidate.JournalId, cancellation, null).ConfigureAwait(false))
+                if (!await cleanup.RunNextPageAsync(candidate.JournalId, cancellation, observer).ConfigureAwait(false))
                     Block(candidate.OperationId, "page_unresolved");
             }
             catch (IOException error) when (error.Message is "extension_work_cleanup_resource_unavailable" or

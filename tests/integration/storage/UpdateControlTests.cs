@@ -47,7 +47,7 @@ public sealed class UpdateControlTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
         var authority = new ControlAuthentication(owner.Instance.InstanceId, false, null,
-            () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+            () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         app.Use((context, next) => authority.InvokeAsync(context, next));
         new HostUpdateControl(authority, updates, owner.Contracts).Map(app);
         await app.StartAsync();

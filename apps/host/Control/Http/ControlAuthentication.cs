@@ -22,12 +22,14 @@ internal sealed class ControlAuthentication
     private readonly string _localSubject;
     private readonly ControlAuthenticationThrottle _throttle;
     private readonly TimeProvider _clock;
+    private readonly CancellationToken _stopping;
     private readonly HostRestartTarget? _restart;
     private long _nextDependencyDiagnostic;
     internal Guid InstanceId => _instanceId;
 
     internal ControlAuthentication(Guid instanceId, bool effectiveRemoteListener, int? effectiveMcpPort,
-        Func<HostSettingsSnapshot> settings, ControlBearerVerifier bearer, TimeProvider clock, HostRestartTarget? restart)
+        Func<HostSettingsSnapshot> settings, ControlBearerVerifier bearer, TimeProvider clock, HostRestartTarget? restart,
+        CancellationToken stopping)
     {
         if (instanceId == Guid.Empty || effectiveMcpPort is < 1 or > 65535)
             throw new ArgumentException("control_listener_identity_invalid");
@@ -36,24 +38,57 @@ internal sealed class ControlAuthentication
         _localSubject = "local:" + sid;
         _instanceId = instanceId; _effectiveRemoteListener = effectiveRemoteListener; _effectiveMcpPort = effectiveMcpPort;
         _restart = restart;
-        _settings = settings; _bearer = bearer; _throttle = new(clock); _clock = clock;
+        _settings = settings; _bearer = bearer; _throttle = new(clock); _clock = clock; _stopping = stopping;
     }
 
     internal async Task InvokeAsync(HttpContext context, RequestDelegate next)
     {
+        if (context.GetEndpoint()?.Metadata.GetMetadata<MaintenanceControl.RestartAdmissionAttribute>() is null)
+        {
+            await AuthenticateAsync(context, next, CancellationToken.None);
+            return;
+        }
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(23), _clock);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(budget.Token, context.RequestAborted, _stopping);
+        try { await AuthenticateAsync(context, next, deadline.Token); }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+        {
+            await ControlErrors.Reported(409, "host_restart_unavailable", "restart-admission", error,
+                operationId: null, instanceId: _instanceId).ExecuteAsync(context);
+        }
+    }
+
+    private async Task AuthenticateAsync(HttpContext context, RequestDelegate next, CancellationToken cancellation)
+    {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers.XContentTypeOptions = "nosniff";
         var peer = context.Connection.RemoteIpAddress;
-        if (peer is null || !Authority(context))
+        if (peer is null)
         { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
         var local = IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer);
+        var observer = _restart is { } target && target.AllowsObserver(context, local) ? target : null;
+        if (!Authority(context, observer is not null)) { await Deny(context, 403); return; }
         var isMcp = context.Connection.LocalPort == _effectiveMcpPort;
         if (isMcp != (context.Request.Path.Value == "/control/v1/mcp"))
         { await ControlErrors.Result(404, "control_not_found", default).ExecuteAsync(context); return; }
         var current = isMcp || !local ? _settings().Values.Service : null;
         if (isMcp && (!local || !current!.McpEnabled))
         { await ControlErrors.Result(403, "access_denied", default).ExecuteAsync(context); return; }
+        if (observer is not null && HttpMethods.IsGet(context.Request.Method))
+        {
+            context.Response.Headers.AccessControlAllowOrigin = observer.Origin;
+            context.Response.Headers.Vary = "Origin";
+        }
         if (!local && (!_effectiveRemoteListener || !current!.AllowRemoteAccess)) { await Deny(context, 403); return; }
+        if (observer is not null && HttpMethods.IsOptions(context.Request.Method))
+        {
+            context.Response.Headers.AccessControlAllowOrigin = observer.Origin;
+            context.Response.Headers.AccessControlAllowMethods = "GET";
+            context.Response.Headers.AccessControlAllowHeaders = "Authorization";
+            context.Response.Headers.Vary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers";
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
+            return;
+        }
         if (!isMcp && WebAssets.IsPublic(context)) { await next(context); return; }
         VerifiedControlBearer? credential = null;
         if (!local)
@@ -65,7 +100,7 @@ internal sealed class ControlAuthentication
                 AuthenticationHeaderValue.TryParse(text, out var parsed) &&
                 parsed.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) && parsed.Parameter is { } token)
             {
-                try { credential = _bearer.Verify(token); }
+                try { credential = _bearer.Verify(token, cancellation); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                     System.Security.Cryptography.CryptographicException or System.ComponentModel.Win32Exception or InvalidOperationException)
                 { dependencyFailure = error; }
@@ -88,9 +123,9 @@ internal sealed class ControlAuthentication
                     throw new UnauthorizedAccessException("control_remote_access_disabled");
                 return new(service.McpEnabled && _effectiveMcpPort is not null, service.McpWriteEnabled);
             };
-        using var credentialRequest = credential?.EnterRequest();
+        using var credentialRequest = credential?.EnterRequest(cancellation);
         context.Items[_requestKey] = new AuthenticatedControlRequest(origin,
-            local ? _localSubject : "remote:" + _instanceId.ToString("D"), credential, permissions);
+            local ? _localSubject : "remote:" + _instanceId.ToString("D"), credential, permissions) { Cancellation = cancellation };
         try { await next(context); }
         finally { context.Items.Remove(_requestKey); }
     }
@@ -112,7 +147,7 @@ internal sealed class ControlAuthentication
         return now >= next && Interlocked.CompareExchange(ref _nextDependencyDiagnostic, now + 60, next) == next;
     }
 
-    private bool Authority(HttpContext context)
+    private static bool Authority(HttpContext context, bool observer)
     {
         var request = context.Request;
         if (request.Headers.Host.Count != 1 || request.Headers.Origin.Count > 1 || request.Scheme is not ("http" or "https") ||
@@ -128,8 +163,7 @@ internal sealed class ControlAuthentication
             authority.HostNameType == UriHostNameType.Dns &&
             !authority.IdnHost.Equals("localhost", StringComparison.OrdinalIgnoreCase);
         if (!localName && !literal && !remoteDns) return false;
-        if (request.Headers.Origin.Count == 0) return true;
-        if (_restart?.AllowsObserver(context) == true) return true;
+        if (request.Headers.Origin.Count == 0 || observer) return true;
         var value = request.Headers.Origin[0];
         return value is { Length: > 0 } && Uri.TryCreate(value, UriKind.Absolute, out var origin) &&
             origin.UserInfo.Length == 0 && origin.AbsolutePath == "/" && origin.Query.Length == 0 && origin.Fragment.Length == 0 &&
@@ -145,12 +179,16 @@ internal sealed class AuthenticatedControlRequest
     private readonly Func<ControlPermissionSnapshot> _current;
     internal ControlOrigin Origin { get; }
     internal string SubjectId { get; }
+    internal CancellationToken Cancellation { get; init; }
     internal AuthenticatedControlRequest(ControlOrigin origin, string subject, VerifiedControlBearer? bearer,
         Func<ControlPermissionSnapshot> current)
     { Origin = origin; SubjectId = subject; _bearer = bearer; _current = current; }
-    internal void Require(ControlCapability capability)
+    internal void Require(ControlCapability capability) => Require(capability, Cancellation);
+
+    internal void Require(ControlCapability capability, CancellationToken cancellation)
     {
-        _bearer?.RequireCurrent();
+        cancellation.ThrowIfCancellationRequested();
+        _bearer?.RequireCurrent(cancellation);
         if (!ControlCapabilityPolicy.IsAllowed(Origin, capability, _current()))
             throw new UnauthorizedAccessException("control_capability_denied");
     }

@@ -53,10 +53,13 @@ public sealed class ControlCapabilityTests
         Assert.False(ControlCapabilityPolicy.IsAllowed(ControlOrigin.Mcp, ControlCapability.AutomationDelete, current));
         Assert.True(ControlCapabilityPolicy.IsAllowed(ControlOrigin.Remote, ControlCapability.ExecutionStart, current));
         Assert.True(ControlCapabilityPolicy.IsAllowed(ControlOrigin.Mcp, ControlCapability.ExecutionCancel, current));
-        foreach (var capability in new[] { ControlCapability.SettingsWrite, ControlCapability.ExtensionsWrite, ControlCapability.MediaGrant })
+        foreach (var capability in new[] { ControlCapability.SettingsWrite, ControlCapability.ExtensionsWrite,
+            ControlCapability.MediaGrant, ControlCapability.MaintenanceRestart })
         {
             Assert.True(ControlCapabilityPolicy.IsAllowed(ControlOrigin.Remote, capability, current));
             Assert.False(ControlCapabilityPolicy.IsAllowed(ControlOrigin.Mcp, capability, current));
         }
+        Assert.Equal("maintenance.restart", ControlCapabilityPolicy.Describe(ControlCapability.MaintenanceRestart).Name);
+        Assert.True(ControlCapabilityPolicy.Describe(ControlCapability.MaintenanceRestart).IsWrite);
     }
 }

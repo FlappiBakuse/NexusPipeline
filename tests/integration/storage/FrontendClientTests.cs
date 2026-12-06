@@ -88,7 +88,7 @@ public sealed class FrontendClientTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
         var authority = new ControlAuthentication(Guid.NewGuid(), false, null,
-            () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+            () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         var clients = new FrontendClients(TimeProvider.System, default);
         app.Use((context, next) => authority.InvokeAsync(context, next));
         clients.Map(app, authority);

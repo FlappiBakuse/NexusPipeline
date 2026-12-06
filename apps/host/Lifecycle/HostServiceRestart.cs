@@ -1,8 +1,8 @@
-using System.Net;
 using NexusPipeline.Host.Composition;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Networking;
 using NexusPipeline.Host.Control.Http;
@@ -13,22 +13,28 @@ using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Extensions;
 
 namespace NexusPipeline.Host.Lifecycle;
 
 internal sealed record HostRestartReply(Guid OperationId, Guid InstanceId, int ProcessId, int Port, string State);
 
-internal sealed record HostRestartTarget(HostRestartReply Reply, string Origin, ControlListener.RestartReservation Listener)
+internal sealed record HostRestartTarget(HostRestartReply Reply, string Origin, bool IsLocal, ControlListener.RestartReservation Listener)
 {
     internal string Path => "/control/v1/maintenance/restart/" + Reply.OperationId.ToString("D");
     internal string Address => new UriBuilder(Origin) { Port = Reply.Port }.Uri.GetLeftPart(UriPartial.Authority);
 
-    internal bool AllowsObserver(HttpContext context) =>
-        HttpMethods.IsGet(context.Request.Method) && context.Request.Path.Value == Path &&
-        context.Connection.RemoteIpAddress is { } peer &&
-        IPAddress.IsLoopback(peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer) &&
-        string.Equals(context.Request.Headers.Origin.ToString(), Origin, StringComparison.Ordinal) &&
-        string.Equals(context.Request.Scheme + "://" + context.Request.Host.Value, Address, StringComparison.Ordinal);
+    internal bool AllowsObserver(HttpContext context, bool isLocal) =>
+        isLocal == IsLocal && context.Request.Path.Value == Path && !context.Request.QueryString.HasValue &&
+        context.Request.Headers.Origin.Count == 1 && context.Request.Headers.Origin[0] == Origin &&
+        context.Request.Scheme + "://" + context.Request.Host.Value == Address &&
+        (HttpMethods.IsGet(context.Request.Method) || IsPreflight(context.Request));
+
+    private bool IsPreflight(HttpRequest request) =>
+        !IsLocal && Address != Origin && HttpMethods.IsOptions(request.Method) &&
+        request.Headers.AccessControlRequestMethod.Count == 1 && request.Headers.AccessControlRequestMethod[0] == "GET" &&
+        request.Headers.AccessControlRequestHeaders.Count == 1 &&
+        string.Equals(request.Headers.AccessControlRequestHeaders[0], "Authorization", StringComparison.OrdinalIgnoreCase);
 }
 
 internal sealed class HostServiceRestart(HostRestartTarget? previous)
@@ -73,6 +79,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     private readonly MaintenanceStartupOrigin? _inheritedOrigin;
     private readonly NexusPipeline.Platform.Scheduling.PersistentScheduleService? _scheduling;
     private readonly HostServiceRestart? _serviceRestart;
+    private readonly ExtensionPackageService? _packages;
     private readonly int _webPort;
     private readonly int? _mcpPort;
     private readonly bool _remote;
@@ -97,50 +104,60 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         IHostApplicationLifetime application, NativeClientBinding? desktop, MaintenanceStartupOrigin? inheritedOrigin,
         NexusPipeline.Host.Desktop.OwnedDesktop? ownedDesktop,
         NexusPipeline.Platform.Scheduling.PersistentScheduleService? scheduling,
-        DesktopControl? desktopControl, HostServiceRestart? serviceRestart, int webPort, int? mcpPort,
+        DesktopControl? desktopControl, HostServiceRestart? serviceRestart, ExtensionPackageService? packages, int webPort, int? mcpPort,
         bool remote)
     {
         _instance = instance; _database = database; _lease = lease; _contracts = contracts; _roots = roots;
         _lifecycle = lifecycle; _resources = resources; _application = application; _desktop = desktop;
         _inheritedOrigin = inheritedOrigin; _ownedDesktop = ownedDesktop; _scheduling = scheduling;
         _desktopControl = desktopControl;
-        _serviceRestart = serviceRestart; _webPort = webPort; _mcpPort = mcpPort;
+        _serviceRestart = serviceRestart; _packages = packages; _webPort = webPort; _mcpPort = mcpPort;
         _remote = remote;
     }
 
-    internal async Task<HostRestartReply> RestartAsync(Guid operationId, string origin,
+    internal async Task<HostRestartReply> RestartAsync(Guid operationId, string origin, AuthenticatedControlRequest request,
         HttpResponse response, CancellationToken cancellation)
     {
-        await _serial.WaitAsync(cancellation);
+        var entered = false;
         var stage = "admission";
         try
         {
-            if (_stopping || _serviceRestart is null || operationId == Guid.Empty ||
+            await _serial.WaitAsync(cancellation);
+            entered = true;
+            if (_stopping || _serviceRestart is null || _packages is null || operationId == Guid.Empty ||
                 _flight is { IsCompleted: false } || _handoff is not null || _desktop is not null && _ownedDesktop is null)
                 throw Invalid();
             stage = "drain";
-            _drain = _lease.PublishExecution(() => _lifecycle.BeginCompletionDrain(operationId, onlyWhenIdle: true, drainReferences: true)) ?? throw Invalid();
+            var drain = await _packages.AdmitRestartAsync(() =>
+            {
+                request.Require(ControlCapability.MaintenanceRestart, cancellation);
+                return _lease.PublishExecution(() =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    return _lifecycle.BeginCompletionDrain(operationId, onlyWhenIdle: true, drainReferences: true);
+                }, cancellation);
+            }, cancellation) ?? throw Invalid();
+            _drain = drain;
             try
             {
                 cancellation.ThrowIfCancellationRequested();
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_application.ApplicationStopping, cancellation);
-                deadline.CancelAfter(TimeSpan.FromSeconds(30));
                 stage = "reservation";
                 var workReleased = _lifecycle.ObserveWorkRelease();
-                while (!_drain.TryReserve())
+                while (!drain.TryReserve())
                 {
-                    await workReleased.WaitAsync(deadline.Token);
+                    await workReleased.WaitAsync(cancellation);
                     workReleased = _lifecycle.ObserveWorkRelease();
                 }
                 cancellation.ThrowIfCancellationRequested();
-                if (!_drain.TryEnterEffect()) throw Invalid();
+                if (!drain.TryEnterEffect()) throw Invalid();
                 stage = "payload";
-                _restartRoot = _resources.TryCompletePayload(_drain).Lease ?? throw Invalid();
+                _restartRoot = _resources.TryCompletePayload(drain).Lease ?? throw Invalid();
                 stage = "listener";
                 var saved = new HostSettingsStore(_database).Read().Values.Service;
                 var target = ControlListener.PrepareRestart(saved, _webPort, _mcpPort, _remote);
                 try
                 {
+                    request.Require(ControlCapability.MaintenanceRestart, cancellation);
                     cancellation.ThrowIfCancellationRequested();
                     var reply = new HostRestartReply(operationId, _instance.InstanceId, Environment.ProcessId, target.Port, "restarting");
                     response.OnCompleted(() =>
@@ -148,7 +165,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                         _application.StopApplication();
                         return Task.CompletedTask;
                     });
-                    _serviceRestart.Next = new(reply, origin, target);
+                    _serviceRestart.Next = new(reply, origin, request.Origin == ControlOrigin.Local, target);
                     _stopping = true;
                     return reply;
                 }
@@ -159,7 +176,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                 try
                 {
                     _restartRoot?.Dispose(); _restartRoot = null;
-                    if (!_drain.ReleaseFinishedEffect() && !_drain.TryCancel()) throw Invalid();
+                    if (!drain.ReleaseFinishedEffect() && !drain.TryCancel()) throw Invalid();
                     _drain = null;
                 }
                 catch (Exception secondary)
@@ -175,7 +192,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
                 stage == "drain" ? _lifecycle.ReadCompletionActivity() : null));
             throw;
         }
-        finally { _serial.Release(); }
+        finally { if (entered) _serial.Release(); }
     }
 
     internal IReadOnlyList<PendingHostUpdate> Pending() => Store().Pending();

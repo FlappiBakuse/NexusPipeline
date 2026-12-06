@@ -67,7 +67,7 @@ internal sealed class HistoryReadServer : IAsyncDisposable
             app = builder.Build();
             app.Use(ControlExceptionBoundary.InvokeAsync);
             var authority = new ControlAuthentication(instance.InstanceId, false, null,
-                () => new HostSettingsStore(database).Read(), null!, TimeProvider.System, null);
+                () => new HostSettingsStore(database).Read(), null!, TimeProvider.System, null, default);
             app.Use(authority.InvokeAsync);
             var useCases = new RecordUseCases(new RunRecordStore(database), new AttemptHistoryReader(database, null),
                 new LogCatalogReader(instance, database), new ExecutionLogReader(instance, database, contracts),

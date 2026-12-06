@@ -68,7 +68,7 @@ public sealed class RecordRetirementTests
         var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
-        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null);
+        var authority = new ControlAuthentication(source.Instance.InstanceId, false, null, () => new(0, HostSettings.Default), null!, TimeProvider.System, null, default);
         app.Use(ControlExceptionBoundary.InvokeAsync); app.Use(authority.InvokeAsync);
         new RecordControl(authority, new(new RunRecordStore(source.Database), new AttemptHistoryReader(source.Database, null), fixture.Catalog,
             fixture.Logs, new ImageCatalogReader(source.Instance, source.Database), fixture.Retirement), contracts).Map(app);

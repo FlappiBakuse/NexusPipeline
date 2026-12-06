@@ -11,7 +11,7 @@ public enum ControlCapability
     SettingsRead, SettingsWrite, SecretStatus, SecretRead, SecretWrite,
     NotificationsRead, NotificationsWrite, NotificationsDelete, NotificationsTest,
     ExtensionsRead, ExtensionsWrite, Desktop, CompletionLocal, MaintenanceRead, MaintenanceWrite, MediaGrant,
-    AutomationDeclare
+    AutomationDeclare, MaintenanceRestart
 }
 public sealed record ControlCapabilityDescription(ControlCapability Id, string Name, bool IsWrite, bool IsLocalOnly, bool IsMcpTool);
 public sealed record ControlPermissionSnapshot(bool McpEnabled, bool McpWriteEnabled);
@@ -56,7 +56,8 @@ public static class ControlCapabilityPolicy
         new(ControlCapability.CompletionLocal, "completion.local", true, true, false),
         new(ControlCapability.MaintenanceRead, "maintenance.read", false, false, false),
         new(ControlCapability.MaintenanceWrite, "maintenance.write", true, true, false),
-        new(ControlCapability.MediaGrant, "media.preview.grant", true, false, false)
+        new(ControlCapability.MediaGrant, "media.preview.grant", true, false, false),
+        new(ControlCapability.MaintenanceRestart, "maintenance.restart", true, false, false)
     ];
     public static ControlCapabilityDescription Describe(ControlCapability capability) =>
         Definitions.SingleOrDefault(value => value.Id == capability) ?? throw new ArgumentException("control_capability_unknown");

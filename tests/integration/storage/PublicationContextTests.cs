@@ -101,4 +101,38 @@ public sealed class PublicationContextTests
         Assert.Equal(1, releases);
         Assert.Throws<ObjectDisposedException>(() => queue.Run(() => true));
     }
+
+    [Fact]
+    public async Task SkipsCancelledQueuedWork()
+    {
+        var queue = new ExecutionPublicationQueue();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        var first = Task.Run(() => queue.Run(() =>
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return true;
+        }));
+        var calls = 0;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var queued = queue.WaitForNextEnqueue();
+            var cancelled = Task.Run(() => queue.Run(() => Interlocked.Increment(ref calls), cancellation.Token));
+            await queued.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.False(first.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            queue.Close(() => { });
+            await queue.Released.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.True(await first);
+        Assert.Equal(0, calls);
+    }
 }

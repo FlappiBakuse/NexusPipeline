@@ -124,7 +124,7 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
         var sentinel = Path.Combine(foreign, "foreign.bin"); File.WriteAllBytes(sentinel, [1, 3, 5]);
         ExtensionWorkSweep Sweep() => new(owner.Database, roots, owner.Index, fixture.Original.Activator, fixture.Service());
 
-        await Sweep().SweepAsync(1, default);
+        await Sweep().SweepAsync(1, default, null);
         Assert.True(Directory.Exists(fixture.Workspace));
         var registry = new OperationRecoveryStore(owner.Database);
         Assert.DoesNotContain(registry.ReadHistory(false, ""), item => item.Kind == JournalKind.FileCleanup);
@@ -301,9 +301,12 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
         var owner = fixture.Original.Package.Catalog;
         var plan = fixture.DirectPage(Guid.NewGuid());
         var reference = plan.ExtensionWork!.Origin.Reference;
-        var path = Path.Combine(owner.Instance.RuntimeRoot, reference.RelativePath);
         var document = JsonSerializer.SerializeToUtf8Bytes(new { altered = true });
-        File.WriteAllBytes(path, document);
+        using (var connection = DatabaseConnections.Open(owner.Database.DatabasePath, false, true))
+        using (var tamper = DatabaseConnections.Command(connection, null,
+            "UPDATE main.runtime_payloads SET bytes=$0 WHERE reference=$1 AND digest=$2;",
+            document, reference.RelativePath, reference.Sha256))
+            Assert.Equal(1, tamper.ExecuteNonQuery());
         var snapshot = fixture.Upgrade.Scan(fixture.Workspace);
         using var root = owner.Resources.TryAcquire(plan.OperationId, FileCleanupItems.Claims(plan)).Lease!;
         Assert.NotNull(root);
@@ -311,7 +314,10 @@ public sealed class WorkCleanupTests(ITestOutputHelper output)
             owner.Instance, owner.Database, owner.Lease, owner.Contracts, fixture.Original.Roots, owner.Resources,
             fixture.Original.Activator, root, plan, "local", true, default));
         Assert.Equal(snapshot.Entries, fixture.Upgrade.Scan(fixture.Workspace).Entries);
-        Assert.Equal(document, File.ReadAllBytes(path));
+        using var read = DatabaseConnections.Open(owner.Database.DatabasePath, true, true);
+        using var stored = DatabaseConnections.Command(read, null,
+            "SELECT bytes FROM main.runtime_payloads WHERE reference=$0;", reference.RelativePath);
+        Assert.Equal(document, Assert.IsType<byte[]>(stored.ExecuteScalar()));
     }
 
     private static void Sql(NexusStateDatabase database, string sql)
