@@ -292,7 +292,9 @@ export default {
       "bindings",
       "queues",
       "schedules",
-      "attachments"
+      "attachments",
+      "emulatorGroups",
+      "emulatorInstances"
     ],
     "properties": {
       "format": {
@@ -361,6 +363,20 @@ export default {
           "$ref": "automation-paths.schema.json#/$defs/attachment"
         },
         "maxItems": 256
+      },
+      "emulatorGroups": {
+        "type": "array",
+        "maxItems": 4096,
+        "items": {
+          "$ref": "emulator-catalog.schema.json#/$defs/group"
+        }
+      },
+      "emulatorInstances": {
+        "type": "array",
+        "maxItems": 4096,
+        "items": {
+          "$ref": "emulator-catalog.schema.json#/$defs/instance"
+        }
       }
     },
     "allOf": [
@@ -994,7 +1010,6 @@ export default {
     "required": [
       "kind",
       "launchByHost",
-      "waitSeconds",
       "forceCloseAtEnd"
     ],
     "properties": {
@@ -1051,72 +1066,27 @@ export default {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "driver",
-          "tool",
-          "endpoint",
-          "package",
-          "startArguments"
+          "emulatorInstanceId",
+          "waitSeconds"
         ],
         "properties": {
-          "driver": {
-            "enum": [
-              "genericAdb",
-              "mumu"
-            ]
+          "emulatorInstanceId": {
+            "$ref": "common.schema.json#/$defs/uuid"
           },
-          "emulator": {
-            "$ref": "emulator-target.schema.json#/$defs/selection"
-          },
-          "tool": {
-            "$ref": "automation-paths.schema.json#/$defs/portablePath"
-          },
-          "screenshotTool": {
-            "$ref": "automation-paths.schema.json#/$defs/portablePath"
-          },
-          "endpoint": {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 512
+          "waitSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 604800
           },
           "package": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          },
-          "startArguments": {
-            "type": "array",
-            "maxItems": 128,
-            "items": {
-              "type": "string",
-              "maxLength": 4096
-            }
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 256,
+            "pattern": "^(?:[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z0-9_]+)+)?$"
           }
-        },
-        "allOf": [
-          {
-            "if": {
-              "properties": {
-                "driver": {
-                  "const": "genericAdb"
-                }
-              }
-            },
-            "then": {
-              "not": {
-                "required": [
-                  "screenshotTool"
-                ]
-              }
-            },
-            "else": {
-              "not": {
-                "required": [
-                  "emulator"
-                ]
-              }
-            }
-          }
-        ]
+        }
       }
     },
     "oneOf": [
@@ -1127,7 +1097,8 @@ export default {
           }
         },
         "required": [
-          "pc"
+          "pc",
+          "waitSeconds"
         ],
         "not": {
           "required": [
@@ -1145,8 +1116,17 @@ export default {
           "android"
         ],
         "not": {
-          "required": [
-            "pc"
+          "anyOf": [
+            {
+              "required": [
+                "pc"
+              ]
+            },
+            {
+              "required": [
+                "waitSeconds"
+              ]
+            }
           ]
         }
       }
@@ -1502,7 +1482,9 @@ export default {
                 "user",
                 "binding",
                 "queue",
-                "schedule"
+                "schedule",
+                "emulatorGroup",
+                "emulatorInstance"
               ]
             },
             "id": {
@@ -1515,6 +1497,60 @@ export default {
             }
           }
         }
+      },
+      "emulatorGroups": {
+        "type": "array",
+        "maxItems": 4096,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expectedRevision",
+            "value"
+          ],
+          "properties": {
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "value": {
+              "$ref": "emulator-catalog.schema.json#/$defs/group"
+            }
+          }
+        }
+      },
+      "emulatorInstances": {
+        "type": "array",
+        "maxItems": 4096,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expectedRevision",
+            "value"
+          ],
+          "properties": {
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "value": {
+              "$ref": "emulator-catalog.schema.json#/$defs/instance"
+            }
+          }
+        }
+      },
+      "mergeEmulators": {
+        "type": "array",
+        "maxItems": 4096,
+        "items": {
+          "$ref": "emulator-catalog.schema.json#/$defs/candidate"
+        }
+      },
+      "restoreRemovedEmulators": {
+        "type": "boolean"
       }
     }
   },
@@ -1639,8 +1675,13 @@ export default {
         "enum": [
           "script",
           "user",
-          "queue"
+          "queue",
+          "emulatorGroup",
+          "emulatorInstance"
         ]
+      },
+      "groupId": {
+        "$ref": "common.schema.json#/$defs/uuid"
       },
       "ids": {
         "type": "array",
@@ -1651,6 +1692,25 @@ export default {
           "$ref": "common.schema.json#/$defs/uuid"
         }
       }
+    },
+    "if": {
+      "properties": {
+        "kind": {
+          "const": "emulatorInstance"
+        }
+      }
+    },
+    "then": {
+      "required": [
+        "groupId"
+      ]
+    },
+    "else": {
+      "not": {
+        "required": [
+          "groupId"
+        ]
+      }
     }
   },
   "control-emulator-discover.schema.json": {
@@ -1660,10 +1720,7 @@ export default {
     "additionalProperties": false,
     "required": [
       "format",
-      "version",
-      "scriptId",
-      "expectedCatalogRevision",
-      "rootIds"
+      "version"
     ],
     "properties": {
       "format": {
@@ -1671,9 +1728,6 @@ export default {
       },
       "version": {
         "const": 1
-      },
-      "scriptId": {
-        "$ref": "common.schema.json#/$defs/uuid"
       },
       "expectedCatalogRevision": {
         "type": "integer",
@@ -2935,6 +2989,158 @@ export default {
       }
     }
   },
+  "emulator-catalog.schema.json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.nexuspipeline.invalid/1/emulator-catalog.schema.json",
+    "$defs": {
+      "instance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "groupId",
+          "displayName",
+          "remark",
+          "order",
+          "identification"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "common.schema.json#/$defs/uuid"
+          },
+          "groupId": {
+            "$ref": "common.schema.json#/$defs/uuid"
+          },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "remark": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4000
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4095
+          },
+          "identification": {
+            "$ref": "#/$defs/identification"
+          }
+        }
+      },
+      "identification": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "extensionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "installPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32767
+          },
+          "nativeSelector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "targetId": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          },
+          "generation": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          },
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "adbPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32767
+          }
+        }
+      },
+      "group": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "vendor",
+          "displayName",
+          "remark",
+          "order"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "common.schema.json#/$defs/uuid"
+          },
+          "vendor": {
+            "enum": [
+              "mumu",
+              "ldplayer",
+              "bluestacks",
+              "adb"
+            ]
+          },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "remark": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4000
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4095
+          }
+        }
+      },
+      "candidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vendor",
+          "displayName",
+          "identification"
+        ],
+        "properties": {
+          "vendor": {
+            "enum": [
+              "mumu",
+              "ldplayer",
+              "bluestacks"
+            ]
+          },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "identification": {
+            "$ref": "#/$defs/identification"
+          }
+        }
+      }
+    }
+  },
   "emulator-provider.schema.json": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.nexuspipeline.invalid/1/emulator-provider.schema.json",
@@ -2997,48 +3203,6 @@ export default {
             }
           }
         ]
-      }
-    }
-  },
-  "emulator-target.schema.json": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://schemas.nexuspipeline.invalid/1/emulator-target.schema.json",
-    "$defs": {
-      "selection": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "vendor",
-          "rootId",
-          "targetId",
-          "generation",
-          "extensionId",
-          "providerId"
-        ],
-        "properties": {
-          "vendor": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80,
-            "pattern": "^[a-z][a-z0-9.-]{0,79}$"
-          },
-          "rootId": {
-            "$ref": "common.schema.json#/$defs/uuid"
-          },
-          "targetId": {
-            "$ref": "common.schema.json#/$defs/sha256"
-          },
-          "generation": {
-            "$ref": "common.schema.json#/$defs/sha256"
-          },
-          "extensionId": {
-            "$ref": "common.schema.json#/$defs/extensionId"
-          },
-          "providerId": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9.-]{0,95}$"
-          }
-        }
       }
     }
   },

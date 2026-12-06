@@ -35,6 +35,7 @@ export const helpMessages: Record<string, string> = {
   "客户端由脚本自身启动时，此项停用。": "This option is disabled when the script starts its own client.",
   "填写精确的 ADB serial/address；发现模拟器实例后会带入对应地址。": "Enter the exact ADB serial/address. Selecting a discovered emulator fills its endpoint.",
   "PC 客户端使用游戏可执行文件；安卓模拟器使用 ADB 与游戏包名。": "PC mode uses the game executable; Android mode uses ADB and the game package name.",
+  "PC 客户端使用游戏可执行文件；安卓脚本使用已登记的模拟器实例。": "PC mode uses the game executable. Android scripts use a registered emulator instance.",
   "宿主启动游戏后等待指定秒数，再继续运行脚本；客户端由脚本自身启动时停用。": "Wait this many seconds after the host launches the game before running the script. Disabled for a script-managed client.",
   "-1 表示永久运行，0 表示停止，正数为剩余运行天数，每日递减。": "-1 means indefinitely, 0 stops, and positive values are remaining run days, decremented daily.",
   "-1 表示不限制；正整数达到当天成功次数上限后跳过，0 无效。": "-1 means unlimited. A positive value skips runs after the daily success limit is reached; 0 is invalid.",

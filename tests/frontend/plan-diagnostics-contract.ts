@@ -39,7 +39,7 @@ async function downloadOwnershipContract(fixture: HTMLElement, check: Check): Pr
   const payload = new Blob([contents]);
   const bundle: AutomationBundle = { format: 'nexus.automation.bundle', version: 1, exportKind: 'scriptTemplate',
     bundleId: crypto.randomUUID(), createdAt: new Date().toISOString(), scripts: [script], bindings: [], users: [], queues: [], schedules: [],
-    roots: [{ id: 'root', name: 'Fixture', kind: 'script' }],
+    roots: [{ id: 'root', name: 'Fixture', kind: 'script' }], emulatorGroups: [], emulatorInstances: [],
     attachments: [{ id: 'attachment', path: 'attachments/' + asset, sha256: 'a'.repeat(64), sizeBytes: payload.size }] };
   let exports = 0;
   const pendingSupport = Promise.withResolvers<Response>();

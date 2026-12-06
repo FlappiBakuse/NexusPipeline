@@ -67,8 +67,7 @@ export async function loadTemplate(
       configuration: script.configurationPaths.map(absolute).join('\n'),
       logs: script.logPaths.map(absolute).join('\n'),
       gamePath: absolute(script.target?.pc?.launchExecutable),
-      gameArguments: argumentText(script.target?.pc?.arguments || []),
-      androidTool: absolute(script.target?.android?.tool)
+      gameArguments: argumentText(script.target?.pc?.arguments || [])
     }
   };
 }
@@ -91,10 +90,6 @@ export async function previewTemplate(
     used.add(target.pc.launchExecutable.rootId);
     used.add(target.pc.readyExecutable.rootId);
   }
-  if (target?.android) {
-    used.add(target.android.tool.rootId);
-    if (target.android.screenshotTool) used.add(target.android.screenshotTool.rootId);
-  }
   const catalog = store.state.automation!;
   const roots = [...used].map((id) => {
     const definition =
@@ -105,6 +100,11 @@ export async function previewTemplate(
     if (!definition || !path) throw new Error('导入路径核对未通过，请检查路径。');
     return { definition: { id, name: definition.name, kind: definition.kind }, path };
   });
+  const instanceId = target?.android?.emulatorInstanceId;
+  const instance = template.emulatorInstances.find(item => item.id === instanceId) ??
+    catalog.bundle.emulatorInstances.find(item => item.id === instanceId);
+  const group = template.emulatorGroups.find(item => item.id === instance?.groupId) ??
+    catalog.bundle.emulatorGroups.find(item => item.id === instance?.groupId);
   const command: ControlAutomationImport = {
     format: 'nexus.control.automation-import',
     version: 1,
@@ -112,7 +112,8 @@ export async function previewTemplate(
     operationId: createIdentity(),
     expectedRevision,
     previewDigest: '0'.repeat(64),
-    bundle: { ...copyDraft(template), scripts: [script], roots: roots.map((item) => item.definition) },
+    bundle: { ...copyDraft(template), scripts: [script], roots: roots.map((item) => item.definition),
+      emulatorInstances: instance ? [instance] : [], emulatorGroups: group ? [group] : [] },
     roots: roots.map((item) => ({ id: item.definition.id, path: item.path })),
     attachments: []
   };

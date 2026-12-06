@@ -179,6 +179,7 @@ export class LoadingState extends NexusElement {
 }
 
 export const iconPaths: Record<string, string> = {
+  emulators: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 6h4m-3 12h2"/>',
   dashboard: '<path d="M4 13.5h6V20H4zM14 4h6v6.5h-6zM14 13.5h6V20h-6zM4 4h6v6.5H4z"/>',
   scripts: '<path d="M7 3.5h7l4 4V20.5H7z"/><path d="M14 3.5v4h4M10 12h5M10 15.5h5"/>',
   users: '<circle cx="12" cy="8" r="3.25"/><path d="M5.5 20c.8-3.7 3-5.5 6.5-5.5s5.7 1.8 6.5 5.5"/>',

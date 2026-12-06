@@ -47,7 +47,6 @@ function fixture(context, { kind = 'scripts', respond = icon, dimensions = [48, 
     vue,
     'control/extension-icons': { loadedExtensionIcon: () => undefined, clearExtensionIcons() {} },
     'control/extensions': {},
-    'app/locale': { locale: vue.ref('zh-CN'), t: value => value },
     'extensions/ExtensionOutlet.vue': { default: {}, useSurfaceAvailability: () => vue.ref(false) },
     'pages/AccountAvatar.vue': { default: {} },
     'pages/execution-plan': { completionLabels: {} },
@@ -106,7 +105,7 @@ function fixture(context, { kind = 'scripts', respond = icon, dimensions = [48, 
   app.config.errorHandler = store.report;
   app.mount(root);
   context.after(() => { app.unmount(); preparation.dispose(); });
-  const avatar = () => find(root, child => child.props.class === 'script-avatar');
+  const avatar = () => find(root, child => typeof child.props.class === 'string' && child.props.class.split(' ').includes('script-avatar'));
   return { client, state, snapshot, script, access, requests, urls, revoked, closed, errors, preparation, avatar,
     image: () => find(root, child => child.tag === 'img')?.props.src };
 }

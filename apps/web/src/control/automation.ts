@@ -5,6 +5,7 @@ import type {
   ControlAutomationChange,
   ControlAutomationImport,
   AutomationPathsPortablePath,
+  EmulatorCatalogIdentification,
   ConfigurationSelectorAccess
 } from './wire.generated';
 import {
@@ -25,6 +26,14 @@ const strings = (value: unknown) => arrayValue(value, stringValue);
 const optional = <T>(row: Record<string, unknown>, key: string, decode: (value: unknown) => T): { [key: string]: T } =>
   row[key] === undefined ? {} : { [key]: decode(row[key]) };
 const days = (value: unknown) => boundedInteger(value, -1, 36500);
+
+export function emulatorIdentification(value: unknown): EmulatorCatalogIdentification {
+  const identity = objectValue(value);
+  const text = (key: keyof EmulatorCatalogIdentification) =>
+    identity[key] == null ? {} : { [key]: stringValue(identity[key]) };
+  return { ...text('extensionId'), ...text('providerId'), ...text('installPath'), ...text('nativeSelector'),
+    ...text('targetId'), ...text('generation'), ...text('endpoint'), ...text('adbPath') };
+}
 
 export function acceptedCatalogRevision(value: unknown, change: Pick<ControlAutomationChange, 'operationId' | 'expectedCatalogRevision'>): number {
   const result = objectValue(value), catalog = integerValue(result.catalogRevision);
@@ -85,25 +94,20 @@ function overrides(value: unknown): AutomationBindingPolicyOverrides {
 function target(value: unknown): AutomationTarget {
   const row = objectValue(value), kind = enumValue(row.kind, ['pc', 'android']);
   const common = { kind, launchByHost: booleanValue(row.launchByHost),
-    waitSeconds: boundedInteger(row.waitSeconds, 0, 604800), forceCloseAtEnd: booleanValue(row.forceCloseAtEnd) };
+    forceCloseAtEnd: booleanValue(row.forceCloseAtEnd) };
   if (kind === 'pc') {
     if (row.android !== undefined) throw new TypeError('automation_target_invalid');
     const pc = objectValue(row.pc);
-    return { ...common, pc: { launchExecutable: portablePath(pc.launchExecutable), arguments: strings(pc.arguments),
+    return { ...common, waitSeconds: boundedInteger(row.waitSeconds, 0, 604800), pc: { launchExecutable: portablePath(pc.launchExecutable), arguments: strings(pc.arguments),
       readyExecutable: portablePath(pc.readyExecutable), readinessMode: enumValue(pc.readinessMode, ['process', 'visibleWindow']) } };
   }
   if (row.pc !== undefined) throw new TypeError('automation_target_invalid');
-  const android = objectValue(row.android), driver = enumValue(android.driver, ['genericAdb', 'mumu']);
-  if (driver === 'genericAdb' && android.screenshotTool !== undefined || driver === 'mumu' && android.emulator !== undefined)
-    throw new TypeError('automation_target_invalid');
-  return { ...common, android: { driver, tool: portablePath(android.tool), endpoint: stringValue(android.endpoint),
-    package: stringValue(android.package), startArguments: strings(android.startArguments),
-    ...optional(android, 'screenshotTool', portablePath), ...optional(android, 'emulator', value => {
-      const emulator = objectValue(value);
-      return { extensionId: stringValue(emulator.extensionId), installationId: stringValue(emulator.installationId),
-        instanceId: stringValue(emulator.instanceId) };
-    }) } };
+  const android = objectValue(row.android);
+  return { ...common, android: { emulatorInstanceId: stringValue(android.emulatorInstanceId),
+    waitSeconds: boundedInteger(android.waitSeconds, 0, 604800),
+    ...optional(android, 'package', value => value === null ? null : stringValue(value)) } };
 }
+
 function selector(value: unknown): unknown[] {
   return arrayValue(value, step => {
     if (typeof step === 'string') return step;
@@ -181,6 +185,15 @@ export function automationBundle(value: unknown): AutomationBundle {
       return { id: stringValue(schedule.id), queueId: stringValue(schedule.queueId), enabled: booleanValue(schedule.enabled),
         weekdays: arrayValue(schedule.weekdays, value => boundedInteger(value, 0, 6)), localMinute: boundedInteger(schedule.localMinute, 0, 1439),
         timeZoneId: stringValue(schedule.timeZoneId), missedPolicy: 'skip' as const, ...optional(schedule, 'order', integerValue) };
+    }), emulatorGroups: arrayValue(row.emulatorGroups, value => {
+      const group = objectValue(value);
+      return { id: stringValue(group.id), vendor: enumValue(group.vendor, ['mumu', 'ldplayer', 'bluestacks', 'adb']),
+        displayName: stringValue(group.displayName), remark: stringValue(group.remark), order: integerValue(group.order) };
+    }), emulatorInstances: arrayValue(row.emulatorInstances, value => {
+      const instance = objectValue(value);
+      return { id: stringValue(instance.id), groupId: stringValue(instance.groupId), displayName: stringValue(instance.displayName),
+        remark: stringValue(instance.remark), order: integerValue(instance.order),
+        identification: emulatorIdentification(instance.identification) };
     }), attachments: arrayValue(row.attachments, value => {
       const attachment = objectValue(value);
       return { id: stringValue(attachment.id), path: stringValue(attachment.path), sha256: stringValue(attachment.sha256),

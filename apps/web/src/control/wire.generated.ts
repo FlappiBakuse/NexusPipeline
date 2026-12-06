@@ -67,6 +67,8 @@ export interface AutomationBundle {
   readonly queues: ReadonlyArray<AutomationRelationsQueue>;
   readonly schedules: ReadonlyArray<AutomationRelationsSchedule>;
   readonly attachments: ReadonlyArray<AutomationPathsAttachment>;
+  readonly emulatorGroups: ReadonlyArray<EmulatorCatalogGroup>;
+  readonly emulatorInstances: ReadonlyArray<EmulatorCatalogInstance>;
 }
 
 export interface AutomationPathsAttachment {
@@ -185,20 +187,16 @@ export interface AutomationScriptScriptLimits {
 export interface AutomationTarget {
   readonly kind: "pc" | "android";
   readonly launchByHost: boolean;
-  readonly waitSeconds: number;
+  readonly waitSeconds?: number;
   readonly forceCloseAtEnd: boolean;
   readonly pc?: AutomationTargetPc;
   readonly android?: AutomationTargetAndroid;
 }
 
 export interface AutomationTargetAndroid {
-  readonly driver: "genericAdb" | "mumu";
-  readonly emulator?: EmulatorTargetSelection;
-  readonly tool: AutomationPathsPortablePath;
-  readonly screenshotTool?: AutomationPathsPortablePath;
-  readonly endpoint: string;
-  readonly package: string;
-  readonly startArguments: ReadonlyArray<string>;
+  readonly emulatorInstanceId: string;
+  readonly waitSeconds: number;
+  readonly package?: string | null;
 }
 
 export interface AutomationTargetPc {
@@ -231,11 +229,25 @@ export interface ControlAutomationChange {
   readonly queues: ReadonlyArray<ControlAutomationChangeQueuesItem>;
   readonly schedules: ReadonlyArray<ControlAutomationChangeSchedulesItem>;
   readonly removed: ReadonlyArray<ControlAutomationChangeRemovedItem>;
+  readonly emulatorGroups?: ReadonlyArray<ControlAutomationChangeEmulatorGroupsItem>;
+  readonly emulatorInstances?: ReadonlyArray<ControlAutomationChangeEmulatorInstancesItem>;
+  readonly mergeEmulators?: ReadonlyArray<EmulatorCatalogCandidate>;
+  readonly restoreRemovedEmulators?: boolean;
 }
 
 export interface ControlAutomationChangeBindingsItem {
   readonly expectedRevision: number;
   readonly value: AutomationRelationsBinding;
+}
+
+export interface ControlAutomationChangeEmulatorGroupsItem {
+  readonly expectedRevision: number;
+  readonly value: EmulatorCatalogGroup;
+}
+
+export interface ControlAutomationChangeEmulatorInstancesItem {
+  readonly expectedRevision: number;
+  readonly value: EmulatorCatalogInstance;
 }
 
 export interface ControlAutomationChangeQueuesItem {
@@ -244,7 +256,7 @@ export interface ControlAutomationChangeQueuesItem {
 }
 
 export interface ControlAutomationChangeRemovedItem {
-  readonly kind: "root" | "script" | "user" | "binding" | "queue" | "schedule";
+  readonly kind: "root" | "script" | "user" | "binding" | "queue" | "schedule" | "emulatorGroup" | "emulatorInstance";
   readonly id: string;
   readonly expectedRevision: number;
 }
@@ -299,16 +311,16 @@ export interface ControlAutomationReorder {
   readonly version: 1;
   readonly operationId: string;
   readonly expectedCatalogRevision: number;
-  readonly kind: "script" | "user" | "queue";
+  readonly kind: "script" | "user" | "queue" | "emulatorGroup" | "emulatorInstance";
+  readonly groupId?: string;
   readonly ids: ReadonlyArray<string>;
 }
 
 export interface ControlEmulatorDiscover {
   readonly format: "nexus.control.emulator-discover";
   readonly version: 1;
-  readonly scriptId: string;
-  readonly expectedCatalogRevision: number;
-  readonly rootIds: ReadonlyArray<string>;
+  readonly expectedCatalogRevision?: number;
+  readonly rootIds?: ReadonlyArray<string>;
 }
 
 export interface ControlExtensionApply {
@@ -474,13 +486,38 @@ export interface ControlScriptSource {
   readonly purpose?: "edit";
 }
 
-export interface EmulatorTargetSelection {
-  readonly vendor: string;
-  readonly rootId: string;
-  readonly targetId: string;
-  readonly generation: string;
-  readonly extensionId: string;
-  readonly providerId: string;
+export interface EmulatorCatalogCandidate {
+  readonly vendor: "mumu" | "ldplayer" | "bluestacks";
+  readonly displayName: string;
+  readonly identification: EmulatorCatalogIdentification;
+}
+
+export interface EmulatorCatalogGroup {
+  readonly id: string;
+  readonly vendor: "mumu" | "ldplayer" | "bluestacks" | "adb";
+  readonly displayName: string;
+  readonly remark: string;
+  readonly order: number;
+}
+
+export interface EmulatorCatalogIdentification {
+  readonly extensionId?: string;
+  readonly providerId?: string;
+  readonly installPath?: string;
+  readonly nativeSelector?: string;
+  readonly targetId?: string;
+  readonly generation?: string;
+  readonly endpoint?: string;
+  readonly adbPath?: string;
+}
+
+export interface EmulatorCatalogInstance {
+  readonly id: string;
+  readonly groupId: string;
+  readonly displayName: string;
+  readonly remark: string;
+  readonly order: number;
+  readonly identification: EmulatorCatalogIdentification;
 }
 
 export interface ExecutionProviderResource {

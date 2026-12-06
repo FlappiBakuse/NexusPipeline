@@ -165,6 +165,7 @@ export class HostSnapshots {
   }
 
   private publishOrder(baseline: AutomationSnapshot, body: ControlAutomationReorder, accepted: number): void {
+    if (body.kind === 'emulatorGroup' || body.kind === 'emulatorInstance') return;
     const field = ({ script: 'scripts', user: 'users', queue: 'queues' } as const)[body.kind];
     const rows = baseline.bundle[field];
     const byId = new Map(rows.map(row => [row.id, row] as const));

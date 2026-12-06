@@ -19,7 +19,7 @@ export async function scriptCreationContract(fixture: HTMLElement, check: (value
   store.state.capabilities = { instanceId: 'script-fixture', hostVersion: '0.18.0', capabilities: ['extensions.read', 'automation.declare'] };
   store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: {
     format: 'nexus.automation', version: 1, bundleId: crypto.randomUUID(), createdAt: new Date().toISOString(),
-    roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], attachments: []
+    roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: []
   } } as never;
   const visible = ref(false), mount = document.createElement('section'); fixture.append(mount);
   const installed = ref<readonly ExtensionState[]>();
@@ -96,7 +96,7 @@ async function okwwPreviewContract(fixture: HTMLElement, check: (value: unknown,
     capabilities: ['extensions.read', 'configuration.read', 'automation.declare'] };
   store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: {
     format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions', bundleId: crypto.randomUUID(),
-    createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], attachments: []
+    createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: []
   } };
   const editor = new AutomationEditor(store, () => 'scripts', automationSession(store, 'scripts'));
   editor.createScript('okww');

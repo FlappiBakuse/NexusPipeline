@@ -50,16 +50,18 @@ function attachSortablePointer(list: HTMLElement, signal: AbortSignal,
     const prior = new DOMMatrix(getComputedStyle(drag.item).transform);
     drag.item.style.transform = `translate(${drag.left + dx - current.left + prior.m41}px,${drag.top + dy - current.top + prior.m42}px)`;
     const root = list.getRootNode() as Document | ShadowRoot;
+    let target = drag.item;
     for (const hit of root.elementsFromPoint(event.clientX, event.clientY)) {
       let item: Element | null = hit;
       while (item && item !== list && item.parentElement !== list) item = item.parentElement;
       if (!(item instanceof HTMLElement) || item === list || item === drag.item || !drag.members.has(item.dataset.itemId || '')) continue;
-      if (item !== drag.target) {
-        drag.target.removeAttribute('data-drop-target');
-        item.setAttribute('data-drop-target', '');
-        drag.target = item;
-      }
+      target = item;
       break;
+    }
+    if (target !== drag.target) {
+      drag.target.removeAttribute('data-drop-target');
+      if (target !== drag.item) target.setAttribute('data-drop-target', '');
+      drag.target = target;
     }
   }, { signal });
   list.addEventListener('pointerup', () => finish(true), { signal });
@@ -109,7 +111,7 @@ export class SortableList extends NexusElement {
   static readonly observedAttributes = elementAttributes('nexus-sortable-list');
   private readonly itemSlot: HTMLSlotElement;
   constructor() {
-    super('nexus-sortable-list', ':host{display:block}::slotted(*){display:block}::slotted([data-dragging]){box-shadow:0 12px 24px #0005;opacity:.92}::slotted([data-drop-target]){outline:2px solid var(--nx-color-accent);outline-offset:2px}', '<slot></slot>');
+    super('nexus-sortable-list', ':host{display:block}::slotted([data-dragging]){box-shadow:0 12px 24px #0005;opacity:.92}::slotted([data-drop-target]){outline:2px solid var(--nx-color-accent);outline-offset:2px}', '<slot></slot>');
     this.itemSlot = this.root.querySelector('slot')!;
   }
   protected connect(signal: AbortSignal): void {

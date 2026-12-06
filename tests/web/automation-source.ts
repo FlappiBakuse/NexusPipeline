@@ -26,9 +26,9 @@ async function templateReceiptCases(): Promise<string[]> {
   for (const mode of ['published', 'cancelled', 'accepted-then-published', 'lost-then-cancelled', 'quarantined'] as const) {
     const operationId = crypto.randomUUID(), key = 'template-draft';
     const body: ControlAutomationImport = { format: 'nexus.control.automation-import', version: 1, action: 'apply', operationId,
-      expectedRevision: 1, previewDigest: 'a'.repeat(64), roots: [], attachments: [],
+      expectedRevision: 1, previewDigest: 'a'.repeat(64), roots: [], emulatorGroups: [], emulatorInstances: [], attachments: [],
       bundle: { format: 'nexus.automation.bundle', version: 1, exportKind: 'scriptTemplate', bundleId: operationId,
-        createdAt: '2026-01-01T00:00:00Z', scripts: [script], users: [], bindings: [], roots: [], queues: [], schedules: [], attachments: [] } };
+        createdAt: '2026-01-01T00:00:00Z', scripts: [script], users: [], bindings: [], roots: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [] } };
     const submits: string[] = [], lookups: string[] = [], refreshed: number[] = [];
     const client = new ControlClient('http://127.0.0.1', async (input, init) => {
       const path = new URL(String(input)).pathname;
@@ -94,7 +94,7 @@ export async function sourceCases(): Promise<string[]> {
         revisions: [{ kind: 'script', id: scriptId, revision: 1 }],
         bundle: { format: 'nexus.automation.bundle', version: 1, bundleId: scriptId, createdAt: '2026-01-01T00:00:00Z',
           exportKind: 'definitions', roots: [{ id: 'root', kind: 'script', name: 'Root' }],
-          scripts: [script], users: [], bindings: [], queues: [], schedules: [], attachments: [] } };
+          scripts: [script], users: [], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [] } };
       const prepared = prepareScript(store, selectSource(store, script, candidate)).value;
       if (uncertain) {
         assert.deepEqual(prepared.configurationPaths.map(item => item.relative), ['config/account.json', 'state/progress.json']);

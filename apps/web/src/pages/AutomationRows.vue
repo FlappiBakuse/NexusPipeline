@@ -6,6 +6,10 @@ import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
 import ExtensionOutlet, { useSurfaceAvailability } from '../extensions/ExtensionOutlet.vue';
 import AccountAvatar from './AccountAvatar.vue';
+import AvatarStack from '../components/AvatarStack.vue';
+import OutcomeTrend from '../components/OutcomeTrend.vue';
+import type { OutcomeTrendState } from '../control/records';
+import { orderedBindings } from '../app/script-icon-preparation';
 import { locale, t } from '../app/locale';
 import { completionLabels } from './execution-plan';
 import type { AccountSummary } from '../control/automation';
@@ -25,6 +29,7 @@ const props = defineProps<{
   feedback?: { id: string; action: 'move' | 'avatar' | 'remove'; label: string };
   summaries: ReadonlyMap<string, AccountSummary>;
   summaryNow: number;
+  trend?: (id: string) => OutcomeTrendState;
 }>();
 const emit = defineEmits<{
   edit: [row: Row];
@@ -55,6 +60,23 @@ const avatars = computed(() => {
     return [row.id, loadedScriptIcon(script)];
   }));
 });
+const stacks = computed(() => {
+  const scripts = new Map(props.bundle.scripts.map(script => [script.id, script]));
+  const bindings = props.kind === 'users' ? orderedBindings(props.bundle) : undefined;
+  const users = new Map(props.bundle.users.map(user => [user.id, user]));
+  return new Map(props.rows.map(row => {
+    const general = users.get(row.id)?.bindingOverrides?.general;
+    const entries = 'scriptIds' in row
+      ? row.scriptIds.map((scriptId, index) => ({ id: scriptId + '/' + index, scriptId, dimmed: false }))
+      : (bindings?.get(row.id) ?? []).map(binding =>
+        ({ id: binding.id, scriptId: binding.scriptId, dimmed: !(general?.syncEnabled ? general.enabled : binding.enabled) }));
+    return [row.id, entries.flatMap(({ id, scriptId, dimmed }, index) => {
+      const script = scripts.get(scriptId);
+      return script ? [{ id, name: script.name, fallback: initial(script.name), dimmed,
+        image: index < 5 ? loadedScriptIcon(script) : undefined }] : [];
+    })];
+  }));
+});
 const scriptExtensions = computed(() => new Map(props.scriptCatalog?.map(item => [item.extensionId, item])));
 // The catalog receipt preserves unchanged rows. Include each input rendered outside the row itself.
 function rowDependencies(row: Row): unknown[] {
@@ -63,10 +85,11 @@ function rowDependencies(row: Row): unknown[] {
   if (isUser(row)) {
     const summary = props.summaries.get(row.id);
     return [...shared, props.store.can('automation.write'), props.store.state.automation?.catalogRevision,
-      revisions.value.get(row.id), bindingCounts.value.get(row.id), summary, summary?.nextRunAt && props.summaryNow];
+      revisions.value.get(row.id), bindingCounts.value.get(row.id), stacks.value.get(row.id), summary, summary?.nextRunAt && props.summaryNow];
   }
-  if ('scriptIds' in row) return [...shared, avatars.value.get(row.id), props.bundle.schedules];
-  return [...shared, avatars.value.get(row.id), !!props.scriptCatalog, row.extensionId && scriptExtensions.value.get(row.extensionId)];
+  if ('scriptIds' in row) return [...shared, avatars.value.get(row.id), stacks.value.get(row.id), props.bundle.schedules];
+  return [...shared, avatars.value.get(row.id), props.trend?.(row.id), !!props.scriptCatalog,
+    row.extensionId && scriptExtensions.value.get(row.extensionId)];
 }
 function scriptTypeBadge(script: ScriptDraft): Badge {
   if (script.kind === 'generic') return { label: t('通用脚本'), tone: 'neutral' };
@@ -147,54 +170,61 @@ async function openSummary(row: Row): Promise<void> {
 
 <template>
   <nexus-sortable-list
-    class="automation-rows"
+    class="automation-rows entity-card-grid"
     :class="kind"
     :ids.prop="ids"
     :disabled.prop="locked"
     :inert="committing"
     @nexus-reorder="emit('reorder', $event.detail.ids, $event.detail.itemId)"
   >
-    <article v-for="row in rows" :key="row.id" v-memo="rowDependencies(row)" :data-item-id="row.id" class="automation-row">
-      <nexus-drag-handle :item-id="row.id" :label="t('拖动或使用方向键排序')" :disabled.prop="controlsLocked" />
-      <div v-if="kind === 'users' && isUser(row)" class="avatar-feedback">
-        <AccountAvatar
-          :user="row"
-          :disabled="controlsLocked || !store.can('automation.write')"
-          :revision="revisions.get(row.id) || 0"
-          :catalog-revision="store.state.automation?.catalogRevision || 0"
-          @change="(user, revision, catalogRevision) => emit('avatar', user, revision, catalogRevision)"
-          @error="emit('error', $event)"
-        />
-        <span v-if="feedback?.id === row.id && feedback.action === 'avatar'" class="row-feedback avatar-status">{{ feedback.label }}</span>
-      </div>
-      <span v-else class="script-avatar" aria-hidden="true">
-        <img v-if="avatars.get(row.id)" :src="avatars.get(row.id)" alt="" />
-        <template v-else>{{ initial(row.name) }}</template>
-      </span>
-      <div class="row-main">
-        <h2 class="entity-card-name">{{ row.name }}</h2>
-        <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="row-feedback">{{ feedback.label }}</span>
-        <div class="row-meta">
-          <button v-if="kind === 'users'" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
-            <nexus-badge :label="t('专项任务') + ' · ' + t(summaries.has(row.id) ? summaryLabels[summaries.get(row.id)!.summaryReason] : '不可读取')"
-              :tone="tones[summaries.get(row.id)?.summaryTone || 'muted']" />
-          </button>
-          <nexus-badge v-if="kind === 'users' && summaries.get(row.id)?.activeCount" tone="info"
-            :label="t('运行中') + ' · ' + summaries.get(row.id)!.activeCount" />
-          <nexus-badge
-            v-for="(badge, index) in badges(row)"
-            :key="index"
-            :label="badge.label"
-            :tone="badge.tone"
+    <article v-for="row in rows" :key="row.id" v-memo="rowDependencies(row)" :data-item-id="row.id" class="automation-row entity-card">
+      <div class="entity-card-top">
+        <nexus-drag-handle :item-id="row.id" :label="t('拖动或使用方向键排序')" :disabled.prop="controlsLocked" />
+        <div v-if="kind === 'users' && isUser(row)" class="avatar-feedback">
+          <AccountAvatar
+            :user="row"
+            :disabled="controlsLocked || !store.can('automation.write')"
+            :revision="revisions.get(row.id) || 0"
+            :catalog-revision="store.state.automation?.catalogRevision || 0"
+            @change="(user, revision, catalogRevision) => emit('avatar', user, revision, catalogRevision)"
+            @error="emit('error', $event)"
           />
-          <ExtensionOutlet
-            v-if="hasBadgeSurface"
-            :target="badgeSurface"
-            :store="store"
-            :visible="visible"
-            :entity-id="row.id"
-          />
+          <span v-if="feedback?.id === row.id && feedback.action === 'avatar'" class="row-feedback avatar-status">{{ feedback.label }}</span>
         </div>
+        <span v-else class="script-avatar entity-card-avatar" aria-hidden="true">
+          <img v-if="avatars.get(row.id)" :src="avatars.get(row.id)" alt="" />
+          <template v-else>{{ initial(row.name) }}</template>
+        </span>
+        <div class="row-main entity-card-copy">
+          <h2 class="entity-card-name">{{ row.name }}</h2>
+          <p v-if="isUser(row) && row.notes">{{ row.notes }}</p>
+          <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="row-feedback">{{ feedback.label }}</span>
+          <div class="row-meta entity-card-meta">
+            <button v-if="kind === 'users'" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
+              <nexus-badge :label="t('专项任务') + ' · ' + t(summaries.has(row.id) ? summaryLabels[summaries.get(row.id)!.summaryReason] : '不可读取')"
+                :tone="tones[summaries.get(row.id)?.summaryTone || 'muted']" />
+            </button>
+            <nexus-badge v-if="kind === 'users' && summaries.get(row.id)?.activeCount" tone="info"
+              :label="t('运行中') + ' · ' + summaries.get(row.id)!.activeCount" />
+            <nexus-badge
+              v-for="(badge, index) in badges(row)"
+              :key="index"
+              :label="badge.label"
+              :tone="badge.tone"
+            />
+            <ExtensionOutlet
+              v-if="hasBadgeSurface"
+              :target="badgeSurface"
+              :store="store"
+              :visible="visible"
+              :entity-id="row.id"
+            />
+          </div>
+        </div>
+      </div>
+      <div class="entity-card-middle">
+        <OutcomeTrend v-if="kind === 'scripts'" :series="trend?.(row.id) ?? 'unavailable'" />
+        <AvatarStack v-else :items="stacks.get(row.id) || []" />
       </div>
       <div class="entity-card-actions">
         <nexus-icon-button :icon="kind === 'users' ? 'user' : 'edit'" :disabled.prop="controlsLocked"
@@ -212,64 +242,12 @@ async function openSummary(row: Row): Promise<void> {
 </template>
 
 <style scoped>
-.automation-rows { display: block; }
 .avatar-feedback { position: relative; }
 .avatar-status { position: absolute; inset-block-start: 100%; inset-inline-start: 0; white-space: nowrap; }
 .row-feedback { color: var(--muted); font-size: 12px; }
-.automation-row + .automation-row { margin-block-start: 14px; }
-.automation-row {
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-lg);
-  background: var(--panel);
-  display: flex;
-  min-height: 80px;
-  gap: 8px;
-  align-items: center;
-  padding: 12px;
-  box-shadow: var(--nx-surface-shadow);
-}
 .automation-row:nth-child(n + 20) {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 56px;
-}
-nexus-drag-handle {
-  flex: none;
-  width: 24px;
-}
-.row-main {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-.scripts .row-main,
-.queues .row-main {
-  gap: 6px;
+  contain-intrinsic-block-size: auto 150px;
 }
 .summary-link { border: 0; background: transparent; padding: 0; min-height: 0; min-width: 0; max-width: 100%; box-shadow: none; }
-.row-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.script-avatar {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  flex: none;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-compact);
-  background: var(--content-control);
-  color: var(--accent);
-  font-weight: 750;
-  box-shadow: var(--nx-surface-shadow);
-}
-.script-avatar img { width: 36px; height: 36px; object-fit: contain; }
-@media (max-width: 600px) {
-  .automation-row { gap: 6px; padding-inline: 8px; }
-}
 </style>

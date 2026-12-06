@@ -1,9 +1,7 @@
 import { createApp, h, ref } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
-import { errorMessage } from '../../apps/web/src/app/locale';
 import { createStore } from '../../apps/web/src/app/store';
 import PageActions from '../../apps/web/src/components/PageActions.vue';
-import FormSelect from '../../apps/web/src/components/FormSelect';
 import { ControlClient, ControlFailure } from '../../apps/web/src/control/client';
 import type { AutomationBundle, ControlAutomationChange } from '../../apps/web/src/control/wire.generated';
 import AutomationPage from '../../apps/web/src/pages/AutomationPage.vue';
@@ -18,7 +16,7 @@ type Store = ReturnType<typeof createStore>;
 type Script = AutomationBundle['scripts'][number];
 const emptyBundle: AutomationBundle = { format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions',
   bundleId: crypto.randomUUID(), createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [],
-  queues: [], schedules: [], attachments: [] };
+  queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [] };
 
 function mountPage(parent: HTMLElement, store: Store, kind: 'users' | 'scripts' | 'queues') {
   const holder = document.createElement('section');
@@ -201,9 +199,14 @@ async function queueAvatar(parent: HTMLElement, check: Check) {
     await prepareExtensionIcons(client, ['baah', 'bettergi'].map(extensionId => ({ extensionId, installedRevision: 1 })),
       new AbortController().signal, undefined); await settle();
     const avatar = () => holder.querySelector<HTMLImageElement>('.automation-row .script-avatar img');
+    const stack = () => [...holder.querySelectorAll<HTMLImageElement>('.avatar-stack img')].map(item => item.getAttribute('src'));
     check(avatar()?.getAttribute('src') === extensionIcon('baah'), 'a queue shows the icon of its first script instance');
+    check(stack().join(',') === [extensionIcon('baah'), extensionIcon('bettergi')].join(','),
+      'the queue avatar stack displays icons in execution order');
     publish([secondId, firstId]); await settle();
     check(avatar()?.getAttribute('src') === extensionIcon('bettergi'), 'reordering the queue changes its icon to its new first script');
+    check(stack().join(',') === [extensionIcon('bettergi'), extensionIcon('baah')].join(','),
+      'the memoized queue card updates its execution-order stack');
     publish([]); await settle();
     check(!avatar() && holder.querySelector('.script-avatar')?.textContent?.trim() === '👩‍💻',
       'an empty queue shows the first visible character of its own name');
@@ -398,78 +401,40 @@ async function activeBindingRemoval(parent: HTMLElement, check: Check) {
   } finally { dispose(); }
 }
 
-async function emulatorDiscovery(parent: HTMLElement, check: Check): Promise<void> {
-  const rootId = crypto.randomUUID();
-  const diagnostic = 'emulator_adb_mapping_missing';
+async function emulatorSelection(parent: HTMLElement, check: Check): Promise<void> {
+  const rootId = crypto.randomUUID(), instanceId = crypto.randomUUID(), groupId = crypto.randomUUID();
   const script: Script = { id: crypto.randomUUID(), name: 'Fixture script', kind: 'generic', rootId,
     executable: { rootId, relative: 'script.exe' }, arguments: [], configurationPaths: [], logPaths: [], adapterResources: [],
     limits: { maximumAttempts: 1, stallTimeoutSeconds: 60, totalTimeoutSeconds: 600 }, updateConfigurationAtFinish: false,
     judgement: { language: 'keywords', successKeywords: [], failureKeywords: [] },
-    target: { kind: 'android', launchByHost: false, forceCloseAtEnd: false, waitSeconds: 0,
-      android: { driver: 'genericAdb', tool: { rootId, relative: 'adb.exe' }, endpoint: '127.0.0.1:5555', package: 'fixture.game',
-        startArguments: [] } } };
+    target: { kind: 'android', launchByHost: false, forceCloseAtEnd: false,
+      android: { emulatorInstanceId: '', waitSeconds: 30 } } };
   const edited = ref(script);
-  let respond: ((response: Response) => void) | undefined, owner: AbortSignal | undefined;
-  let reads = 0;
-  const targets = (name: string) => Response.json({ catalogRevision: 2,
-    roots: [{ id: rootId, path: 'D:/fixture', name: 'Root', isDeclared: true }],
-    targets: ['provider-a', 'provider-b'].map(extensionId => ({
-      name, endpoint: '127.0.0.1:5555', adb: { rootId, relativePath: 'adb.exe' },
-      selection: { vendor: 'fixture', rootId, targetId: 'a'.repeat(64), generation: 'b'.repeat(64), extensionId, providerId: 'devices' }
-    })),
-    diagnostics: [{ code: diagnostic }] });
-  const client = new ControlClient(location.origin, async (_url, init) => {
-    reads++;
-    if (reads === 1 || reads === 3) {
-      owner = init?.signal ?? undefined;
-      return new Promise(resolve => { respond = resolve; });
-    }
-    return targets(reads === 2 ? 'current_discovery' : 'current_generation');
-  });
-  const store = createStore(client);
-  store.state.capabilities = { instanceId: 'original', hostVersion: '0.18.0', capabilities: ['automation.read'] };
-  store.state.automation = { catalogRevision: 1, roots: [], revisions: [],
-    bundle: { ...emptyBundle, scripts: [script], roots: [{ id: rootId, kind: 'script', name: 'Root' }] } };
+  let requests = 0;
+  const store = createStore(new ControlClient(location.origin, async () => {
+    requests++;
+    return Response.json({});
+  }));
+  store.state.capabilities = { instanceId: 'emulator-editor', hostVersion: '0.18.0', capabilities: ['automation.read'] };
+  store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: emptyBundle };
   const holder = document.createElement('section'); parent.append(holder);
   const app = createApp({ render: () => h(EmulatorFields, { store, modelValue: edited.value,
-    'onUpdate:modelValue': (value: Script) => { edited.value = value; } }) }).component('FormSelect', FormSelect);
+    'onUpdate:modelValue': (value: Script) => { edited.value = value; } }) });
   app.mount(holder);
   try {
-    const discover = holder.querySelector('button')!;
-    discover.click(); await settle();
-    check(!!respond && !!owner && discover.disabled, 'emulator discovery retains its pending read');
-    store.state.automation = { ...store.state.automation, catalogRevision: 2 };
-    store.state.capabilities = { ...store.state.capabilities, instanceId: 'replacement' };
+    const select = holder.querySelector('select')!;
+    check(select.required && select.options[0]?.text.includes('请先在模拟器管理'), 'empty Android selection directs users to emulator management');
+    store.state.automation = { ...store.state.automation, bundle: { ...emptyBundle,
+      emulatorGroups: [{ id: groupId, vendor: 'adb', displayName: 'Test connections', remark: '', order: 0 }],
+      emulatorInstances: [{ id: instanceId, groupId, displayName: 'Remote fixture', remark: '', order: 0,
+        identification: { endpoint: '192.168.20.11:5555' } }] } };
     await settle();
-    check(owner?.aborted && !discover.disabled, 'switching emulator scope cancels the prior discovery');
-    discover.click();
-    respond?.(Response.json({ code: 'obsolete_discovery' }, { status: 500 }));
-    await settle();
-    check(!store.state.error && holder.querySelector<UiElement<'nexus-toast'>>('nexus-toast')?.message === errorMessage(diagnostic),
-      'a late emulator failure cannot obscure the current discovery diagnostic');
-    const select = () => holder.querySelectorAll<UiElement<'nexus-select'>>('nexus-select')[1]!;
-    const choices = () => select().options;
-    check(choices().some(item => item.label.includes('current_discovery')), 'emulator discovery makes its instance selectable');
-    const first = choices().find(item => item.label.includes('provider-a / devices'));
-    const second = choices().find(item => item.label.includes('provider-b / devices'));
-    check(!!first && !!second && first.id !== second.id, 'overlapping emulator instances have distinct provider choices');
-    if (second) select().dispatchEvent(new CustomEvent('nexus-change', { detail: { value: second.id } }));
-    await settle();
-    check(edited.value.target?.android?.emulator?.extensionId === 'provider-b' &&
-      edited.value.target.android.emulator.providerId === 'devices' &&
-      holder.querySelector('p')?.textContent?.includes('provider-b / devices'),
-    'selecting a provider binds both IDs and identifies it in the saved summary');
-    discover.click(); await settle();
-    store.state.events = { extensionGeneration: 'new-provider' };
-    await settle();
-    check(owner?.aborted && choices().length === 1 && !discover.disabled,
-      'changing only the emulator provider generation cancels its pending read and removes old options');
-    discover.click();
-    respond?.(targets('obsolete_generation'));
-    await settle();
-    check(reads === 4 && choices().some(item => item.label.includes('current_generation')) &&
-      !choices().some(item => item.label.includes('obsolete_generation')),
-      'a late successful reply can only publish options from the current emulator provider generation');
+    check(select.querySelector('optgroup')?.label.includes('Test connections') && select.options[1]?.text.includes('ADB 5555'),
+      'the instance selection groups registered endpoints and displays the port');
+    select.value = instanceId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    check(requests === 0 && edited.value.target?.android?.emulatorInstanceId === instanceId &&
+      edited.value.target.android.package === undefined, 'selection stores only the managed instance and leaves package optional');
   } finally { app.unmount(); store.dispose(); holder.remove(); }
 }
 
@@ -561,7 +526,7 @@ export async function automationPageContract(parent: HTMLElement, check: Check):
   await accountFailure(parent, record);
   await accountDelete(parent, record);
   await bindingEditorFailure(parent, record);
-  await emulatorDiscovery(parent, record);
+  await emulatorSelection(parent, record);
   await activeBindingRemoval(parent, record);
   if (failures.length) throw new Error(failures.join('\n'));
 }

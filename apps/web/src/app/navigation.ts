@@ -6,6 +6,7 @@ export type PageId =
   | 'queues'
   | 'scripts'
   | 'users'
+  | 'emulators'
   | 'history'
   | 'plugins'
   | 'notifications'
@@ -18,6 +19,7 @@ export const navigation = [
   ['queues', '计划与队列', 'Schedules & queues', '☷'],
   ['scripts', '脚本库', 'Scripts', '⌘'],
   ['users', '账号与配置', 'Accounts & configuration', '♙'],
+  ['emulators', '模拟器管理', 'Emulators', '▣'],
   ['history', '运行历史', 'Run history', '◷'],
   ['plugins', '插件中心', 'Plugins', '◇'],
   ['notifications', '通知', 'Notifications', '♧'],
@@ -36,6 +38,7 @@ export const pageMeta: Record<string, { description: string }> = {
   queues: { description: '把多个脚本串成一个可重复执行的工作流。' },
   scripts: { description: '管理脚本入口、用户配置和运行策略。' },
   users: { description: '统一管理用户头像、脚本绑定、运行优先级和通知设置。' },
+  emulators: { description: '登记安卓模拟器、多开实例和 ADB 连接，供脚本选择。' },
   history: { description: '按日期与账号查阅运行结果、完整日志和截图。' },
   plugins: { description: '查看本地插件并管理启用状态。' },
   notifications: {
@@ -49,6 +52,9 @@ registerMessages({
   'Webhook 密钥': 'Webhook secret',
   工作空间: 'Workspace',
   管理: 'Management',
+  模拟器管理: 'Emulators',
+  '登记安卓模拟器、多开实例和 ADB 连接，供脚本选择。':
+    'Register Android emulators, instances, and ADB connections for scripts.',
   扩展与系统: 'Extensions & system',
   调度中心: 'Scheduler',
   调度队列: 'Schedule queues',

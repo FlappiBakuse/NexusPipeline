@@ -36,19 +36,19 @@ function updateLimit(key: keyof Script['limits'], value: number): void {
   update('limits', { ...props.modelValue.limits,
     [key]: key === 'maximumAttempts' ? value : Math.round(value * 60) });
 }
-function path(key: Exclude<keyof ScriptPaths, 'judgeLanguage' | 'emulatorRoot'>, value: string): void {
+function path(key: Exclude<keyof ScriptPaths, 'judgeLanguage'>, value: string): void {
   if (key !== 'root' && ['executable', 'configuration', 'logs', 'arguments'].includes(key) && !rootReady.value) return;
   paths.value[key] = value;
   if (key === 'root' && scriptRootValid(value) && props.store.drafts.has(templateKey(props.modelValue.id))) {
     const root = value.trim().replace(/[\\/]$/, '');
     const absolute = (path: string) => !path.trim() || /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)
       ? path : root + '\\' + path.replace(/\//g, '\\');
-    for (const field of ['executable', 'configuration', 'logs', 'gamePath', 'androidTool'] as const)
+    for (const field of ['executable', 'configuration', 'logs', 'gamePath'] as const)
       paths.value[field] = paths.value[field].split(/\r?\n/).map(absolute).join('\n');
   }
   props.store.dirty.add(scriptPathKey(props.modelValue.id));
 }
-async function browse(key: Exclude<keyof ScriptPaths, 'judgeLanguage' | 'emulatorRoot'>, kind: 'file' | 'folder'): Promise<void> {
+async function browse(key: Exclude<keyof ScriptPaths, 'judgeLanguage'>, kind: 'file' | 'folder'): Promise<void> {
   if (key !== 'root' && !rootReady.value) return;
   const root = paths.value.root;
   const selected = await choosePath(kind);

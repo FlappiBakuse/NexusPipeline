@@ -54,8 +54,8 @@ const serviceAddress = computed(() => {
 });
 const groups = [
   { label: '工作空间', pages: navigation.slice(0, 3) },
-  { label: '管理', pages: navigation.slice(3, 6) },
-  { label: '扩展与系统', pages: navigation.slice(6) }
+  { label: '管理', pages: navigation.slice(3, 7) },
+  { label: '扩展与系统', pages: navigation.slice(7) }
 ];
 
 watch(

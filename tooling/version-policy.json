@@ -154,7 +154,7 @@
       "value": "1",
       "affected": ["Versioned data read or written by apps/web/src/pages/EmulatorFields.vue"],
       "selectors": [
-        {"path": "apps/web/src/pages/EmulatorFields.vue", "pattern": "\\bversion:\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [45]}
+        {"path": "apps/web/src/control/emulators.ts", "pattern": "\\bversion:\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [33]}
       ]
     },
     {
@@ -304,7 +304,7 @@
       "value": "1",
       "affected": ["Versioned data read or written by apps/web/src/control/schemas.generated.ts"],
       "selectors": [
-        {"path": "apps/web/src/control/schemas.generated.ts", "pattern": "\"version\":\\s*\\{\\s*\"const\":\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [302,1325,1542,1628,1673,1709,1904,2146,2539,2915,3395,3805], "contexts": [[""," }, \"bundleI"],["-change\" }, ",""],["-import\" }, ",""],["reorder\" }, ",""],[""," }, \"scriptI"],["n-apply\" }, ",""],["ettings\" }, ",""],["ion-command\" }, ",""],["ect-command\" }, ",""],["-source\" }, ",""],[""," }, \"extensi"],[""," }, \"directi"]]}
+        {"path": "apps/web/src/control/schemas.generated.ts", "pattern": "\"version\":\\s*\\{\\s*\"const\":\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [302,1325,1542,1628,1730,1709,1904,2146,2539,2915,3395,3805], "contexts": [[""," }, \"bundleI"],["-change\" }, ",""],["-import\" }, ",""],["reorder\" }, ",""],["emulator-discover\" }, "," }, \"expectedCatalogRevision\""],["n-apply\" }, ",""],["ettings\" }, ",""],["ion-command\" }, ",""],["ect-command\" }, ",""],["-source\" }, ",""],[""," }, \"extensi"],[""," }, \"directi"]]}
       ]
     },
     {
@@ -384,7 +384,7 @@
       "value": "1",
       "affected": ["Versioned data read or written by apps/web/src/control/wire.generated.ts"],
       "selectors": [
-        {"path": "apps/web/src/control/wire.generated.ts", "pattern": "\\bversion:\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [59,224,277,299,308,316,338,398,443,469,511,611], "contexts": [["","; readonly b"],["ange\"; readonly ",""],["port\"; readonly ",""],["rder\"; readonly ",""],["","; readonly s"],["pply\"; readonly ",""],["ings\"; readonly ",""],["","; readonly action: \"save"],["","; readonly action: \"cont"],["t-source\"; readonly ",""],["","; readonly e"],["","; readonly d"]]}
+        {"path": "apps/web/src/control/wire.generated.ts", "pattern": "\\bversion:\\s*(?P<value>-?\\d+(?:\\.\\d+)*(?:-[a-zA-Z0-9.-]+)?)(?![\\w.])", "lines": [59,224,277,299,321,316,338,398,443,469,548,611], "contexts": [["","; readonly b"],["ange\"; readonly ",""],["port\"; readonly ",""],["rder\"; readonly ",""],["emulator-discover\"; readonly ","; readonly expectedCatalogRevision"],["pply\"; readonly ",""],["ings\"; readonly ",""],["","; readonly action: \"save"],["","; readonly action: \"cont"],["t-source\"; readonly ",""],["","; readonly extensionId"],["","; readonly d"]]}
       ]
     },
     {
@@ -1117,7 +1117,7 @@
         {"path": "apps/web/src/pages/CompletionNotice.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [70]},
         {"path": "apps/web/src/pages/DashboardPage.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [71,108], "contexts": [["","/execution/a"],["","/records/sum"]]},
         {"path": "apps/web/src/pages/DispatchPage.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [126,201,210], "contexts": [["","/execution/p"],["","/execution/a"],["","/records/' +"]]},
-        {"path": "apps/web/src/pages/EmulatorFields.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [51]},
+        {"path": "apps/web/src/control/emulators.ts", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [36]},
         {"path": "apps/web/src/pages/HistoryDetail.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [52]},
         {"path": "apps/web/src/pages/HistoryIndex.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [105]},
         {"path": "apps/web/src/pages/HistoryPage.vue", "pattern": "(?<=[\"'])/?control/v(?P<value>\\d+)(?=[/\"'])", "lines": [78,138], "contexts": [["","/records/sum"],["","/records?' +"]]},

@@ -125,3 +125,31 @@ export function historyDisplay(value: unknown, runId: string): HistoryDisplay {
       return { stepId: stringValue(step.stepId), scriptName: stringValue(step.scriptName) }; }),
     maximumAttempts: boundedInteger(row.maximumAttempts, 1, 99), startedAt: nullableDate(row.startedAt), attempts };
 }
+
+export interface OutcomeSeries {
+  dates: readonly string[];
+  succeeded: readonly number[];
+  failed: readonly number[];
+}
+
+export type OutcomeTrendState = OutcomeSeries | 'loading' | 'unavailable';
+
+export function dailyOutcomes(value: unknown, idKey: 'scriptId' | 'taskId'): ReadonlyMap<string, OutcomeSeries> {
+  const row = objectValue(value);
+  stringValue(row.timeZone);
+  const dates = arrayValue(row.dates, stringValue);
+  if (dates.length !== 15 || dates.some((date, index) => !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      (index > 0 && date <= dates[index - 1]!))) throw new TypeError('daily_outcome_dates_invalid');
+  const counts = (value: unknown) => {
+    const numbers = arrayValue(value, item => boundedInteger(item, 0, Number.MAX_SAFE_INTEGER));
+    if (numbers.length !== dates.length) throw new TypeError('daily_outcome_counts_invalid');
+    return numbers;
+  };
+  const items = arrayValue(row.items, value => {
+    const item = objectValue(value);
+    return [stringValue(item[idKey]), { dates, succeeded: counts(item.succeeded), failed: counts(item.failed) }] as const;
+  });
+  const map = new Map(items);
+  if (map.size !== items.length) throw new TypeError('daily_outcome_identity_invalid');
+  return map;
+}

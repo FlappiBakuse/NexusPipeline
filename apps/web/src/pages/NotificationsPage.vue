@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { observationLabel, usePendingObservation } from './pending-observation';
 import { createIdentity } from '../control/identity';
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import type { AppStore } from '../app/store';
 import { ControlFailure, objectValue } from '../control/client';
 import type { ControlNotificationCommand } from '../control/wire.generated';
@@ -10,6 +10,8 @@ import { notificationEditorPort } from './notification-commands';
 import ModalTransition from '../components/ModalTransition.vue';
 import { copyDraft } from '../app/editor-drafts';
 import { t } from '../app/locale';
+import OutcomeTrend from '../components/OutcomeTrend.vue';
+import { useOutcomeTrends } from './outcome-trends';
 import './notification-messages';
 import {
   notificationCatalog,
@@ -21,6 +23,8 @@ import {
 
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 const catalog = ref<NotificationCatalog | null>(null);
+const trend = useOutcomeTrends(props.store, 'notifications',
+  () => props.visible && !!catalog.value?.tasks.length, () => catalog.value?.revision);
 const loading = ref(false);
 const loadError = ref('');
 const editor = ref(false);
@@ -258,7 +262,7 @@ async function remove(): Promise<void> {
   const saved = await command('delete', { taskId: task.id, expectedTaskRevision: task.revision });
   if (saved || session.pending) deleting.value = null;
 }
-async function reorder(ids: string[], itemId: string): Promise<void> {
+async function reorder(ids: string[], itemId: string, list: EventTarget | null): Promise<void> {
   const order = new Set(ids);
   if (
     !catalog.value ||
@@ -269,7 +273,10 @@ async function reorder(ids: string[], itemId: string): Promise<void> {
     return;
   if (session.busy || session.pending || catalog.value.tasks.every((task, i) => task.id === ids[i])) return;
   session.movedId = itemId;
+  const handle = (list as HTMLElement | null)?.querySelector<HTMLElement>('nexus-drag-handle[item-id="' + CSS.escape(itemId) + '"]:focus-within');
   await command('reorder', { order: ids });
+  await nextTick();
+  if (props.visible && handle?.isConnected && document.activeElement === document.body) handle.focus({ preventScroll: true });
 }
 </script>
 
@@ -311,31 +318,35 @@ async function reorder(ids: string[], itemId: string): Promise<void> {
     <nexus-spinner v-if="loading && !catalog" :label="t('通知任务加载中…')" />
     <nexus-sortable-list
       v-else-if="catalog && catalog.tasks.length"
-      class="task-list"
+      class="task-list entity-card-grid"
       :aria-label="t('通知任务')"
       :ids.prop="catalog.tasks.map((task) => task.id)"
       :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
-      @nexus-reorder="reorder($event.detail.ids, $event.detail.itemId)"
+      @nexus-reorder="reorder($event.detail.ids, $event.detail.itemId, $event.currentTarget)"
     >
-      <article v-for="task in catalog.tasks" :key="task.id" class="task" :data-item-id="task.id">
-        <nexus-drag-handle
-          :item-id="task.id"
-          :label="t('拖拽排序')"
-          :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
-        />
-        <span class="avatar" aria-hidden="true">{{ task.name.slice(0, 1) }}</span>
-        <div class="copy">
-          <h2 class="entity-card-name">{{ task.name }}</h2>
-          <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)"
-            role="status">{{ observation === 'idle' ? t(session.pending.action === 'reorder' ? '正在保存顺序…' : '删除中…') : observationLabel(observation) }}</p>
-          <div class="badges">
-            <nexus-badge :label="task.kind === 'smtp' ? 'SMTP' : 'Webhook'" />
-            <nexus-badge
-              :label="t(task.isEnabled ? '已启用' : '已停用')"
-              :tone="task.isEnabled ? 'success' : 'neutral'"
-            />
+      <article v-for="task in catalog.tasks" :key="task.id" class="task entity-card" :data-item-id="task.id">
+        <div class="entity-card-top">
+          <nexus-drag-handle
+            :item-id="task.id"
+            :label="t('拖拽排序')"
+            :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
+          />
+          <span class="avatar entity-card-avatar" aria-hidden="true">{{ task.name.slice(0, 1) }}</span>
+          <div class="copy entity-card-copy">
+            <h2 class="entity-card-name">{{ task.name }}</h2>
+            <p v-if="task.remark">{{ task.remark }}</p>
+            <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)"
+              role="status">{{ observation === 'idle' ? t(session.pending.action === 'reorder' ? '正在保存顺序…' : '删除中…') : observationLabel(observation) }}</p>
+            <div class="badges entity-card-meta">
+              <nexus-badge :label="task.kind === 'smtp' ? 'SMTP' : 'Webhook'" />
+              <nexus-badge
+                :label="t(task.isEnabled ? '已启用' : '已停用')"
+                :tone="task.isEnabled ? 'success' : 'neutral'"
+              />
+            </div>
           </div>
         </div>
+        <div class="entity-card-middle"><OutcomeTrend :series="trend(task.id)" /></div>
         <div class="entity-card-actions">
           <nexus-icon-button icon="edit" :label="t('编辑通知')"
             :disabled.prop="session.busy || !!session.pending || !store.can('notifications.write')"
@@ -387,80 +398,5 @@ async function reorder(ids: string[], itemId: string): Promise<void> {
   display: grid;
   gap: 16px;
   min-width: 0;
-}
-.task-list {
-  display: grid;
-  gap: 14px;
-}
-.task {
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-lg);
-  background: var(--panel);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 80px;
-  padding: 12px;
-  box-shadow: var(--nx-surface-shadow);
-}
-.avatar {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-compact);
-  background: var(--accent-soft);
-  color: var(--accent);
-  box-shadow: var(--nx-surface-shadow);
-}
-.copy {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  padding-left: 4px;
-}
-.badges {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-@media (max-width: 600px) {
-  .task { gap: 6px; padding-inline: 8px; }
-}
-
-.channel-choices {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.channel-choices > button {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-  min-height: 88px;
-  padding: 16px;
-  text-align: left;
-  background: transparent;
-}
-.channel-choices > button:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.channel-choices strong {
-  font-size: 15px;
-}
-.channel-choices span {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 400;
-}
-@media (max-width: 600px) {
-  .channel-choices {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

@@ -8,7 +8,9 @@ export class ControlFailure extends Error {
     readonly correlationId: string | undefined,
     readonly operationId: string | undefined,
     readonly uncertain: boolean,
-    options?: ErrorOptions
+    options?: ErrorOptions,
+    readonly referencingScripts?: readonly { id: string; name: string }[],
+    readonly totalCount?: number
   ) {
     super(code, options);
   }
@@ -199,11 +201,18 @@ export class ControlClient {
     const uncertain = isWrite && response.status >= 500;
     try {
       const value = objectValue(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 65536))));
+      const code = stringValue(value.code);
+      const scripts = code === 'emulator_in_use' && Array.isArray(value.referencingScripts)
+        ? value.referencingScripts.flatMap(item => item && typeof item.id === 'string' && typeof item.name === 'string'
+          ? [{ id: item.id as string, name: item.name as string }] : [])
+        : undefined;
       return new ControlFailure(
         response.status,
-        stringValue(value.code),
+        code,
         optionalString(value.correlationId),
-        operationId, uncertain
+        operationId, uncertain, undefined, scripts,
+        code === 'emulator_in_use' && typeof value.totalCount === 'number' && Number.isSafeInteger(value.totalCount)
+          ? value.totalCount : undefined
       );
     } catch {
       return new ControlFailure(response.status, 'control_request_failed', undefined, operationId, uncertain);

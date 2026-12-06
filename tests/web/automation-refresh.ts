@@ -161,7 +161,7 @@ function controlledHost(plugins = false) {
         if (revision > 1) { requested.resolve(); await catalog.promise; }
         return response(path, { catalogRevision: revision, roots: [], revisions: [{ kind: 'user', id: user.id, revision }],
           bundle: { format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions', bundleId: 'test-bundle',
-            createdAt: '2026-01-01T00:00:00Z', roots: [], scripts: [], users: [user], bindings: [], queues: [], schedules: [], attachments: [] } });
+            createdAt: '2026-01-01T00:00:00Z', roots: [], scripts: [], users: [user], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [] } });
       }
       case '/control/v1/automation/change': {
         writes++;

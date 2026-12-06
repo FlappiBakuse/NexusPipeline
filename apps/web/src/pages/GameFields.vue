@@ -8,7 +8,12 @@ import { desktop } from '../app/desktop';
 import { usePathPicker } from './editor-path-picker';
 import { readScriptPaths, scriptPathKey, type ScriptPaths } from './script-paths';
 import { t, registerMessages } from '../app/locale';
-registerMessages({ '客户端由脚本自身启动': 'The script launches its own client' });
+registerMessages({
+  '客户端由脚本自身启动': 'The script launches its own client',
+  '等待模拟器完成启动的最长时间。': 'Maximum time to wait for the emulator to become ready.',
+  '选填。填写安卓游戏的应用包名后，宿主可启动并核验该应用。':
+    'Optional. Enter the Android package name to let the Host launch and verify the app.'
+});
 import EmulatorFields from './EmulatorFields.vue';
 type Script = AutomationBundle['scripts'][number];
 type Target = NonNullable<Script['target']>;
@@ -30,21 +35,14 @@ watch([policy, () => props.modelValue.target?.kind], () => {
   }
   if (JSON.stringify(next) !== JSON.stringify(props.modelValue)) emit('update:modelValue', next);
 });
-function path(key: Exclude<keyof ScriptPaths, 'judgeLanguage' | 'emulatorRoot'>, value: string): void {
+function path(key: 'gamePath' | 'gameArguments', value: string): void {
   paths.value[key] = value;
   props.store.dirty.add(scriptPathKey(props.modelValue.id));
   if (!props.modelValue.target) update({});
-  if (key === 'androidTool' && target.value.android?.emulator) {
-    const { emulator: omitted, ...manual } = target.value.android;
-    update({ android: manual });
-  }
 }
-async function browse(key: 'gamePath' | 'androidTool'): Promise<void> {
-  const mode = target.value.kind;
+async function browse(): Promise<void> {
   const selected = await choosePath('file');
-  if (!selected || mode !== target.value.kind) return;
-  if (key === 'gamePath') pcPath(selected);
-  else path(key, selected);
+  if (selected && target.value.kind === 'pc') pcPath(selected);
 }
 const target = computed<Target>(
   () =>
@@ -68,8 +66,7 @@ function mode(value: string): void {
   if (value === target.value.kind || value === 'android' && policy.value?.supportsAndroid === false) return;
   const common = {
     launchByHost: target.value.launchByHost,
-    forceCloseAtEnd: target.value.forceCloseAtEnd,
-    waitSeconds: target.value.waitSeconds
+    forceCloseAtEnd: target.value.forceCloseAtEnd
   };
   const path = { rootId: props.modelValue.rootId, relative: '' };
   emit('update:modelValue', {
@@ -79,6 +76,7 @@ function mode(value: string): void {
         ? {
             ...common,
             kind: 'pc',
+            waitSeconds: readinessSeconds.value,
             pc: {
               launchExecutable: path,
               readyExecutable: path,
@@ -90,11 +88,8 @@ function mode(value: string): void {
             ...common,
             kind: 'android',
             android: {
-              driver: 'genericAdb',
-              tool: path,
-              endpoint: '127.0.0.1:5555',
-              package: '',
-              startArguments: []
+              emulatorInstanceId: '',
+              waitSeconds: readinessSeconds.value
             }
           }
   });
@@ -105,11 +100,13 @@ function pcPath(value: string): void {
   const game = { rootId: props.modelValue.rootId, relative: value };
   update({ pc: { ...target.value.pc, launchExecutable: game, readyExecutable: game } });
 }
-function android(key: string, value: string): void {
-  if (target.value.android) {
-    const { emulator, ...manual } = target.value.android;
-    update({ android: { ...manual, ...(key !== 'endpoint' && emulator ? { emulator } : {}), [key]: value } });
-  }
+const readinessSeconds = computed(() => target.value.android?.waitSeconds ?? target.value.waitSeconds ?? 30);
+function android(value: Partial<NonNullable<Target['android']>>): void {
+  if (target.value.android) update({ android: { ...target.value.android, ...value } });
+}
+function waitSeconds(value: number): void {
+  if (target.value.kind === 'android') android({ waitSeconds: value });
+  else update({ waitSeconds: value });
 }
 </script>
 
@@ -143,7 +140,15 @@ function android(key: string, value: string): void {
         "
       />
     </div>
-    <div class="game-grid">
+    <label class="launch-mode" v-help="t('PC 客户端使用游戏可执行文件；安卓脚本使用已登记的模拟器实例。')">
+      <span class="field-help-caption"><span>{{ t('启动方式') }}</span></span>
+      <FormSelect
+        data-draft-field="GameFields/target.kind" :value="target.kind" @change="mode(($event.target as HTMLSelectElement).value)">
+        <option value="pc">{{ t('PC 客户端') }}</option>
+        <option value="android" :disabled="policy?.supportsAndroid === false">{{ t('安卓模拟器') }}</option>
+      </FormSelect>
+    </label>
+    <div class="game-grid" :class="{ 'android-fields': target.kind === 'android' }">
       <template v-if="target.kind === 'pc'">
         <label v-help="t('游戏路径用于启动与进程身份核验；清理仅作用于本次持有的目标。')">
           <span class="field-help-caption"><span>{{ t('游戏路径') }} </span><em v-if="target.launchByHost || target.forceCloseAtEnd">*</em></span>
@@ -155,7 +160,7 @@ function android(key: string, value: string): void {
             :kinds.prop="['file']"
             :browse-allowed.prop.camel="!!desktop"
             @nexus-change="pcPath($event.detail.value)"
-            @nexus-browse="browse('gamePath')"
+            @nexus-browse="browse"
           />
         </label>
         <label v-help="selfManagedPc ? t('客户端由脚本自身启动时，此项停用。') : t('启动游戏时传给游戏主程序的命令行参数；包含空格的参数使用双引号。')">
@@ -169,58 +174,26 @@ function android(key: string, value: string): void {
           />
         </label>
       </template>
-      <template v-else>
-        <EmulatorFields :model-value="modelValue" :store="store" @update:model-value="emit('update:modelValue', $event)" />
-        <label v-help="t('选择 Host 上用于连接安卓设备的 ADB 可执行文件；设备地址和游戏包名分别填写。')">
-          <span class="field-help-caption"><span>{{ t('ADB 程序路径') }}</span></span>
-          <nexus-path-picker
-            :placeholder="t('ADB 可执行文件路径')"
-          :aria-label="t('ADB 程序路径')"
-            :kinds.prop="['file']"
-            :value.prop="paths.androidTool"
-            :browse-allowed.prop.camel="!!desktop"
-            @nexus-change="path('androidTool', $event.detail.value)"
-            @nexus-browse="browse('androidTool')"
-          />
-        </label>
-        <label v-help="t('填写精确的 ADB serial/address；发现模拟器实例后会带入对应地址。')">
-          <span class="field-help-caption"><span>{{ t('ADB 地址') }}</span></span>
-          <nexus-text-input
-        data-draft-field="GameFields/target.android?.endpoint || ''"
-            :placeholder="t('模拟器 ADB 地址')"
-          :aria-label="t('ADB 地址')"
-            :value.prop="target.android?.endpoint || ''"
-            @nexus-change="android('endpoint', $event.detail.value)"
-          />
-        </label>
-        <label v-help="t('填写安卓游戏的应用包名，用于启动与本次目标身份核验。')">
-          <span class="field-help-caption"><span>{{ t('游戏包名') }}</span></span>
-          <nexus-text-input
-        data-draft-field="GameFields/target.android?.package || ''"
-            :aria-label="t('游戏包名')"
-            :value.prop="target.android?.package || ''"
-            @nexus-change="android('package', $event.detail.value)"
-          />
-        </label>
-      </template>
-      <label v-help="t('PC 客户端使用游戏可执行文件；安卓模拟器使用 ADB 与游戏包名。')">
-        <span class="field-help-caption"><span>{{ t('启动方式') }}</span></span>
-        <FormSelect
-        data-draft-field="GameFields/target.kind" :value="target.kind" @change="mode(($event.target as HTMLSelectElement).value)">
-          <option value="pc">{{ t('PC 客户端') }}</option>
-          <option value="android" :disabled="policy?.supportsAndroid === false">{{ t('安卓模拟器') }}</option>
-        </FormSelect>
-      </label>
-      <label v-help="t('宿主启动游戏后等待指定秒数，再继续运行脚本；客户端由脚本自身启动时停用。')">
+      <EmulatorFields v-else :model-value="modelValue" :store="store" @update:model-value="emit('update:modelValue', $event)" />
+      <label v-help="t(target.kind === 'android' ? '等待模拟器完成启动的最长时间。' : '宿主启动游戏后等待指定秒数，再继续运行脚本；客户端由脚本自身启动时停用。')">
         <span class="field-help-caption"><span>{{ t('启动后等待秒数') }}</span></span>
         <nexus-number-input
-        data-draft-field="GameFields/target.waitSeconds"
+        data-draft-field="GameFields/readinessSeconds"
           :aria-label="t('启动后等待秒数')"
           :min.prop="0"
           :max.prop="604800"
-          :value.prop="target.waitSeconds"
+          :value.prop="readinessSeconds"
           :disabled.prop="policyPending || selfManagedPc"
-          @nexus-change="update({ waitSeconds: $event.detail.value })"
+          @nexus-change="waitSeconds($event.detail.value)"
+        />
+      </label>
+      <label v-if="target.kind === 'android'" v-help="t('选填。填写安卓游戏的应用包名后，宿主可启动并核验该应用。')">
+        <span class="field-help-caption"><span>{{ t('游戏包名') }}</span></span>
+        <nexus-text-input
+          data-draft-field="GameFields/target.android?.package || ''"
+          :aria-label="t('游戏包名')"
+          :value.prop="target.android?.package || ''"
+          @nexus-change="android({ package: $event.detail.value })"
         />
       </label>
     </div>
@@ -255,6 +228,8 @@ h3 {
   gap: var(--nx-form-group-gap) 16px;
   margin-block-start: var(--nx-form-group-gap);
 }
+.game-grid.android-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.launch-mode { margin-block-start: var(--nx-form-group-gap); max-inline-size: 320px; }
 label {
   display: flex;
   flex-wrap: wrap;
@@ -274,7 +249,8 @@ em {
 }
 @media (max-width: 650px) {
   .switch-grid,
-  .game-grid {
+  .game-grid,
+  .game-grid.android-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

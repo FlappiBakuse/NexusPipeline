@@ -128,7 +128,7 @@ export async function scriptDrafts() {
     capabilities: ['automation.read', 'automation.write'] };
   store.state.automation = { catalogRevision: 1, roots: [], revisions: [], bundle: {
     format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions', bundleId: crypto.randomUUID(),
-    createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], attachments: []
+    createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], queues: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: []
   } };
   let submitted: ControlAutomationChange | undefined;
   store.writeCatalog = async body => {

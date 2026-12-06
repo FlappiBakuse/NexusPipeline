@@ -100,7 +100,7 @@ async function executionSubmissionContract(fixture: HTMLElement, check: (value: 
   const queueId = crypto.randomUUID();
   store.state.automation = { catalogRevision: 1, roots: [], revisions: [],
     bundle: { format: 'nexus.automation.bundle', version: 1, exportKind: 'definitions', bundleId: crypto.randomUUID(),
-      createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], schedules: [], attachments: [],
+      createdAt: new Date().toISOString(), roots: [], scripts: [], users: [], bindings: [], schedules: [], emulatorGroups: [], emulatorInstances: [], attachments: [],
       queues: [{ id: queueId, name: 'Queue', scriptIds: [], order: 0, completionAction: 'none',
         notifyEnabled: false, notificationTaskIds: [] }] } };
   const style = document.createElement('style');

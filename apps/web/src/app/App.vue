@@ -10,6 +10,7 @@ import DesktopTitlebar from './DesktopTitlebar.vue';
 import DashboardPage from '../pages/DashboardPage.vue';
 import DispatchPage from '../pages/DispatchPage.vue';
 import AutomationPage from '../pages/AutomationPage.vue';
+import EmulatorsPage from '../pages/EmulatorsPage.vue';
 import HistoryPage from '../pages/HistoryPage.vue';
 import PluginsPage from '../pages/PluginsPage.vue';
 import NotificationsPage from '../pages/NotificationsPage.vue';
@@ -116,6 +117,7 @@ const pages = markRaw({
   dispatch: DispatchPage,
   scripts: AutomationPage,
   users: AutomationPage,
+  emulators: EmulatorsPage,
   queues: AutomationPage,
   history: HistoryPage,
   plugins: PluginsPage,

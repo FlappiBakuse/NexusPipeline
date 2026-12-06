@@ -21,6 +21,7 @@ import { loadTemplate, templateKey } from './script-template';
 import { useAccountSummaries } from './account-summary';
 import { accountDraft, retainBindingCandidate } from './account-draft';
 import { observationLabel, usePendingObservation } from './pending-observation';
+import { useOutcomeTrends } from './outcome-trends';
 const props = defineProps<{ store: AutomationStore; kind: EntityKind; visible: boolean }>();
 const summaries = useAccountSummaries(props.store, () => props.visible && props.kind === 'users');
 const session = automationSession(props.store, props.kind);
@@ -28,6 +29,9 @@ const { saving, error, notice, pending } = toRefs(session);
 const editorModel = new AutomationEditor(props.store, () => props.kind, session);
 const { activeKind, selected, editing, userGlobal, draftKey, draft, catalog, bundle, createLabel } =
   editorModel;
+const trend = useOutcomeTrends(props.store, 'scripts',
+  () => props.visible && props.kind === 'scripts' && !!bundle.value?.scripts.length,
+  () => catalog.value?.catalogRevision);
 watch([editing, selected, userGlobal], () => editorModel.rememberTrayEditor(), { immediate: true });
 const instanceId = editorModel.instance;
 const isCurrent = () => editorModel.current();
@@ -250,6 +254,7 @@ function openRow(row: unknown, global: boolean): void {
         :rows="displayedRows"
         :bundle="bundle"
         :script-catalog="scriptCatalog"
+        :trend="trend"
         :store="store"
         :visible="visible"
         :locked="saving || !!pending || exchangePending"

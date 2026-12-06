@@ -11,8 +11,6 @@ export type ScriptPaths = {
   arguments: string;
   gamePath: string;
   gameArguments: string;
-  androidTool: string;
-  emulatorRoot?: { id: string; name: string; path: string; isDeclared: boolean };
   judgeLanguage?: 'javascript' | 'python';
 };
 export const scriptPathKey = (id: string): string => 'script-paths/' + id;
@@ -91,8 +89,7 @@ export function initialScriptPaths(store: AutomationStore, script: Script): Scri
     logs: script.logPaths.map(absolute).join('\n'),
     arguments: argumentText(script.arguments),
     gamePath: script.target?.pc ? absolute(script.target.pc.launchExecutable) : '',
-    gameArguments: argumentText(script.target?.pc?.arguments || []),
-    androidTool: script.target?.android ? absolute(script.target.android.tool) : ''
+    gameArguments: argumentText(script.target?.pc?.arguments || [])
   };
 }
 
@@ -111,8 +108,16 @@ export function prepareScript(
   value: Script
 ): { value: Script; roots: ControlAutomationChange['roots'] } {
   const state = store.drafts.get(scriptPathKey(value.id)) as ScriptPaths | undefined;
-  if (!state) return { value, roots: [] };
   const catalog = store.state.automation!;
+  let target = value.target;
+  if (target?.android) {
+    const { emulatorInstanceId, waitSeconds, package: packageName } = target.android;
+    if (!catalog.bundle.emulatorInstances.some(instance => instance.id === emulatorInstanceId))
+      throw new Error('请选择已登记的实例');
+    const cleanPackage = packageName?.trim();
+    target = { ...target, android: { emulatorInstanceId, waitSeconds, ...(cleanPackage ? { package: cleanPackage } : {}) } };
+  }
+  if (!state) return { value: target === value.target ? value : { ...value, target }, roots: [] };
   const roots: ControlAutomationChange['roots'][number][] = [];
   function root(path: string, kind: 'script' | 'external'): string {
     const clean = normalized(path);
@@ -153,7 +158,6 @@ export function prepareScript(
       .split(/\r?\n/)
       .filter((item) => item.trim())
       .map(portable);
-  let target = value.target;
   if (target?.pc && !state.gamePath.trim() && !target.launchByHost && !target.forceCloseAtEnd)
     target = undefined;
   if (target?.pc)
@@ -166,35 +170,6 @@ export function prepareScript(
         arguments: argumentValues(state.gameArguments)
       }
     };
-  if (target?.android)
-  {
-    const selected = target.android.emulator, selectedRoot = state.emulatorRoot;
-    let tool = portable(state.androidTool);
-    if (selected && selectedRoot && selectedRoot.id === selected.rootId) {
-      const prefix = normalized(selectedRoot.path) + '/';
-      const absolute = normalized(state.androidTool);
-      if (!absolute.toLowerCase().startsWith(prefix.toLowerCase())) throw new Error('emulator_adb_selection_changed');
-      tool = { rootId: selectedRoot.id, relative: absolute.slice(prefix.length) };
-      const redundant = roots.findIndex(root => root.id !== selectedRoot.id && normalized(root.path).toLowerCase() === normalized(absolute.slice(0, absolute.lastIndexOf('/'))).toLowerCase());
-      if (redundant >= 0) roots.splice(redundant, 1);
-      if (!selectedRoot.isDeclared && !catalog.roots.some(root => root.id === selectedRoot.id)) roots.push({ id: selectedRoot.id,
-        name: selectedRoot.name, path: selectedRoot.path, kind: 'external', expectedRevision: 0 });
-    } else if (selected) {
-      const existing = catalog.roots.find(root => root.id === selected.rootId);
-      if (!existing || !normalized(state.androidTool).toLowerCase().startsWith(normalized(existing.path).toLowerCase() + '/')) throw new Error('emulator_adb_selection_changed');
-      tool = { rootId: existing.id, relative: normalized(state.androidTool).slice(normalized(existing.path).length + 1) };
-    }
-    target = {
-      ...target,
-      android: {
-        ...target.android,
-        tool,
-        ...(target.android.screenshotTool
-          ? { screenshotTool: portable(target.android.screenshotTool.relative) }
-          : {})
-      }
-    };
-  }
   const { target: omitted, ...ordinary } = value;
   return {
     roots,

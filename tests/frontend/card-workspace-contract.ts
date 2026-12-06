@@ -62,6 +62,11 @@ async function inspectNavigation(check: Check): Promise<void> {
       await nextTick();
     }
     const sidebar = holder.querySelector<HTMLElement>('.sidebar')!;
+    const accounts = sidebar.querySelector('a[href="#/users"]');
+    const emulators = sidebar.querySelector('a[href="#/emulators"]');
+    const history = sidebar.querySelector('a[href="#/history"]');
+    check(accounts?.nextElementSibling === emulators && emulators?.nextElementSibling === history &&
+      history?.parentElement === accounts?.parentElement, 'Emulators follows Accounts and keeps Run history in Management');
     const brand = sidebar.querySelector('.brand-mark')!;
     const themeBefore = document.body.dataset.theme;
     document.body.dataset.theme = 'dark';

@@ -187,6 +187,7 @@ export const errorMessages: Readonly<Record<string, readonly [string, string]>> 
   emulator_tool_identity_invalid: ["无法确认模拟器安装目录或工具路径。请选择包含原始模拟器工具的安装目录后重试。", "Could not verify the emulator installation or tool path. Select the installation folder containing the original emulator tools and retry."],
   emulator_tool_location_invalid: ["无法确认模拟器安装目录或工具路径。请选择包含原始模拟器工具的安装目录后重试。", "Could not verify the emulator installation or tool path. Select the installation folder containing the original emulator tools and retry."],
   emulator_vendor_not_installed: ["未找到部分受支持的模拟器。请确认模拟器已安装，便携版请选择安装目录后重试。", "Some supported emulators were not found. Check that the emulator is installed, or select its installation folder if you use a portable version."],
+  emulator_provider_unavailable: ["没有已启用的模拟器发现提供方。", "No emulator discovery provider is active."],
   ldplayer_list_ambiguous: ["模拟器返回了重复的实例标识。请在多开管理器中检查重复实例后重试。", "The emulator returned duplicate instance identifiers. Check for duplicate instances in its multi-instance manager and retry."],
   ldplayer_list_invalid: ["无法识别模拟器返回的实例列表。请检查模拟器版本，并确认多开管理器能正常列出实例。", "The emulator returned an unreadable instance list. Check the emulator version and confirm its multi-instance manager can list instances."],
   ldplayer_selector_invalid: ["无法定位模拟器实例的目录。请在多开管理器中检查实例配置，或使用手动 ADB。", "Could not locate the emulator instance folder. Check its settings in the multi-instance manager or use manual ADB."],
