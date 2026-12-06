@@ -191,3 +191,4 @@ public interface INotificationSubmissionQueue
 }
 
 public sealed record NotificationTestAcceptance(Guid OperationId, Guid TaskId, bool IsNew);
+public sealed record NotificationTestResult(Guid OperationId, Guid TaskId, string State, int? ProtocolStatusCode);

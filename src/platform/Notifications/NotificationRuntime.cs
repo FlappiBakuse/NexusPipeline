@@ -171,6 +171,8 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
         return _tests.EnqueueOwned(root, _resources, queue, operation, subject, catalogRevision, task, taskRevision);
     }
 
+    public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) => _tests.ReadResult(operationId, subject);
+
     public NotificationTestAcceptance EnqueueTaskTest(Guid operation, string subject,
         long expectedCatalogRevision, Guid taskId, long expectedTaskRevision)
     {

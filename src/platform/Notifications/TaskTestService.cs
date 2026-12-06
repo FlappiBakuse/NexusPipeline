@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -67,16 +69,47 @@ internal sealed class TaskTestService
         var reference = TaskTestRows.Lookup(connection, transaction, identity);
         if (reference is null) return null;
         var source = new TaskTestCodec(_instance, _database).Read(reference, connection, transaction);
-        using var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM main.notification_deliveries WHERE operation_id=$0;",
-            TaskTestCodec.DeliveryId(source.Document).ToString("D"));
-        BlobReference delivery;
-        using (var row = command.ExecuteReader())
-        {
-            if (!row.Read()) throw TaskTestCodec.Invalid();
-            delivery = new(row.GetString(0), row.GetInt64(1), row.GetString(2));
-        }
+        var delivery = ReadDelivery(connection, transaction, TaskTestCodec.DeliveryId(source.Document));
         _ = new NotificationDeliveryEvidence(_instance, _database, _contracts).ReadFromSnapshot(delivery, connection, transaction, null);
         transaction.Commit(); return new(reference, delivery, false);
+    }
+
+    internal NotificationTestResult? ReadResult(Guid operationId, string subject)
+    {
+        _lease.VerifyHeld(_instance);
+        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        if (OperationRows.ReadOwned(connection, transaction, operationId, subject) is not { Kind: TaskTestCodec.OperationKind } operation)
+            return null;
+        if (operation.Status != "completed") throw TaskTestCodec.Invalid();
+        using var command = NotificationDeliveryRows.Command(connection, transaction,
+            """
+            SELECT d.operation_id,d.task_id
+            FROM main.notification_saved_tests s
+            JOIN main.notification_deliveries d ON d.operation_id=s.delivery_operation_id
+                AND d.acceptance_id=s.operation_id AND d.source_operation_id=s.operation_id AND d.source_attempt_id IS NULL
+            JOIN main.operations o ON o.operation_id=d.operation_id
+            WHERE s.operation_id=$0 AND o.subject_id=$1 AND o.operation_kind='notification.delivery';
+            """, operationId.ToString("D"), subject);
+        Guid deliveryId, taskId;
+        using (var row = command.ExecuteReader())
+        {
+            if (!row.Read() ||
+                !Guid.TryParseExact(row.GetString(0), "D", out deliveryId) || deliveryId == Guid.Empty || row.GetString(0) != deliveryId.ToString("D") ||
+                !Guid.TryParseExact(row.GetString(1), "D", out taskId) || taskId == Guid.Empty || row.GetString(1) != taskId.ToString("D"))
+                throw TaskTestCodec.Invalid();
+        }
+        var transition = NotificationDeliveryRows.ReadState(connection, transaction, deliveryId);
+        transaction.Commit();
+        return new(operationId, taskId, transition.State.ToString().ToLowerInvariant(), transition.ProtocolStatusCode);
+    }
+
+    private static BlobReference ReadDelivery(SqliteConnection connection, SqliteTransaction transaction, Guid deliveryId)
+    {
+        using var command = NotificationDeliveryRows.Command(connection, transaction,
+            "SELECT relative_path,size_bytes,sha256 FROM main.notification_deliveries WHERE operation_id=$0;",
+            deliveryId.ToString("D"));
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : throw TaskTestCodec.Invalid();
     }
 }

@@ -29,6 +29,14 @@ internal sealed class NotificationUseCases(Guid instanceId, NotificationCatalogS
     internal NotificationTaskCatalog Read(AuthenticatedControlRequest request)
     { request.Require(ControlCapability.NotificationsRead); return catalog.Read(); }
 
+    internal NotificationTestResult? ReadTest(AuthenticatedControlRequest request, Guid operationId)
+    {
+        request.Require(ControlCapability.NotificationsRead);
+        var result = runtime.ReadTaskTestResult(operationId, request.SubjectId);
+        request.Require(ControlCapability.NotificationsRead);
+        return result;
+    }
+
     internal object Credentials(AuthenticatedControlRequest request, Guid taskId)
     {
         request.Require(ControlCapability.NotificationsRead);

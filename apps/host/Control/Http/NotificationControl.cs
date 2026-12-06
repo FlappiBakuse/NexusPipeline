@@ -24,6 +24,15 @@ internal sealed class NotificationControl(ControlAuthentication authority, Notif
             return Results.Json(useCases.Credentials(
                 authority.Require(context, ControlCapability.NotificationsRead), task), NotificationUseCases.Json);
         });
+        app.MapGet("/control/v1/notifications/test/{operationId}", (HttpContext context, string operationId) =>
+        {
+            NoQuery(context);
+            var request = authority.Require(context, ControlCapability.NotificationsRead);
+            if (!Guid.TryParseExact(operationId, "D", out var id) || id == Guid.Empty || operationId != id.ToString("D"))
+                throw new ControlRequestException(400, "request_identity_invalid");
+            var result = useCases.ReadTest(request, id);
+            return result is null ? Results.NotFound() : Results.Json(result, NotificationUseCases.Json);
+        });
         foreach (var action in new[] { "save", "delete", "reorder", "limit", "test" })
             MapAction(app, action);
     }

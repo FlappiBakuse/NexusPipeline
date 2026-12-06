@@ -24,7 +24,7 @@ public sealed class NotificationSmtpTests
     public async Task NegotiatesSavedTls(
         NotificationSmtpSecurity security, bool implicitTls, bool startTls, bool expectedTls)
     {
-        await using var sink = new NotificationSmtpSink(implicitTls, startTls);
+        await using var sink = new NotificationSmtpSink(implicitTls, startTls, 250);
         using var fixture = Create(sink.Port, security, screenshot: true);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)],
@@ -45,7 +45,7 @@ public sealed class NotificationSmtpTests
     [Fact(DisplayName = "Production Default Tls Does Not Trust The Fixture Self Signed Certificate")]
     public async Task RejectsUntrustedCertificate()
     {
-        await using var sink = new NotificationSmtpSink(true, false);
+        await using var sink = new NotificationSmtpSink(true, false, 250);
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.Ssl);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
@@ -60,7 +60,7 @@ public sealed class NotificationSmtpTests
     [Fact(DisplayName = "A Disconnect After Actual Smtp Data Has No Success Receipt And Cannot Resend")]
     public async Task KeepsUnknownDelivery()
     {
-        await using var sink = new NotificationSmtpSink(false, false, dropDataReply: true);
+        await using var sink = new NotificationSmtpSink(false, false, null);
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.None);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
@@ -75,7 +75,7 @@ public sealed class NotificationSmtpTests
     [Fact(DisplayName = "A Configured Unreadable Password Is Rejected Before Any Smtp Authentication Or Message")]
     public async Task RejectsUnreadablePasswords()
     {
-        await using var sink = new NotificationSmtpSink(false, false);
+        await using var sink = new NotificationSmtpSink(false, false, 250);
         using var fixture = Create(sink.Port, NotificationSmtpSecurity.None);
         using var password = new SecretValue("fixture-password");
         await fixture.Execute(edits: [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)]);
@@ -93,7 +93,7 @@ public sealed class NotificationSmtpTests
     [Fact(DisplayName = "An Invalid Local Recipient Fails Before The Transport Entry Boundary")]
     public async Task RejectsLocalRecipient()
     {
-        await using var sink = new NotificationSmtpSink(false, false);
+        await using var sink = new NotificationSmtpSink(false, false, 250);
         using var fixture = new NotificationReceiptFixture(new("smtp local validation", "", NotificationTaskKind.Smtp, true,
             NotificationChannelConfiguration.Default with { SmtpHost = "127.0.0.1", SmtpPort = sink.Port,
                 SmtpSecurity = NotificationSmtpSecurity.None, SmtpUser = "sender@example.invalid",
@@ -105,6 +105,36 @@ public sealed class NotificationSmtpTests
         var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
         Assert.Equal(NotificationDeliveryState.Failed, await NotificationWebhookTests.Send(fixture, sender, reference));
         Assert.Equal(0, sink.Authenticated); Assert.Equal(0, sink.Messages);
+    }
+
+    [Theory]
+    [InlineData(550, "failed")]
+    [InlineData(null, "unknown")]
+    public async Task ReadsSavedSmtpOutcomeWithoutResending(int? status, string state)
+    {
+        await using var sink = new NotificationSmtpSink(false, false, status);
+        await using var fixture = new SavedTaskFixture();
+        var source = fixture.Base.Source;
+        var input = new NotificationTaskInput("smtp test", "", NotificationTaskKind.Smtp, true,
+            NotificationChannelConfiguration.Default with { SmtpHost = "127.0.0.1", SmtpPort = sink.Port,
+                SmtpSecurity = NotificationSmtpSecurity.None, SmtpUser = "sender@example.invalid",
+                SmtpFrom = "sender@example.invalid", SmtpTo = "recipient@example.invalid" });
+        const string subject = "local:smtp-result";
+        using var password = new SecretValue("fixture-password");
+        await fixture.Catalog.SaveAsync(Guid.NewGuid(), subject, 0, fixture.TaskId, 0, input,
+            [new(NotificationSecretField.SmtpPassword, 0, SecretDisposition.Set, password)], default);
+        await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
+            fixture.Base.Resources, fixture.Base.Index,
+            new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
+        runtime.InitializeStartup(null);
+        var id = Guid.NewGuid();
+        runtime.EnqueueTaskTest(id, subject, 1, fixture.TaskId, 1);
+        await runtime.RunPassAsync(default);
+        var expected = new NotificationTestResult(id, fixture.TaskId, state, status);
+        Assert.Equal(expected, runtime.ReadTaskTestResult(id, subject));
+        await runtime.RunPassAsync(default);
+        Assert.Equal(expected, runtime.ReadTaskTestResult(id, subject));
+        Assert.Equal(1, sink.Messages);
     }
 
     private static NotificationReceiptFixture Create(int port, NotificationSmtpSecurity security, bool screenshot = false) =>

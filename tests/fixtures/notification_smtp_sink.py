@@ -139,9 +139,10 @@ def serve(connection):
             elif upper == b"DATA":
                 reply("354 End with dot")
                 receive_message(reader)
-                if configuration["dropDataReply"]:
+                status = configuration["dataStatus"]
+                if status is None:
                     return
-                reply("250 message accepted")
+                reply(f"{status} fixture delivery response")
             elif upper == b"QUIT":
                 reply("221 closing")
                 return

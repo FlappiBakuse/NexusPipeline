@@ -1,8 +1,10 @@
 using System.Runtime.Versioning;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Notifications;
+using NexusPipeline.Core.Records;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Automation;
@@ -10,7 +12,6 @@ using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
-using NexusPipeline.Platform.Records;
 
 namespace NexusPipeline.StorageTests;
 
@@ -67,10 +68,19 @@ internal sealed class NotificationReceiptFixture : IDisposable
         var observer = new ActualObserver(new(Source.Instance, Source.Database, new(), Source.Lease, finality), Registration, receipt =>
         {
             if (indexedFixtureImage is null) return;
-            var blobs = new RuntimePayloadStore(Source.Instance, new());
-            var content = blobs.PersistContent(indexedFixtureImage, default);
-            new RecordAssetStore(Source.Database, blobs).AttachVerified(new(receipt.Facts.RunId, content.Sha256,
-                content.SizeBytes, NexusPipeline.Core.Records.RecordAssetKind.Screenshot));
+            var facts = receipt.Facts;
+            var relative = FormattableString.Invariant($"data/screenshots/{DateTimeOffset.UtcNow:yyyy-MM-dd}/{facts.RunId:N}/fixture.png");
+            var path = RunImageIndex.PathFor(Source.Instance, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, indexedFixtureImage);
+            var image = new ImageCatalogItem(0, new(facts.RunId, facts.AttemptId, "fixture", Guid.NewGuid()),
+                RunImageOutcome.Captured, "fixture_capture", 1, 1, receipt.PlanDigest, null, receipt.SourceReceiptDigest,
+                Convert.ToHexStringLower(SHA256.HashData(indexedFixtureImage)), indexedFixtureImage.LongLength);
+            Source.Database.Write((connection, transaction) =>
+            {
+                RunImageIndex.Index(connection, transaction, new(image, relative));
+                return true;
+            }, false);
         });
         var consumer = new ExecutionRuntimeConsumer(Source.Instance, Source.Database, new(), Source.Lease,
             _source.Base.Resources, _source.Base.Index, _source.Base.Inbox, terminalObserver ?? observer, null, null);

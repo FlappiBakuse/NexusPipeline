@@ -26,7 +26,7 @@ internal sealed class NotificationSmtpSink : IAsyncDisposable
     internal IReadOnlyList<(long Size, string Hash, string Prefix)> Received => State().GetProperty("received").EnumerateArray()
         .Select(item => (item.GetProperty("size").GetInt64(), item.GetProperty("hash").GetString()!, item.GetProperty("prefix").GetString()!)).ToArray();
 
-    internal NotificationSmtpSink(bool implicitTls, bool startTls, bool dropDataReply = false)
+    internal NotificationSmtpSink(bool implicitTls, bool startTls, int? dataStatus)
     {
         _root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "smtp-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
@@ -34,10 +34,11 @@ internal sealed class NotificationSmtpSink : IAsyncDisposable
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var names = new SubjectAlternativeNameBuilder(); names.AddIpAddress(IPAddress.Loopback); names.AddDnsName("localhost");
         request.CertificateExtensions.Add(names.Build());
-        Certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+        Certificate = request.Create(request.SubjectName, X509SignatureGenerator.CreateForRSA(key, RSASignaturePadding.Pkcs1),
+            DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1), RandomNumberGenerator.GetBytes(16));
         File.WriteAllText(Path.Combine(_root, "certificate.pem"), Certificate.ExportCertificatePem(), new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(_root, "private-key.pem"), key.ExportPkcs8PrivateKeyPem(), new UTF8Encoding(false));
-        File.WriteAllBytes(Path.Combine(_root, "input.json"), JsonSerializer.SerializeToUtf8Bytes(new { implicitTls, startTls, dropDataReply }));
+        File.WriteAllBytes(Path.Combine(_root, "input.json"), JsonSerializer.SerializeToUtf8Bytes(new { implicitTls, startTls, dataStatus }));
         try
         {
             var python = Environment.GetEnvironmentVariable("NEXUS_TEST_PYTHON_EXE") ?? throw new IOException("smtp_fixture_python_missing");
