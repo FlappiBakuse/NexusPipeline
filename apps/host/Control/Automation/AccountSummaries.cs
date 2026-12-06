@@ -63,7 +63,7 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
             return items;
         }
     }
-    private static int Rank(string tone) => tone switch { "bad" => 0, "warn" => 1, "muted" => 2, _ => 3 };
+    private static int Rank(string tone) => tone switch { "bad" => 0, "warn" => 1, "ok" => 2, "muted" => 3, _ => 4 };
     private static void Require(AuthenticatedControlRequest request)
     {
         request.Require(ControlCapability.AutomationRead); request.Require(ControlCapability.StatusRead);

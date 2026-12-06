@@ -16,21 +16,41 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class AccountSummaryTests
 {
-    [Fact(DisplayName = "Account Aggregation Keeps The Worst Enabled Specialized Binding Even When Another Binding Has A Newer Success")]
-    public void RanksBindingHistory()
+    [Theory]
+    [InlineData("bad", "warn")]
+    [InlineData("bad", "ok")]
+    [InlineData("warn", "ok")]
+    public void RanksBindingHistory(string olderTone, string newerTone)
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var bindings = Specialized(fixture);
         var older = RecordStoreFixture.Record(101, source.QueueId);
         var newer = RecordStoreFixture.Record(201, source.QueueId);
-        AddBinding(source.Lease.OpenState(), older, bindings[0], "bad");
-        AddBinding(source.Lease.OpenState(), newer, bindings[1], "ok");
+        AddBinding(source.Lease.OpenState(), older, bindings[0], olderTone);
+        AddBinding(source.Lease.OpenState(), newer, bindings[1], newerTone);
         var result = Read(fixture).GetProperty("items").EnumerateArray().Single(item => item.GetProperty("userId").GetGuid() == source.UserB);
-        Assert.Equal("bad", result.GetProperty("summaryTone").GetString());
+        Assert.Equal(olderTone, result.GetProperty("summaryTone").GetString());
         Assert.Equal(older.FinalAttempt.RunId, result.GetProperty("runId").GetGuid());
         Assert.Equal(2, result.GetProperty("bindings").GetArrayLength());
         Assert.Equal(0, result.GetProperty("activeCount").GetInt32());
         Assert.Equal(JsonValueKind.Null, result.GetProperty("nextRunAt").ValueKind);
+    }
+
+    [Fact]
+    public void PrefersCompletedBindingOverUnrun()
+    {
+        using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
+        var bindings = Specialized(fixture);
+        var completed = RecordStoreFixture.Record(101, source.QueueId);
+        AddBinding(source.Lease.OpenState(), completed, bindings[0], "ok");
+        var account = Read(fixture).GetProperty("items").EnumerateArray().Single(item => item.GetProperty("userId").GetGuid() == source.UserB);
+        Assert.Equal("ok", account.GetProperty("summaryTone").GetString());
+        Assert.Equal("latest", account.GetProperty("summaryReason").GetString());
+        Assert.Equal(completed.FinalAttempt.RunId, account.GetProperty("runId").GetGuid());
+        var reports = account.GetProperty("bindings").EnumerateArray().ToArray();
+        Assert.Equal(2, reports.Length);
+        var unrun = reports.Single(item => item.GetProperty("bindingId").GetGuid() == bindings[1].Id);
+        Assert.Equal(JsonValueKind.Null, unrun.GetProperty("runId").ValueKind);
     }
 
     [Fact(DisplayName = "Account Summary Distinguishes No Report From Disabled Effective Bindings And Preserves All Accounts")]
