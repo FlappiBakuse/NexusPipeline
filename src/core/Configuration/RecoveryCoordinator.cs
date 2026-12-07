@@ -14,11 +14,13 @@ public sealed class RecoveryCoordinator(IRecoveryRegistry registry, IRecoveryEvi
             try
             {
                 if (handlers.Select(handler => handler.Kind).Distinct().Count() != handlers.Count ||
-                    !handlers.Select(handler => handler.Kind).ToHashSet().SetEquals(Enum.GetValues<JournalKind>()))
+                    handlers.Any(handler => !Enum.IsDefined(handler.Kind)))
                     throw new InvalidOperationException("recovery_kind_handlers_incomplete");
                 var byKind = handlers.ToDictionary(handler => handler.Kind);
                 var snapshot = registry.ReadSnapshot();
                 RecoveryRegistryPolicy.Verify(snapshot);
+                if (snapshot.Journals.Any(journal => !byKind.ContainsKey(journal.Kind)))
+                    throw new InvalidOperationException("recovery_kind_handlers_incomplete");
                 preflight.VerifyRecognizedAll(snapshot.Journals);
                 var prepared = new List<(RegisteredJournal Journal, IJournalRecoveryWork Work)>();
                 try

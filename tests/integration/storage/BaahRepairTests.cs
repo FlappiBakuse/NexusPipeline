@@ -17,7 +17,7 @@ public sealed class BaahRepairTests
         await fixture.InstallAsync();
         var source = fixture.Source; const string subject = "baah-repair";
         var binding = source.Definitions.Read().Bindings.Single(item => item.Id == source.OtherBinding);
-        var installed = new ExtensionInstalledEvidence(source.Instance, source.Database, new(), fixture.Installation.Roots).ReadCurrent("baah")!;
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(source.Database, new(), fixture.Installation.Roots).ReadCurrent("baah")!;
         var selection = new AdapterSelection(Guid.NewGuid(), binding.Id, binding.Revision, "baah", installed.Metadata.Revision,
             [new("main", 1, ""), new("software-config", 1, "")], default);
         var proposal = await fixture.Adapters.ProposeConfigurationAsync(subject, selection, default, null);

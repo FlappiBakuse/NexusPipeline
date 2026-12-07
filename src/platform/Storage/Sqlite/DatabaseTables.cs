@@ -40,7 +40,6 @@ internal static class DatabaseTables
         ["history_dirty_attempts"] = DatabaseDomain.Records,
         ["file_payload_catalog"] = DatabaseDomain.Content,
         ["runtime_payloads"] = DatabaseDomain.Content,
-        ["initial_extension_state"] = DatabaseDomain.Extensions,
         ["record_assets"] = DatabaseDomain.Records,
         ["startup_registration_current"] = DatabaseDomain.System,
         ["configuration_revisions"] = DatabaseDomain.Configuration,
@@ -71,16 +70,13 @@ internal static class DatabaseTables
         ["trusted_update_feeds"] = DatabaseDomain.System,
         ["operation_state_children"] = DatabaseDomain.Runtime,
         ["extension_documents"] = DatabaseDomain.Extensions,
-        ["extension_document_commits"] = DatabaseDomain.Extensions,
         ["extension_images"] = DatabaseDomain.Extensions,
-        ["extension_image_references"] = DatabaseDomain.Extensions,
         ["secret_document_publications"] = DatabaseDomain.System,
         ["account_history"] = DatabaseDomain.Records,
         ["history_runs"] = DatabaseDomain.Records,
         ["history_steps"] = DatabaseDomain.Records,
         ["run_images"] = DatabaseDomain.Records,
         ["run_log_files"] = DatabaseDomain.Records,
-        ["extension_file_publications"] = DatabaseDomain.Extensions
     };
 
     internal static DatabaseDomain Domain(string table) => Owners.GetValueOrDefault(table,

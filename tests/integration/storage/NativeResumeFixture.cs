@@ -87,8 +87,8 @@ internal sealed class NativeResumeFixture : IAsyncDisposable
 
     internal async Task InstallAsync()
     {
-        _ = await Installation.Session().ApplyAsync(Installation.Prepared, default);
-        Installation.Prepared.Dispose(); Installation.Verified.Dispose(); Installation.Root.Dispose();
+        _ = await Installation.InstallAsync();
+
     }
 
     public async ValueTask DisposeAsync()

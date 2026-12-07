@@ -53,11 +53,8 @@ public sealed class PackageServiceTests
         await fixture.WaitCompletedAsync(id);
         IOperationQueries queries = fixture.Queries; var operation = queries.Read(id, "local");
         Assert.NotNull(operation); Assert.Equal("extension.apply", operation.Kind); Assert.Equal("completed", operation.Status);
-        Assert.Equal(accepted.JournalId, operation.InitialJournalId); Assert.Null(queries.Read(id, "another-subject"));
+        Assert.Null(operation.InitialJournalId); Assert.Null(queries.Read(id, "another-subject"));
         Assert.Null(queries.Read(Guid.NewGuid(), "local"));
-        var bound = new ExtensionPayloadBinding(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database,
-            fixture.Package.Catalog.Contracts, fixture.Roots).Read(accepted.JournalId, null);
-        Assert.Equal(JournalPhase.Committed, bound.Registered.Phase); Assert.NotNull(bound.Commit);
         var state = Assert.Single(fixture.Runtime.ReadStates()); Assert.True(state.IsInstalled);
         Assert.Equal(enabled, state.DesiredEnabled); Assert.Equal(enabled, state.ActivationId.HasValue);
         var target = Path.Combine(fixture.Package.Root, "installed", "fixture-plugin");

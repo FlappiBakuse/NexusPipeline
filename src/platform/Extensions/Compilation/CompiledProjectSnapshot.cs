@@ -55,8 +55,8 @@ internal sealed record CompiledProjectSnapshot(BlobReference Document, CompiledP
         var closure = document.Assets.Select(item => item.Content).Concat(document.SourceFiles.Select(item => item.Content))
             .Concat(document.ConfigurationFiles.Select(item => item.Content)).Concat(document.Configurations.Select(item => item.Snapshot))
             .Concat(document.ResourceTrees.Select(item => item.Archive).OfType<BlobReference>()).Concat(resourceContents).Concat(configurationContents).Concat(choice)
-            .Concat([document.Consumer.Installed.Footprint, document.Consumer.Manifest,
-                document.Provider.Installed.Footprint, document.Provider.Manifest])
+            .Concat([document.Consumer.Manifest,
+                document.Provider.Manifest])
             .Distinct().OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToImmutableArray();
         document = document with { Contents = closure };
         var reference = blobs.PersistPlan(BoundedJson.Serialize(document, null));

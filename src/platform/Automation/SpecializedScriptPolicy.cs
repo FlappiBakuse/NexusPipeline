@@ -51,12 +51,13 @@ internal static class SpecializedScriptPolicy
     internal sealed class Listings(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots) : IDisposable
     {
-        private readonly ExtensionInstalledEvidence _installed = new(instance, database, contracts, roots);
+        private readonly ExtensionInstallations _installed = new(database, contracts, roots);
         private readonly Dictionary<ExtensionInstalledMetadata, (TreeReadLease Tree, ExtensionManifest Manifest)> _verified = [];
         private readonly List<TreeReadLease> _held = [];
 
         internal ExtensionManifest ReadCurrent(string extensionId)
         {
+            if (database.InstanceId != instance.InstanceId) throw new IOException("automation_extension_instance_unbound");
             var installed = _installed.ReadRuntime(extensionId);
             if (installed?.Metadata.IsInstalled != true) throw new IOException("automation_extension_missing");
             if (_verified.TryGetValue(installed.Metadata, out var listing))

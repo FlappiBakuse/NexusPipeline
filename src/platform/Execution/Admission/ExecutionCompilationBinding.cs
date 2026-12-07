@@ -27,9 +27,9 @@ internal static class ExecutionCompilationBinding
         if (source.Choice is null || source.BindingId.ToString("D") != step.BindingId || source.RootId.ToString("D") != scriptRoot ||
             source.BindingRevision != Revision(total, "binding", step.BindingId!) || source.ScriptRevision != Revision(total, "script", step.ScriptId) ||
             source.RootRevision != Revision(total, "root", scriptRoot) || consumer.Installed.ExtensionId != step.ExtensionId ||
-            consumer.Installed.Revision != adapter.InstalledRevision || consumer.Installed.JournalId.ToString("D") != adapter.InstalledJournalId ||
-            consumer.Installed.Footprint.RelativePath != adapter.InstalledFootprint.RelativePath ||
-            consumer.Installed.Footprint.SizeBytes != adapter.InstalledFootprint.SizeBytes || consumer.Installed.Footprint.Sha256 != adapter.InstalledFootprint.Sha256 ||
+            consumer.Installed.Revision != adapter.InstalledRevision || consumer.Installed.InstallOperationId.ToString("D") != adapter.InstalledJournalId ||
+            consumer.Installed.ExecutionReceipt.RelativePath != adapter.InstalledFootprint.RelativePath ||
+            consumer.Installed.ExecutionReceipt.SizeBytes != adapter.InstalledFootprint.SizeBytes || consumer.Installed.ExecutionReceipt.Sha256 != adapter.InstalledFootprint.Sha256 ||
             consumer.Manifest.Sha256 != adapter.Manifest.Sha256 || consumer.Installed.Package.Kind is not (ExtensionPackageKind.DataSpecialized or ExtensionPackageKind.ManagedCode) ||
             source.CompilerId != declaration.CompilerId || provider.Installed.ExtensionId != declaration.ExtensionId ||
             adapter.CompiledProvider != declaration.ExtensionId || provider.Installed.Package.Kind != ExtensionPackageKind.ManagedCode) throw Invalid();

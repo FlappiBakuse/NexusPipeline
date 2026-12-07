@@ -6,7 +6,7 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledRuntimeOutputs(RuntimeInstance instance, PreparedExtensionActivation source,
+internal sealed class ExtensionOutputDirectories(RuntimeInstance instance, InstalledActivation source,
     ExtensionScope scope, InstalledExtensionConsumption consumption) : IExtensionRuntimeOutputs
 {
     private readonly object _gate = new();
@@ -57,7 +57,7 @@ internal sealed class InstalledRuntimeOutputs(RuntimeInstance instance, Prepared
         return result;
     }
 
-    private sealed class OutputLease(InstalledRuntimeOutputs owner, string path, PhysicalObjectIdentity identity) : IExtensionOutputLease
+    private sealed class OutputLease(ExtensionOutputDirectories owner, string path, PhysicalObjectIdentity identity) : IExtensionOutputLease
     {
         private int _disposed;
         public string Path

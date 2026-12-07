@@ -20,7 +20,7 @@ public sealed class InstalledContextTests
     public async Task ScopesRuntimeOutputs()
     {
         using var fixture = new InstallRuntimeFixture(managedMode: "output");
-        var result = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+        var result = await fixture.InstallAsync();
         Assert.True(result.IsInstalled); Assert.True(result.IsEnabled);
         using var activated = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(fixture.ActivationDirectory, "activated.json")));
         var path = activated.RootElement.GetProperty("outputPath").GetString()!;
@@ -29,7 +29,7 @@ public sealed class InstalledContextTests
         Assert.StartsWith(root + Path.DirectorySeparatorChar, path, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(fixture.ActivationNonce, File.ReadAllText(Path.Combine(path, "actual-output.txt")));
         var bytes = File.ReadAllBytes(Path.Combine(path, "actual-output.txt"));
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+
         await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(path, "actual-output.txt")));
         Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "cleaned.json")));
@@ -41,35 +41,15 @@ public sealed class InstalledContextTests
     public async Task RejectsLoaderFallback(string mode)
     {
         using var fixture = new InstallRuntimeFixture(managedMode: mode);
-        var failure = await Assert.ThrowsAnyAsync<Exception>(async () => await fixture.Session().ApplyAsync(fixture.Prepared, default));
+        var failure = await Assert.ThrowsAnyAsync<Exception>(async () => await fixture.InstallAsync());
         if (mode == "no-context")
             Assert.Contains(Flatten(failure), item => item.Message == "extension_managed_entry_invalid");
         Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "activated.json")));
         Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "resource.bin")));
-        Assert.Null(fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan).Commit);
+        Assert.Null(fixture.ReadInstalled());
         Assert.Empty(fixture.Activator.ReadPublishedScopes());
     }
 
-    [Fact(DisplayName = "A Published Media Registration Cannot Consume While The Actual Installer Mutation Still Owns The Final Commit")]
-    public async Task WaitsForCommit()
-    {
-        var authorization = new MediaAuthorization();
-        var media = new MediaPreviewRegistry(authorization);
-        using var fixture = new InstallRuntimeFixture(managedMode: "media-wait",
-            portDependencies: new(null, null, null, media, null, null, null, null, null, null));
-        authorization.Current = new(fixture.Package.Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
-        var observer = new BeforeSqlCommit(() =>
-        {
-            using var preview = media.Open(authorization.Current, "fixture-plugin", "held");
-            var error = Assert.Throws<IOException>(() => preview.CaptureAsync(default).AsTask().GetAwaiter().GetResult());
-            Assert.Equal("extension_consumption_resources_unavailable", error.Message);
-            Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "media-entered")));
-        });
-        var result = await fixture.Session(observer).ApplyAsync(fixture.Prepared, default);
-        Assert.True(observer.Fired); Assert.True(result.IsEnabled);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
-        await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));
-    }
 
     [Fact(DisplayName = "An Actual Installed Async Media Callback Keeps Its Owned Resources Until The Callback Really Ends")]
     public async Task RetainsAsyncResources()
@@ -79,8 +59,8 @@ public sealed class InstalledContextTests
         using var fixture = new InstallRuntimeFixture(managedMode: "media-wait",
             portDependencies: new(null, null, null, media, null, null, null, null, null, null));
         authorization.Current = new(fixture.Package.Catalog.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
-        _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+        _ = await fixture.InstallAsync();
+
         using var preview = media.Open(authorization.Current, "fixture-plugin", "held");
         var capture = preview.CaptureAsync(default).AsTask();
         try
@@ -108,7 +88,7 @@ public sealed class InstalledContextTests
     public async Task CollectsCancelledCallbacks()
     {
         using var fixture = new InstallRuntimeFixture(managedMode: "late");
-        var running = fixture.Session().ApplyAsync(fixture.Prepared, default).AsTask();
+        var running = fixture.InstallAsync();
         try
         {
             await WaitForFile(Path.Combine(fixture.ActivationDirectory, "activated.json"));
@@ -122,7 +102,7 @@ public sealed class InstalledContextTests
         await Assert.ThrowsAnyAsync<Exception>(async () => await running);
         await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));
         Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "cleaned.json")));
-        Assert.Null(fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan).Commit);
+        Assert.Null(fixture.ReadInstalled());
     }
 
     [Fact(DisplayName = "A Still Published Media Source Rejects The Actual Current Disabled Preference Before Entering The Plugin")]
@@ -134,8 +114,8 @@ public sealed class InstalledContextTests
             portDependencies: new(null, null, null, media, null, null, null, null, null, null));
         var owner = fixture.Package.Catalog;
         authorization.Current = new(owner.Instance.InstanceId, Guid.NewGuid(), Guid.NewGuid());
-        var installed = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+        var installed = await fixture.InstallAsync();
+
         using (var root = owner.Resources.TryAcquire(Guid.NewGuid(),
             [new("settings:host", ResourceClaimMode.Mutation)]).Lease)
         {

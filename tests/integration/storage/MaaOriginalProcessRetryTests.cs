@@ -58,10 +58,8 @@ public sealed class MaaOriginalProcessRetryTests
         using var catalog = new ExtensionCatalogFixture();
         using var installed = new InstallRuntimeFixture(catalog: catalog, originalManifest: inputs.Manifest,
             originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
-        await installed.Session().ApplyAsync(installed.Prepared, default);
-        installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-        ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
-            catalog.Contracts, installed.Roots, catalog.Resources, catalog.Index);
+        await installed.InstallAsync();
+
         try
         {
             var seed = AutomationDefinitionSeed.Create(Path.GetDirectoryName(catalog.Instance.RuntimeRoot)!);

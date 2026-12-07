@@ -22,7 +22,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
         Require(); ExtensionDataNames.Require(documentName); cancellationToken.ThrowIfCancellationRequested();
         using var use = consumption.Begin();
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        _ = ExtensionDocumentRows.Read(connection, null, extensionId, documentName, database.ExtensionAssets);
+        _ = ExtensionDocumentRows.Read(connection, null, extensionId, documentName);
         var result = ExtensionImageRows.List(connection, null, extensionId, documentName);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult(result);
@@ -33,7 +33,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
         Require(); ExtensionImageBytes.RequireId(imageId); cancellationToken.ThrowIfCancellationRequested();
         using var use = consumption.Begin();
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var result = ExtensionImageRows.Read(connection, null, extensionId, imageId, database.ExtensionAssets);
+        var result = ExtensionImageRows.Read(connection, null, extensionId, imageId);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested(); return ValueTask.FromResult(result);
     }
 
@@ -70,7 +70,7 @@ internal sealed class InstalledImagePort(NexusStateDatabase database, ResourceLe
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionImageRows.Write(connection, transaction, identity, extensionId, documentName,
-                    expectedRevision, bytes, ids, image, database.ExtensionAssets);
+                    expectedRevision, bytes, ids, image);
             }, durable: true);
             return ValueTask.FromResult(result);
         }

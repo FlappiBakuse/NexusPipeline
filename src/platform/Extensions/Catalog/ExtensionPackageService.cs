@@ -21,20 +21,16 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     private readonly InstanceLease _lease;
     private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
-    private readonly PayloadApplyRoots _roots;
     private readonly ResourceLeaseManager _resources;
-    private readonly RecoveryIndex _recovery;
     private readonly ExtensionCatalogStore? _catalog;
     private readonly StoreHttpTransport? _transport;
-    private readonly ExtensionApplyCoordinator _applies;
+    private readonly ExtensionInstallService _installs;
     private readonly LocalExtensionInstaller _local;
     private readonly LocalExtensionIntake _intake;
     private readonly ExtensionRuntimeLifecycle _runtime;
-    private readonly ExtensionWorkSweep _workCleanup;
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly SemaphoreSlim _applyAndCleanup = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
-    private Task _cleanupLoop = Task.CompletedTask;
     public bool HasReleaseTrust => _catalog is not null;
 
     public ExtensionPackageService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
@@ -51,21 +47,17 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
             !resources.UsesRecoveryIndex(recovery)) throw new IOException("extension_package_service_unbound");
         _instance = instance; _database = database; _lease = lease; _contracts = contracts;
-        _roots = roots; _resources = resources; _recovery = recovery; _catalog = runtime.Catalog;
+        _resources = resources; _catalog = runtime.Catalog;
         if (_catalog is not null)
         {
             _transport = new(contracts, runtime.ReleaseTrust!.Policy, createClient ?? throw new IOException("extension_transport_required"));
         }
         else if (createClient is not null) throw new IOException("extension_release_trust_unprovisioned");
-        var workflow = new ExtensionApplyWorkflow(instance, database, lease, contracts, roots, resources, recovery,
-            _catalog, runtime.Activator, _transport, null);
-        _applies = new(workflow, _applyAndCleanup);
-        _local = new(instance, database, lease, contracts, roots, resources, recovery, runtime);
+        _installs = new(instance, database, lease, contracts, roots, resources, runtime, _transport);
+        _local = new(instance, database, lease, contracts, roots, resources, runtime);
         _runtime = runtime;
-        _intake = new(instance, database, contracts, roots, runtime, workflow, RefreshAsync,
+        _intake = new(instance, database, contracts, roots, runtime, _installs, RefreshAsync,
             (directory, channel) => InstallLocalAsync(directory, channel, onlyUninstalled: true), _applyAndCleanup, _stopping.Token);
-        _workCleanup = new(database, roots, recovery, runtime.Activator,
-            new(instance, database, lease, contracts, roots, resources, recovery, runtime.Activator));
     }
 
     public LocalExtensionSnapshot ReadLocalIntake() => _intake.Read();
@@ -82,8 +74,6 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         return _intake.EnableAsync(candidateId, operationId, subject);
     }
 
-    internal void StartCleanup(ICleanupPersistenceObserver? observer) => _cleanupLoop = RunCleanupAsync(observer, _stopping.Token);
-
     internal async Task<HostCompletionDrain?> AdmitRestartAsync(Func<HostCompletionDrain?> admit, CancellationToken cancellation)
     {
         await _applyAndCleanup.WaitAsync(cancellation).ConfigureAwait(false);
@@ -93,42 +83,6 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
             return admit();
         }
         finally { _applyAndCleanup.Release(); }
-    }
-
-    private async Task RunCleanupAsync(ICleanupPersistenceObserver? observer, CancellationToken cancellation)
-    {
-        await Task.Yield();
-        var availability = new ChangeSignal();
-        _recovery.Changed += Wake;
-        _runtime.Activator.PublishedChanged += Wake;
-        try
-        {
-            while (!cancellation.IsCancellationRequested)
-            {
-                var changed = availability.Observe();
-                var committed = _database.OperationsChanged.Observe();
-                var retention = _database.RetentionChanged.Observe();
-                var files = _runtime.FilesChanged.Observe();
-                await _intake.RunMaintenanceWhenIdleAsync(async () =>
-                {
-                    await _runtime.ReconcileChangedFilesAsync(cancellation).ConfigureAwait(false);
-                    await _workCleanup.SweepAsync(1, cancellation, observer).ConfigureAwait(false);
-                }, cancellation).ConfigureAwait(false);
-                var due = _workCleanup.NextDue;
-                if (due <= DateTimeOffset.UtcNow) await Task.Yield();
-                var wakes = new[] { changed, committed, retention, files };
-                if (_runtime.ReadExternalRemovals().Waiting.Length > 0) wakes = [.. wakes, _resources.ObserveRelease()];
-                await ChangeSignal.WaitForAnyAsync(wakes, due, TimeProvider.System, cancellation).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        finally
-        {
-            _recovery.Changed -= Wake;
-            _runtime.Activator.PublishedChanged -= Wake;
-        }
-
-        void Wake() => availability.Pulse();
     }
 
     internal async Task InstallLocalAsync(string directory, ExtensionStoreChannel channel, bool onlyUninstalled)
@@ -195,12 +149,12 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     internal bool IsAutomaticUpgrade(ExtensionStoreChannel channel, ExtensionCatalogEntry candidate, long expectedInstalledRevision)
     {
         RequireAvailable();
-        var original = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(candidate.ExtensionId);
+        var original = ExtensionInstalledRows.Read(_database, candidate.ExtensionId);
         if (original is null || !original.Metadata.IsInstalled || original.Metadata.Revision != expectedInstalledRevision) return false;
         var package = original.Metadata.Package;
         return AutomaticUpdatePolicy.ShouldUpgradeExtension(candidate.PackageVersion, package.PackageVersion,
             candidate.ArtifactSha256 == package.ArchiveSha256 && candidate.ManifestSha256 == package.ManifestSha256,
-            channel == ExtensionStoreChannel.Develop, original.Operation.Source.Package?.Catalog?.Identity.Channel == ExtensionStoreChannel.Develop);
+            channel == ExtensionStoreChannel.Develop, original.Catalog?.Channel == ExtensionStoreChannel.Develop);
     }
 
     public async Task<ExtensionCatalogView> RefreshAsync(string subject, ExtensionStoreChannel channel,
@@ -217,7 +171,6 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
             RequireAvailable();
             var catalog = await _transport!.Catalog(channel, cancellation.Token).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
-            Publish();
             _ = _catalog!.Accept(Guid.NewGuid(), subject, catalog);
             return View(catalog);
         }
@@ -239,21 +192,23 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         };
         var frozen = new ExtensionApplyRequest(action, request.ExtensionId, request.ExpectedInstalledRevision,
             request.ExpectedSettingsRevision, request.Catalog, request.Candidate);
-        if (_lease.PublishExecution(() => new PayloadAcceptanceLookup(_instance, _database, _contracts, _roots)
-            .ReadAccepted(operationId, subject, frozen)) is { } replay)
-            return new(replay.Acceptance.OperationId, replay.JournalId, replay.Acceptance.Status);
+        if (_installs.Replay(frozen.Identity(operationId, subject)) is { } replay) return replay;
         if (action == PayloadAction.Remove) RequireRunning(); else RequireAvailable();
-        clientCancellation.ThrowIfCancellationRequested();
-        var flight = _applies.Start(operationId, subject, frozen);
-        var accepted = await flight.WaitAcceptedAsync(clientCancellation).ConfigureAwait(false);
-        return new(accepted.Acceptance.OperationId, accepted.JournalId, accepted.Acceptance.Status);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(clientCancellation, _stopping.Token);
+        await _applyAndCleanup.WaitAsync(cancellation.Token).ConfigureAwait(false);
+        try
+        {
+            await _installs.RunAsync(operationId, subject, frozen, cancellation.Token).ConfigureAwait(false);
+            return new(operationId, operationId, "completed");
+        }
+        finally { _applyAndCleanup.Release(); }
     }
 
     public async Task StopAsync(TimeSpan timeout)
     {
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromSeconds(120)) throw new ArgumentOutOfRangeException(nameof(timeout));
         _stopping.Cancel();
-        await Task.WhenAll(_applies.StopAsync(timeout), _cleanupLoop, _intake.WaitStoppedAsync()).WaitAsync(timeout).ConfigureAwait(false);
+        await _intake.WaitStoppedAsync().WaitAsync(timeout).ConfigureAwait(false);
         if (!await _refresh.WaitAsync(timeout).ConfigureAwait(false)) throw new TimeoutException("extension_refresh_stop_pending");
         _refresh.Release();
     }
@@ -268,45 +223,10 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         _lease.VerifyHeld(_instance);
         if (_stopping.IsCancellationRequested) throw new IOException("extension_package_service_stopping");
     }
-    private void Publish() => ExtensionProjectionPublication.PublishIfDirty(_instance, _database, _lease,
-        _contracts, _roots, _resources, _recovery);
     private static ExtensionCatalogView View(VerifiedExtensionCatalog value) => new(value.Identity, value.PublishedAt, value.Entries);
     public async ValueTask DisposeAsync()
     {
         try { await StopAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
-        finally { try { _workCleanup.Dispose(); } finally { _transport?.Dispose(); } }
+        finally { _transport?.Dispose(); }
     }
-}
-
-internal static class ExtensionPackageMaterializer
-{
-    internal static void Materialize(RuntimePayloadStore blobs, FrozenPayloadApply plan, string requestedDestination,
-        CancellationToken cancellation)
-    {
-        if (plan.Kind != JournalKind.ExtensionApply || plan.Action == PayloadAction.Remove) throw Invalid();
-        var codec = new PayloadSourceCodec(blobs.Instance, new());
-        var source = codec.ReadMetadata(plan.ExtensionSource ?? throw Invalid(), null);
-        codec.RequireFrozenBinding(source, plan);
-        var package = source.Package ?? throw Invalid();
-        using var input = blobs.OpenVerified(package.Archive);
-        using var archive = ExtensionPackageArchive.OpenFrozen(input, plan.Candidate.Snapshot, cancellation);
-        var candidate = archive.CaptureCandidate(blobs, cancellation);
-        if (candidate.Snapshot.Shape != plan.Candidate.Snapshot.Shape ||
-            !candidate.Snapshot.Entries.SequenceEqual(plan.Candidate.Snapshot.Entries)) throw Invalid();
-        var destination = PhysicalPathPolicy.NormalizeWithoutLinks(requestedDestination);
-        if (Path.Exists(destination)) throw Invalid();
-        foreach (var entry in candidate.Snapshot.Entries.OrderBy(item => item.RelativePath.Length).ThenBy(item => item.RelativePath, StringComparer.Ordinal))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var path = entry.RelativePath.Length == 0 ? destination : Path.Combine(destination, entry.RelativePath);
-            if (entry.Kind == FileObjectKind.Directory) ExclusiveDirectory.Create(path);
-            else
-            {
-                using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan);
-                archive.CopyFile(entry.RelativePath, output, cancellation);
-            }
-        }
-    }
-
-    private static IOException Invalid() => new("extension_package_materialization_unbound");
 }

@@ -25,10 +25,9 @@ public sealed class LocalExtensionIntakeTests
         await using var runtime = new ExtensionRuntimeLifecycle(owner.Instance, owner.Database, owner.Lease,
             owner.Contracts, roots, owner.Resources, owner.Index, new ExecutionProviderRegistry(), trust);
         runtime.ConfigurePorts(new(null, null, null, null, null, null, null, null, null, null));
-        var original = new InstallRuntimeFixture(savedEnabled: false, catalog: owner,
+        using var original = new InstallRuntimeFixture(savedEnabled: false, catalog: owner,
             payloadRoots: roots, existingActivator: runtime.Activator);
-        try { await original.Session().ApplyAsync(original.Prepared, default); }
-        finally { original.Prepared.Dispose(); original.Verified.Dispose(); original.Root.Dispose(); }
+        await original.InstallAsync();
 
         var dropped = Path.Combine(extensions, "new-version.zip");
         File.Copy(next.Archive, dropped);
@@ -36,17 +35,19 @@ public sealed class LocalExtensionIntakeTests
         File.WriteAllText(Path.Combine(invalidBundle, "index.json"), """{"channel":0}""");
         File.WriteAllText(Path.Combine(invalidBundle, "catalog.json"), "{}");
         File.WriteAllText(Path.Combine(invalidBundle, "catalog.sig.json"), "{}");
-        using var handler = new ExtensionWorkflowFixture.TransferHandler([], false);
-        using var transport = new StoreHttpTransport(owner.Contracts, trust.Policy, () => new HttpClient(handler, disposeHandler: false));
-        var workflow = new ExtensionApplyWorkflow(owner.Instance, owner.Database, owner.Lease, owner.Contracts, roots,
-            owner.Resources, owner.Index, runtime.Catalog, runtime.Activator, transport, null);
+        var install = new ExtensionInstallService(owner.Instance, owner.Database, owner.Lease, owner.Contracts, roots,
+            owner.Resources, runtime);
         using var mutation = new SemaphoreSlim(1);
         var refreshes = 0;
-        var intake = new LocalExtensionIntake(owner.Instance, owner.Database, owner.Contracts, roots, runtime, workflow,
+        var intake = new LocalExtensionIntake(owner.Instance, owner.Database, owner.Contracts, roots, runtime, install,
             (_, channel, _) =>
             {
                 Assert.Equal(ExtensionStoreChannel.Stable, channel);
-                next.Publish(2, entry => entry["packageVersion"] = "0.6.0");
+                next.Publish(2, entry =>
+                {
+                    entry["packageVersion"] = "0.6.0";
+                    entry["artifact"]!["url"] = new Uri(ExtensionCatalogFixture.Artifacts, "v0.6.0/FixturePlugin.zip").AbsoluteUri;
+                });
                 refreshes++;
                 var saved = owner.Store.ReadCached(channel)!;
                 return Task.FromResult(new ExtensionCatalogView(saved.Identity, saved.PublishedAt, saved.Entries));
@@ -68,7 +69,6 @@ public sealed class LocalExtensionIntakeTests
         Assert.False(State().IsUnofficial);
         Assert.Equal("0.6.0", State().PackageVersion);
         Assert.False(File.Exists(dropped));
-        Assert.Equal(0, handler.Requests);
         await intake.WaitStoppedAsync();
 
         ExtensionRuntimeState State() => Assert.Single(runtime.ReadStates(), item => item.ExtensionId == "fixture-plugin");

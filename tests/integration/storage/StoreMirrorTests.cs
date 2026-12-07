@@ -78,7 +78,6 @@ public sealed class StoreMirrorTests
             }
             await Task.Delay(25, deadline.Token);
         }
-        var bound = new ExtensionPayloadBinding(owner.Instance, owner.Database, owner.Contracts, roots).Read(journal, null);
-        Assert.Equal(JournalPhase.Committed, bound.Registered.Phase); Assert.NotNull(bound.Commit);
+        Assert.Equal(ExtensionApplyOutcome.Installed, ExtensionInstallService.ReadReceipt(owner.Database, operation).Outcome);
     }
 }

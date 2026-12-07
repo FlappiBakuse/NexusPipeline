@@ -23,7 +23,7 @@ internal sealed class InstalledDocumentPort(NexusStateDatabase database, Resourc
         RequireName(name); cancellationToken.ThrowIfCancellationRequested();
         using var use = await consumption.BeginAsync(cancellationToken).ConfigureAwait(false);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var result = ExtensionDocumentRows.Read(connection, null, extensionId, name, database.ExtensionAssets);
+        var result = ExtensionDocumentRows.Read(connection, null, extensionId, name);
         use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
@@ -48,7 +48,7 @@ internal sealed class InstalledDocumentPort(NexusStateDatabase database, Resourc
             {
                 use.RequireCurrent(); cancellationToken.ThrowIfCancellationRequested();
                 return ExtensionDocumentRows.Write(connection, transaction, identity, extensionId, name,
-                    expectedRevision, bytes, ExtensionDocumentRows.Digest(bytes), database.ExtensionAssets);
+                    expectedRevision, bytes, ExtensionDocumentRows.Digest(bytes));
             }, durable: true);
             return ValueTask.FromResult(result);
         }

@@ -16,7 +16,7 @@ public sealed class PreferenceReconciliationTests
     public async Task ReconcilesSavedPreference()
     {
         var created = await Install(); await using var fixture = created.Fixture;
-        var before = Binding(fixture, created.Accepted.JournalId).Latest.Export();
+        var before = Installed(fixture);
         var enabled = SavePreference(fixture, true);
         var first = await fixture.Runtime.ReconcileAsync(new("fixture-plugin", 1, enabled), default);
         Assert.True(first.DesiredEnabled); Assert.NotNull(first.ActivationId); Assert.Null(first.UnavailableReason);
@@ -28,7 +28,7 @@ public sealed class PreferenceReconciliationTests
         Assert.Equal(1, closed.InstalledRevision);
         var closedAgain = await fixture.Runtime.ReconcileAsync(new("fixture-plugin", 1, disabled), default);
         Assert.Null(closedAgain.ActivationId);
-        Assert.Equal(before, Binding(fixture, created.Accepted.JournalId).Latest.Export());
+        Assert.Equal(before, Installed(fixture));
         Assert.Equal(disabled, new HostSettingsStore(fixture.Package.Catalog.Database).Read().Revision);
         Assert.Equal(4, fixture.Requests);
     }
@@ -134,7 +134,6 @@ public sealed class PreferenceReconciliationTests
         var change = new HostSettingsChange(before.Revision, before.Values with { Extensions = [new("fixture-plugin", enabled)] });
         return store.Commit(HostSettingsStore.Identity(operation, "local", change), change, DateTimeOffset.UtcNow).Saved.Revision;
     }
-    private static BoundExtensionPayload Binding(PackageServiceFixture fixture, Guid journalId) =>
-        new ExtensionPayloadBinding(fixture.Package.Catalog.Instance, fixture.Package.Catalog.Database,
-            fixture.Package.Catalog.Contracts, fixture.Roots).Read(journalId, null);
+    private static ExtensionInstalledMetadata? Installed(PackageServiceFixture fixture) =>
+        ExtensionInstalledRows.Read(fixture.Package.Catalog.Database, "fixture-plugin")?.Metadata;
 }

@@ -41,38 +41,6 @@ public sealed class FrontendInstalledTests
         finally { await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
     }
 
-    [Theory(DisplayName = "Frozen Operation Rights Remain Available For Authorization While Damaged Installation Evidence Still Blocks Consumption")]
-    [InlineData("metadata")]
-    [InlineData("history-entry")]
-    public async Task SeparatesDeclaredRights(string damage)
-    {
-        using var fixture = new InstallRuntimeFixture(managedMode: "frontend");
-        var frontend = await OpenAsync(fixture);
-        Assert.Equal(ControlCapability.SettingsWrite, await frontend.CapabilityAsync("save-state", default));
-        var owner = fixture.Package.Catalog;
-        var installed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots)
-            .ReadCurrent("fixture-plugin")!;
-        var metadata = Path.Combine(owner.Instance.RuntimeRoot, installed.Metadata.Footprint.RelativePath);
-        var bytes = File.ReadAllBytes(metadata);
-        var added = Path.Combine(owner.Instance.RuntimeRoot, "journals", installed.Metadata.JournalId.ToString("D"), "9999999999.json");
-        try
-        {
-            if (damage == "metadata") File.WriteAllText(metadata, "{}");
-            else File.WriteAllText(added, "{}");
-            Assert.Equal(ControlCapability.SettingsWrite, await frontend.CapabilityAsync("save-state", default));
-            var entered = false;
-            await Assert.ThrowsAnyAsync<IOException>(() => frontend.InvokeAsync("save-state", Guid.NewGuid(), "local", true,
-                "{}"u8.ToArray(), () => entered = true, default, "application/json", null, default, default).AsTask());
-            Assert.False(entered);
-        }
-        finally
-        {
-            if (File.Exists(added)) File.Delete(added);
-            File.WriteAllBytes(metadata, bytes);
-            await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10));
-        }
-        await Assert.ThrowsAnyAsync<Exception>(() => frontend.CapabilityAsync("save-state", default).AsTask());
-    }
 
     [Fact(DisplayName = "An Installed Browser Module Reads Only Declared Original Assets And Uses The Actual Sdk Handler")]
     public async Task ReadsInstalledAssets()
@@ -228,61 +196,6 @@ public sealed class FrontendInstalledTests
         await Assert.ThrowsAnyAsync<Exception>(() => frontend.ReadImageAsync("cover", "one", "local", true, () => { }, default).AsTask());
     }
 
-    [Theory(DisplayName = "A Frontend Callback Protects Its Exact Installation Bytes And Rechecks Added History And Current Sql Facts")]
-    [InlineData("history-entry")]
-    [InlineData("registry")]
-    public async Task HoldsInstallationEvidence(string change)
-    {
-        using var fixture = new InstallRuntimeFixture(managedMode: "frontend");
-        var frontend = await OpenAsync(fixture);
-        var owner = fixture.Package.Catalog;
-        var installed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots)
-            .ReadCurrent("fixture-plugin")!;
-        var metadata = Path.Combine(owner.Instance.RuntimeRoot, installed.Metadata.Footprint.RelativePath);
-        var bytes = File.ReadAllBytes(metadata);
-        var identity = PhysicalObjectIdentity.Read(metadata);
-        var journal = Path.Combine(owner.Instance.RuntimeRoot, "journals", installed.Metadata.JournalId.ToString("D"));
-        var sibling = Path.Combine(journal, "9999999999.json");
-        void ChangePhase(string phase)
-        {
-            using var connection = DatabaseConnections.Open(owner.Database.DatabasePath, false, true);
-            using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
-            command.Parameters.AddWithValue("$journal", installed.Metadata.JournalId.ToString("D"));
-            command.Parameters.AddWithValue("$phase", phase);
-            Assert.Equal(1, command.ExecuteNonQuery());
-        }
-        try
-        {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            var held = StartHeldRead(fixture, frontend, () => { }, deadline.Token);
-            var changedRegistry = false;
-            try
-            {
-                try
-                {
-                    await RequireHeldReadAsync(held);
-                    var locked = Assert.Throws<IOException>(() => File.WriteAllBytes(metadata, bytes));
-                    Assert.Equal(32, locked.HResult & 0xffff);
-                    if (change == "history-entry") File.WriteAllText(sibling, "{}");
-                    else { ChangePhase("applied"); changedRegistry = true; }
-                }
-                finally { File.WriteAllText(held.Marker + "-release", "release"); }
-                await Assert.ThrowsAnyAsync<IOException>(() => held.Result);
-            }
-            finally
-            {
-                if (File.Exists(sibling)) File.Delete(sibling);
-                if (changedRegistry) ChangePhase("committed");
-            }
-            Assert.Equal(bytes, File.ReadAllBytes(metadata));
-            Assert.Equal(identity, PhysicalObjectIdentity.Read(metadata));
-            var recovered = await frontend.InvokeAsync("read-state", null, "local", true, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
-            using var response = JsonDocument.Parse(recovered.Content);
-            Assert.Equal("read-state", response.RootElement.GetProperty("Operation").GetString());
-        }
-        finally { await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
-    }
 
     private static (Guid Id, string Marker, Task<FrontendContent> Result) StartHeldRead(InstallRuntimeFixture fixture,
         InstalledFrontend frontend, Action requireCaller, CancellationToken cancellation)
@@ -302,12 +215,10 @@ public sealed class FrontendInstalledTests
 
     internal static async Task<InstalledFrontend> OpenAsync(InstallRuntimeFixture fixture)
     {
-        var result = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+        var result = await fixture.InstallAsync();
         Assert.True(result.IsEnabled);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+
         var catalog = fixture.Package.Catalog;
-        ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
-            catalog.Contracts, fixture.Roots, catalog.Resources, catalog.Index);
         return Assert.IsType<InstalledFrontend>(fixture.Activator.RequirePublishedRuntime("fixture-plugin").Frontend);
     }
 }

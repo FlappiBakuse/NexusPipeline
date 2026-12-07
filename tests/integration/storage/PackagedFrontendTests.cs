@@ -19,11 +19,9 @@ public sealed class PackagedFrontendTests
         try
         {
             Assert.Equal(File.ReadAllBytes(inputs.Archive), File.ReadAllBytes(installed.Package.Archive));
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsEnabled); Assert.True(activation.IsInstalled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-            ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
-                installed.Roots, execution.Resources, execution.Index);
+
             var runtime = installed.Activator.RequirePublishedRuntime("live-screenshot");
             var frontend = Assert.IsType<InstalledFrontend>(runtime.Frontend);
             var entry = await frontend.ReadAssetAsync("entry", default);

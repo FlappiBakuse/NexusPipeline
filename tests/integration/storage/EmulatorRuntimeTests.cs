@@ -182,9 +182,9 @@ public sealed class EmulatorRuntimeTests
         var source = fixture.Runtime.Source;
         var catalog = source.Definitions.Read();
         var root = catalog.Roots.Single(value => value.Path == fixture.Runtime.Directory);
-        var installed = new ExtensionInstalledEvidence(source.Instance, source.Database, new(), fixture.Installed.Roots)
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(source.Database, new(), fixture.Installed.Roots)
             .ReadCurrent("emulator-support")!;
-        var extra = Path.Combine(installed.Footprint.TargetPath, "fixture-extra-unlisted.txt");
+        var extra = Path.Combine(fixture.Installed.Target, "fixture-extra-unlisted.txt");
         var checks = 0;
         try
         {

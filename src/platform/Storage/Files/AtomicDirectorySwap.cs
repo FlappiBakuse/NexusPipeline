@@ -30,6 +30,35 @@ internal static class AtomicDirectorySwap
         if (Directory.Exists(backup)) Directory.Delete(backup, recursive: true);
     }
 
+    internal static string BackupPath(string root, string target) => SidePath(root, target, ".bak");
+
+    internal static void Swap(string root, string target, bool remove)
+    {
+        var staging = StagingPath(root, target);
+        var backup = BackupPath(root, target);
+        var destination = PathGuard.Resolve(root, target);
+        if (!remove && !Directory.Exists(staging)) throw new DirectoryNotFoundException(staging);
+        if (Path.Exists(backup)) throw new IOException("directory_swap_recovery_pending");
+        if (Directory.Exists(destination)) Directory.Move(destination, backup);
+        else ExclusiveDirectory.Create(backup);
+        if (!remove) Directory.Move(staging, destination);
+    }
+
+    internal static void Recover(string root, string target, bool published)
+    {
+        var backup = BackupPath(root, target);
+        if (!Directory.Exists(backup)) return;
+        if (published)
+        {
+            OwnedDirectoryTree.DeleteDirectory(backup);
+            return;
+        }
+        var destination = PathGuard.Resolve(root, target);
+        if (Directory.Exists(destination)) OwnedDirectoryTree.DeleteDirectory(destination);
+        if (Directory.EnumerateFileSystemEntries(backup).Any()) Directory.Move(backup, destination);
+        else Directory.Delete(backup);
+    }
+
     internal static void SwapOwned(string root, string name, IReadOnlyList<string> entries, Action publish)
     {
         var staging = StagingPath(root, name);

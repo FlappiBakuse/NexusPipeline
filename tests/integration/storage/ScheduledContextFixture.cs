@@ -39,10 +39,8 @@ internal sealed class ScheduledContextFixture : IAsyncDisposable
     internal void Release(string name) => File.WriteAllText(Marker(name), "release");
     internal async Task Start(bool waitForInvocation = true)
     {
-        _ = await Installed.Session().ApplyAsync(Installed.Prepared, default);
-        Installed.Prepared.Dispose(); Installed.Verified.Dispose(); Installed.Root.Dispose();
-        ExtensionProjectionPublication.PublishIfDirty(Base.Source.Instance, Base.Source.Database, Base.Source.Lease,
-            Installed.Package.Catalog.Contracts, Installed.Roots, Base.Resources, Base.Index);
+        _ = await Installed.InstallAsync();
+
         Schedules.Start();
         if (waitForInvocation) await WaitFile("scheduled-entered");
     }

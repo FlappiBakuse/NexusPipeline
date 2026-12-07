@@ -20,9 +20,8 @@ internal sealed record VerifiedPackageFile(string RelativePath, long SizeBytes, 
 internal sealed class VerifiedProviderPackage
 {
     private readonly byte[] _manifestBytes;
-    private InstalledConsumptionFacts? _installed;
-    internal void RequireConsumptionEligibility() => _installed?.RequireCurrent();
-    internal InstallationReadLease? OpenConsumptionLease() => _installed?.OpenReadLease();
+    private Action? _requireInstallation;
+    internal void RequireConsumptionEligibility() => _requireInstallation?.Invoke();
     internal ExtensionManifest Manifest => JsonSerializer.Deserialize<ExtensionManifest>(_manifestBytes)!;
     internal ReadOnlyMemory<byte> ManifestBytes => _manifestBytes.ToArray();
     internal string Root { get; }
@@ -55,7 +54,7 @@ internal sealed class VerifiedProviderPackage
     internal static VerifiedProviderPackage VerifyControlled(string archivePath, string deployedRoot,
         string expectedExtensionId, ContractReader contracts) => VerifyCore(archivePath, deployedRoot, expectedExtensionId, contracts);
 
-    internal static Prepared VerifyInstalled(PreparedExtensionActivation source, ContractReader contracts) =>
+    internal static Prepared VerifyInstalled(InstalledActivation source, ContractReader contracts) =>
         Prepared.VerifyInstalled(source, contracts);
 
     private static VerifiedProviderPackage VerifyCore(string archivePath, string deployedRoot,
@@ -198,7 +197,7 @@ internal sealed class VerifiedProviderPackage
         private Prepared(VerifiedProviderPackage package, List<IDisposable> held)
         { Package = package; _held = held; }
 
-        internal static Prepared VerifyInstalled(PreparedExtensionActivation source, ContractReader contracts)
+        internal static Prepared VerifyInstalled(InstalledActivation source, ContractReader contracts)
         {
             using var timing = StartupProfile.Measure("provider.prepare");
             source.RequireBeforeCallback();
@@ -209,7 +208,7 @@ internal sealed class VerifiedProviderPackage
                 using (StartupProfile.Measure("provider.inputs")) inputs = source.ReadPackageInputs(held);
                 var package = VerifyInputs(inputs);
                 source.RequireBeforeCallback();
-                package._installed = source.CaptureConsumptionFacts();
+                package._requireInstallation = source.Eligibility;
                 var prepared = new Prepared(package, held);
                 held = null;
                 return prepared;

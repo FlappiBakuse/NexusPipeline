@@ -11,170 +11,8 @@ using NexusPipeline.Core.Configuration;
 
 namespace NexusPipeline.Platform.Extensions;
 
-internal sealed record ExtensionPackageBinding(Guid InstanceId, Guid OperationId, ExtensionCatalogIdentity? Catalog, string? CatalogKeyId,
-    ExtensionCatalogEntry Entry, string ArchivePath, PhysicalObjectIdentity ArchiveIdentity, PhysicalObjectIdentity ParentIdentity)
+internal static class VerifiedExtensionPackage
 {
-    internal string? LocalApproval { get; init; }
-}
-
-[SupportedOSPlatform("windows")]
-internal sealed class VerifiedExtensionPackage : IDisposable
-{
-    private readonly object _gate = new();
-    private readonly ExtensionCatalogStore? _catalogs;
-    private readonly RuntimeInstance _instance;
-    private readonly ResourceLeaseManager? _resources;
-    private readonly FileStream _input;
-    private readonly ExtensionPackageArchive _archive;
-    private readonly List<IDisposable> _held;
-    private readonly byte[] _manifest;
-    private bool _disposed;
-    internal ExtensionPackageBinding Binding { get; }
-    internal ExtensionManifest Manifest => JsonSerializer.Deserialize<ExtensionManifest>(_manifest)!;
-    internal byte[] ManifestBytes() => _manifest.ToArray();
-    internal ImmutableArray<ExtensionPackageFile> Files => _archive.Files;
-
-    private VerifiedExtensionPackage(RuntimeInstance instance, ExtensionCatalogStore? catalogs, ResourceLeaseManager? resources,
-        ExtensionPackageBinding binding, FileStream input, ExtensionPackageArchive archive, byte[] manifest, List<IDisposable> held)
-    {
-        _instance = instance; _catalogs = catalogs; _resources = resources; Binding = binding;
-        _input = input; _archive = archive; _manifest = manifest.ToArray(); _held = held;
-    }
-
-    internal static VerifiedExtensionPackage PrepareLocal(RuntimeInstance instance, ResourceLeaseManager resources,
-        ResourceOperationLease root, ExtensionCatalogEntry entry, string approval, string archive, ContractReader contracts,
-        CancellationToken cancellation)
-    {
-        if (!LocalExtensionEvidence.ValidId(entry.ExtensionId) || !LocalExtensionEvidence.IsDigest(approval) ||
-            entry.ArtifactUrl.Length != 0) throw Invalid();
-        using var borrow = root.Borrow(resources, root.OperationId, [new("runtime:payloads", ResourceClaimMode.Reference)]);
-        return borrow.Use(() => Open(instance, null, resources, null, null, entry, approval, root.OperationId,
-            archive, contracts, cancellation));
-    }
-
-    internal static VerifiedExtensionPackage Prepare(ExtensionCatalogStore catalogs, ExtensionStoreChannel channel,
-        Guid operationId, ResourceOperationLease root, string extensionId, string requestedArchive,
-        ContractReader contracts, CancellationToken cancellation)
-    {
-        ArgumentNullException.ThrowIfNull(catalogs);
-        using var borrow = catalogs.BorrowPackage(root, operationId);
-        return borrow.Use(() => PrepareCore(catalogs, channel, operationId, extensionId, requestedArchive, contracts, cancellation));
-    }
-
-    private static VerifiedExtensionPackage PrepareCore(ExtensionCatalogStore catalogs, ExtensionStoreChannel channel,
-        Guid operationId, string extensionId, string requestedArchive, ContractReader contracts, CancellationToken cancellation)
-    {
-        cancellation.ThrowIfCancellationRequested();
-        var catalog = catalogs.ReadCached(channel) ?? throw Invalid();
-        var entry = catalog.Entries.SingleOrDefault(item => item.ExtensionId == extensionId) ?? throw Invalid();
-        return Open(catalogs.Instance, catalogs, null, catalog.Identity, catalog.KeyId, entry, null,
-            operationId, requestedArchive, contracts, cancellation);
-    }
-
-    private static VerifiedExtensionPackage Open(RuntimeInstance instance, ExtensionCatalogStore? catalogs,
-        ResourceLeaseManager? resources, ExtensionCatalogIdentity? catalog, string? keyId, ExtensionCatalogEntry entry,
-        string? approval, Guid operationId, string requestedArchive, ContractReader contracts, CancellationToken cancellation)
-    {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(requestedArchive);
-        var held = new List<IDisposable>(); ExtensionPackageArchive? archive = null;
-        try
-        {
-            held.Add(StableDirectoryLease.Acquire(Path.GetDirectoryName(path)!));
-            var input = ProviderPackageReader.OpenRead(path, held);
-            if (input.Length != entry.ArtifactBytes ||
-                Convert.ToHexStringLower(SHA256.HashData(input)) != entry.ArtifactSha256) throw Invalid();
-            input.Position = 0;
-            var binding = new ExtensionPackageBinding(instance.InstanceId, operationId, catalog, keyId, entry,
-                path, PhysicalObjectIdentity.Read(input.SafeFileHandle), PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!))
-                { LocalApproval = approval };
-            archive = ExtensionPackageArchive.Open(input, cancellation);
-            var manifestBytes = archive.ReadManifest(cancellation);
-            var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(manifestBytes, entry.ExtensionId);
-            RequireManifest(entry, manifest, manifestBytes, archive.Files);
-            RequireContents(manifest, archive, cancellation);
-            var result = new VerifiedExtensionPackage(instance, catalogs, resources, binding, input, archive, manifestBytes, held);
-            result.RequireCurrent(cancellation);
-            return result;
-        }
-        catch
-        {
-            archive?.Dispose();
-            for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose();
-            throw;
-        }
-    }
-
-    internal Candidate CaptureCandidate(ResourceOperationLease root, RuntimePayloadStore blobs, CancellationToken cancellation) =>
-        Candidate.Capture(this, root, blobs, cancellation);
-
-    internal sealed class Candidate
-    {
-        private readonly VerifiedExtensionPackage _package;
-        private readonly ArchivedFileTree _contents;
-        private Candidate(VerifiedExtensionPackage package, ArchivedFileTree contents)
-        { _package = package; _contents = contents; }
-        internal ExtensionPackageBinding Binding => _package.Binding;
-
-        internal static Candidate Capture(VerifiedExtensionPackage package, ResourceOperationLease root,
-            RuntimePayloadStore blobs, CancellationToken cancellation)
-        {
-            using var borrow = package.Borrow(root);
-            return borrow.Use(() =>
-            {
-                lock (package._gate)
-                {
-                    package.RequireInstance(blobs); package.RequireCurrent(cancellation);
-                    var candidate = package._archive.CaptureCandidate(blobs, cancellation);
-                    package.RequireCurrent(cancellation);
-                    return new Candidate(package, candidate);
-                }
-            });
-        }
-
-        internal T Use<T>(ResourceOperationLease root, RuntimePayloadStore blobs, CancellationToken cancellation,
-            Func<ExtensionPackageBinding, ArchivedFileTree, T> use)
-        {
-            using var borrow = _package.Borrow(root);
-            return borrow.Use(() =>
-            {
-                lock (_package._gate)
-                {
-                    _package.RequireInstance(blobs); _package.RequireCurrent(cancellation);
-                    RuntimeTreeTransfer.ValidateArchive(_contents);
-                    return use(Binding, _contents);
-                }
-            });
-        }
-    }
-
-    private ResourceOperationBorrow Borrow(ResourceOperationLease root) => _catalogs is { } catalog
-        ? catalog.BorrowPackage(root, Binding.OperationId)
-        : root.Borrow(_resources!, Binding.OperationId, [new("runtime:payloads", ResourceClaimMode.Reference)]);
-
-    private void RequireInstance(RuntimePayloadStore blobs)
-    {
-        if (blobs.Instance.InstanceId != Binding.InstanceId ||
-            !StringComparer.OrdinalIgnoreCase.Equals(blobs.Instance.RuntimeRoot, _instance.RuntimeRoot)) throw Invalid();
-    }
-
-    private void RequireCurrent(CancellationToken cancellation)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        cancellation.ThrowIfCancellationRequested();
-        if (_catalogs is { } catalogs)
-        {
-            var catalog = catalogs.ReadCached(Binding.Catalog!.Channel) ?? throw Invalid();
-            if (catalog.Identity != Binding.Catalog || catalog.KeyId != Binding.CatalogKeyId ||
-                catalog.Entries.SingleOrDefault(item => item.ExtensionId == Binding.Entry.ExtensionId) != Binding.Entry) throw Invalid();
-        }
-        if (PhysicalObjectIdentity.Read(_input.SafeFileHandle) != Binding.ArchiveIdentity ||
-            PhysicalObjectIdentity.Read(Binding.ArchivePath) != Binding.ArchiveIdentity ||
-            PhysicalObjectIdentity.Read(Path.GetDirectoryName(Binding.ArchivePath)!) != Binding.ParentIdentity ||
-            _input.Length != Binding.Entry.ArtifactBytes) throw Invalid();
-        PhysicalObjectIdentity.RequireSingleLink(Binding.ArchivePath);
-        cancellation.ThrowIfCancellationRequested();
-    }
-
     internal static void RequireManifest(ExtensionCatalogEntry entry, ExtensionManifest manifest, byte[] original,
         ImmutableArray<ExtensionPackageFile> files)
     {
@@ -252,16 +90,6 @@ internal sealed class VerifiedExtensionPackage : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            if (_disposed) return;
-            _disposed = true; _archive.Dispose();
-            for (var index = _held.Count - 1; index >= 0; index--) _held[index].Dispose();
-        }
-    }
-
     private static IOException Invalid() => new("extension_package_catalog_unbound");
 }
 
@@ -288,7 +116,7 @@ internal sealed class ExtensionPackageArchive : IDisposable
     internal byte[] ReadManifest(CancellationToken cancellation) => _archive.ReadManifest(cancellation);
     internal byte[]? ReadDocument(string name, CancellationToken cancellation) =>
         _archive.ReadDocument(name, 512 * 1024, cancellation);
-    internal ArchivedFileTree CaptureCandidate(RuntimePayloadStore blobs, CancellationToken cancellation) => _archive.CaptureCandidate(null, cancellation);
+    internal ArchivedFileTree CaptureCandidate(CancellationToken cancellation) => _archive.CaptureCandidate(null, cancellation);
     internal void CopyFile(string name, Stream destination, CancellationToken cancellation) => _archive.CopyFile(name, destination, cancellation);
     public void Dispose() => _archive.Dispose();
     private static IOException Invalid() => new("extension_package_content_invalid");

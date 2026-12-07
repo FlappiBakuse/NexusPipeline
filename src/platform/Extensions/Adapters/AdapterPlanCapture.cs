@@ -62,14 +62,12 @@ internal sealed class AdapterPlanCapture(ExtensionActivator activator, SecretAcc
         var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(original.Manifest, identity.ExtensionId);
         var manifestHash = Digest(original.Manifest); var scriptHash = Digest(original.Script);
         if (manifestHash != source.Installed.Package.ManifestSha256) throw new IOException("execution_adapter_manifest_unbound");
-#if NEXUS_FAST_BUILD
-        source.Development?.PersistFootprint(blobs);
-#endif
+        var installation = blobs.PersistPlan(source.Installed.ExecutionReceiptBytes());
         var descriptor = new ExecutionAdapter
         {
-            InstalledRevision = source.Installed.Revision, InstalledJournalId = source.Installed.JournalId.ToString("D"),
-            InstalledFootprint = new() { RelativePath = source.Installed.Footprint.RelativePath,
-                SizeBytes = source.Installed.Footprint.SizeBytes, Sha256 = source.Installed.Footprint.Sha256 },
+            InstalledRevision = source.Installed.Revision, InstalledJournalId = source.Installed.InstallOperationId.ToString("D"),
+            InstalledFootprint = new() { RelativePath = installation.RelativePath,
+                SizeBytes = installation.SizeBytes, Sha256 = installation.Sha256 },
             Manifest = new() { RelativePath = $"blobs/content/{manifestHash}.bin", SizeBytes = original.Manifest.LongLength, Sha256 = manifestHash },
             Script = new() { RelativePath = $"blobs/content/{scriptHash}.bin", SizeBytes = original.Script.LongLength, Sha256 = scriptHash },
             Resources = source.Stamp.Resources.Select(resource => new ExecutionAdapterResource

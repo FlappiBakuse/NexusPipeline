@@ -34,7 +34,7 @@ public sealed class SdkIdentityTests
                 using var valid = new InstallRuntimeFixture(managedMode: "return");
                 try
                 {
-                    var installed = await valid.Session().ApplyAsync(valid.Prepared, default);
+                    var installed = await valid.InstallAsync();
                     Assert.Equal(1, installed.InstalledRevision);
                     Assert.True(installed.IsInstalled);
                     var scope = Assert.Single(valid.Activator.ReadPublishedScopes());
@@ -65,12 +65,12 @@ public sealed class SdkIdentityTests
                 });
             if (mode == "reserved-entry")
             {
-                var conflict = await Assert.ThrowsAsync<IOException>(async () => await fixture.Session().ApplyAsync(fixture.Prepared, default));
+                var conflict = await Assert.ThrowsAsync<IOException>(async () => await fixture.InstallAsync());
                 Assert.Equal("extension_managed_assembly_conflict", conflict.Message);
             }
             else
             {
-                var rejected = await Assert.ThrowsAsync<FileLoadException>(async () => await fixture.Session().ApplyAsync(fixture.Prepared, default));
+                var rejected = await Assert.ThrowsAsync<FileLoadException>(async () => await fixture.InstallAsync());
                 Assert.Equal("extension_sdk_assembly_mismatch", Assert.IsType<FileLoadException>(rejected.InnerException).Message);
             }
             Assert.False(File.Exists(Path.Combine(fixture.ActivationDirectory, "activated.json")));
@@ -80,7 +80,7 @@ public sealed class SdkIdentityTests
             using var connection = DatabaseConnections.Open(fixture.Package.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var transaction = connection.BeginTransaction(deferred: true);
             Assert.Null(ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, "fixture-plugin"));
-            Assert.Null(fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan).Commit);
+            Assert.Null(fixture.ReadInstalled());
         }
         finally { AppDomain.CurrentDomain.AssemblyLoad -= observer; }
     }

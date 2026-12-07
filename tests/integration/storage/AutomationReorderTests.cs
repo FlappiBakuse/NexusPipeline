@@ -186,8 +186,8 @@ public sealed class AutomationReorderTests
             { ["selfManagedPcLaunch"] = true, ["supportsAndroid"] = false, ["requiresConfigurationSync"] = true });
         try
         {
-            _ = await installed.Session().ApplyAsync(installed.Prepared, default);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+            _ = await installed.InstallAsync();
+
             var catalog = installed.Package.Catalog;
             var definitions = new AutomationDefinitionService(catalog.Instance, catalog.Contracts, catalog.Database, catalog.Lease,
                 catalog.Resources, installed.Roots);

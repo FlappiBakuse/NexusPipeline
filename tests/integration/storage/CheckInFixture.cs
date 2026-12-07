@@ -57,11 +57,9 @@ internal sealed class CheckInFixture : IAsyncDisposable
 
     internal async Task OpenAsync()
     {
-        var activation = await Installed.Session().ApplyAsync(Installed.Prepared, default);
+        var activation = await Installed.InstallAsync();
         Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled);
-        Installed.Prepared.Dispose(); Installed.Verified.Dispose(); Installed.Root.Dispose();
-        ExtensionProjectionPublication.PublishIfDirty(Catalog.Instance, Catalog.Database, Catalog.Lease, new(),
-            Installed.Roots, Execution.Resources, Execution.Index);
+
         Frontend = Assert.IsType<InstalledFrontend>(Installed.Activator.RequirePublishedRuntime("game-checkin").Frontend);
     }
 

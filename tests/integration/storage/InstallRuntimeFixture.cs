@@ -16,11 +16,11 @@ internal sealed class InstallRuntimeFixture : IDisposable
     internal readonly BoundPackageFixture Package;
     internal readonly PayloadApplyRoots Roots;
     internal readonly string Target;
-    internal readonly ResourceOperationLease Root;
-    internal readonly VerifiedExtensionPackage Verified;
-    internal readonly PreparedExtensionPayload Prepared;
-    internal readonly ExtensionActivator Activator;
-    internal readonly PayloadAcceptanceResult Accepted;
+    internal ExtensionActivator Activator => Runtime.Activator;
+    internal readonly ExtensionRuntimeLifecycle Runtime;
+    internal readonly ExtensionInstallService Installer;
+    internal readonly ExtensionApplyRequest Request;
+    internal Guid OperationId => Package.OperationId;
     internal readonly string ActivationDirectory;
     internal readonly string ActivationNonce = Guid.NewGuid().ToString("N");
 
@@ -106,35 +106,31 @@ internal sealed class InstallRuntimeFixture : IDisposable
             var state = registry.ReadSnapshot(); _ = registry.PublishVerified(state.Revision, 0L);
             var parent = payloadRoots?.ExtensionPayloadRoot ?? Path.Combine(Package.Root, "installed"); Directory.CreateDirectory(parent);
             Roots = payloadRoots ?? new(Path.Combine(Package.Root, "host-payload"), parent); Target = Path.Combine(parent, extensionId);
-            var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
-            {
-                new("extension:" + extensionId, ResourceClaimMode.Mutation),
-                new("extensions:catalog", ResourceClaimMode.Reference), new("runtime:payloads", ResourceClaimMode.Reference),
-                new("settings:host", savedEnabled.HasValue ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation)
-            }.Concat(PhysicalResourceAdmission.Read(Target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
-                ExtensionWorkspacePath.For(Target, Package.OperationId), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
-            Root = Package.Catalog.Resources.TryAcquire(Package.OperationId, claims).Lease ?? throw new IOException("fixture_root_unavailable");
-            Verified = Package.Prepare(Root);
-            var candidate = Verified.CaptureCandidate(Root, Package.Blobs, default);
-            Prepared = PreparedExtensionPayload.PrepareFirstInstall(Package.Catalog.Instance, Package.Catalog.Database,
-                Package.Catalog.Lease, Package.Catalog.Resources, Package.Catalog.Index, Root, candidate, Roots,
-                Package.Catalog.Contracts, "local", default);
-            Accepted = new PayloadApplyAcceptance(Package.Catalog.Instance, Package.Catalog.Contracts, Package.Catalog.Database, Roots, null)
-                .AcceptPrepared(Prepared, DateTimeOffset.UtcNow);
-            Activator = existingActivator ?? new(Package.Catalog.Contracts, Package.Catalog.Lease, Package.Catalog.Resources, providers);
+            var owner = Package.Catalog;
+            var release = new ExtensionReleaseTrust(
+                new Dictionary<string, byte[]> { ["fixture-only"] = owner.Signer.ExportSubjectPublicKeyInfo() },
+                ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1);
+            Runtime = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources, owner.Index,
+                providers, release, existingActivator);
             if (existingActivator is null)
-                _ = new InstalledPortFactory(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Lease,
-                    Package.Catalog.Resources, Activator, Package.Catalog.Contracts, Package.Catalog.Index,
-                    portDependencies ?? new(null, null, null, null, null, null, null, null, null, null));
+                Runtime.ConfigurePorts(portDependencies ?? new(null, null, null, null, null, null, null, null, null, null));
+            Installer = new(owner.Instance, owner.Database, owner.Lease, owner.Contracts, Roots, owner.Resources, Runtime);
+            var signed = owner.Store.ReadCached(channel)!;
+            Request = new(PayloadAction.Install, extensionId, 0, new HostSettingsStore(owner.Database).Read().Revision,
+                signed.Identity, signed.Entries.Single());
         }
         catch { Dispose(); throw; }
     }
 
-    internal PayloadApplySession Session(IPayloadPersistenceObserver? observer = null) => new(Package.Catalog.Instance,
-        Package.Catalog.Database, Package.Catalog.Lease, Package.Catalog.Contracts, Roots, Activator, observer);
-    internal ExtensionPhysicalJournal Physical() => new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots, null, null);
-    internal PayloadCommitStore Committer(IPayloadPersistenceObserver? observer = null) =>
-        new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots, observer);
-    internal ExtensionPayloadBinding Binding() => new(Package.Catalog.Instance, Package.Catalog.Database, Package.Catalog.Contracts, Roots);
-    public void Dispose() { Prepared?.Dispose(); Verified?.Dispose(); Root?.Dispose(); Package.Dispose(); }
+    internal async Task<InstalledFixtureResult> InstallAsync(CancellationToken cancellation = default)
+    {
+        var result = await Installer.RunAsync(OperationId, "local", Request, cancellation, bundleArchive: Package.Archive);
+        var installed = Runtime.ReadStates().Single(item => item.ExtensionId == Request.ExtensionId);
+        return new(installed.IsInstalled, installed.DesiredEnabled, installed.InstalledRevision, result.ActivationId);
+    }
+
+    internal ExtensionInstallation? ReadInstalled() => ExtensionInstalledRows.Read(Package.Catalog.Database, Request.ExtensionId);
+    public void Dispose() => Package.Dispose();
 }
+
+internal sealed record InstalledFixtureResult(bool IsInstalled, bool IsEnabled, long InstalledRevision, Guid? ActivationId);

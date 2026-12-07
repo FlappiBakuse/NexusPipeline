@@ -40,10 +40,8 @@ public sealed class LocalEmulatorDiscoveryTests
         using var catalog = new ExtensionCatalogFixture();
         using var fixture = new InstallRuntimeFixture(managedMode: "emulator", originalManifest: manifest,
             managedPayloadEdit: directory => File.Copy(provider, Path.Combine(directory, assembly)), catalog: catalog);
-        await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        fixture.Prepared.Dispose();
-        fixture.Verified.Dispose();
-        fixture.Root.Dispose();
+        await fixture.InstallAsync();
+
         using var service = new EmulatorTargetService(catalog.Instance, catalog.Database, new(), catalog.Lease,
             catalog.Resources, fixture.Roots, fixture.Activator, null, null, null);
         var builder = WebApplication.CreateSlimBuilder();

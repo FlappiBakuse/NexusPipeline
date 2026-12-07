@@ -11,15 +11,12 @@ namespace NexusPipeline.Platform.Extensions;
 [SupportedOSPlatform("windows")]
 internal sealed class ProjectCompilerInstallation : IDisposable
 {
-    private readonly ExtensionInstalledEvidence _evidence;
+    private readonly ExtensionInstallations _evidence;
     private readonly IDisposable _held;
     private readonly ExtensionActivator _activator;
     private readonly object _runtime;
     private readonly RuntimeInstance _instance;
     private readonly byte[] _manifest;
-#if NEXUS_FAST_BUILD
-    private readonly FastExtensionPayload? _development;
-#endif
     internal ExtensionInstalledMetadata Metadata { get; }
     internal ExtensionManifest Manifest { get; }
     internal BlobReference ManifestContent { get; }
@@ -27,10 +24,7 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     internal ProjectCompilerInstallation(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, ExtensionActivator activator, string extensionId)
     {
-        _instance = instance; _evidence = new(instance, database, contracts, roots); _activator = activator;
-#if NEXUS_FAST_BUILD
-        _development = FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).GetValueOrDefault(extensionId);
-#endif
+        _instance = instance; _evidence = new(database, contracts, roots); _activator = activator;
         var installed = _evidence.ReadRuntime(extensionId) ?? throw Invalid();
         Metadata = installed.Metadata;
         if (!Metadata.IsInstalled) throw Invalid();
@@ -53,9 +47,6 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     {
         RequireCurrent();
         if (blobs.Instance != _instance) throw Invalid();
-#if NEXUS_FAST_BUILD
-        _development?.PersistFootprint(blobs);
-#endif
         var reference = blobs.PersistContent(_manifest, cancellation);
         if (reference != ManifestContent) throw Invalid();
         return reference;

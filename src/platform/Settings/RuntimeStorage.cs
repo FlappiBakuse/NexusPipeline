@@ -48,8 +48,6 @@ internal static class RuntimeStorage
         using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
         config.Initialize();
         state.Profiles.Reconcile(state, (file, _) => state.RecordStorageDiagnostic(file, "configuration_profile_recovery_unverified", null));
-        Extensions.ExtensionAssetRecovery.Reconcile(instance, state);
-        using (var connection = state.Open()) state.ExtensionAssets.Recover(connection);
         return state;
     }
 }

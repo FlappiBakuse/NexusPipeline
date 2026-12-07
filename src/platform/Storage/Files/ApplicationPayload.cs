@@ -407,25 +407,9 @@ internal static class PayloadWorkspacePath
         var parent = Path.GetDirectoryName(full) ?? throw new IOException("payload_workspace_parent_invalid");
         var name = plan.Kind switch
         {
-            JournalKind.ExtensionApply => ExtensionWorkspacePath.Prefix + plan.OperationId.ToString("N"),
             JournalKind.UpdateApply => ".nexus-payload-" + plan.JournalId.ToString("D"),
             _ => throw new IOException("payload_workspace_kind_invalid")
         };
         return PhysicalPathPolicy.NormalizeSyntax(Path.Combine(parent, name));
     }
-}
-
-internal static class ExtensionWorkspacePath
-{
-    internal const string Prefix = ".nexus-extension-";
-
-    internal static string For(string target, Guid operationId)
-    {
-        if (operationId == Guid.Empty) throw new IOException("extension_workspace_identity_invalid");
-        var full = PhysicalPathPolicy.NormalizeSyntax(target);
-        var parent = Path.GetDirectoryName(full) ?? throw new IOException("extension_workspace_parent_invalid");
-        return PhysicalPathPolicy.NormalizeSyntax(Path.Combine(parent, Prefix + operationId.ToString("N")));
-    }
-
-    internal static string For(FrozenPayloadApply plan) => For(plan.TargetPath, plan.OperationId);
 }

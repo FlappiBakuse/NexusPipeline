@@ -43,7 +43,7 @@ public sealed class DocumentCrashTests
         var receipt = service.ReadCommit(operation, "fixture-plugin", "fixture:editor");
         Assert.Equal(committed, receipt is not null);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var document = ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "tasks", database.ExtensionAssets)!;
+        var document = ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "tasks")!;
         Assert.Equal(committed ? 2 : 1, document.Revision);
         Assert.Equal(committed ? "{\"formatVersion\":1,\"name\":\"after\"}" : "{\"formatVersion\":1,\"name\":\"before\"}",
             System.Text.Encoding.UTF8.GetString(document.Json.Span));

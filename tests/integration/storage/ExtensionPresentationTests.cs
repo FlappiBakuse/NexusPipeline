@@ -22,8 +22,8 @@ public sealed class ExtensionPresentationTests
         using var fixture = new InstallRuntimeFixture(savedEnabled: false, catalog: owner, payloadRoots: roots, existingActivator: runtime.Activator);
         await using (runtime)
         {
-            _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-            fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+            _ = await fixture.InstallAsync();
+
             var first = runtime.ReadStates();
             Assert.False(Assert.Single(first).DesiredEnabled);
             Assert.Same(first, runtime.ReadStates());
@@ -43,8 +43,8 @@ public sealed class ExtensionPresentationTests
     public async Task RejectsChangedPresentation(string change)
     {
         using var fixture = new InstallRuntimeFixture(savedEnabled: false);
-        _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+        _ = await fixture.InstallAsync();
+
         var owner = fixture.Package.Catalog;
         var reader = new ExtensionDetailsReader(owner.Instance, owner.Database, owner.Lease, owner.Contracts, fixture.Roots);
         Assert.Equal("0.5.0", reader.Read("fixture-plugin")!.PackageVersion);

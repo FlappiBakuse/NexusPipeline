@@ -23,12 +23,10 @@ public sealed class ActivitiesInstalledTests
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
         try
         {
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsEnabled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+
             var source = execution.Source;
-            ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
-                installed.Roots, execution.Resources, execution.Index);
             var frontend = Assert.IsType<InstalledFrontend>(installed.Activator.RequirePublishedRuntime("game-activities").Frontend);
             var state = await Invoke(frontend, "read-state", new { });
             var games = state.GetProperty("gameOrder").EnumerateArray().Select(value => value.GetString()!).ToArray();
@@ -76,12 +74,10 @@ public sealed class ActivitiesInstalledTests
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
         try
         {
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+
             var source = execution.Source;
-            ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
-                installed.Roots, execution.Resources, execution.Index);
             var frontend = Assert.IsType<InstalledFrontend>(installed.Activator.RequirePublishedRuntime("game-activities").Frontend);
             var result = await frontend.InvokeAsync("read-state", null, "activities:reader", false, "{}"u8.ToArray(), () => { }, default, "application/json", null, default, default);
             using var state = JsonDocument.Parse(result.Content);

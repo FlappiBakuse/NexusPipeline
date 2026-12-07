@@ -27,7 +27,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly ContractReader _contracts;
-    private readonly ExtensionInstalledEvidence _installed;
+    private readonly ExtensionInstallations _installed;
     private readonly ExtensionActivator _activator;
     private readonly TimeProvider _clock;
     private readonly Dictionary<Guid, Entry> _entries = [];
@@ -44,7 +44,7 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
     {
         lease.VerifyHeld(instance); lease.RequireExtensionActivator(activator, resources);
         _instance = instance; _database = database; _lease = lease; _resources = resources; _contracts = contracts;
-        _installed = new(instance, database, contracts, roots); _activator = activator; _clock = clock ?? TimeProvider.System;
+        _installed = new(database, contracts, roots); _activator = activator; _clock = clock ?? TimeProvider.System;
         _sweep = SweepAsync();
     }
 

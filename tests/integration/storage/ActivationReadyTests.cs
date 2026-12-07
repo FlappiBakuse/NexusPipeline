@@ -15,7 +15,7 @@ public sealed class ActivationReadyTests
         using var fixture = new InstallRuntimeFixture(managedMode: "frontend-ready");
         try
         {
-            var installed = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+            var installed = await fixture.InstallAsync();
             Assert.True(installed.IsEnabled);
             Assert.True(File.Exists(Path.Combine(fixture.ActivationDirectory, "readiness-started")));
             var complete = Path.Combine(fixture.ActivationDirectory, "readiness-complete.json");
@@ -28,7 +28,7 @@ public sealed class ActivationReadyTests
             }
             else
             {
-                fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 while (!File.Exists(complete)) await Task.Delay(20, deadline.Token);
                 using var result = JsonDocument.Parse(File.ReadAllBytes(complete));

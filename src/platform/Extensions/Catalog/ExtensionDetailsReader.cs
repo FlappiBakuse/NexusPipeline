@@ -22,7 +22,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
     {
         lease.VerifyHeld(instance);
         NexusPipeline.Core.Extensions.ExtensionIdentifiers.Require(extensionId);
-        var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(extensionId);
+        var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (installed?.Metadata.IsInstalled != true) return null;
         using var held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         var manifest = ReadHeldListing(installed, contracts);
@@ -36,13 +36,10 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         var ico = bytes.AsSpan().StartsWith(new byte[] { 0, 0, 1, 0 });
         if (!(name.EndsWith(".png", StringComparison.Ordinal) && png || name.EndsWith(".ico", StringComparison.Ordinal) && ico))
             throw new IOException("extension_icon_format_invalid");
-        var current = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(extensionId);
+        var current = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (current?.Metadata != installed.Metadata) throw new IOException("extension_installed_evidence_changed");
         return (bytes, png ? "image/png" : "image/x-icon");
     }
-
-    internal static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadListing(BoundExtensionInstallation installed, ContractReader contracts)
-        => ReadListing(RuntimeExtensionEvidence.FromInstallation(installed), contracts);
 
     internal static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadListing(RuntimeExtensionEvidence installed, ContractReader contracts)
     {
@@ -56,18 +53,6 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         var tree = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         try { return (tree, ReadHeldListing(installed, contracts)); }
         catch { tree.Dispose(); throw; }
-    }
-
-    internal static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadArchivedListing(RuntimeInstance instance,
-        BoundExtensionInstallation installed, ContractReader contracts)
-    {
-        var package = installed.Operation.Source.Package ?? throw new IOException("extension_original_package_missing");
-        using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(package.Archive);
-        using var zip = NexusPipeline.Platform.Extensions.ExtensionPackageArchive.Open(input, CancellationToken.None);
-        var bytes = zip.ReadManifest(CancellationToken.None);
-        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
-            throw new IOException("extension_manifest_changed");
-        return new NexusPipeline.Platform.Extensions.ExtensionManifestAdmission(contracts).ReadCurrent(bytes, installed.Metadata.ExtensionId);
     }
 
     private static NexusPipeline.Extensibility.Protocol.ExtensionManifest ReadHeldListing(RuntimeExtensionEvidence installed, ContractReader contracts)
@@ -85,7 +70,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
         lease.VerifyHeld(instance);
         if (extensionId.Length is < 1 or > 96 || extensionId.Any(c => c is not (>= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '-')))
             throw new ArgumentException("extension_id_invalid");
-        var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(extensionId);
+        var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (installed is null || !installed.Metadata.IsInstalled) return null;
         using var held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         var manifestBytes = ReadFile("manifest.json", 256 * 1024) ?? throw new IOException("extension_manifest_missing");
@@ -107,7 +92,7 @@ public sealed class ExtensionDetailsReader(RuntimeInstance instance, NexusStateD
                     throw new IOException("extension_dictionary_invalid");
                 diagnostics.Add(locale, entries.ToDictionary(item => item.Name, item => item.Value.GetString()!, StringComparer.Ordinal));
             }
-        var after = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(extensionId);
+        var after = new ExtensionInstallations(database, contracts, roots).ReadRuntime(extensionId);
         if (after?.Metadata != installed.Metadata) throw new IOException("extension_installed_evidence_changed");
         return new(extensionId, installed.Metadata.Revision, installed.Metadata.Package.PackageVersion,
             manifest.RootElement.Clone(), documents, installed.Metadata.Package.ArchiveSha256) { DiagnosticLocales = diagnostics };

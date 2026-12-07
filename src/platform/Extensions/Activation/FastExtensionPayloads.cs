@@ -101,10 +101,9 @@ internal static class FastExtensionPayloads
         var identity = new ExtensionPackageIdentity(manifest.ExtensionId, manifest.PackageVersion,
             manifest.Kind == "managed-code" ? ExtensionPackageKind.ManagedCode : ExtensionPackageKind.DataSpecialized,
             manifest.Execution is not null ? proof.Sha256 : Convert.ToHexStringLower(hash), declaration.Sha256);
-        var fingerprint = Convert.ToHexStringLower(hash);
         var metadata = new ExtensionInstalledMetadata(manifest.ExtensionId, revision, true, identity, new Guid(hash.AsSpan(0, 16)),
-            new($"blobs/plans/{fingerprint}.json", evidence.LongLength, fingerprint));
-        var payload = new FastExtensionPayload(new(metadata, root, parentIdentity, tree), manifest, manifestBytes, evidence, indexPath, proof);
+            BlobReference.Content(declaration.Sha256, declaration.SizeBytes));
+        var payload = new FastExtensionPayload(new(metadata, root, parentIdentity, tree), manifest, manifestBytes, indexPath, proof);
         payload.RequireEntrypoints();
         return payload;
     }
@@ -114,7 +113,7 @@ internal static class FastExtensionPayloads
 }
 
 internal sealed class FastExtensionPayload(RuntimeExtensionEvidence evidence, ExtensionManifest manifest,
-    byte[] manifestBytes, byte[] footprint, string indexPath, VerifiedPackageFile index)
+    byte[] manifestBytes, string indexPath, VerifiedPackageFile index)
 {
     internal RuntimeExtensionEvidence Evidence { get; } = evidence;
     internal ExtensionManifest Manifest { get; } = manifest;
@@ -124,11 +123,6 @@ internal sealed class FastExtensionPayload(RuntimeExtensionEvidence evidence, Ex
         file.Kind == FileObjectKind.File && file.RelativePath == path);
 
     internal TreeReadLease Hold() => TreeReadLease.Acquire(Evidence.TargetPath, Evidence.ParentIdentity, Evidence.Tree);
-
-    internal void PersistFootprint(RuntimePayloadStore blobs)
-    {
-        if (blobs.PersistPlan(footprint) != Evidence.Metadata.Footprint) throw new IOException("fast_extension_footprint_changed");
-    }
 
     internal bool Enabled(NexusStateDatabase database) => new HostSettingsStore(database).Read().Values.Extensions
         .SingleOrDefault(item => item.ExtensionId == Manifest.ExtensionId)?.Enabled ?? true;

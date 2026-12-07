@@ -47,9 +47,9 @@ internal sealed class InstalledEditorPackage(InstallRuntimeFixture installation)
             });
         try
         {
-            var result = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var result = await installed.InstallAsync();
             Assert.True(result.IsInstalled); Assert.True(result.IsEnabled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+
             return new(installed);
         }
         catch { installed.Dispose(); throw; }

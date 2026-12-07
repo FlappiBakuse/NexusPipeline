@@ -14,7 +14,6 @@ if (args is ["startOneDragon", var profile] && File.Exists("nexus-editor-fixture
     File.AppendAllText(Path.Combine("log", "run.log"), $"{header}\n一条龙任务执行: 1/1\n{header}\n一条龙和配置组任务结束\n");
     return 0;
 }
-if (args is ["initial-extensions-recovery", .. var initialExtensionArgs]) return await InitialExtensionCrash.RunAsync(initialExtensionArgs);
 if (await FixtureExtensions.RunAsync(args) is { } pluginExit) return pluginExit;
 if (args is ["installer-shortcut-native", .. var shortcutArgs]) return await InstallerShortcutFixture.RunAsync(shortcutArgs);
 if (args is ["account-task-fixture", var accountOutcome, var accountMarker]) return await AccountTaskFixture.RunAsync(accountOutcome, accountMarker);
@@ -26,8 +25,6 @@ if (args is ["maintenance-successor-native", .. var successorArgs]) return await
 if (args is ["control-bearer-seed", .. var controlSeedArgs]) return await BearerSeedFixture.RunAsync(controlSeedArgs);
 if (args is ["maintenance-startup-native", .. var maintenanceStartupArgs]) return await MaintenanceStartupFixture.RunAsync(maintenanceStartupArgs);
 if (args is ["preview-domain-owner", .. var previewDomainArgs]) return await PreviewOwnerFixture.RunAsync(previewDomainArgs);
-if (args is ["extension-work-recovery", .. var workRecoveryArgs]) return await WorkCrashFixture.RunAsync(workRecoveryArgs);
-if (args is ["extension-installation-recovery", .. var installationRecoveryArgs]) return await InstallationCrashFixture.RunAsync(installationRecoveryArgs);
 if (args is ["capture-window-fixture", .. var windowCaptureArgs]) return WindowCaptureFixture.Run(windowCaptureArgs);
 if (args is ["--window-capture-worker"]) return await PreviewCaptureGate.RunAsync();
 if (args is ["notification-scheduled-recovery", .. var notificationScheduledArgs]) return await ScheduledCrashFixture.RunAsync(notificationScheduledArgs);

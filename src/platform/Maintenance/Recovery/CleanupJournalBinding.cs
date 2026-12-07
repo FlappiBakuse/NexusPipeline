@@ -18,7 +18,6 @@ internal static class CleanupJournalBinding
         NexusStateDatabase? database, PayloadApplyRoots? roots)
     {
         var plan = ReadPagePlan(instance, contracts, journal, database, roots);
-        RequirePreviousPages(instance, contracts, plan, database, roots);
         return plan;
     }
 
@@ -31,13 +30,6 @@ internal static class CleanupJournalBinding
         if (plan.OperationId != journal.OperationId || plan.JournalId != journal.JournalId ||
             !journal.ResourceKeys.SequenceEqual(FileCleanupItems.Keys(plan)))
             throw new IOException("cleanup_plan_registration_unbound");
-        if (plan.ExtensionWork is not null)
-        {
-            var claims = JournalResourceClaims.Read(database ?? throw new IOException("extension_work_database_required"), journal.JournalId);
-            var expected = FileCleanupItems.Claims(plan);
-            if (claims.Count != expected.Count || expected.Any(item => !claims.TryGetValue(item.ResourceKey, out var mode) || mode != item.Mode))
-                throw new IOException("extension_work_claims_unbound");
-        }
         return plan;
     }
 
@@ -50,7 +42,6 @@ internal static class CleanupJournalBinding
         IReadOnlyList<FileEffect> effects, NexusStateDatabase? database, PayloadApplyRoots? roots)
     {
         var bound = ReadHistoryPage(instance, contracts, registered, effects, database, roots);
-        RequirePreviousPages(instance, contracts, bound.Plan, database, roots);
         return bound;
     }
 
@@ -96,14 +87,6 @@ internal static class CleanupJournalBinding
         return new(plan, JsonNode.Parse(history[^1].Export())!.AsObject());
     }
 
-    private static void RequirePreviousPages(RuntimeInstance instance, ContractReader contracts, FrozenFileCleanup plan,
-        NexusStateDatabase? database, PayloadApplyRoots? roots)
-    {
-        if (plan.ExtensionWork is not { } work) return;
-        _ = new ExtensionWorkHistory(instance, database ?? throw new IOException("extension_work_database_required"),
-            contracts, roots ?? throw new IOException("extension_work_roots_required")).RequirePage(work);
-    }
-
     private static void VerifyReceipts(IReadOnlySet<string> steps, JsonElement receipts)
     {
         var states = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -127,4 +110,3 @@ internal static class CleanupJournalBinding
         }
     }
 }
-

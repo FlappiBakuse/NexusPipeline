@@ -79,7 +79,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         GamePathConfiguration()
     {
         RequireCurrent();
-        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadRuntime(Selection.ExtensionId)
+        var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId)
             ?? throw Invalid();
         var policy = ExtensionDetailsReader.ReadListing(installed, _contracts).Specialized?.InstancePolicy;
         if (policy?.GamePathResource is null || policy.GamePathSelector is not { } selector) return default;
@@ -152,7 +152,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
             if (script.AdapterResources.Length != selection.Resources.Length || selection.Resources.Any(selected =>
                 !script.AdapterResources.Any(declared => declared.ResourceId == selected.ResourceId && declared.RelativePath == selected.RelativePath))) throw Invalid();
             _definitionDigest = Digest(BoundedJson.Serialize(new { binding, script }, null));
-            var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(selection.ExtensionId)
+            var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(selection.ExtensionId)
                 ?? throw Invalid();
             if (!installed.Metadata.IsInstalled || installed.Metadata.Revision != selection.ExpectedInstalledRevision ||
                 IsDraft && installed.Metadata.Package.Kind != ExtensionPackageKind.DataSpecialized ||
@@ -198,7 +198,7 @@ internal sealed class ResolvedAdapterSelection : IDisposable
         RequireLive(); _source?.RequireCurrent();
         var (binding, script) = ReadDefinitions();
         if (Digest(BoundedJson.Serialize(new { binding, script }, null)) != _definitionDigest) throw Invalid();
-        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadRuntime(Selection.ExtensionId);
+        var installed = new ExtensionInstallations(_database, _contracts, _roots).ReadRuntime(Selection.ExtensionId);
         if (installed?.Metadata != _installed) throw Invalid();
         foreach (var selected in Selection.Resources)
         {

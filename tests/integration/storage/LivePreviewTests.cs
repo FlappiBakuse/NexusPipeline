@@ -31,25 +31,32 @@ public sealed class LivePreviewTests
     {
         if (Environment.GetEnvironmentVariable("NEXUS_TEST_REMOTE_ACCESS") != "1")
             throw new IOException("NEXUS_TEST_REMOTE_ACCESS_required_for_lan_test");
-        await using var installation = new InstallationCrashFixture("complete-exit", hostMedia: true);
-        await installation.StartAsync();
-        Assert.True((await installation.StopAsync()).CompleteJobStopped);
-        var instance = installation.Instance;
-        var executable = Path.Combine(installation.Roots.HostPayloadRoot, "NexusPipeline.exe");
+        using var catalog = new ExtensionCatalogFixture(useHostTestTrust: true);
+        var instance = catalog.Instance;
+        var roots = new PayloadApplyRoots(Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "host"),
+            Path.Combine(instance.RuntimeRoot, "extensions"));
+        MaintenanceBinaryFixture.CopyBuild(roots.HostPayloadRoot);
+        using (var installation = new InstallRuntimeFixture(savedEnabled: false, managedMode: "media-frame",
+            payloadRoots: roots, catalog: catalog))
+        {
+            await installation.InstallAsync();
+            await installation.Runtime.DisposeAsync();
+        }
+        var executable = Path.Combine(roots.HostPayloadRoot, "NexusPipeline.exe");
         var marker = Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-running");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         Guid binding; long settingsRevision;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(instance.RuntimeRoot)!, "media-startup-inspection"),
-                new JournalStartupAdmission(instance, new(), installation.Roots, null, null), null);
+                new JournalStartupAdmission(instance, new(), roots, null, null), null);
             var settingsStore = new HostSettingsStore(database); var savedSettings = settingsStore.Read();
             var enabled = new HostSettingsChange(savedSettings.Revision, savedSettings.Values with
             { Extensions = [new("fixture-plugin", true)], Service = savedSettings.Values.Service with { AllowRemoteAccess = true } });
             settingsStore.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "fixture", enabled), enabled, DateTimeOffset.UtcNow);
             settingsRevision = settingsStore.Read().Revision;
             binding = Seed(database, marker);
-            var index = new StartupJournalRecovery(instance, new(), database, installation.Roots, null).Recover(lease);
+            var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             var secrets = new SecretFieldService(instance, database, lease, resources, index, new());
             using var value = new SecretValue(token);

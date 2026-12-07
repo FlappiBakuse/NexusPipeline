@@ -72,10 +72,16 @@ public sealed class CatalogStoreTests
         fixture.Store.Accept(Guid.NewGuid(), "fixture", original);
         if (tamper)
         {
-            var path = Path.Combine(fixture.Instance.RuntimeRoot, "blobs", "plans", original.Identity.Sha256 + ".json");
-            var bytes = File.ReadAllBytes(path); bytes[^1] ^= 1; File.WriteAllBytes(path, bytes);
+            var reference = $"blobs/plans/{original.Identity.Sha256}.json";
+            var bytes = original.CatalogBytes(); bytes[^1] ^= 1;
+            fixture.Database.Write((connection, transaction) =>
+                DatabaseConnections.Execute(connection, transaction, "UPDATE main.runtime_payloads SET bytes=$0 WHERE reference=$1;",
+                    bytes, reference), false);
             Assert.Throws<IOException>(() => fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
-            Assert.Equal(bytes, File.ReadAllBytes(path));
+            using var connection = fixture.Database.Open();
+            using var command = DatabaseConnections.Command(connection, null,
+                "SELECT bytes FROM main.runtime_payloads WHERE reference=$0;", reference);
+            Assert.Equal(bytes, Assert.IsType<byte[]>(command.ExecuteScalar()));
         }
         else
         {

@@ -24,7 +24,7 @@ public sealed class PayloadCrashTests(ITestOutputHelper output)
             (PayloadPersistencePoint.OutboxCommitted, 2), (PayloadPersistencePoint.SqlProjectionCommitted, 2),
             (PayloadPersistencePoint.JournalFlushed, 3), (PayloadPersistencePoint.SqlProjectionCommitted, 3)
         };
-        foreach (var kind in new[] { JournalKind.UpdateApply, JournalKind.ExtensionApply })
+        foreach (var kind in new[] { JournalKind.UpdateApply })
             foreach (var cut in cuts) yield return [kind, cut.Point, cut.Revision];
     }
 
@@ -33,11 +33,6 @@ public sealed class PayloadCrashTests(ITestOutputHelper output)
     public async Task RecoversVerifiedCancellation(
         JournalKind kind, PayloadPersistencePoint point, long revision)
     {
-        if (kind == JournalKind.ExtensionApply)
-        {
-            await PayloadFaultScenario.RunAsync(point, revision, output);
-            return;
-        }
         using var fixture = PayloadTestFixture.Create(kind, PayloadAction.Upgrade);
         BlobReference reference;
         using (var prepared = fixture.Codec.Freeze(fixture.Plan)) reference = prepared.Reference;

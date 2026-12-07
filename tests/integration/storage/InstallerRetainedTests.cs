@@ -104,12 +104,11 @@ public sealed class InstallerRetainedTests
         }, payloadRoots: new(product.Application, Path.Combine(runtime.RuntimeRoot, "extensions")));
         try
         {
-            _ = await plugin.Session().ApplyAsync(plugin.Prepared, default);
-            plugin.Prepared.Dispose(); plugin.Verified.Dispose(); plugin.Root.Dispose();
-            ExtensionProjectionPublication.PublishIfDirty(runtime, state, reopened, owner.Contracts, plugin.Roots, owner.Resources, owner.Index);
+            _ = await plugin.InstallAsync();
+
             var adapters = new TaskAdapterService(runtime, state, reopened, owner.Resources, owner.Contracts, plugin.Roots,
                 plugin.Activator, new(runtime, state, reopened, owner.Resources));
-            var installed = new ExtensionInstalledEvidence(runtime, state, owner.Contracts, plugin.Roots).ReadCurrent("fixture-plugin")!;
+            var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(state, owner.Contracts, plugin.Roots).ReadCurrent("fixture-plugin")!;
             var settings = new HostSettingsStore(state);
             var web = WebApplication.CreateSlimBuilder();
             web.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));

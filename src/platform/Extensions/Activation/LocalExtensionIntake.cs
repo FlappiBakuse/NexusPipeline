@@ -29,7 +29,7 @@ public sealed record LocalExtensionApply(Guid OperationId, string Status);
 
 [SupportedOSPlatform("windows")]
 internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-    PayloadApplyRoots roots, ExtensionRuntimeLifecycle runtime, ExtensionApplyWorkflow workflow,
+    PayloadApplyRoots roots, ExtensionRuntimeLifecycle runtime, ExtensionInstallService install,
     Func<string, ExtensionStoreChannel, CancellationToken, Task<ExtensionCatalogView>> refresh,
     Func<string, ExtensionStoreChannel, Task> installBundle, SemaphoreSlim mutation, CancellationToken stopping)
 {
@@ -71,13 +71,6 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
         mutation.Release();
     }
 
-    internal async Task RunMaintenanceWhenIdleAsync(Func<Task> maintenance, CancellationToken cancellation)
-    {
-        await mutation.WaitAsync(cancellation).ConfigureAwait(false);
-        try { await maintenance().ConfigureAwait(false); }
-        finally { mutation.Release(); }
-    }
-
     private async Task<LocalExtensionSnapshot> ScanCoreAsync()
     {
         await mutation.WaitAsync(stopping).ConfigureAwait(false);
@@ -99,7 +92,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
                 _selections = new(StringComparer.Ordinal);
                 _items = views.Select(item =>
                 {
-                    if (item.State is not ("pendingApproval" or "pendingUpdate")) return item;
+                    if (item.State != "pendingUpdate") return item;
                     var installedRevision = Original(item.ExtensionId)?.Metadata.Revision ?? 0;
                     var frozen = new LocalSelection(item.CandidateId, installedRevision, revision, item.UpdateCatalog);
                     var digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(frozen)));
@@ -218,7 +211,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
         foreach (var id in ExtensionInstalledRows.ReadIds(database, installedOnly: true).Where(id => !before.Contains(id)))
         {
             var record = Original(id);
-            var name = record?.Operation.Source.Package?.Entry.Metadata?.DisplayName ?? id;
+            var name = record?.Entry.Metadata?.DisplayName ?? id;
             lock (_gate) _installed.Add(name);
         }
     }
@@ -270,14 +263,7 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
                 input.Tree is null ? "extension_local_package_invalid" : "extension_local_official_verification_required"));
             return;
         }
-        if (!LocalExtensionEvidence.ValidId(input.Manifest.ExtensionId))
-        { views.Add(View(input, "unavailable", "extension_local_source_unverified")); return; }
-        if (installed?.Metadata.IsInstalled == true)
-        {
-            if (!CanUpdate(installed, input.Entry, null))
-            { views.Add(View(input, "unavailable", "extension_local_id_conflict")); return; }
-        }
-        views.Add(View(input, "pendingApproval", null));
+        views.Add(View(input, "unavailable", "extension_local_source_unverified"));
     }
 
     internal async Task<LocalExtensionApply> EnableAsync(string id, Guid operation, string subject)
@@ -289,8 +275,8 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             var previous = new ExtensionQueryService(instance, runtime.InstanceLease, database, contracts, roots).Read(operation, subject);
             if (previous is not null)
             {
-                var binding = new ExtensionPayloadBinding(instance, database, contracts, roots).Read(previous.Operation.InitialJournalId!.Value, null);
-                if (binding.Source.Package?.LocalApproval != id && binding.Source.LocalUpdateConfirmation != id)
+                var request = ExtensionInstallService.ReadReceipt(database, operation).Request;
+                if (request.LocalUpdateConfirmation != id)
                     throw new IOException("extension_local_candidate_changed");
                 return previous.Outcome switch
                 {
@@ -309,30 +295,16 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
             if ((installed?.Metadata.Revision ?? 0) != shown.InstallationRevision ||
                 new HostSettingsStore(database).Read().Revision != shown.SettingsRevision)
                 throw new IOException("extension_local_candidate_changed");
-            LocalExtensionApply receipt;
-            LocalExtensionInput? paired = null;
-            if (shown.UpdateCatalog is { } expected)
-            {
-                var catalog = runtime.Catalog is { } store
-                    ? await store.ReadCachedAsync(expected.Channel, stopping).ConfigureAwait(false) : null;
-                var entry = catalog?.Entries.SingleOrDefault(item => Match(input, item));
-                if (catalog?.Identity != expected || entry is null || installed?.Metadata.IsInstalled != true ||
-                    !CanUpdate(installed, entry, expected)) throw new IOException("extension_local_candidate_changed");
-                paired = FindArchive(input, entry, inputs);
-                var source = paired is null ? input : input with { ArchivePath = paired.Path };
-                receipt = await ApplyAsync(source, expected, entry, id, operation, subject, installed, shown.SettingsRevision).ConfigureAwait(false);
-            }
-            else
-            {
-                if (!LocalExtensionEvidence.ValidId(input.Manifest.ExtensionId) || RegisteredOfficial(installed) ||
-                    await CatalogContainsAsync(input.Manifest.ExtensionId).ConfigureAwait(false) ||
-                    installed?.Metadata.IsInstalled == true && !CanUpdate(installed, input.Entry, null))
-                    throw new IOException("extension_local_id_conflict");
-                using var draft = input.Tree is null ? null : input.MakeArchive(instance, stopping);
-                var source = draft is null ? input : input with { ArchivePath = draft.Path };
-                var entry = draft is null ? input.Entry : LocalExtensionInput.ReadZip(draft.Path, contracts, stopping).Entry;
-                receipt = await ApplyAsync(source, null, entry, id, operation, subject, installed, shown.SettingsRevision).ConfigureAwait(false);
-            }
+            var expected = shown.UpdateCatalog ?? throw new IOException("extension_local_candidate_changed");
+            var catalog = runtime.Catalog is { } store
+                ? await store.ReadCachedAsync(expected.Channel, stopping).ConfigureAwait(false) : null;
+            var entry = catalog?.Entries.SingleOrDefault(item => Match(input, item));
+            if (catalog?.Identity != expected || entry is null || installed?.Metadata.IsInstalled != true ||
+                !CanUpdate(installed, entry, expected)) throw new IOException("extension_local_candidate_changed");
+            var paired = FindArchive(input, entry, inputs);
+            var source = paired is null ? input : input with { ArchivePath = paired.Path };
+            var receipt = await ApplyAsync(source, expected, entry, id, operation, subject, installed, shown.SettingsRevision)
+                .ConfigureAwait(false);
             if (receipt.Status == "installed")
             {
                 ArchiveProcessed(input);
@@ -348,65 +320,33 @@ internal sealed class LocalExtensionIntake(RuntimeInstance instance, NexusStateD
         finally { mutation.Release(); }
     }
 
-    private async Task<LocalExtensionApply> ApplyAsync(LocalExtensionInput input, ExtensionCatalogIdentity? catalog,
-        ExtensionCatalogEntry entry, string? approval, Guid operation, string subject, BoundExtensionInstallation? installed, long? settingsRevision)
+    private async Task<LocalExtensionApply> ApplyAsync(LocalExtensionInput input, ExtensionCatalogIdentity catalog,
+        ExtensionCatalogEntry entry, string? approval, Guid operation, string subject, ExtensionInstallation? installed, long? settingsRevision)
     {
         var action = installed?.Metadata.IsInstalled == true ? PayloadAction.Upgrade : PayloadAction.Install;
         var import = input.Tree is not null && StringComparer.OrdinalIgnoreCase.Equals(input.Path,
             Path.Combine(roots.ExtensionPayloadRoot, entry.ExtensionId));
         var request = new ExtensionApplyRequest(action, entry.ExtensionId, installed?.Metadata.Revision ?? 0,
             settingsRevision ?? new HostSettingsStore(database).Read().Revision, catalog, entry)
-            { LocalApproval = catalog is null ? approval : null, LocalUpdateConfirmation = catalog is null ? null : approval, ImportTarget = import };
-        var accepted = false;
-        try
-        {
-            var completion = await workflow.RunAsync(operation, subject, request, _ => accepted = true, stopping, input).ConfigureAwait(false);
-            return new(operation, completion.Result?.IsInstalled == true ? "installed" : "pending");
-        }
-        catch (Exception error) when (accepted && !stopping.IsCancellationRequested && InvalidInput(error))
-        { return new(operation, "pending"); }
+            { LocalUpdateConfirmation = approval, ImportTarget = import };
+        var result = await install.RunAsync(operation, subject, request, stopping, input).ConfigureAwait(false);
+        return new(operation, result.Outcome == ExtensionApplyOutcome.Installed ? "installed" : "pending");
     }
 
-    private async Task<bool> CatalogContainsAsync(string id)
-    {
-        if (runtime.Catalog is not { } catalog) return false;
-        foreach (var channel in new[] { ExtensionStoreChannel.Stable, ExtensionStoreChannel.Develop })
-            if ((await catalog.ReadCachedAsync(channel, stopping).ConfigureAwait(false))?.Entries.Any(entry => entry.ExtensionId == id) == true)
-                return true;
-        return false;
-    }
+    private ExtensionInstallation? Original(string id) => ExtensionInstalledRows.Read(database, id);
 
-    private BoundExtensionInstallation? Original(string id) => new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadCurrent(id);
+    private static bool RegisteredOfficial(ExtensionInstallation? installed) => installed?.Catalog is not null;
 
-    private bool RegisteredOfficial(BoundExtensionInstallation? installed)
-    {
-        if (installed is null) return false;
-        var source = installed.Operation.Source;
-        if (source.Action == PayloadAction.Remove && source.OriginalFootprint is { } reference)
-        {
-            var original = new InstalledFootprintCodec(instance, roots, contracts).ReadMetadata(reference);
-            source = new PayloadSourceCodec(instance, contracts).ReadMetadata(original.Source, null);
-        }
-        return source.Package?.Catalog is not null;
-    }
-
-    private static bool CanUpdate(BoundExtensionInstallation installed, ExtensionCatalogEntry entry, ExtensionCatalogIdentity? catalog) =>
-        (installed.Operation.Source.Package?.Catalog is not null) == (catalog is not null) &&
+    private static bool CanUpdate(ExtensionInstallation installed, ExtensionCatalogEntry entry, ExtensionCatalogIdentity? catalog) =>
+        (installed.Catalog is not null) == (catalog is not null) &&
         installed.Metadata.Package.Kind == (entry.Kind == "managed-code" ? ExtensionPackageKind.ManagedCode : ExtensionPackageKind.DataSpecialized) &&
         ExtensionUpgradeSource.IsNewer(entry.PackageVersion, installed.Metadata.Package.PackageVersion);
 
-    private bool SameInstalledContent(LocalExtensionInput input, BoundExtensionInstallation installed)
+    private bool SameInstalledContent(LocalExtensionInput input, ExtensionInstallation installed)
     {
-        if (installed.Operation.Source.Package is not { } package || input.Entry.ManifestSha256 != package.Entry.ManifestSha256)
-            return false;
-        if (input.Tree is not { } tree) return input.Entry.ArtifactSha256 == package.Archive.Sha256;
-        try
-        {
-            using var bytes = new RuntimePayloadStore(instance, contracts).OpenVerified(package.Archive);
-            using var zip = ExtensionPackageArchive.OpenFrozen(bytes, tree.Snapshot, stopping);
-            return true;
-        }
-        catch (Exception error) when (InvalidInput(error)) { return false; }
+        if (input.Entry.ManifestSha256 != installed.Metadata.Package.ManifestSha256) return false;
+        return input.Tree is { } tree ? tree.Snapshot.Entries.SequenceEqual(installed.Files.Entries)
+            : input.Entry.ArtifactSha256 == installed.Metadata.Package.ArchiveSha256;
     }
 
     private void ArchiveProcessed(LocalExtensionInput input)

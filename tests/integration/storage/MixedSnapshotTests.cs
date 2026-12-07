@@ -56,7 +56,7 @@ public sealed class MixedSnapshotTests
         var results = new RecoveryCoordinator(registry, evidence, index, null).RecoverAndPublish(evidence, recoveredFixture.Handlers());
         var prepared = before.Journals.Where(journal => journal.Phase == JournalPhase.Prepared).ToArray();
         Assert.Equal(new[] { JournalKind.ConfigExchange, JournalKind.ConfigEdit, JournalKind.FileCleanup,
-            JournalKind.RunAttempt, JournalKind.UpdateApply, JournalKind.ExtensionApply }.Order(), prepared.Select(item => item.Kind).Order());
+            JournalKind.RunAttempt, JournalKind.UpdateApply }.Order(), prepared.Select(item => item.Kind).Order());
         Assert.Equal(prepared.Select(item => item.JournalId).Order(), results.Keys.Order());
         var cleanup = Assert.Single(prepared, journal => journal.Kind == JournalKind.FileCleanup);
         foreach (var journal in prepared)

@@ -36,8 +36,8 @@ internal sealed class EmulatorRuntimeFixture : IDisposable
         _catalog = Runtime.Base.CreateCatalog();
         Package = new("emulator-support", "NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT", "managed-code");
         Installed = new(originalManifest: Package.Manifest, originalManifestBytes: Package.ManifestBytes, packageArchive: Package.Archive, catalog: _catalog);
-        _ = Installed.Session().ApplyAsync(Installed.Prepared, default).GetAwaiter().GetResult();
-        Installed.Prepared.Dispose(); Installed.Verified.Dispose(); Installed.Root.Dispose();
+        _ = Installed.InstallAsync().GetAwaiter().GetResult();
+
         var source = Runtime.Source;
         _rootId = source.Definitions.Read().Roots.Single(root => root.Path == Runtime.Directory).Id;
         var fixture = EmulatorInventoryFixture.ReadFixture(Vendor);

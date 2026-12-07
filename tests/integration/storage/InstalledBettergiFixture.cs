@@ -75,14 +75,14 @@ internal sealed class InstalledBettergiFixture : IAsyncDisposable
 
     internal async Task InstallAsync()
     {
-        _ = await Installation.Session().ApplyAsync(Installation.Prepared, default);
-        Installation.Prepared.Dispose(); Installation.Verified.Dispose(); Installation.Root.Dispose();
+        _ = await Installation.InstallAsync();
+
     }
 
     internal AdapterSelection Selection()
     {
         var binding = Source.Definitions.Read().Bindings.Single(item => item.Id == Source.OtherBinding);
-        var installed = new ExtensionInstalledEvidence(Source.Instance, Source.Database, new(), Installation.Roots).ReadCurrent("bettergi")!;
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(Source.Database, new(), Installation.Roots).ReadCurrent("bettergi")!;
         return new(Guid.NewGuid(), binding.Id, binding.Revision, "bettergi", installed.Metadata.Revision,
             [new("one-dragon", new ConfigurationRevisionStore(Source.Instance, Source.Database, new()).Read(Address)!.Revision, "")], default);
     }

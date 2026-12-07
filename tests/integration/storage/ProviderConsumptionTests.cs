@@ -1,3 +1,4 @@
+using NexusPipeline.Core.Extensions;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
@@ -17,64 +18,14 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class ProviderConsumptionTests
 {
-    [Fact(DisplayName = "Prepared Provider Protects Its Parsed Installation Bytes Until Release And Rechecks Live Journal Inventory And Sql State")]
-    public async Task HoldsInstallationEvidence()
-    {
-        await using var fixture = new InstalledProviderFixture();
-        await fixture.PublishAsync(); await fixture.CommitPreparationAsync();
-        var installation = new ExtensionInstalledEvidence(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Roots)
-            .ReadCurrent("fixture-plugin")!;
-        var metadata = Path.Combine(fixture.Source.Instance.RuntimeRoot, installation.Metadata.Footprint.RelativePath);
-        var bytes = File.ReadAllBytes(metadata);
-        var journal = Path.Combine(fixture.Source.Instance.RuntimeRoot, "journals", fixture.Accepted.JournalId.ToString("D"));
-        var revision = Path.Combine(journal, "0000000001.json");
-        var original = File.ReadAllBytes(revision);
-        using (var provider = fixture.Providers.Acquire("fixture-plugin"))
-        {
-            Assert.ThrowsAny<IOException>(() => File.WriteAllBytes(metadata, bytes));
-            Assert.ThrowsAny<IOException>(() => File.WriteAllBytes(revision, original));
-            Assert.Equal("fixture-plugin", provider.Use(package => package.Manifest.ExtensionId));
-            var sibling = Path.Combine(journal, "9999999999.json");
-            File.WriteAllText(sibling, "{}");
-            try { Assert.ThrowsAny<IOException>(() => provider.Use(package => package.Manifest.ExtensionId)); }
-            finally { File.Delete(sibling); }
-            using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, false, true);
-            using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE main.operation_journals SET phase=$phase WHERE journal_id=$journal;";
-            command.Parameters.AddWithValue("$journal", fixture.Accepted.JournalId.ToString("D"));
-            var phase = command.Parameters.AddWithValue("$phase", "applied");
-            command.ExecuteNonQuery();
-            try { Assert.ThrowsAny<IOException>(() => provider.Use(package => package.Manifest.ExtensionId)); }
-            finally { phase.Value = "committed"; command.ExecuteNonQuery(); }
-            Assert.Equal("fixture-plugin", provider.Use(package => package.Manifest.ExtensionId));
-        }
-        File.WriteAllBytes(metadata, bytes); File.WriteAllBytes(revision, original);
-        using var reopened = fixture.Providers.Acquire("fixture-plugin");
-        Assert.Equal("fixture-plugin", reopened.Use(package => package.Manifest.ExtensionId));
-    }
 
     [Fact(DisplayName = "A Real Published Provider Cannot Consume Before Final Commit And Runs After Preparation Is Disposed")]
     public async Task RequiresFinalPublication()
     {
         await using var fixture = new InstalledProviderFixture();
-        await fixture.PublishAsync();
-        var archive = fixture.ArchivePath;
-        var before = fixture.Execution.Count("attempt_receipts");
-        Assert.Equal("extension_installation_consumption_unavailable",
-            Assert.Throws<IOException>(() => fixture.Providers.Acquire("fixture-plugin")).Message);
-        using (var draft = fixture.Service.DryRun(fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)),
-            DateTimeOffset.UtcNow))
-        {
-            Assert.Null(draft.PlanDigest);
-            Assert.Equal("execution_input_unavailable", Assert.Single(draft.Explanation.Items).ReasonCode);
-        }
-        Assert.Equal("execution_no_runnable_targets", Assert.Throws<ExecutionSelectionException>(() => fixture.Start()).Message);
-        Assert.Null(fixture.Execution.Resources.TryAcquire(Guid.NewGuid(),
-            [new("extension:fixture-plugin", ResourceClaimMode.Reference)]).Lease);
-        Assert.Equal(before, fixture.Execution.Count("attempt_receipts"));
-        Assert.Equal(0, fixture.Execution.Inbox.PendingCount); Assert.False(File.Exists(fixture.Marker));
-        await fixture.CommitPreparationAsync();
-        using (var released = File.Open(archive, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
+        Assert.Throws<IOException>(() => fixture.Providers.Acquire("fixture-plugin"));
+        var installed = await fixture.InstallAsync();
+        Assert.Equal(ExtensionApplyOutcome.Installed, installed.Outcome);
         using (var actual = fixture.Providers.Acquire("fixture-plugin"))
             Assert.Equal("fixture-plugin", actual.Use(package => package.Manifest.ExtensionId));
         var accepted = fixture.Start();
@@ -98,7 +49,7 @@ public sealed class ProviderConsumptionTests
     public async Task RechecksDisabledPreference()
     {
         await using var fixture = new InstalledProviderFixture();
-        await fixture.PublishAsync(); await fixture.CommitPreparationAsync();
+        await fixture.InstallAsync();
         using var provider = fixture.Providers.Acquire("fixture-plugin");
         using (var root = fixture.Execution.Resources.TryAcquire(Guid.NewGuid(),
             [new("settings:host", ResourceClaimMode.Mutation)]).Lease!)
@@ -109,9 +60,9 @@ public sealed class ProviderConsumptionTests
                 before.Values with { Extensions = [new("fixture-plugin", false)] });
             store.Commit(HostSettingsStore.Identity(root.OperationId, "local", change), change, DateTimeOffset.UtcNow);
         }
-        Assert.Equal("extension_installation_consumption_unavailable",
+        Assert.Equal("extension_consumption_installation_changed",
             Assert.Throws<IOException>(() => provider.Use(package => package.Manifest.ExtensionId)).Message);
-        Assert.Equal("extension_installation_consumption_unavailable",
+        Assert.Equal("extension_consumption_installation_changed",
             Assert.Throws<IOException>(() => fixture.Providers.Acquire("fixture-plugin")).Message);
         using (var draft = fixture.Service.DryRun(fixture.Source.Request(new BindingTarget(fixture.Source.OtherBinding)),
             DateTimeOffset.UtcNow))
@@ -121,8 +72,7 @@ public sealed class ProviderConsumptionTests
         }
         Assert.Equal("execution_no_enabled_bindings", Assert.Throws<ExecutionSelectionException>(() => fixture.Start()).Message);
         Assert.Equal(0, fixture.Execution.Inbox.PendingCount); Assert.False(File.Exists(fixture.Marker));
-        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(fixture.Source.Database)
-            .ReadJournal(fixture.Accepted.JournalId).Phase);
+        Assert.NotNull(ExtensionInstalledRows.Read(fixture.Source.Database, "fixture-plugin"));
     }
 
     [Theory(DisplayName = "Provider Protection Survives The Activation Callback And Releases After Rejection")]
@@ -134,9 +84,9 @@ public sealed class ProviderConsumptionTests
     {
         await using var fixture = new InstalledProviderFixture(failure == "callback" ? "late-throw" : "late");
         using var cancellation = new CancellationTokenSource();
-        var running = fixture.PublishAsync(cancellation.Token);
+        var running = fixture.InstallAsync(cancellation.Token);
         var release = Path.Combine(fixture.ActivationDirectory, "release");
-        string? archive = null, unexpected = null, worker = null;
+        string? archive = null;
         Exception? error = null;
         Task? stopping = null;
         try
@@ -144,15 +94,12 @@ public sealed class ProviderConsumptionTests
             _ = await OwnedCrashProcess.ReadReportAsync(Path.Combine(fixture.ActivationDirectory, "activated.json"));
             var protectedArchive = fixture.ArchivePath; archive = protectedArchive;
             var workerDirectory = Path.Combine(fixture.TargetPath, "worker");
-            worker = Path.Combine(workerDirectory, Path.GetFileName(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!));
+            var worker = Path.Combine(workerDirectory, Path.GetFileName(Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!));
             Assert.Throws<IOException>(() => { using var writer = File.Open(protectedArchive, FileMode.Open, FileAccess.Write, FileShare.Read); });
             Assert.Throws<IOException>(() => File.Delete(worker));
             Assert.Throws<IOException>(() => Directory.Move(workerDirectory, workerDirectory + "-moved"));
             if (failure == "namespace")
-            {
-                unexpected = Path.Combine(fixture.TargetPath, "unexpected.txt");
-                File.WriteAllText(unexpected, "preserve");
-            }
+                File.WriteAllText(Path.Combine(fixture.TargetPath, "unexpected.txt"), "unexpected");
             if (failure == "cancel") cancellation.Cancel();
             if (failure == "stop")
             {
@@ -187,15 +134,8 @@ public sealed class ProviderConsumptionTests
         if (stopping is not null) await stopping;
         Assert.Empty(fixture.Activator.ReadPublishedScopes());
         Assert.Throws<IOException>(() => fixture.Providers.Acquire("fixture-plugin"));
-        if (unexpected is not null) { Assert.Equal("preserve", File.ReadAllText(unexpected)); File.Delete(unexpected); }
         using (File.Open(archive!, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
-        using (File.Open(worker!, FileMode.Open, FileAccess.Write, FileShare.Read)) { }
-        var releasedDirectory = Path.GetDirectoryName(worker!)!;
-        var identity = PhysicalObjectIdentity.Read(releasedDirectory);
-        var relocated = releasedDirectory + "-release-check";
-        Directory.Move(releasedDirectory, relocated);
-        try { Assert.Equal(identity, PhysicalObjectIdentity.Read(relocated)); }
-        finally { Directory.Move(relocated, releasedDirectory); }
-        Assert.Equal(identity, PhysicalObjectIdentity.Read(releasedDirectory));
+        Assert.False(Directory.Exists(fixture.TargetPath));
+        Assert.False(Directory.Exists(fixture.TargetPath + ".bak"));
     }
 }

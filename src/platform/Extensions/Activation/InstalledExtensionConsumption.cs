@@ -1,3 +1,6 @@
+using NexusPipeline.Extensibility.Protocol;
+using NexusPipeline.Extensibility.Scheduling;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
@@ -9,7 +12,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledExtensionConsumption(InstanceLease lease, ExtensionActivator activator,
-    ResourceLeaseManager resources, ExtensionScope scope, InstalledConsumptionFacts facts)
+    ResourceLeaseManager resources, ExtensionScope scope, Action requireInstallation)
 {
     private readonly AsyncLocal<Use?> _invocation = new();
     private readonly AsyncLocal<bool> _projecting = new();
@@ -22,7 +25,7 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
 
     internal T ProjectIdentity<T>(Func<T> projection)
     {
-        RequireCurrent(null);
+        RequireCurrent();
         try { _projecting.Value = true; return projection(); }
         finally { _projecting.Value = false; }
     }
@@ -62,7 +65,7 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
                 invocation.RequireCurrent();
                 borrow = invocation.Root.Borrow(resources, invocation.Root.OperationId,
                     [new("extension:" + scope.Activation.ExtensionId, ResourceClaimMode.Reference)]);
-                return new(this, invocation.Root, usage, borrow, invocation, null, true, null, default, default, null, default, false, null);
+                return new(this, invocation.Root, usage, borrow, invocation, null, true, null, default, default, null, default, false);
             }
             root = resources.TryAcquire(Guid.NewGuid(),
                 [new("extension:" + scope.Activation.ExtensionId, ResourceClaimMode.Reference)]).Lease
@@ -82,11 +85,10 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
         using var held = actualRoot.Borrow(resources, actualRoot.OperationId,
             [new("extension:" + scope.Activation.ExtensionId, ResourceClaimMode.Reference)]);
         using var usage = scope.BeginUse();
-        var installation = acceptedUse is null ? facts.BorrowReadLease() : null;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(invocationCancellation, scope.Cancellation);
         using var invocation = new Use(this, actualRoot, usage, parent: acceptedUse, invocationCheck: requireInvocation, ownsRoot: false,
             subjectId: subjectId, clientId: clientId, frontendOperationId: frontendOperationId, work: work, callbackLifetime: lifetime.Token,
-            isDesktopCall: isDesktopCall, installation: installation, borrow: null);
+            isDesktopCall: isDesktopCall, borrow: null);
         invocation.RequireCurrent();
         var previous = _invocation.Value;
         try
@@ -101,15 +103,14 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
 
     private Use OpenUse(ResourceOperationLease root, IDisposable usage)
     {
-        var installation = facts.BorrowReadLease();
-        RequireCurrent(installation);
-        return new(this, root, usage, installation: installation, borrow: null, parent: null, invocationCheck: null, ownsRoot: true, subjectId: null, clientId: default, frontendOperationId: default, work: null, callbackLifetime: default, isDesktopCall: false);
+        RequireCurrent();
+        return new(this, root, usage, borrow: null, parent: null, invocationCheck: null, ownsRoot: true, subjectId: null, clientId: default, frontendOperationId: default, work: null, callbackLifetime: default, isDesktopCall: false);
     }
 
-    private void RequireCurrent(InstallationReadLease? installation)
+    private void RequireCurrent()
     {
         RequirePublication();
-        RequireEvidence(installation);
+        requireInstallation();
     }
 
     private void RequirePublication()
@@ -121,22 +122,15 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
             throw new IOException("extension_consumption_activation_unavailable");
     }
 
-    private void RequireEvidence(InstallationReadLease? installation)
-    {
-        if (installation is null) facts.RequireCurrent();
-        else installation.RequireCurrent();
-    }
-
     internal sealed class Use(InstalledExtensionConsumption owner, ResourceOperationLease root, IDisposable usage,
         ResourceOperationBorrow? borrow, Use? parent, Action? invocationCheck, bool ownsRoot,
         string? subjectId, Guid? clientId, Guid? frontendOperationId, IInstalledWork? work,
-        CancellationToken callbackLifetime, bool isDesktopCall, InstallationReadLease? installation) : IDisposable
+        CancellationToken callbackLifetime, bool isDesktopCall) : IDisposable
     {
         private int _disposed;
         internal ResourceOperationLease Root => root;
         internal bool BelongsTo(InstalledExtensionConsumption expected, ResourceOperationLease expectedRoot) =>
             ReferenceEquals(owner, expected) && ReferenceEquals(root, expectedRoot);
-        private InstallationReadLease? Installation => installation ?? parent?.Installation;
         internal string? SubjectId { get; } = subjectId ?? parent?.SubjectId;
         internal Guid? ClientId { get; } = clientId ?? parent?.ClientId;
         internal Guid? FrontendOperationId { get; } = frontendOperationId ?? parent?.FrontendOperationId;
@@ -145,19 +139,9 @@ internal sealed class InstalledExtensionConsumption(InstanceLease lease, Extensi
         internal CancellationToken CallbackLifetime { get; } = callbackLifetime.CanBeCanceled ? callbackLifetime : parent?.CallbackLifetime ?? default;
         internal void RequireCurrent()
         {
-            using var paths = Installation?.ProtectPaths();
-            if (Work is null)
-            {
-                RequireHeld();
-                owner.RequireEvidence(Installation);
-                return;
-            }
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            CallbackLifetime.ThrowIfCancellationRequested();
-            if (!root.IsActive) throw new IOException("extension_consumption_resources_unavailable");
-            borrow?.VerifyHeld(); parent?.RequireCurrent(); invocationCheck?.Invoke();
+            RequireHeld();
             Work?.RequireCurrent();
-            owner.RequireCurrent(Installation);
+            owner.RequireCurrent();
         }
         private void RequireHeld()
         {
@@ -199,7 +183,7 @@ internal interface IInstalledWork
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledActivationPort(InstalledExtensionConsumption consumption, ExtensionScope scope,
-    Task writerReleased, Action publishCurrent) : IExtensionActivation
+    Task writerReleased) : IExtensionActivation
 {
     private readonly object _gate = new();
     private Task? _ready;
@@ -226,8 +210,59 @@ internal sealed class InstalledActivationPort(InstalledExtensionConsumption cons
         await writerReleased.WaitAsync(scope.Cancellation).ConfigureAwait(false);
         scope.Cancellation.ThrowIfCancellationRequested();
         using var lifetime = scope.BeginUse();
-        publishCurrent();
         using var use = await consumption.BeginAsync(scope.Cancellation).ConfigureAwait(false);
         use.RequireCurrent();
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal class InstalledManualWork(IManualWorkHandler handler, InstalledExtensionConsumption consumption,
+    PersistentScheduleService scheduling, ExtensionScope scope) : IManualWorkHandler
+{
+    public string? IdentityVersion => handler.IdentityVersion;
+    public Extensibility.Secrets.SecretDraft ProjectIdentity(string field, Extensibility.Secrets.SecretDraft material) =>
+        consumption.ProjectIdentity(() => handler.ProjectIdentity(field, material));
+    public bool CanRotateIdentity(string field, Extensibility.Secrets.SecretDraft before, Extensibility.Secrets.SecretDraft after) =>
+        consumption.ProjectIdentity(() => handler.CanRotateIdentity(field, before, after));
+    internal static IManualWorkHandler Create(IManualWorkHandler handler, InstalledExtensionConsumption consumption,
+        PersistentScheduleService scheduling, ExtensionScope scope) => handler is IScheduledWorkPlanningHandler planning
+        ? new Combined(handler, consumption, scheduling, scope, new InstalledSchedulePort.Planning(consumption, planning, scheduling, scope))
+        : new InstalledManualWork(handler, consumption, scheduling, scope);
+
+    public async ValueTask<NexusPipeline.Extensibility.Protocol.ManualWorkTask?> ReadTaskAsync(Guid taskId, CancellationToken cancellationToken)
+    {
+        using var use = await consumption.BeginAsync(cancellationToken).ConfigureAwait(false);
+        var task = await handler.ReadTaskAsync(taskId, cancellationToken).ConfigureAwait(false);
+        use.RequireCurrent(); return task;
+    }
+
+    public async ValueTask<ScheduledWorkResult> ExecuteAsync(ScheduledInvocation invocation, CancellationToken cancellationToken)
+    {
+        using var use = consumption.Begin();
+        var result = await handler.ExecuteAsync(invocation, cancellationToken).ConfigureAwait(false);
+        use.RequireCurrent(); return result;
+    }
+
+    public async ValueTask<ScheduledWorkResult> ExecuteManualAsync(ManualWorkInvocation invocation, CancellationToken cancellationToken)
+    {
+        var accepted = scheduling.PrepareManualCallback(scope, invocation);
+        var root = accepted.AcquireRoot();
+        try
+        {
+            return await consumption.InvokeAcceptedAsync(root, accepted.RequireCurrent,
+                () => handler.ExecuteManualAsync(accepted.Invocation, cancellationToken), work: accepted,
+                invocationCancellation: cancellationToken, subjectId: null, clientId: default, frontendOperationId: default, isDesktopCall: false, acceptedUse: null).ConfigureAwait(false);
+        }
+        finally { root.Dispose(); await root.WhenReleased.ConfigureAwait(false); }
+    }
+
+    private sealed class Combined : InstalledManualWork, IScheduledWorkPlanningHandler
+    {
+        private readonly IScheduledWorkPlanningHandler _planning;
+        internal Combined(IManualWorkHandler handler, InstalledExtensionConsumption consumption, PersistentScheduleService scheduling,
+            ExtensionScope scope, IScheduledWorkPlanningHandler planning) : base(handler, consumption, scheduling, scope) { _planning = planning; }
+        public ValueTask<NexusPipeline.Extensibility.Protocol.ScheduledWorkPlans> ReadPlansAsync(CancellationToken cancellationToken) => _planning.ReadPlansAsync(cancellationToken);
+        public ValueTask<ScheduledWorkResult> ExecutePlannedAsync(ScheduledPlannedInvocation invocation, CancellationToken cancellationToken) =>
+            _planning.ExecutePlannedAsync(invocation, cancellationToken);
     }
 }

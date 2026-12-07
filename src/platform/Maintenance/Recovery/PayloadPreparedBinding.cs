@@ -19,10 +19,10 @@ internal static class PayloadPreparedBinding
     private static FrozenPayloadApply ReadPlan(RuntimeInstance instance, ContractReader contracts, PayloadApplyRoots roots,
         RegisteredJournal journal, out BlobReference reference, bool verifyContents)
     {
-        if (journal.Kind is not (JournalKind.UpdateApply or JournalKind.ExtensionApply)) throw new IOException("payload_kind_unbound");
+        if (journal.Kind != JournalKind.UpdateApply) throw new IOException("payload_kind_unbound");
         var codec = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots);
         reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
-        return verifyContents ? codec.Read(reference, journal) : codec.ReadRegistered(reference, journal, out _);
+        return verifyContents ? codec.Read(reference, journal) : codec.ReadRegistered(reference, journal);
     }
 
     internal static void RequireRegistered(FrozenPayloadApply plan, BlobReference reference, RegisteredJournal journal)
@@ -48,7 +48,7 @@ internal static class PayloadPreparedBinding
         RecoveryRegistryPolicy.Verify(snapshot);
         var registered = snapshot.Journals.Single(item => item.JournalId == journalId);
         var plan = ReadPlan(instance, contracts, roots, registered, out var reference,
-            verifyContents && !(registered.Kind == JournalKind.ExtensionApply && registered.Phase == JournalPhase.Committed));
+            verifyContents);
         if (plan.Kind == JournalKind.UpdateApply)
         {
             var sourceCodec = new UpdateSourceCodec(instance, contracts);

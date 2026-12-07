@@ -101,7 +101,7 @@ internal sealed class SecretDocumentService(RuntimeInstance instance, NexusState
                 if (new RuntimePayloadStore(instance, contracts).PersistContent(content, cancellation) != reference)
                     throw SecretDocumentRows.Invalid();
                 var result = ExtensionDocumentRows.WriteAccepted(connection, transaction, receipt.Identity, extensionId, name,
-                    expectedRevision, content, reference.Sha256, database.ExtensionAssets, recordCommit: true);
+                    expectedRevision, content, reference.Sha256);
                 SecretDocumentRows.Insert(connection, transaction, receipt);
                 return result;
             }, durable: true);

@@ -199,8 +199,8 @@ internal sealed class ProjectSaveFixture : IAsyncDisposable
                 File.WriteAllText(Path.Combine(directory, "adapter", "main.js"), "globalThis.nexusTaskAdapter = () => ({});");
             },
             payloadRoots: Provider.Roots, existingActivator: Provider.Activator, catalogSequence: 2);
-        _ = await consumer.Session().ApplyAsync(consumer.Prepared, default);
-        consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
+        _ = await consumer.InstallAsync();
+
         var catalog = Project.Catalog;
         Secrets = new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Contracts, observer, null);
         Service = Reopen();

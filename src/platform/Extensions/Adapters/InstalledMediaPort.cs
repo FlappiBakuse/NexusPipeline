@@ -5,7 +5,7 @@ using NexusPipeline.Extensibility.Protocol;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledMediaPort(PreparedExtensionActivation source, InstalledExtensionConsumption consumption,
+internal sealed class InstalledMediaPort(InstalledActivation source, InstalledExtensionConsumption consumption,
     IMediaPreviewRegistrationPort inner) : IMediaPreviewRegistrationPort
 {
     public async ValueTask RegisterAsync(string providerId, IMediaFrameProvider provider, CancellationToken cancellationToken)

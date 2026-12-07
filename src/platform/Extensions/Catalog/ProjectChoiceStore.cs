@@ -124,7 +124,7 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
         var publication = prepared.Use((frozen, manifest) => new ProjectChoicePublication(frozen, manifest, acceptedAt));
         long revision;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-            revision = ExtensionDocumentRows.Read(connection, null, extension, ProjectChoicePublication.Name(project.BindingId), database.ExtensionAssets)?.Revision ?? 0;
+            revision = ExtensionDocumentRows.Read(connection, null, extension, ProjectChoicePublication.Name(project.BindingId))?.Revision ?? 0;
         await service.WriteAsync(operationId, subject, extension, ProjectChoicePublication.Name(project.BindingId), revision, bytes,
             changes, requireCurrent, cancellation, projectChoice: publication, execution: null).ConfigureAwait(false);
         return Replay(operationId, subject, project.BindingId, project.BindingRevision, expectedRevision,

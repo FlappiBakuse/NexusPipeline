@@ -14,18 +14,6 @@ public sealed record PayloadApplyRoots
         this.ExtensionPayloadRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.TrimEndingDirectorySeparator(ExtensionPayloadRoot));
     }
 
-    internal string InstalledTarget(string recorded, string extensionId, PhysicalObjectIdentity parent)
-    {
-        if (string.IsNullOrEmpty(extensionId) || Path.GetFileName(recorded) != extensionId ||
-            PhysicalPathPolicy.NormalizeSyntax(recorded) != recorded)
-            throw new IOException("payload_target_not_owned");
-        var current = PhysicalPathPolicy.NormalizeSyntax(Path.Combine(ExtensionPayloadRoot, extensionId));
-        // A same-volume rename preserves the identity of the extension directory.
-        // Never open the historical path; a different object may now occupy it.
-        if (current != recorded && PhysicalObjectIdentity.Read(ExtensionPayloadRoot) != parent)
-            throw new IOException("payload_target_not_owned");
-        return current;
-    }
 }
 public sealed record FrozenPayloadApply(Guid InstanceId, Guid OperationId, Guid JournalId, JournalKind Kind,
     PayloadAction Action, string? ExtensionId, string TargetPath, PhysicalObjectIdentity ParentIdentity,

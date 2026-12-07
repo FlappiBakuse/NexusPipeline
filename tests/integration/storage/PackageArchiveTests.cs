@@ -48,7 +48,7 @@ public sealed class PackageArchiveTests(ITestOutputHelper report)
         using var input = new MemoryStream(bytes, writable: false);
         using var archive = ExtensionPackageArchive.Open(input, default);
         Assert.Equal(new[] { "", "nested", "nested/deeper" }, archive.Directories);
-        var captured = archive.CaptureCandidate(new(instance, contracts), CancellationToken.None);
+        var captured = archive.CaptureCandidate(CancellationToken.None);
         Assert.All(captured.Contents, content => Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, content.RelativePath))));
         input.Position = 0;
         using var frozen = ExtensionPackageArchive.OpenFrozen(input, captured.Snapshot, default);

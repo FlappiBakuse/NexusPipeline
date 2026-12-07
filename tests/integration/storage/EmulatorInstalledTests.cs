@@ -15,8 +15,8 @@ public sealed class EmulatorInstalledTests
         using var input = new SpecializedPackageInputs("emulator-support", "NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT", "managed-code");
         using var fixture = new InstallRuntimeFixture(originalManifest: input.Manifest, originalManifestBytes: input.ManifestBytes,
             packageArchive: input.Archive);
-        _ = await fixture.Session().ApplyAsync(fixture.Prepared, default);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+        _ = await fixture.InstallAsync();
+
         var inventory = new EmulatorInventoryFixture(vendor);
         IEmulatorSession? escaped = null;
         IEmulatorProvider? retained = null;

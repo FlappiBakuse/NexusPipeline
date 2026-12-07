@@ -6,7 +6,7 @@ using NexusPipeline.Extensibility.Scheduling;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledSchedulePort(PreparedExtensionActivation source, InstalledExtensionConsumption consumption,
+internal sealed class InstalledSchedulePort(InstalledActivation source, InstalledExtensionConsumption consumption,
     IScheduleRegistrationPort inner, PersistentScheduleService scheduling, ExtensionScope scope) : IScheduleRegistrationPort
 {
     public async ValueTask RegisterAsync(string providerId, IScheduledWorkHandler handler, CancellationToken cancellationToken)

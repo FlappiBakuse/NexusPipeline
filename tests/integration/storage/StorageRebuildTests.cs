@@ -122,58 +122,6 @@ public sealed class StorageRebuildTests
         material.Use(chars => Assert.True(chars.SequenceEqual("https://notification-fixture.invalid/restored")));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task IsolatesDamagedPluginAssetOrRegistry(bool corruptRegistry)
-    {
-        var root = OwnedRoot();
-        var instance = new InstanceRoot(new()).OpenOrCreate(root);
-        using (var lease = InstanceLease.Acquire(instance, new())) _ = RuntimeStorage.Initialize(instance, lease);
-        var layout = new RuntimeLayout(instance);
-        var good = Path.Combine(layout.Data, "plugins", "good-fixture", "settings.json");
-        var bad = Path.Combine(layout.Data, "plugins", "bad-fixture", "settings.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(good)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(bad)!);
-        File.WriteAllBytes(good, """{"fixture":true}"""u8.ToArray());
-        File.WriteAllBytes(bad, "["u8.ToArray());
-        var registered = new[] { Entry("bad-fixture"), Entry("good-fixture") };
-        var digest = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(registered, RuntimeDocumentFile.Json));
-        var seal = WindowsDataProtection.Transform(digest,
-            Encoding.UTF8.GetBytes($"nexus.extensions.registry/1/{instance.InstanceId:D}"), protect: true, maximumOutputBytes: 1048576);
-        if (corruptRegistry) seal[0] ^= 1;
-        var registry = Path.Combine(root, "extensions", "registry.json");
-        var registryBytes = RuntimeDocumentFile.Encode(new { version = 1, format = "nexus.extensions.installations",
-            instanceId = instance.InstanceId, installed = registered, seal });
-        File.WriteAllBytes(registry, registryBytes);
-        RemoveDatabase(layout);
-        File.WriteAllBytes(layout.Database, "broken extension state"u8.ToArray());
-
-        await RuntimeStorageTests.WithHost(root, async address =>
-        {
-            using var client = new HttpClient { BaseAddress = address };
-            using var response = JsonDocument.Parse(await client.GetStringAsync("/control/v1/status"));
-            var storage = response.RootElement.GetProperty("storage");
-            RequireGates(storage);
-            Assert.Contains(storage.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
-                diagnostic.GetProperty("fileName").GetString() == (corruptRegistry ? "extensions/registry.json" : "plugins/bad-fixture/settings.json"));
-            using var database = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
-            using var query = DatabaseConnections.Command(database, null,
-                "SELECT count(*) FROM extension_documents WHERE extension_id=$0;", "good-fixture");
-            Assert.Equal(corruptRegistry ? 0L : 1L, query.ExecuteScalar());
-            query.Parameters[0].Value = "bad-fixture";
-            Assert.Equal(0L, query.ExecuteScalar());
-        });
-        Assert.Equal("["u8.ToArray(), File.ReadAllBytes(bad));
-        Assert.Equal(registryBytes, File.ReadAllBytes(registry));
-
-        static RegisteredExtension Entry(string id)
-        {
-            var digest = new string('a', 64);
-            return new(id, false, Guid.NewGuid(), new(null, new(id, id, "1.0.0", "managed-code", "0.18.0", "0.18.0",
-                "https://fixture.invalid/" + id, 1, digest, digest), BlobReference.Content(digest, 1)));
-        }
-    }
 
     [Fact]
     public void RebuildsCaseDistinctProfilesForTwoAccountsAfterRename()

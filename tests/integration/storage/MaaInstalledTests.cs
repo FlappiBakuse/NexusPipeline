@@ -25,17 +25,16 @@ public sealed class MaaInstalledTests
             packageArchive: inputs.Archive, providers: providers);
         var owner = fixture.Package.Catalog;
         RequireUnmapped();
-        var first = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+        var first = await fixture.InstallAsync();
         Assert.True(first.IsEnabled);
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+
         Guid? activation = null;
         for (var cycle = 0; cycle < 2; cycle++)
         {
             if (cycle > 0)
             {
-                var next = await new InstalledActivationService(owner.Instance, owner.Database, owner.Lease,
-                    owner.Contracts, fixture.Roots, owner.Resources, owner.Index, owner.Store, fixture.Activator)
-                    .ActivateAsync("maa-framework", default, null);
+                var next = await fixture.Runtime.ReconcileAsync(new("maa-framework", first.InstalledRevision,
+                    new HostSettingsStore(owner.Database).Read().Revision), default);
                 Assert.NotEqual(activation, next.ActivationId);
             }
             var published = Assert.Single(fixture.Activator.ReadPublishedScopes());
@@ -64,24 +63,11 @@ public sealed class MaaInstalledTests
 
     private static async Task RemoveAsync(InstallRuntimeFixture fixture)
     {
-        var owner = fixture.Package.Catalog; var operation = Guid.NewGuid();
-        var claims = PhysicalResourceAdmission.Merge(new ResourceClaim[]
-        {
-            new("extension:maa-framework", ResourceClaimMode.Mutation), new("runtime:payloads", ResourceClaimMode.Reference),
-            new("settings:host", ResourceClaimMode.Reference)
-        }.Concat(PhysicalResourceAdmission.Read(fixture.Target, global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)).Concat(PhysicalResourceAdmission.Read(
-            ExtensionWorkspacePath.For(fixture.Target, operation), global::NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation, true)));
-        using var root = owner.Resources.TryAcquire(operation, claims).Lease;
-        Assert.NotNull(root);
-        var installed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots).ReadCurrent("maa-framework")!;
-        using var prepared = PreparedExtensionPayload.Prepare(owner.Instance, owner.Database, owner.Lease, owner.Resources,
-            owner.Index, root, PayloadAction.Remove, "maa-framework", installed.Metadata.Revision,
-            new HostSettingsStore(owner.Database).Read().Revision, null, fixture.Roots, owner.Contracts, "local", default, false, null, null);
-        _ = new PayloadApplyAcceptance(owner.Instance, owner.Contracts, owner.Database, fixture.Roots, null).AcceptPrepared(prepared, DateTimeOffset.UtcNow);
-        _ = await fixture.Session().ApplyAsync(prepared, default);
-        var removed = new ExtensionInstalledEvidence(owner.Instance, owner.Database, owner.Contracts, fixture.Roots).ReadCurrent("maa-framework");
-        Assert.NotNull(removed); Assert.False(removed.Metadata.IsInstalled);
-        Assert.Equal(FileObjectKind.Missing, removed.Footprint.Payload.Snapshot.Shape);
+        var owner = fixture.Package.Catalog;
+        var installed = fixture.ReadInstalled()!;
+        await fixture.Installer.RunAsync(Guid.NewGuid(), "local", new(PayloadAction.Remove, "maa-framework",
+            installed.Metadata.Revision, new HostSettingsStore(owner.Database).Read().Revision, null, null), default);
+        Assert.False(fixture.ReadInstalled()!.Metadata.IsInstalled);
         Assert.False(Directory.Exists(fixture.Target));
     }
 

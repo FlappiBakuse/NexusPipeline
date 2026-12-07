@@ -15,32 +15,9 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class PayloadRecoveryTests
 {
-    [Fact(DisplayName = "A Sealed No Effect Extension Receipt Can Be Read By Its Original Operation After A Directory Move")]
-    public void ReadsMovedNoEffectReceipt()
-    {
-        using var fixture = PayloadTestFixture.Create(JournalKind.ExtensionApply, PayloadAction.Install);
-        var accepted = fixture.Accept();
-        Assert.Equal(JournalRecoveryResult.NotExecuted, fixture.Recover());
-        var oldRoot = fixture.Roots.ExtensionPayloadRoot;
-        var moved = oldRoot + "-moved";
-        Directory.Move(oldRoot, moved);
-        try
-        {
-            var roots = new PayloadApplyRoots(fixture.Roots.HostPayloadRoot, moved);
-            var lookup = new PayloadAcceptanceLookup(fixture.Instance, fixture.Database, new(), roots);
-            var source = new PayloadSourceCodec(fixture.Instance, new()).ReadMetadata(fixture.Plan.ExtensionSource!, null);
-            var replay = lookup.ReadAccepted(fixture.Plan.OperationId, "local", ExtensionApplyRequest.FromSource(source));
-            Assert.Equal(accepted.Plan, replay!.Plan);
-            Assert.Equal(accepted.JournalId, replay.JournalId);
-        }
-        finally { Directory.Move(moved, oldRoot); }
-    }
 
     [Theory(DisplayName = "Prepared Payload Recovery Seals Entry And Commits No Effects Without Changing The Original Site")]
     [InlineData(JournalKind.UpdateApply, PayloadAction.Upgrade)]
-    [InlineData(JournalKind.ExtensionApply, PayloadAction.Install)]
-    [InlineData(JournalKind.ExtensionApply, PayloadAction.Upgrade)]
-    [InlineData(JournalKind.ExtensionApply, PayloadAction.Remove)]
     public void SealsUnexecutedPayload(JournalKind kind, PayloadAction action)
     {
         using var fixture = PayloadTestFixture.Create(kind, action);
@@ -60,107 +37,27 @@ public sealed class PayloadRecoveryTests
         Assert.Equal(snapshot.Revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
     }
 
-    [Theory(DisplayName = "Unproven Payload Sites Or Writers Remain Isolated And Never Become A No Effect Commit")]
-    [InlineData("changed-bytes")]
-    [InlineData("same-bytes-replaced")]
-    [InlineData("unknown-workspace")]
-    [InlineData("writer-running")]
-    [InlineData("writer-incomplete")]
-    [InlineData("writer-wrong-instance")]
-    [InlineData("writer-wrong-journal")]
-    [InlineData("gate-entered")]
-    [InlineData("open-write-handle")]
-    public void IsolatesUnprovenSites(string fault)
-    {
-        using var fixture = PayloadTestFixture.Create(JournalKind.ExtensionApply, PayloadAction.Upgrade);
-        fixture.Accept();
-        var targetFile = Path.Combine(fixture.Plan.TargetPath, fixture.Plan.Before.Snapshot.Entries
-            .First(item => item.Kind == FileObjectKind.File).RelativePath);
-        if (fault == "changed-bytes") File.WriteAllBytes(targetFile, [18, 33, 44]);
-        if (fault == "same-bytes-replaced")
-        {
-            var original = File.ReadAllBytes(targetFile);
-            File.Move(targetFile, Path.Combine(fixture.Root, "original-retained.bin"));
-            File.WriteAllBytes(targetFile, original);
-        }
-        if (fault == "unknown-workspace") Directory.CreateDirectory(ExtensionWorkspacePath.For(fixture.Plan));
-        if (fault == "gate-entered") new JournalEffectGate(fixture.Database).Enter(new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId), 1);
-        var before = File.ReadAllBytes(targetFile);
-        using var writer = fault == "open-write-handle" ? new FileStream(targetFile, FileMode.Open, FileAccess.Write, FileShare.ReadWrite) : null;
-        PayloadWriterObservation Observe(Guid id) => new(fault == "writer-wrong-instance" ? Guid.NewGuid() : fixture.Instance.InstanceId,
-            fault == "writer-wrong-journal" ? Guid.NewGuid() : id, fault != "writer-incomplete", fault == "writer-running" ? WriterState.Running : WriterState.Stopped);
-        if (fault == "gate-entered")
-        {
-            Assert.Throws<IOException>(() => fixture.Recover(Observe));
-            Assert.Equal(before, File.ReadAllBytes(targetFile));
-            Assert.Equal(EffectGateState.Entered, new JournalEffectGate(fixture.Database).Read(fixture.Plan.JournalId).State);
-            Assert.Equal(JournalPhase.Prepared, new OperationRecoveryStore(fixture.Database).ReadJournal(fixture.Plan.JournalId).Phase);
-            return;
-        }
-        Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover(Observe));
-        writer?.Dispose();
-        Assert.Equal(before, File.ReadAllBytes(targetFile));
-        var snapshot = new OperationRecoveryStore(fixture.Database).ReadSnapshot();
-        Assert.Equal(JournalPhase.Quarantined, Assert.Single(snapshot.Journals, item => item.JournalId == fixture.Plan.JournalId).Phase);
-        Assert.Equal(fixture.Plan.ResourceKeys.Count, snapshot.Isolations.Count(item => item.JournalId == fixture.Plan.JournalId));
-        Assert.All(snapshot.FileEffects.Where(item => item.JournalId == fixture.Plan.JournalId), item => Assert.Equal(FileEffectState.Pending, item.State));
-        var evidence = JournalBytes(fixture);
-        Assert.Equal(JournalRecoveryResult.Quarantined, fixture.Recover());
-        Assert.Equal(evidence, JournalBytes(fixture));
-    }
 
-    [Fact(DisplayName = "Extension Recovery Restores The Original Physical Tree When Candidate Bytes Are Identical")]
-    public void RestoresEqualContentWithOriginalIdentity()
-    {
-        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "payload-equal-" + Guid.NewGuid().ToString("N"));
-        var target = Path.Combine(root, "extensions", "fixture-plugin");
-        Directory.CreateDirectory(target);
-        File.WriteAllText(Path.Combine(target, "same.txt"), "same-payload");
-        var instance = new InstanceRoot(new()).OpenOrCreate(Path.Combine(root, "runtime"));
-        var scanner = new FileTreeScanner(SnapshotBudget.Default);
-        var archive = new RuntimeTreeTransfer(scanner, new(instance, new()));
-        var before = archive.Capture(target, default);
-        var plan = new FrozenPayloadApply(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), JournalKind.ExtensionApply, PayloadAction.Upgrade,
-            "fixture-plugin", target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!), before, before with { OriginalObjects = [] },
-            ["extension:fixture-plugin"]);
-        var effects = new PayloadTreeEffects(scanner, archive);
-        var work = PayloadWorkspacePath.For(plan);
-        var saved = new PayloadTreeScene(plan.OperationId, plan.JournalId, "workspace-created", effects.CreateWorkspace(plan), []);
-        var candidate = Path.Combine(work, "candidate");
-        var candidateIdentity = archive.MaterializeNew(plan.Candidate, candidate, default);
-        Assert.NotEqual(before.OriginalIdentity, candidateIdentity);
-        saved = saved with { Stage = "original-preservation-started",
-            CandidateObjects = PhysicalTreeIdentity.Capture(candidate, plan.Candidate.Snapshot).ToImmutableArray() };
-        Assert.Equal((false, false), effects.ObserveRestoration(plan, saved));
-        effects.PreserveOriginal(plan, saved, null);
-        saved = saved with { Stage = "original-preserved" };
-        effects.InstallCandidate(plan, saved);
-        saved = saved with { Stage = "candidate-installed" };
-        Assert.Equal(candidateIdentity, PhysicalObjectIdentity.Read(target));
-        Assert.Equal((true, true), effects.ObserveRestoration(plan, saved));
-        effects.RetireCandidate(plan, saved);
-        effects.RestoreOriginal(plan, saved);
-        Assert.Equal(before.OriginalIdentity, PhysicalObjectIdentity.Read(target));
-        Assert.Equal(candidateIdentity, PhysicalObjectIdentity.Read(Path.Combine(work, "spent")));
-        Assert.Equal("same-payload", File.ReadAllText(Path.Combine(target, "same.txt")));
-        using var proof = effects.HoldRestored(plan, saved);
-        proof.Require(plan, saved);
-    }
 
     [Fact(DisplayName = "Unknown Payload Intent Bytes Are Rejected Before Any Recovery Metadata Is Changed")]
     public void PreservesUnknownIntents()
     {
         using var fixture = PayloadTestFixture.Create(JournalKind.UpdateApply, PayloadAction.Upgrade);
         var accepted = fixture.Accept();
-        var plan = Path.Combine(fixture.Instance.RuntimeRoot, accepted.Plan.RelativePath);
-        File.WriteAllText(plan, "{\"format\":\"unknown-preserve-this-intent\"}");
+        var replacement = """{"format":"unknown-preserve-this-intent"}"""u8.ToArray();
+        using var connection = fixture.Database.Open();
+        Assert.Equal(1, fixture.Database.Write((writer, transaction) =>
+            DatabaseConnections.Execute(writer, transaction, "UPDATE main.runtime_payloads SET bytes=$0 WHERE reference=$1;",
+                replacement, accepted.Plan.RelativePath), false));
         var evidence = JournalBytes(fixture);
         var revision = new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision;
         Assert.ThrowsAny<Exception>(() => fixture.Recover());
         Assert.Equal(evidence, JournalBytes(fixture));
         Assert.Equal(revision, new OperationRecoveryStore(fixture.Database).ReadSnapshot().Revision);
         Assert.Equal(EffectGateState.Unentered, new JournalEffectGate(fixture.Database).Read(fixture.Plan.JournalId).State);
-        Assert.Equal("{\"format\":\"unknown-preserve-this-intent\"}", File.ReadAllText(plan));
+        using var command = DatabaseConnections.Command(connection, null,
+            "SELECT bytes FROM main.runtime_payloads WHERE reference=$0;", accepted.Plan.RelativePath);
+        Assert.Equal(replacement, Assert.IsType<byte[]>(command.ExecuteScalar()));
     }
 
     [Fact(DisplayName = "Prepared Payload Session Rejects A Changed Registration Before Sealing Or Projecting")]

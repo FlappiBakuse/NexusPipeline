@@ -7,7 +7,7 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledPackageAssets(PreparedExtensionActivation source, ExtensionScope scope,
+internal sealed class InstalledPackageAssets(InstalledActivation source, ExtensionScope scope,
     InstalledExtensionConsumption consumption, string root, TreeReadLease.TreeBorrow files, ArchivedFileTree original)
     : IExtensionPackageAssets
 {

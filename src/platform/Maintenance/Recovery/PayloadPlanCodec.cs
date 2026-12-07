@@ -11,7 +11,7 @@ namespace NexusPipeline.Platform.Maintenance;
 
 public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs, PayloadApplyRoots roots)
 {
-    private sealed record VerifiedSource(BlobReference Reference, ExtensionPayloadSource? Extension, HostUpdateSource? Maintenance);
+    private sealed record VerifiedSource(BlobReference Reference, HostUpdateSource Maintenance);
 
     public PreparedPayloadPlan Freeze(FrozenPayloadApply plan)
     {
@@ -21,8 +21,8 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         {
             var source = Validate(plan, sourceFiles, null);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(ToWire(plan));
-            var frozen = Decode(bytes, out var verified, previouslyRead: source, sourceFiles: null, journal: null);
-            foreach (var reference in ContentInputs(frozen, verified).OrderBy(item => item.Sha256, StringComparer.Ordinal))
+            var frozen = Decode(bytes, out var verified, previouslyRead: source, sourceFiles: null);
+            foreach (var reference in ContentInputs(frozen).OrderBy(item => item.Sha256, StringComparer.Ordinal))
                 held.Add(blobs.OpenVerified(reference));
             if (verified.Maintenance is { } maintenance)
             {
@@ -51,7 +51,7 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         try
         {
             var plan = ReadStructure(reference, sourceFiles, out var source, journal);
-            foreach (var blob in ContentInputs(plan, source)) blobs.Verify(blob);
+            foreach (var blob in ContentInputs(plan)) blobs.Verify(blob);
             if (source.Maintenance is { } maintenance)
                 foreach (var sourceInput in UpdateSourceCodec.References(maintenance)) blobs.Verify(sourceInput);
             return plan;
@@ -59,29 +59,12 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         finally { foreach (var input in sourceFiles) input.Dispose(); }
     }
 
-    private static IReadOnlyList<BlobReference> ContentInputs(FrozenPayloadApply plan, VerifiedSource verified)
-    {
-        if (plan.Kind != JournalKind.ExtensionApply) return plan.Before.Contents.Concat(plan.Candidate.Contents).Distinct().ToArray();
-        var source = verified.Extension ?? throw new IOException("extension_payload_source_required");
-        if (source.RemovalReason == "files-changed") return plan.Before.Contents;
-        return source.Package is { } package ? [package.Archive] : [];
-    }
+    private static IReadOnlyList<BlobReference> ContentInputs(FrozenPayloadApply plan) =>
+        plan.Before.Contents.Concat(plan.Candidate.Contents).Distinct().ToArray();
 
     internal FrozenPayloadApply ReadStructure(BlobReference reference) => ReadStructure(reference, null, out _, null);
-
-    internal FrozenPayloadApply ReadStructure(BlobReference reference, out ExtensionPayloadSource? source)
-    {
-        var plan = ReadStructure(reference, null, out var verified, null);
-        source = verified.Extension;
-        return plan;
-    }
-
-    internal FrozenPayloadApply ReadRegistered(BlobReference reference, RegisteredJournal journal, out ExtensionPayloadSource? source)
-    {
-        var plan = ReadStructure(reference, null, out var verified, journal);
-        source = verified.Extension;
-        return plan;
-    }
+    internal FrozenPayloadApply ReadRegistered(BlobReference reference, RegisteredJournal journal) =>
+        ReadStructure(reference, null, out _, journal);
 
     private FrozenPayloadApply ReadStructure(BlobReference reference, List<Stream>? sourceFiles, out VerifiedSource verified,
         RegisteredJournal? journal)
@@ -91,17 +74,17 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
         using var input = blobs.OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
-        var plan = Decode(bytes, out verified, sourceFiles, journal: journal, previouslyRead: null);
+        var plan = Decode(bytes, out verified, sourceFiles, previouslyRead: null);
         if (journal is not null) PayloadPreparedBinding.RequireRegistered(plan, reference, journal);
         return plan;
     }
 
     private FrozenPayloadApply Decode(ReadOnlyMemory<byte> bytes, out VerifiedSource source,
-        List<Stream>? sourceFiles, VerifiedSource? previouslyRead, RegisteredJournal? journal)
+        List<Stream>? sourceFiles, VerifiedSource? previouslyRead)
     {
         var wire = StrictJson.ReadFrozen<PayloadApplyPlan>(bytes);
         if (wire.Format != "nexus.payload.apply-plan" || wire.Version != 1 ||
-            wire.OperationKind is not ("updateApply" or "extensionApply") ||
+            wire.OperationKind != "updateApply" || wire.ExtensionSource is not null ||
             wire.Action is not ("install" or "upgrade" or "remove")) throw new IOException("payload_plan_identity_invalid");
         var identities = Array.AsReadOnly(wire.OriginalObjects.Select(item => new PhysicalTreeObject(item.RelativePath, FileTreeProtocol.FromWire(item.Identity))).ToArray());
         var plan = new FrozenPayloadApply(Guid.Parse(wire.InstanceId), Guid.Parse(wire.OperationId), Guid.Parse(wire.JournalId),
@@ -109,14 +92,9 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
             wire.TargetPath, FileTreeProtocol.FromWire(wire.ParentIdentity), FileTreeProtocol.FromWire(wire.Before, identities),
             FileTreeProtocol.FromWire(wire.Candidate, []), Array.AsReadOnly(wire.ResourceKeys.ToArray()))
         {
-            ExtensionSource = wire.ExtensionSource is null ? null : new(wire.ExtensionSource.RelativePath,
-                wire.ExtensionSource.SizeBytes, wire.ExtensionSource.Sha256),
             MaintenanceSource = wire.MaintenanceSource is null ? null : new(wire.MaintenanceSource.RelativePath,
                 wire.MaintenanceSource.SizeBytes, wire.MaintenanceSource.Sha256)
         };
-        if (journal is { Kind: JournalKind.ExtensionApply, Phase: JournalPhase.Committed } &&
-            plan.Kind == journal.Kind && plan.JournalId == journal.JournalId && plan.OperationId == journal.OperationId)
-            plan = plan with { TargetPath = roots.InstalledTarget(plan.TargetPath, plan.ExtensionId!, plan.ParentIdentity) };
         source = Validate(plan, sourceFiles, previouslyRead);
         return plan;
     }
@@ -125,43 +103,26 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
     {
         if (plan.InstanceId != instance.InstanceId || blobs.Instance.InstanceId != instance.InstanceId ||
             plan.OperationId == Guid.Empty || plan.JournalId == Guid.Empty || !Enum.IsDefined(plan.Action) ||
-            plan.Kind is not (JournalKind.UpdateApply or JournalKind.ExtensionApply)) throw new IOException("payload_plan_identity_invalid");
+            plan.Kind != JournalKind.UpdateApply || plan.ExtensionSource is not null || plan.ExtensionId is not null) throw new IOException("payload_plan_identity_invalid");
         RuntimeTreeTransfer.ValidateArchive(plan.Before);
         RuntimeTreeTransfer.ValidateArchive(plan.Candidate);
         var target = PhysicalPathPolicy.NormalizeWithoutLinks(plan.TargetPath);
-        var expected = plan.Kind == JournalKind.UpdateApply ? roots.HostPayloadRoot : Path.Combine(roots.ExtensionPayloadRoot, plan.ExtensionId ?? "");
+        var expected = roots.HostPayloadRoot;
         if (target != plan.TargetPath || target != PhysicalPathPolicy.NormalizeWithoutLinks(expected) || target == Path.GetPathRoot(target) ||
-            plan.Kind == JournalKind.ExtensionApply && IsWithin(target, instance.RuntimeRoot) ||
-            plan.Kind == JournalKind.UpdateApply && IsWithin(instance.RuntimeRoot, target) ||
-            plan.Kind == JournalKind.ExtensionApply && string.IsNullOrWhiteSpace(plan.ExtensionId)) throw new IOException("payload_target_not_owned");
-        VerifiedSource verified;
-        if (plan.Kind == JournalKind.UpdateApply)
-        {
-            if (plan.Action == PayloadAction.Install && plan.Before.Snapshot.Shape != FileObjectKind.Missing)
-                throw new IOException("payload_install_target_already_exists");
-            ApplicationTree.Validate(plan.Before.Snapshot, complete: false);
-            ApplicationTree.Validate(plan.Candidate.Snapshot, complete: true);
-            if (ApplicationTree.Roots.Select(name => Path.Combine(target, name)).Any(path =>
-                IsWithin(path, instance.RuntimeRoot) || IsWithin(instance.RuntimeRoot, path))) throw new IOException("payload_target_not_owned");
-            var sourceCodec = new UpdateSourceCodec(instance, contracts);
-            var reference = plan.MaintenanceSource ?? throw new IOException("maintenance_update_source_required");
-            if (previouslyRead is not null && (previouslyRead.Reference != reference || previouslyRead.Maintenance is null))
-                throw new IOException("maintenance_update_source_unbound");
-            var source = previouslyRead?.Maintenance ?? sourceCodec.ReadMetadata(reference, sourceFiles);
-            sourceCodec.RequireFrozenBinding(source, plan);
-            verified = previouslyRead ?? new(reference, null, source);
-        }
-        else
-        {
-            if (plan.MaintenanceSource is not null) throw new IOException("payload_resource_scope_unbound");
-            var sourceCodec = new PayloadSourceCodec(instance, contracts);
-            var reference = plan.ExtensionSource ?? throw new IOException("extension_payload_source_required");
-            if (previouslyRead is not null && (previouslyRead.Reference != reference || previouslyRead.Extension is null))
-                throw new IOException("extension_payload_source_unbound");
-            var source = previouslyRead?.Extension ?? sourceCodec.ReadMetadata(reference, sourceFiles);
-            sourceCodec.RequireFrozenBinding(source, plan);
-            verified = previouslyRead ?? new(reference, source, null);
-        }
+            IsWithin(instance.RuntimeRoot, target)) throw new IOException("payload_target_not_owned");
+        if (plan.Action == PayloadAction.Install && plan.Before.Snapshot.Shape != FileObjectKind.Missing)
+            throw new IOException("payload_install_target_already_exists");
+        ApplicationTree.Validate(plan.Before.Snapshot, complete: false);
+        ApplicationTree.Validate(plan.Candidate.Snapshot, complete: true);
+        if (ApplicationTree.Roots.Select(name => Path.Combine(target, name)).Any(path =>
+            IsWithin(path, instance.RuntimeRoot) || IsWithin(instance.RuntimeRoot, path))) throw new IOException("payload_target_not_owned");
+        var sourceCodec = new UpdateSourceCodec(instance, contracts);
+        var reference = plan.MaintenanceSource ?? throw new IOException("maintenance_update_source_required");
+        if (previouslyRead is not null && previouslyRead.Reference != reference)
+            throw new IOException("maintenance_update_source_unbound");
+        var source = previouslyRead?.Maintenance ?? sourceCodec.ReadMetadata(reference, sourceFiles);
+        sourceCodec.RequireFrozenBinding(source, plan);
+        var verified = previouslyRead ?? new(reference, source);
         var identities = plan.Before.OriginalObjects;
         var paths = plan.Before.Snapshot.Entries.Select(entry => entry.RelativePath).ToHashSet(StringComparer.Ordinal);
         if (identities.Count != plan.Before.Snapshot.Entries.Count || identities.Select(item => item.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != identities.Count ||
@@ -180,10 +141,8 @@ public sealed class PayloadPlanCodec(RuntimeInstance instance, ContractReader co
     {
         Format = "nexus.payload.apply-plan", Version = 1, InstanceId = plan.InstanceId.ToString("D"),
         OperationId = plan.OperationId.ToString("D"), JournalId = plan.JournalId.ToString("D"),
-        OperationKind = plan.Kind == JournalKind.UpdateApply ? "updateApply" : "extensionApply", Action = plan.Action.ToString().ToLowerInvariant(),
+        OperationKind = "updateApply", Action = plan.Action.ToString().ToLowerInvariant(),
         ExtensionId = plan.ExtensionId, TargetPath = plan.TargetPath, ParentIdentity = FileTreeProtocol.ToWire(plan.ParentIdentity),
-        ExtensionSource = plan.ExtensionSource is null ? null : new()
-            { RelativePath = plan.ExtensionSource.RelativePath, SizeBytes = plan.ExtensionSource.SizeBytes, Sha256 = plan.ExtensionSource.Sha256 },
         MaintenanceSource = plan.MaintenanceSource is null ? null : new()
             { RelativePath = plan.MaintenanceSource.RelativePath, SizeBytes = plan.MaintenanceSource.SizeBytes, Sha256 = plan.MaintenanceSource.Sha256 },
         Before = FileTreeProtocol.ToWire(plan.Before.Snapshot), Candidate = FileTreeProtocol.ToWire(plan.Candidate.Snapshot), ResourceKeys = plan.ResourceKeys,

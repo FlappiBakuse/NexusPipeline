@@ -222,7 +222,7 @@ internal static class ApplicationHost
             updates, maintenance, packages, extensions, app.Lifetime.ApplicationStopping, null);
         var initialSource = Path.Combine(payloadRoots.HostPayloadRoot, "package-info", "initial-extensions");
         var initializer = new InitialExtensionInstaller(instance, runtime.Database, instanceLease, contracts, payloadRoots,
-            resources, runtime.Recovery, extensions, null);
+            resources, runtime.Recovery, extensions);
 #if NEXUS_FAST_BUILD
         var initializeInitialExtensions = false;
 #else
@@ -426,7 +426,6 @@ internal static class ApplicationHost
             if (!showBeforeInitialExtensions) await StartControlAsync();
 
             services.Start(app.Lifetime);
-            if (!simulation) packages.StartCleanup(null);
             initialStartup.Complete();
             if (!simulation)
                 _ = packages.ScanLocalIntakeAsync().ContinueWith(fault =>

@@ -5,7 +5,7 @@ using NexusPipeline.Extensibility.Protocol;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledEmulatorPort(PreparedExtensionActivation source, InstalledExtensionConsumption consumption,
+internal sealed class InstalledEmulatorPort(InstalledActivation source, InstalledExtensionConsumption consumption,
     ExtensionScope scope, EmulatorProviderRegistry registry, ExtensionManifest manifest) : IEmulatorRegistration
 {
     public async ValueTask RegisterAsync(string providerId, IEmulatorProvider provider, CancellationToken cancellationToken)

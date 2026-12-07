@@ -43,11 +43,9 @@ public sealed class SpecializedProtocolTests
             portDependencies: new(null, null, secrets, null, null, null, null, null, null, null));
         try
         {
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-            ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
-                installed.Roots, execution.Resources, execution.Index);
+
             var runtime = installed.Activator.RequirePublishedRuntime(extensionId);
             var phases = new HashSet<string>(StringComparer.Ordinal);
             var names = new HashSet<string>(StringComparer.Ordinal);

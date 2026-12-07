@@ -31,35 +31,6 @@ internal sealed class FrontendPackages : IDisposable
         _ = _catalog.Store.Accept(Guid.NewGuid(), "local", _catalog.Verify(signed));
     }
 
-    internal async Task InstallAsync(string root, string executable)
-    {
-        var parent = Path.Combine(_catalog.Instance.RuntimeRoot, "extensions"); Directory.CreateDirectory(parent);
-        var requests = _packages.Select(package => {
-            var manifest = JsonNode.Parse(package.ManifestBytes)!;
-            var name = manifest["extensionId"]!.GetValue<string>();
-            var input = Path.Combine(root, "installer-" + name + "-input.json");
-            var barrier = Path.Combine(root, "installer-" + name + "-complete.json");
-            File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                Instance = _catalog.Instance, package.Archive, PayloadParent = parent, HostRoot = Path.GetDirectoryName(executable),
-                package.OperationId, PublicKey = _catalog.Signer.ExportSubjectPublicKeyInfo(), Point = "complete-exit",
-                AcceptedReport = Path.Combine(root, "installer-" + name + "-accepted.json"), BarrierReport = barrier,
-                ExtensionId = name, Media = manifest["capabilities"]!.AsArray().Any(value => value!.GetValue<string>() == "media.capture")
-            }));
-            return (Input: input, Barrier: barrier, package.OperationId, Name: name);
-        }).ToArray();
-        _catalog.Lease.Dispose();
-        foreach (var request in requests)
-        {
-            using var owner = new OwnedCrashProcess();
-            _ = owner.Start(["extension-installation-recovery", request.Input], root, _catalog.Instance.InstanceId, request.OperationId,
-                Path.Combine(root, "installer-" + request.Name + "-native.json"));
-            _ = await owner.ReadReportAsync(request.Barrier, TimeSpan.FromSeconds(45));
-            if (await owner.AwaitExitAsync() != 0 || !(await owner.StopAsync()).CompleteJobStopped)
-                throw new IOException("frontend_installer_stop_unconfirmed");
-        }
-    }
-
     internal void WriteBundle(string directory)
     {
         Directory.CreateDirectory(directory);

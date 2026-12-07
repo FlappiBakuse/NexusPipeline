@@ -12,7 +12,7 @@ internal static class PayloadCrashFixture
     internal static int Run(string[] args)
     {
         if (args is not [var mode, var inputPath, var point, var revisionValue, var report] ||
-            mode is not ("accept" or "accept-extension" or "recover") || !long.TryParse(revisionValue, out var revision) ||
+            mode is not ("accept" or "recover") || !long.TryParse(revisionValue, out var revision) ||
             point != "none" && (!Enum.TryParse<PayloadPersistencePoint>(point, out var parsed) || !Enum.IsDefined(parsed))) return 2;
         var reportValidated = false;
         try
@@ -33,11 +33,6 @@ internal static class PayloadCrashFixture
             var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(Path.GetDirectoryName(report)!, Path.GetFileNameWithoutExtension(report) + "-diagnostics"),
                 new JournalStartupAdmission(instance, contracts, roots, null, null), null);
             var observer = new Observer(point, revision, report);
-            if (mode == "accept-extension")
-            {
-                PreparedPayloadFixture.Accept(input, instance, database, lease, contracts, roots, observer);
-                throw new IOException("fixture_acceptance_barrier_missing");
-            }
             var reference = input.GetProperty("plan").Deserialize<BlobReference>()!;
             var plan = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).Read(reference);
             object result;

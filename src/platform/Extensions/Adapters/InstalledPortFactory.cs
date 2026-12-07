@@ -49,20 +49,20 @@ public sealed class InstalledPortFactory
         activator.BindPorts(this);
     }
 
-    internal InstalledExtensionConsumption CreateConsumption(PreparedExtensionActivation source, ExtensionScope scope)
+    internal InstalledExtensionConsumption CreateConsumption(InstalledActivation source, ExtensionScope scope)
     {
         _lease.VerifyHeld(_instance); _lease.RequireExtensionActivator(_activator, _resources);
         source.RequirePortOwner(_instance, _database, _lease, scope);
-        return new(_lease, _activator, _resources, scope, source.CaptureConsumptionFacts());
+        return new(_lease, _activator, _resources, scope, source.Eligibility);
     }
 
-    internal ExtensionActivationContext Create(PreparedExtensionActivation source, ExtensionScope scope,
+    internal ExtensionActivationContext Create(InstalledActivation source, ExtensionScope scope,
         TreeReadLease.TreeBorrow files, out InstalledExtensionConsumption consumption)
     {
         _lease.VerifyHeld(_instance); _lease.RequireExtensionActivator(_activator, _resources);
         source.RequirePortOwner(_instance, _database, _lease, scope);
-        var facts = source.CaptureConsumptionFacts();
-        consumption = new InstalledExtensionConsumption(_lease, _activator, _resources, scope, facts);
+        var requireInstallation = source.Eligibility;
+        consumption = new InstalledExtensionConsumption(_lease, _activator, _resources, scope, requireInstallation);
         var manifest = source.ReadManifest();
         var unavailable = new UnavailableExtensionPorts();
         var schedules = _dependencies.Scheduling is null ? null :
@@ -85,15 +85,14 @@ public sealed class InstalledPortFactory
             previews is null ? unavailable : new InstalledMediaPort(source, consumption, previews),
             screenshots is null ? unavailable : new InstalledScreenshotPort(consumption, screenshots),
             source.CaptureAssets(scope, consumption, files),
-            new InstalledRuntimeOutputs(_instance, source, scope, consumption),
+            new ExtensionOutputDirectories(_instance, source, scope, consumption),
             new InstalledDocumentPort(_database, _resources, consumption, manifest.ExtensionId,
                 manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true),
             _dependencies.CreateHttpClient is null ? null : new InstalledHttpPort(consumption, scope, manifest, _dependencies.CreateHttpClient),
             new InstalledImagePort(_database, _resources, consumption, manifest.ExtensionId,
                 manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true),
             new InstalledDesktopPort(consumption, _dependencies.Desktop, _dependencies.NativeClients, _dependencies.BrowserLogins, scope, manifest),
-            new InstalledActivationPort(consumption, scope, source.Root.WhenReleased,
-                () => facts.PublishCurrent(_resources, _recovery)),
+            new InstalledActivationPort(consumption, scope, source.Root.WhenReleased),
             secrets is null ? null : new InstalledSecretDocuments(consumption,
                 new SecretDocumentService(_instance, _database, _lease, _resources, _contracts,
                     secretService: _dependencies.Secrets, observer: null), secrets, manifest.ExtensionId,
@@ -213,7 +212,7 @@ internal sealed class UnavailableExtensionPorts : IScheduleRegistrationPort, IEx
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledCompilerPort(PreparedExtensionActivation source, InstalledExtensionConsumption consumption,
+internal sealed class InstalledCompilerPort(InstalledActivation source, InstalledExtensionConsumption consumption,
     ExtensionScope scope, ProjectCompilerRegistry registry, ExtensionManifest manifest) : ICompilerRegistration
 {
     public async ValueTask RegisterAsync(string compilerId, IProjectCompiler compiler, CancellationToken cancellationToken)

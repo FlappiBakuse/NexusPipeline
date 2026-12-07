@@ -42,22 +42,11 @@ internal static class JournalClaimInventory
                 VerifyAttempt(instance, database, contracts, journal, actual);
                 return;
             }
-            if (journal.Kind == JournalKind.ExtensionApply)
-            {
-                var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
-                var reference = RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest);
-                var payload = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots).ReadRegistered(reference, journal, out var source);
-                if (payload.ExtensionSource is null || source is null) throw new IOException("extension_payload_source_required");
-                if (source.Claims.Length != actual.Count || source.Claims.Any(claim =>
-                    !actual.TryGetValue(claim.ResourceKey, out var mode) || mode != claim.Mode))
-                    throw new IOException("journal_resource_claims_unbound");
-                return;
-            }
             if (journal.Kind == JournalKind.FileCleanup)
             {
                 var roots = payloadRoots ?? new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
-                var cleanup = CleanupJournalBinding.ReadPlan(instance, contracts, journal, database, roots);
-                if (cleanup.ExtensionWork is null && actual.Count != 0) throw new IOException("journal_resource_claim_kind_invalid");
+                _ = CleanupJournalBinding.ReadPlan(instance, contracts, journal, database, roots);
+                if (actual.Count != 0) throw new IOException("journal_resource_claim_kind_invalid");
                 return;
             }
             if (journal.Kind is not (JournalKind.ConfigEdit or JournalKind.ConfigExchange))
@@ -113,4 +102,3 @@ internal static class JournalClaimInventory
             throw new IOException("journal_resource_claims_unbound");
     }
 }
-

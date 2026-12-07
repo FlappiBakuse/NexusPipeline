@@ -19,11 +19,11 @@ public sealed class InstalledLibraryTests
     {
         using var fixture = new InstallRuntimeFixture(managedMode: "native");
         var owner = fixture.Package.Catalog;
-        var first = await fixture.Session().ApplyAsync(fixture.Prepared, default);
+        var first = await fixture.InstallAsync();
         Assert.True(first.IsEnabled);
         var native = Path.Combine(fixture.Target, "native", "nexus-native-fixture.dll");
         Assert.Contains(Modules(), path => StringComparer.OrdinalIgnoreCase.Equals(path, native));
-        fixture.Prepared.Dispose(); fixture.Verified.Dispose(); fixture.Root.Dispose();
+
         using (var root = owner.Resources.TryAcquire(Guid.NewGuid(), [new("extension:fixture-plugin", ResourceClaimMode.Mutation)]).Lease)
         {
             Assert.NotNull(root);
@@ -32,9 +32,8 @@ public sealed class InstalledLibraryTests
             var moved = native + ".closed";
             File.Move(native, moved); File.Move(moved, native);
         }
-        var second = await new InstalledActivationService(owner.Instance, owner.Database, owner.Lease,
-            owner.Contracts, fixture.Roots, owner.Resources, owner.Index, owner.Store, fixture.Activator)
-            .ActivateAsync("fixture-plugin", default, null);
+        var settings = new NexusPipeline.Platform.Settings.HostSettingsStore(owner.Database).Read();
+        var second = await fixture.Runtime.ReconcileAsync(new("fixture-plugin", first.InstalledRevision, settings.Revision), default);
         Assert.NotEqual(first.ActivationId, second.ActivationId);
         Assert.Contains(Modules(), path => StringComparer.OrdinalIgnoreCase.Equals(path, native));
         await fixture.Activator.StopAllAsync(TimeSpan.FromSeconds(5));
@@ -58,32 +57,16 @@ public sealed class InstalledLibraryTests
     public async Task RejectsUndeclaredLibraries(string mode)
     {
         using var fixture = new InstallRuntimeFixture(managedMode: mode);
-        var error = await Assert.ThrowsAnyAsync<Exception>(async () => await fixture.Session().ApplyAsync(fixture.Prepared, default));
+        var error = await Assert.ThrowsAnyAsync<Exception>(async () => await fixture.InstallAsync());
         var expected = mode == "native-managed" ? "extension_native_image_invalid" : "extension_native_library_not_declared";
         Assert.Contains(Flatten(error), item => item.Message == expected);
         Assert.Empty(Directory.EnumerateFiles(fixture.ActivationDirectory, "native-loaded-*.json"));
         Assert.Empty(fixture.Activator.ReadPublishedScopes());
         Assert.DoesNotContain(Modules(), path => path.StartsWith(fixture.Target + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase) && path.EndsWith("nexus-native-fixture.dll", StringComparison.OrdinalIgnoreCase));
-        Assert.Null(fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan).Commit);
+        Assert.Null(fixture.ReadInstalled());
     }
 
-    [Fact(DisplayName = "A Same Path Native Mapping Without This Inventorys Original Witness Cannot Be Adopted")]
-    public async Task RejectsUnownedMappings()
-    {
-        using var fixture = new InstallRuntimeFixture(managedMode: "native");
-        var observer = new UnownedNativeMapping(Path.Combine(fixture.Target, "native", "nexus-native-fixture.dll"));
-        try
-        {
-            var failure = await Assert.ThrowsAnyAsync<Exception>(async () => await fixture.Session(observer).ApplyAsync(fixture.Prepared, default));
-            Assert.NotEqual(nint.Zero, observer.Module);
-            Assert.Contains(Flatten(failure), error => error.Message == "extension_native_module_conflict");
-            Assert.Empty(Directory.EnumerateFiles(fixture.ActivationDirectory, "native-loaded-*.json"));
-            Assert.Empty(fixture.Activator.ReadPublishedScopes());
-            Assert.Null(fixture.Binding().Read(fixture.Accepted.JournalId, fixture.Accepted.Plan).Commit);
-        }
-        finally { if (observer.Module != 0) NativeLibrary.Free(observer.Module); }
-    }
 
     private sealed class UnownedNativeMapping(string path) : IPayloadPersistenceObserver
     {

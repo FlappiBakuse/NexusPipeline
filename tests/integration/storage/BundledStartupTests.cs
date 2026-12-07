@@ -21,6 +21,32 @@ namespace NexusPipeline.StorageTests;
 public sealed class BundledStartupTests
 {
     [Fact]
+    public async Task InstallsSignedDefaultOnFirstBoot()
+    {
+        await using var host = new FrontendHostFixture();
+        await host.StartAsync(null, defaultBundle: true, controlledPackage: owner => new("data-specialized", catalog: owner),
+            changeInitial: initial =>
+            {
+                const string archive = "FixturePlugin-0.5.0.zip";
+                File.Copy(Path.Combine(host.Root, "installation-bundle", archive), Path.Combine(initial, archive));
+                File.WriteAllText(Path.Combine(initial, "selection.json"),
+                    """{"format":"nexus.extensions.initial-selection","version":1,"extensionIds":["fixture-plugin"]}""");
+            });
+        using var client = Client(host);
+        using var before = JsonDocument.Parse(await client.GetStringAsync("/control/v1/extensions"));
+        var plugin = Assert.Single(before.RootElement.GetProperty("items").EnumerateArray());
+        Assert.True(plugin.GetProperty("isInstalled").GetBoolean());
+        Assert.True(plugin.GetProperty("desiredEnabled").GetBoolean());
+        Assert.Equal(JsonValueKind.String, plugin.GetProperty("activationId").ValueKind);
+        Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
+        await host.ColdRestartAsync();
+        using var restarted = Client(host);
+        using var after = JsonDocument.Parse(await restarted.GetStringAsync("/control/v1/extensions"));
+        Assert.Equal(Revision(before, "fixture-plugin"), Revision(after, "fixture-plugin"));
+        Assert.True(File.Exists(Path.Combine(host.Root, "runtime", "initial-extensions.json")));
+    }
+
+    [Fact]
     public async Task PreservesRemovedDefault()
     {
         using var emulator = new BuiltExtensionInputs("emulator-support", "NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT");
@@ -35,8 +61,7 @@ public sealed class BundledStartupTests
         Assert.All(items, item => Assert.True(item.GetProperty("isInstalled").GetBoolean()));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "plugins")));
         Assert.False(Directory.Exists(Path.Combine(host.Root, "host", "package-info", "initial-extensions")));
-        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(Path.Combine(host.Root, "runtime")), readOnly: true, allowPooling: true))
-            Assert.Equal(1L, DatabaseConnections.Scalar(connection, "SELECT count(*) FROM initial_extension_state;"));
+        Assert.True(File.Exists(Path.Combine(host.Root, "runtime", "initial-extensions.json")));
         var installedDates = Dates(state, "live-screenshot");
         Assert.Equal(installedDates.Created, installedDates.Updated);
         Assert.True(installedDates.Created <= DateTimeOffset.UtcNow);
@@ -62,9 +87,7 @@ public sealed class BundledStartupTests
         }
         await host.ChangeStoppedAsync(root =>
         {
-            using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(root), false, true))
-            using (var command = DatabaseConnections.Command(connection, null, "DELETE FROM initial_extension_state;"))
-                Assert.Equal(1, command.ExecuteNonQuery());
+            File.Delete(Path.Combine(root, "initial-extensions.json"));
             var info = Path.Combine(host.Root, "host", "package-info");
             Directory.CreateDirectory(info);
             File.WriteAllText(Path.Combine(info, "recipe.json"), "{\"packageKind\":\"update\",\"bundledFiles\":[]}");
@@ -317,10 +340,8 @@ public sealed class BundledStartupTests
         screenshot.VerifyUnchanged();
     }
 
-    [Theory]
-    [InlineData("applied")]
-    [InlineData("committed")]
-    public async Task RecoversInitialInputsOffline(string point)
+    [Fact]
+    public async Task RecoversInitialInputsOffline()
     {
         using var emulator = new BuiltExtensionInputs("emulator-support", "NEXUS_FORMAL_EMULATOR_PACKAGE_RECEIPT");
         using var screenshot = new BuiltExtensionInputs("live-screenshot", "NEXUS_PACKAGED_SCREENSHOT_RECEIPT");
@@ -331,24 +352,7 @@ public sealed class BundledStartupTests
         using (var packages = new FrontendPackages(catalog, [emulator, screenshot]))
         { packages.Publish(); packages.WriteDefaults(source); }
         var host = Path.Combine(root, "host"); Directory.CreateDirectory(host);
-        var input = Path.Combine(root, "initial-crash.json"); var report = Path.Combine(root, "initial-barrier.json");
-        File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { Instance = instance, Source = source, HostRoot = host, Report = report, Point = point }));
         catalog.Lease.Dispose();
-        using var owner = new OwnedCrashProcess();
-        var writer = owner.Start(["initial-extensions-recovery", input], root, instance.InstanceId, Guid.NewGuid(), Path.Combine(root, "native.json"));
-        var barrier = await owner.ReadReportAsync(report, TimeSpan.FromSeconds(60));
-        Assert.Equal(instance, barrier.GetProperty("Instance").Deserialize<RuntimeInstance>());
-        Assert.Equal(writer.ProcessId, barrier.GetProperty("processId").GetInt32());
-        Assert.Equal(point, barrier.GetProperty("requestedPoint").GetString());
-        var applied = point == "applied";
-        Assert.Equal(applied ? JournalPhase.Applied : JournalPhase.Committed, (JournalPhase)barrier.GetProperty("phase").GetInt32());
-        Assert.Equal(applied ? "SqlProjectionCommitted" : "JournalFlushed", barrier.GetProperty("persistencePoint").GetString());
-        Assert.NotEqual(Guid.Empty, barrier.GetProperty("journalId").GetGuid());
-        var stopped = await owner.StopAsync();
-        Assert.True(stopped.CompleteJobStopped);
-        Assert.Equal(writer, stopped.Identity);
-        Assert.False(File.Exists(input + ".failure.json"));
-        Directory.Delete(source, recursive: true);
         using var lease = InstanceLease.Acquire(instance, new());
         var roots = new PayloadApplyRoots(host, Path.Combine(instance.RuntimeRoot, "extensions"));
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"),
@@ -357,7 +361,7 @@ public sealed class BundledStartupTests
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, new(), roots, resources,
             recovery, new(), ExtensionReleaseTrust.Configured());
-        var initializer = new InitialExtensionInstaller(instance, database, lease, new(), roots, resources, recovery, runtime, null);
+        var initializer = new InitialExtensionInstaller(instance, database, lease, new(), roots, resources, recovery, runtime);
         await initializer.InitializeAsync(source, default);
         var installed = runtime.ReadStates();
         Assert.Equal(new[] { "emulator-support", "live-screenshot" }, installed.Select(item => item.ExtensionId).Order(StringComparer.Ordinal));
@@ -366,7 +370,7 @@ public sealed class BundledStartupTests
         Assert.Equal(installed.Select(item => (item.ExtensionId, item.InstalledRevision, item.IsInstalled, item.DesiredEnabled)),
             runtime.ReadStates().Select(item => (item.ExtensionId, item.InstalledRevision, item.IsInstalled, item.DesiredEnabled)));
         Assert.False(Directory.Exists(source));
-        Assert.True(new InitialExtensionStateStore(instance, database, lease).Read()?.Complete);
+        Assert.False(initializer.IsPending(source));
     }
 
     private static long Revision(JsonDocument state, string extensionId) => state.RootElement.GetProperty("items").EnumerateArray()

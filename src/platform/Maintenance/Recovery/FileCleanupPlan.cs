@@ -12,10 +12,7 @@ using System.Text.Json;
 namespace NexusPipeline.Platform.Maintenance;
 
 public sealed record FrozenCleanupItem(string StepId, BlobReference Blob, PhysicalObjectIdentity ParentIdentity, PhysicalObjectIdentity Identity);
-public sealed record FrozenFileCleanup(Guid InstanceId, Guid OperationId, Guid JournalId, IReadOnlyList<FrozenCleanupItem> Items)
-{
-    internal BoundWorkPage? ExtensionWork { get; init; }
-}
+public sealed record FrozenFileCleanup(Guid InstanceId, Guid OperationId, Guid JournalId, IReadOnlyList<FrozenCleanupItem> Items);
 
 public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader contracts, RuntimePayloadStore blobs,
     NexusStateDatabase? database, PayloadApplyRoots? payloadRoots)
@@ -42,6 +39,7 @@ public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader co
 
     public BlobReference Persist(FrozenFileCleanup plan)
     {
+        _ = (contracts, database, payloadRoots);
         Validate(plan);
         var wire = new FileCleanupPlan
         {
@@ -52,9 +50,7 @@ public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader co
                 StepId = item.StepId, RelativePath = item.Blob.RelativePath, SizeBytes = item.Blob.SizeBytes, Sha256 = item.Blob.Sha256,
                 ParentIdentity = new() { VolumeSerial = item.ParentIdentity.VolumeSerial, FileId = item.ParentIdentity.FileId },
                 Identity = new() { VolumeSerial = item.Identity.VolumeSerial, FileId = item.Identity.FileId }
-            }).ToArray(),
-            ExtensionWork = plan.ExtensionWork is { } work ? new FileCleanupPlanExtensionWork
-            { RelativePath = work.Reference.RelativePath, SizeBytes = work.Reference.SizeBytes, Sha256 = work.Reference.Sha256 } : null
+            }).ToArray()
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(wire);
         return blobs.PersistPlan(bytes);
@@ -68,17 +64,11 @@ public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader co
         var bytes = new byte[checked((int)input.Length)];
         input.ReadExactly(bytes);
         var wire = StrictJson.ReadFrozen<FileCleanupPlan>(bytes);
-        if (wire.Format != "nexus.file.cleanup-plan" || wire.Version != 1 || wire.OperationKind != "fileCleanup")
+        if (wire.Format != "nexus.file.cleanup-plan" || wire.Version != 1 || wire.OperationKind != "fileCleanup" || wire.ExtensionWork is not null)
             throw new IOException("cleanup_plan_identity_invalid");
         var plan = new FrozenFileCleanup(Guid.Parse(wire.InstanceId), Guid.Parse(wire.OperationId), Guid.Parse(wire.JournalId),
             Array.AsReadOnly(wire.Items.Select(item => new FrozenCleanupItem(item.StepId, new(item.RelativePath, item.SizeBytes, item.Sha256),
                 new(item.ParentIdentity.VolumeSerial, item.ParentIdentity.FileId), new(item.Identity.VolumeSerial, item.Identity.FileId))).ToArray()));
-        if (wire.ExtensionWork is { } work)
-        {
-            if (database is null || payloadRoots is null) throw new IOException("extension_work_context_required");
-            plan = plan with { ExtensionWork = new ExtensionWorkCodec(instance, database, contracts, payloadRoots)
-                .ReadPage(new(work.RelativePath, work.SizeBytes, work.Sha256)) };
-        }
         Validate(plan);
         return plan;
     }
@@ -89,13 +79,6 @@ public sealed class CleanupPlanCodec(RuntimeInstance instance, ContractReader co
             plan.OperationId == Guid.Empty || plan.JournalId == Guid.Empty || plan.Items.Count > MaximumItems ||
             plan.Items.Select(item => item.Blob.Sha256).Distinct(StringComparer.Ordinal).Count() != plan.Items.Count)
             throw new IOException("cleanup_plan_identity_invalid");
-        if (plan.ExtensionWork is { } work)
-        {
-            if (plan.Items.Count != 0 || work.Page.InstanceId != plan.InstanceId ||
-                work.Page.OperationId != plan.OperationId || work.Page.JournalId != plan.JournalId ||
-                work.Page.Indices.IsDefaultOrEmpty || work.Page.Indices.Length > MaximumItems) throw new IOException("extension_work_plan_unbound");
-            return;
-        }
         if (plan.Items.Count == 0) throw new IOException("cleanup_plan_identity_invalid");
         for (var index = 0; index < plan.Items.Count; index++)
         {
@@ -166,22 +149,12 @@ internal static class CleanupCandidateFiles
 
 internal static class FileCleanupItems
 {
-    internal static IReadOnlyList<string> Steps(FrozenFileCleanup plan) => plan.ExtensionWork is { } work
-        ? Array.AsReadOnly(work.Page.Indices.Select((_, index) => $"remove-{index:000}").ToArray())
-        : Array.AsReadOnly(plan.Items.Select(item => item.StepId).ToArray());
+    internal static IReadOnlyList<string> Steps(FrozenFileCleanup plan) =>
+        Array.AsReadOnly(plan.Items.Select(item => item.StepId).ToArray());
 
-    internal static IReadOnlyList<string> Keys(FrozenFileCleanup plan) => plan.ExtensionWork is { } work
-        ? Array.AsReadOnly(ExtensionWorkClaims.Read(work.Origin).Select(item => item.ResourceKey).ToArray())
-        : Array.AsReadOnly(plan.Items.Select(item => CleanupCandidateFiles.ResourceKey(item.Blob)).Order(StringComparer.Ordinal).ToArray());
+    internal static IReadOnlyList<string> Keys(FrozenFileCleanup plan) =>
+        Array.AsReadOnly(plan.Items.Select(item => CleanupCandidateFiles.ResourceKey(item.Blob)).Order(StringComparer.Ordinal).ToArray());
 
-    internal static IReadOnlyList<ResourceClaim> Claims(FrozenFileCleanup plan) => plan.ExtensionWork is { } work
-        ? ExtensionWorkClaims.Read(work.Origin)
-        : Array.AsReadOnly(Keys(plan).Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray());
-
-    internal static ExtensionWorkNode WorkNode(FrozenFileCleanup plan, string step)
-    {
-        var work = plan.ExtensionWork ?? throw new IOException("extension_work_plan_required");
-        var index = Steps(plan).ToList().FindIndex(value => value == step);
-        return index >= 0 ? work.Origin.Proof.Nodes[work.Page.Indices[index]] : throw new IOException("extension_work_step_unbound");
-    }
+    internal static IReadOnlyList<ResourceClaim> Claims(FrozenFileCleanup plan) =>
+        Array.AsReadOnly(Keys(plan).Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray());
 }

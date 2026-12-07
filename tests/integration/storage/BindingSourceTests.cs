@@ -55,7 +55,7 @@ public sealed class BindingSourceTests
         var changes = new AutomationChanges(catalog.Revision, [root], [script], [], [first, second], [], [], []);
         source.Definitions.Commit(AutomationDefinitionStore.Identity(Guid.NewGuid(), "binding-source", changes), changes, DateTimeOffset.UtcNow);
         catalog = source.Definitions.Read(); script = catalog.Scripts.Single(item => item.Id == script.Id);
-        var installed = new ExtensionInstalledEvidence(source.Instance, source.Database, new(), fixture.Installation.Roots).ReadCurrent("bettergi")!;
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(source.Database, new(), fixture.Installation.Roots).ReadCurrent("bettergi")!;
         var imports = new ConfigurationImportService(source.Instance, source.Database, new(), source.Lease, fixture.Execution.Resources, null, null);
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, fixture.Execution.Resources, new(),
             fixture.Installation.Roots, fixture.Installation.Activator);

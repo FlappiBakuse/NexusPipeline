@@ -209,7 +209,7 @@ internal static class InstallerInitialExtensions
         var resources = new ResourceLeaseManager(new HostLifecycle(recovery, TimeProvider.System));
         await using var runtime = new ExtensionRuntimeLifecycle(instance, database, lease, contracts, roots, resources,
             recovery, new ExecutionProviderRegistry(), ExtensionReleaseTrust.Configured());
-        await new InitialExtensionInstaller(instance, database, lease, contracts, roots, resources, recovery, runtime, null)
+        await new InitialExtensionInstaller(instance, database, lease, contracts, roots, resources, recovery, runtime)
             .InitializeAsync(source, CancellationToken.None).ConfigureAwait(false);
     }
 }

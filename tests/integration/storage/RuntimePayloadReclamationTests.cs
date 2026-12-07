@@ -22,7 +22,7 @@ public sealed class RuntimePayloadReclamationTests
         var backup = Path.Combine(fixture.Source.Root, "payload-copy", "nexus.db");
         database.Write((connection, transaction) =>
         {
-            DatabaseConnections.Execute(connection, transaction, "INSERT INTO initial_extension_state VALUES(1,$0);",
+            DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET pending_json=$0 WHERE singleton=1;",
                 JsonSerializer.SerializeToUtf8Bytes(new { plan.RelativePath }));
             return DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET command_json=$0 WHERE singleton=1;",
                 JsonSerializer.SerializeToUtf8Bytes(new { shared.Sha256 }));
@@ -34,7 +34,7 @@ public sealed class RuntimePayloadReclamationTests
         store.Verify(plan);
         Assert.Throws<FileNotFoundException>(() => store.Verify(orphan));
 
-        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "DELETE FROM initial_extension_state;"), false);
+        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, "UPDATE startup_registration_current SET pending_json=NULL WHERE singleton=1;"), false);
         RuntimePayloadReclamation.AfterRecovery(instance, database, lease);
         Assert.Throws<FileNotFoundException>(() => store.Verify(plan));
         store.Verify(shared);

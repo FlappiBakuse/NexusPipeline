@@ -122,7 +122,7 @@ public sealed class StartupJournalRecovery(RuntimeInstance instance, ContractRea
             var observed = _ownership.Observe(id);
             return new(instance.InstanceId, id, observed.IsComplete, observed.State);
         }, executionLease: executionLease, observer: null),
-        Payload(JournalKind.UpdateApply, executionLease), Payload(JournalKind.ExtensionApply, executionLease)
+        Payload(JournalKind.UpdateApply, executionLease)
     ];
 
     private PreparedPayloadHandler Payload(JournalKind kind, InstanceLease? executionLease) => new(instance, contracts, database, roots, kind, id =>

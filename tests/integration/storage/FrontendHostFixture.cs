@@ -62,20 +62,16 @@ internal sealed class FrontendHostFixture : IAsyncDisposable
             var secrets = new SecretFieldService(instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new());
             using var token = new SecretValue(Token);
             await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostControlBearer(instance.InstanceId), 0, SecretDisposition.Set, token, default);
-            if (bundleInstall || defaultBundle)
+            var bundle = Path.Combine(Root, "installation-bundle");
+            packages.WriteBundle(bundle);
+            if (defaultBundle)
             {
-                var bundle = Path.Combine(Root, "installation-bundle");
-                packages.WriteBundle(bundle);
-                if (defaultBundle)
-                {
-                    var initial = Path.Combine(software, "package-info", "initial-extensions");
-                    packages.WriteDefaults(initial);
-                    changeInitial?.Invoke(initial);
-                }
-                catalog.Lease.Dispose();
-                if (bundleInstall) await InstallBundleAsync(executable, instance.RuntimeRoot, bundle);
+                var initial = Path.Combine(software, "package-info", "initial-extensions");
+                packages.WriteDefaults(initial);
+                changeInitial?.Invoke(initial);
             }
-            else await packages.InstallAsync(Root, executable);
+            catalog.Lease.Dispose();
+            if (bundleInstall || !defaultBundle) await InstallBundleAsync(executable, instance.RuntimeRoot, bundle);
         }
         _runtimeRoot = instance.RuntimeRoot;
         _executable = executable;

@@ -14,11 +14,6 @@ CREATE TABLE runtime_payloads (
     bytes BLOB NOT NULL CHECK(length(bytes)<=2097152)
 ) STRICT;
 
-CREATE TABLE initial_extension_state (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    state_json BLOB NOT NULL CHECK(length(state_json) BETWEEN 1 AND 1048576)
-) STRICT;
-
 CREATE TABLE operation_state_versions (
     journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id) ON DELETE CASCADE,
     revision INTEGER NOT NULL CHECK(revision>=1),
@@ -206,10 +201,6 @@ CREATE TABLE active_backup_items (
 CREATE INDEX active_backup_items_run ON active_backup_items(run_id);
 
 -- Protected credential ownership and publication facts.
-CREATE TABLE extension_assets_rebuilt (
-    extension_id TEXT PRIMARY KEY NOT NULL
-) STRICT;
-
 CREATE TABLE secret_payloads (
     secret_id TEXT PRIMARY KEY NOT NULL CHECK(length(secret_id)=36),
     preparation_operation_id TEXT NOT NULL CHECK(length(preparation_operation_id)=36),
@@ -812,19 +803,16 @@ CREATE TABLE extension_catalog_acceptances (
 ) STRICT;
 
 CREATE TABLE extensions (
-    extension_id TEXT NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),
+    extension_id TEXT PRIMARY KEY NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),
     revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
     is_installed INTEGER NOT NULL CHECK(is_installed IN (0,1)),
     package_version TEXT NOT NULL CHECK(length(package_version) BETWEEN 1 AND 80),
     package_kind TEXT NOT NULL CHECK(package_kind IN ('managed-code','data-specialized')),
     archive_sha256 TEXT NOT NULL CHECK(length(archive_sha256)=64),
     manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256)=64),
-    journal_id TEXT NOT NULL UNIQUE,
-    footprint_sha256 TEXT NOT NULL CHECK(length(footprint_sha256)=64),
-    footprint_size INTEGER NOT NULL CHECK(footprint_size BETWEEN 1 AND 2097152),
-    PRIMARY KEY(extension_id,revision),
-    FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
+    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
+    manifest_size INTEGER NOT NULL CHECK(manifest_size BETWEEN 1 AND 262144),
+    package_json TEXT NOT NULL CHECK(json_valid(package_json))) STRICT;
 
 CREATE TABLE extension_documents (
     extension_id TEXT NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),
@@ -833,16 +821,9 @@ CREATE TABLE extension_documents (
     size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
     sha256 TEXT NOT NULL CHECK(length(sha256)=64),
     operation_id TEXT NOT NULL UNIQUE,
+    content BLOB NOT NULL CHECK(length(content)=size_bytes AND json_valid(CAST(content AS TEXT))),
+    images_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32),
     PRIMARY KEY(extension_id,name),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE extension_document_commits (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    extension_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
@@ -854,23 +835,8 @@ CREATE TABLE extension_images (
     operation_id TEXT NOT NULL REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
     width INTEGER NOT NULL CHECK(width BETWEEN 1 AND 8192),
     height INTEGER NOT NULL CHECK(height BETWEEN 1 AND 8192),
+    content BLOB NOT NULL CHECK(length(content)=size_bytes),
     PRIMARY KEY(extension_id,image_id)) STRICT;
-
-CREATE TABLE extension_file_publications (
-    operation_id TEXT NOT NULL REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    relative_path TEXT PRIMARY KEY NOT NULL,
-    previous_sha256 TEXT CHECK(length(previous_sha256)=64),
-    sha256 TEXT CHECK(length(sha256)=64),
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 0 AND 8388608),
-    CHECK((sha256 IS NULL)=(size_bytes=0))) STRICT;
-
-CREATE TABLE extension_image_references (
-    extension_id TEXT NOT NULL,
-    document_name TEXT NOT NULL,
-    image_id TEXT NOT NULL,
-    PRIMARY KEY(extension_id,document_name,image_id),
-    FOREIGN KEY(extension_id,document_name) REFERENCES extension_documents(extension_id,name),
-    FOREIGN KEY(extension_id,image_id) REFERENCES extension_images(extension_id,image_id)) STRICT;
 
 CREATE TABLE "settings_snapshots" (
     revision INTEGER PRIMARY KEY NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),

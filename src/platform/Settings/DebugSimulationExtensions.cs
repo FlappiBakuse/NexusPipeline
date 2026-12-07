@@ -21,7 +21,7 @@ internal static class DebugSimulationExtensions
         var contracts = new ContractReader();
         var roots = new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(),
             Path.Combine(instance.RuntimeRoot, "extensions"));
-        var evidence = new ExtensionInstalledEvidence(instance, database, contracts, roots);
+        var evidence = new ExtensionInstallations(database, contracts, roots);
         var specialized = new List<string>();
 #if NEXUS_FAST_BUILD
         var development = FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts);
@@ -34,7 +34,7 @@ internal static class DebugSimulationExtensions
             if (development.ContainsKey(id)) continue;
 #endif
             var saved = evidence.ReadCurrent(id) ?? throw new IOException("extension_runtime_installation_missing");
-            var manifest = ExtensionDetailsReader.ReadArchivedListing(instance, saved, contracts);
+            var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(saved.ManifestBytes, id);
             if (IsSpecialized(manifest.Kind, manifest.Capabilities)) specialized.Add(id);
         }
         var ordered = OrderSpecialized(specialized);

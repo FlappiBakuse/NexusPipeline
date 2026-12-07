@@ -84,6 +84,7 @@ public sealed class ManagedExtension(ExtensionActivationContext context) : IExte
             ?? throw new IOException("fixture_input_missing");
         if (!Path.IsPathFullyQualified(input.Directory) || input.Nonce.Length != 32) throw new IOException("fixture_input_invalid");
         var directory = Path.GetFullPath(input.Directory);
+        if (input.Mode == "repeat") directory = Directory.CreateDirectory(Path.Combine(directory, Guid.NewGuid().ToString("N"))).FullName;
         _directory = directory;
         if (File.Exists(Path.Combine(directory, "compiler-mode")))
             await context.Compilers!.RegisterAsync("project", new ControlledCompiler(directory), cancellationToken);
@@ -130,7 +131,7 @@ public sealed class ManagedExtension(ExtensionActivationContext context) : IExte
             if (!File.Exists(Path.Combine(directory, "release"))) throw new IOException("fixture_release_missing");
         }
         if (input.Mode == "late-throw") throw new InvalidOperationException("controlled_activation_failure");
-        if (input.Mode is not ("return" or "throw" or "throw-cleanup" or "wait" or "late" or "media-wait" or "media-frame" or "output" or "schedule-wait" or "frontend" or "frontend-ready"))
+        if (input.Mode is not ("return" or "repeat" or "throw" or "throw-cleanup" or "wait" or "late" or "media-wait" or "media-frame" or "output" or "schedule-wait" or "frontend" or "frontend-ready"))
             throw new IOException("fixture_mode_unknown");
     }
 

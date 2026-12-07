@@ -20,10 +20,12 @@ internal sealed class BoundPackageFixture : IDisposable
     internal readonly byte[] ManifestBytes;
     private readonly JsonObject _original;
     private readonly ExtensionStoreChannel _channel;
+    private readonly bool _ownsCatalog;
 
     internal BoundPackageFixture(string archive, JsonObject manifest, byte[] manifestBytes,
         ExtensionCatalogFixture? catalog, ExtensionStoreChannel channel)
     {
+        _ownsCatalog = catalog is null;
         Catalog = catalog ?? new(); _channel = channel; _original = manifest.DeepClone().AsObject();
         ManifestBytes = manifestBytes.ToArray();
         if (!JsonNode.DeepEquals(JsonNode.Parse(ManifestBytes), _original)) throw new IOException("fixture_original_manifest_changed");
@@ -38,6 +40,7 @@ internal sealed class BoundPackageFixture : IDisposable
 
     internal BoundPackageFixture(string kind = "managed-code", Action<JsonObject>? manifestEdit = null, Action<string>? payloadEdit = null, ExtensionCatalogFixture? catalog = null, JsonObject? originalManifest = null, byte[]? originalManifestBytes = null, ExtensionStoreChannel channel = ExtensionStoreChannel.Stable)
     {
+        _ownsCatalog = catalog is null;
         Catalog = catalog ?? new(); _channel = channel;
         Root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
         Deployed = Path.Combine(Root, "deployed"); Directory.CreateDirectory(Deployed);
@@ -100,11 +103,31 @@ internal sealed class BoundPackageFixture : IDisposable
         return Catalog.Resources.TryAcquire(operation ?? OperationId, claims).Lease ?? throw new IOException("fixture_resources_unavailable");
     }
 
-    internal VerifiedExtensionPackage Prepare(ResourceOperationLease root) => VerifiedExtensionPackage.Prepare(Catalog.Store,
-        _channel, OperationId, root, _original["extensionId"]!.GetValue<string>(), Archive, Catalog.Contracts, CancellationToken.None);
+    internal ExtensionCatalogEntry AcceptedEntry => Catalog.Store.ReadCached(_channel)?.Entries.Single()
+        ?? throw new IOException("extension_apply_selection_changed");
+
+    internal ExtensionReleaseTrust ReleaseTrust() => new(
+        new Dictionary<string, byte[]> { ["fixture-only"] = Catalog.Signer.ExportSubjectPublicKeyInfo() },
+        ExtensionCatalogFixture.MetadataRoot, [ExtensionCatalogFixture.Artifacts], 1, 1);
+
+    internal void VerifyArchive()
+    {
+        var entry = AcceptedEntry;
+        using var bytes = File.OpenRead(Archive);
+        if (bytes.Length != entry.ArtifactBytes ||
+            Convert.ToHexStringLower(SHA256.HashData(bytes)) != entry.ArtifactSha256)
+            throw new IOException("extension_package_catalog_unbound");
+        bytes.Position = 0;
+        using var archive = ExtensionPackageArchive.Open(bytes, default);
+        var manifestBytes = archive.ReadManifest(default);
+        var manifest = new ExtensionManifestAdmission(Catalog.Contracts).ReadCurrent(manifestBytes, entry.ExtensionId);
+        VerifiedExtensionPackage.RequireManifest(entry, manifest, manifestBytes, archive.Files);
+        VerifiedExtensionPackage.RequireContents(manifest, archive, default);
+    }
+
     internal RuntimePayloadStore Blobs => new(Catalog.Instance, Catalog.Contracts);
     internal string Fingerprint() => string.Join("\n", Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories)
         .OrderBy(path => path, StringComparer.Ordinal).Select(path =>
             Path.GetRelativePath(Root, path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))));
-    public void Dispose() => Catalog.Dispose();
+    public void Dispose() { if (_ownsCatalog) Catalog.Dispose(); }
 }

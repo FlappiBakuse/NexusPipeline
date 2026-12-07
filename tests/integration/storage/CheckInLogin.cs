@@ -63,7 +63,7 @@ public sealed class CheckInLogin
         Assert.Equal("checkin_http_required", failure.Message);
         Assert.Empty(installation.Activator.ReadPublishedScopes());
         Assert.False(Directory.Exists(installation.Target));
-        var installed = new ExtensionInstalledEvidence(fixture.Catalog.Instance, fixture.Catalog.Database, new(), installation.Roots);
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(fixture.Catalog.Database, new(), installation.Roots);
         Assert.Null(installed.ReadCurrent("game-checkin"));
         Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
         Assert.Equal(0, fixture.Http.Roles); Assert.Equal(0, fixture.Http.Submissions);

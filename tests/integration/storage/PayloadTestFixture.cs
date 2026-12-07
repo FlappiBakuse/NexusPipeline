@@ -18,14 +18,14 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
 {
     internal static PayloadTestFixture Create(JournalKind kind, PayloadAction action)
     {
-        if (kind == JournalKind.ExtensionApply) return CreateExtension(action);
+        if (kind != JournalKind.UpdateApply) throw new ArgumentOutOfRangeException(nameof(kind));
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "payload-plan-" + Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
         var database = NexusStateDatabase.CreateFresh(instance, null);
         var roots = new PayloadApplyRoots(Path.Combine(root, "host-payload"), Path.Combine(root, "extensions"));
         Directory.CreateDirectory(roots.ExtensionPayloadRoot);
-        var target = kind == JournalKind.UpdateApply ? roots.HostPayloadRoot : Path.Combine(roots.ExtensionPayloadRoot, "fixture-extension");
+        var target = roots.HostPayloadRoot;
         if (action != PayloadAction.Install)
         {
             Directory.CreateDirectory(target);
@@ -41,62 +41,20 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
         var scanner = new FileTreeScanner(SnapshotBudget.Default);
         var archive = new RuntimeTreeTransfer(scanner, blobs);
         var plan = new FrozenPayloadApply(instance.InstanceId, Guid.NewGuid(), Guid.NewGuid(), kind, action,
-            kind == JournalKind.UpdateApply ? null : "fixture-extension", target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!),
+            null, target, PhysicalObjectIdentity.Read(Path.GetDirectoryName(target)!),
             archive.Capture(target, default), archive.Capture(candidate, default),
-            [kind == JournalKind.UpdateApply ? "maintenance:host-payload" : "extension:fixture-extension"]);
+            ["maintenance:host-payload"]);
         plan = UpdateSourceSeed.Bind(instance, database, plan, candidate);
         return new(root, instance, database, scanner, roots, plan, new(instance, contracts, blobs, roots));
     }
 
-    private PreparedExtensionPayload? _prepared;
-    private IDisposable? _owner;
-    private InstanceLease? _heldLease;
-    private ResourceOperationLease? _operationRoot;
-    private ResourceLeaseManager? _resources;
-
-    private static PayloadTestFixture CreateExtension(PayloadAction action)
-    {
-        if (action == PayloadAction.Install)
-        {
-            var source = new PayloadAcceptanceFixture(savedEnabled: false);
-            try
-            {
-                var prepared = source.Prepare();
-                var owner = source.Package.Catalog;
-                var plan = prepared.UseAcceptance(owner.Instance, owner.Database, source.Roots, (_, value, _) => value);
-                return new(source.Package.Root, owner.Instance, owner.Database, new(SnapshotBudget.Default), source.Roots,
-                    plan, new(owner.Instance, owner.Contracts, source.Package.Blobs, source.Roots))
-                { _prepared = prepared, _owner = source, _heldLease = owner.Lease, _operationRoot = source.Root, _resources = owner.Resources };
-            }
-            catch { source.Dispose(); throw; }
-        }
-        var upgrade = ExtensionUpgradeFixture.CreateAsync(enabled: false).GetAwaiter().GetResult();
-        try
-        {
-            upgrade.Prepare(action);
-            var owner = upgrade.Original.Package.Catalog;
-            var plan = upgrade.Prepared!.UseAcceptance(owner.Instance, owner.Database, upgrade.Original.Roots, (_, value, _) => value);
-            return new(upgrade.Next.Root, owner.Instance, owner.Database, new(SnapshotBudget.Default), upgrade.Original.Roots,
-                plan, new(owner.Instance, owner.Contracts, new(owner.Instance, owner.Contracts), upgrade.Original.Roots))
-            { _prepared = upgrade.Prepared, _owner = new AsyncOwner(upgrade), _heldLease = owner.Lease,
-                _operationRoot = upgrade.Root, _resources = owner.Resources };
-        }
-        catch { upgrade.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
-    }
-
     internal PayloadAcceptanceResult Accept(IPayloadPersistenceObserver? observer = null) =>
-        _prepared is not null ? new PayloadApplyAcceptance(Instance, new(), Database, Roots, observer)
-            .AcceptPrepared(_prepared, DateTimeOffset.UtcNow) :
         new PayloadApplyAcceptance(Instance, new(), Database, Roots, observer).Accept(
             new OperationIdentity(Plan.OperationId, "fixture-payload", new string('a', 64), "fixture.payload"), Plan, DateTimeOffset.UtcNow);
 
     internal JournalRecoveryResult Recover(Func<Guid, PayloadWriterObservation>? deny = null, IPayloadPersistenceObserver? observer = null)
     {
-        _prepared?.Dispose();
-        using var acquiredLease = _heldLease is null ? InstanceLease.Acquire(Instance, new()) : null;
-        (_heldLease ?? acquiredLease!).VerifyHeld(Instance);
-        using var borrow = _operationRoot is null ? null : _operationRoot.Borrow(_resources!, Plan.OperationId,
-            new PayloadSourceCodec(Instance, new()).ReadMetadata(Plan.ExtensionSource!, null).Claims);
+        using var lease = InstanceLease.Acquire(Instance, new());
         JournalRecoveryResult Execute()
         {
             var journal = new OperationRecoveryStore(Database).ReadJournal(Plan.JournalId);
@@ -112,12 +70,8 @@ internal sealed record PayloadTestFixture(string Root, RuntimeInstance Instance,
             return new PreparedPayloadHandler(Instance, new(), Database, Roots, Plan.Kind, Observe, observer, null, null, null)
                 .Prepare(journal).Execute();
         }
-        return borrow is null ? Execute() : borrow.Use(Execute);
+        return Execute();
     }
 
-    public void Dispose() => _owner?.Dispose();
-    private sealed class AsyncOwner(IAsyncDisposable value) : IDisposable
-    {
-        public void Dispose() => value.DisposeAsync().AsTask().GetAwaiter().GetResult();
-    }
+    public void Dispose() { }
 }

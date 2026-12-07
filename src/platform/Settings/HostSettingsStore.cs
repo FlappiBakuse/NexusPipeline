@@ -62,19 +62,6 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
             if (startup is not null) StartupRegistrationCoordinator.Stage(connection, transaction, startup, effect!);
             else HostSettingsRows.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation.OperationId);
             var result = ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
-            var previousExtensions = before.Values.Extensions;
-            var nextExtensions = next.Values.Extensions;
-#if NEXUS_FAST_BUILD
-            if (!previousExtensions.SequenceEqual(nextExtensions))
-            {
-                var development = FastExtensionPayloads.ForApplication(PhysicalPathPolicy.RuntimeApplicationDirectory(), new ContractReader());
-                previousExtensions = previousExtensions.Where(item => !development.ContainsKey(item.ExtensionId)).ToImmutableArray();
-                nextExtensions = nextExtensions.Where(item => !development.ContainsKey(item.ExtensionId)).ToImmutableArray();
-            }
-#endif
-            if (OperatingSystem.IsWindows() && !previousExtensions.SequenceEqual(nextExtensions))
-                new ExtensionInstallRegistry(new(database.InstanceId, database.RuntimeRoot, default))
-                    .RecordPreferences(previousExtensions, nextExtensions);
             return result;
         }, durable: true);
     }
@@ -85,36 +72,9 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
         return ExtensionIntent(before, extensionId, firstInstallation);
     }
 
-    internal static void RequireExtensionIntentInside(SqliteConnection connection, SqliteTransaction transaction,
+    internal static long CommitExtensionPreferenceInside(SqliteConnection connection, SqliteTransaction transaction,
         string extensionId, SettingsExtensionIntent expected)
     {
-        var before = HostSettingsRows.ReadCurrent(connection, transaction);
-        var actual = ExtensionIntent(before, extensionId, expected.InitializeEnabledPreference);
-        if (actual != expected) throw new HostSettingsException("settings_revision_conflict");
-    }
-
-    internal static long CommitExtensionPreferenceInside(SqliteConnection connection, SqliteTransaction transaction,
-        Guid journalId, string extensionId, SettingsExtensionIntent expected)
-    {
-        using (var command = connection.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operation_journals j JOIN main.operations o USING(operation_id) " +
-                "WHERE j.journal_id=$journal AND j.operation_kind='extensionApply' AND j.phase='applied' " +
-                "AND o.operation_kind='extension.apply' AND o.status='accepted' AND o.initial_journal_id=j.journal_id " +
-                "AND EXISTS(SELECT 1 FROM main.journal_resource_claims c WHERE c.journal_id=j.journal_id " +
-                "AND c.resource_key=$extension AND c.mode=$mutation) " +
-                "AND EXISTS(SELECT 1 FROM main.journal_resource_claims c WHERE c.journal_id=j.journal_id " +
-                "AND c.resource_key='settings:host' AND (c.mode=$settingsMode OR c.mode=$mutation)));";
-            command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
-            command.Parameters.AddWithValue("$extension", "extension:" + extensionId);
-            command.Parameters.AddWithValue("$mutation", (int)NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation);
-            command.Parameters.AddWithValue("$settingsMode", (int)(expected.InitializeEnabledPreference
-                ? NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation
-                : NexusPipeline.Core.Maintenance.ResourceClaimMode.Reference));
-            if ((long)command.ExecuteScalar()! != 1) throw new IOException("extension_settings_publication_unbound");
-        }
-        JournalEffectGate.Require(connection, transaction, journalId, NexusPipeline.Core.Configuration.EffectGateState.Entered, false);
         var head = HostSettingsRows.ReadHead(connection, transaction, null);
         var before = head.Settings;
         if (ExtensionIntent(before, extensionId, expected.InitializeEnabledPreference) != expected)

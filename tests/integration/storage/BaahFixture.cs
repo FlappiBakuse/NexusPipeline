@@ -88,16 +88,14 @@ internal sealed class BaahFixture : IAsyncDisposable
 
     internal async Task InstallAsync()
     {
-        _ = await Installation.Session().ApplyAsync(Installation.Prepared, default);
-        Installation.Prepared.Dispose(); Installation.Verified.Dispose(); Installation.Root.Dispose();
+        _ = await Installation.InstallAsync();
+
         var directory = Path.GetDirectoryName(Configuration)!;
         Directory.CreateDirectory(Path.Combine(directory, "BAAH_CONFIGS"));
         Directory.CreateDirectory(Path.Combine(directory, "DATA", "CONFIGS"));
         File.WriteAllText(Path.Combine(directory, "BAAH.exe"), "discovery fixture; never executed");
         File.Copy(Configuration, Path.Combine(directory, "BAAH_CONFIGS", "config.json"));
         File.Copy(Path.Combine(directory, "software.json"), Path.Combine(directory, "DATA", "CONFIGS", "software_config.json"));
-        ExtensionProjectionPublication.PublishIfDirty(Source.Instance, Source.Database, Source.Lease, new(),
-            Installation.Roots, Execution.Resources, Execution.Index);
         var discovered = await new ScriptSourceService(Source.Instance, Source.Database, Source.Lease, Execution.Resources,
             new(), Installation.Roots, Installation.Activator).DiscoverAsync(Guid.NewGuid(), "baah", 1, directory, () => { }, default, false);
         var candidate = Assert.Single(discovered.Candidates!);

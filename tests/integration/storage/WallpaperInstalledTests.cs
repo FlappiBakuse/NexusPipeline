@@ -130,12 +130,10 @@ public sealed class WallpaperInstalledTests(ITestOutputHelper output)
 
     private static async Task<InstalledFrontend> OpenAsync(InstallRuntimeFixture installed, ExecutionAdmissionFixture execution)
     {
-        var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+        var activation = await installed.InstallAsync();
         Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled);
-        installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+
         var source = execution.Source;
-        ExtensionProjectionPublication.PublishIfDirty(source.Instance, source.Database, source.Lease, new(),
-            installed.Roots, execution.Resources, execution.Index);
         return Assert.IsType<InstalledFrontend>(installed.Activator.RequirePublishedRuntime("custom-wallpaper").Frontend);
     }
 

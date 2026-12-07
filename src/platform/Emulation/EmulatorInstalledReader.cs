@@ -20,6 +20,7 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
 {
     internal EmulatorInstalledSource Open(string id, string capability)
     {
+        if (database.InstanceId != instance.InstanceId) throw new IOException("emulator_extension_instance_unbound");
         var active = ReadActivation(id);
         var installed = ReadInstallation(id);
         using var stream = File.OpenRead(PathGuard.Resolve(installed.TargetPath, "manifest.json"));
@@ -50,7 +51,7 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
 
     private RuntimeExtensionEvidence ReadInstallation(string id)
     {
-        var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(id)
+        var installed = new ExtensionInstallations(database, contracts, roots).ReadRuntime(id)
             ?? throw new IOException("emulator_extension_not_installed");
         if (!installed.Metadata.IsInstalled) throw new IOException("emulator_extension_not_installed");
         return installed;

@@ -62,8 +62,8 @@ public sealed class MaaWorkerTests
         var providers = new ExecutionProviderRegistry();
         using var provider = new InstallRuntimeFixture(catalog: catalog, originalManifest: input.Manifest, originalManifestBytes: input.ManifestBytes,
             packageArchive: input.Archive, providers: providers);
-        var applied = await provider.Session().ApplyAsync(provider.Prepared, default); Assert.True(applied.IsEnabled);
-        provider.Prepared.Dispose(); provider.Verified.Dispose(); provider.Root.Dispose();
+        var applied = await provider.InstallAsync(); Assert.True(applied.IsEnabled);
+
         if (initialize) MaaInitializationSource.Prepare(project, input.Archive, marker + ".initialized", blocked, cancel || interrupt);
         if (preparation) MaaPreparationSource.Prepare(project, input.Archive, marker);
         if (agent) MaaAgentSource.Prepare(project, input.NativeArchive!, marker + ".agent");
@@ -88,10 +88,8 @@ public sealed class MaaWorkerTests
             payloadRoots: provider.Roots, existingActivator: provider.Activator, catalogSequence: 2);
         try
         {
-            _ = await consumer.Session().ApplyAsync(consumer.Prepared, default);
-            consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
-            ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
-                catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
+            _ = await consumer.InstallAsync();
+
             var secrets = protectedInput ? new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease,
                 catalog.Resources, catalog.Contracts, null, null) : null;
             var projects = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(),
@@ -120,7 +118,7 @@ public sealed class MaaWorkerTests
             }
             var loadStarted = DateTime.UtcNow;
             _ = await projects.SaveAsync(Guid.NewGuid(), "fixture", project.Binding, 1, 0, "maas", choice, () => { }, DateTimeOffset.UtcNow, default, edits, null);
-            var installed = new ExtensionInstalledEvidence(catalog.Instance, catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
+            var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
             var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
                 provider.Activator, new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
             if (!initialize)

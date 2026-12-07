@@ -39,7 +39,7 @@ internal sealed class RestoredPayloadLease : IDisposable
             (_physical with { CandidateObjects = physical.CandidateObjects }) != physical ||
             !_physical.CandidateObjects.SequenceEqual(physical.CandidateObjects) ||
             _owner.ObserveRestoration(plan, physical) != (false, false))
-            throw new IOException(_plan.Kind == JournalKind.ExtensionApply ? "extension_payload_tree_changed" : "maintenance_payload_tree_changed");
+            throw new IOException("maintenance_payload_tree_changed");
     }
 
     private static ArchivedFileTree Freeze(ArchivedFileTree value) => value with

@@ -9,6 +9,7 @@ namespace NexusPipeline.Platform.Extensions;
 internal sealed class StoreTrustPolicy
 {
     private readonly MetadataSignatureKeys _keys;
+    private readonly ImmutableDictionary<string, string> _fingerprints;
     private readonly ImmutableArray<Uri> _artifactRoots;
     private readonly Uri _metadataRoot;
     private readonly long _stableFloor, _developFloor;
@@ -24,9 +25,14 @@ internal sealed class StoreTrustPolicy
             sdkVersion != "0.1.0" || !AutomaticUpdatePolicy.IsValidVersion(hostVersion)) throw Invalid();
         _metadataRoot = RequireRoot(metadataRoot);
         _artifactRoots = artifactRoots.Select(RequireRoot).ToImmutableArray();
-        _keys = new(publicKeys, Invalid); _stableFloor = stableFloor; _developFloor = developFloor;
+        _keys = new(publicKeys, Invalid);
+        _fingerprints = publicKeys.ToImmutableDictionary(item => item.Key,
+            item => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(item.Value)), StringComparer.Ordinal);
+        _stableFloor = stableFloor; _developFloor = developFloor;
         HostVersion = hostVersion; SdkVersion = sdkVersion;
     }
+
+    internal string? KeyFingerprint(string keyId) => _fingerprints.GetValueOrDefault(keyId);
 
     internal long Floor(ExtensionStoreChannel channel) => channel switch
     { ExtensionStoreChannel.Stable => _stableFloor, ExtensionStoreChannel.Develop => _developFloor, _ => throw Invalid() };

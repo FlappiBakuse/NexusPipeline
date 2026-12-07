@@ -27,11 +27,9 @@ public sealed class ManagedInstalledTests
                 originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes, packageArchive: inputs.Archive);
             try
             {
-                var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+                var activation = await installed.InstallAsync();
                 Assert.True(activation.IsEnabled); Assert.True(activation.IsInstalled);
-                installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-                ExtensionProjectionPublication.PublishIfDirty(execution.Source.Instance, execution.Source.Database,
-                    execution.Source.Lease, new(), installed.Roots, execution.Base.Resources, execution.Base.Index);
+
                 Assert.Equal("live-screenshot", Assert.Single(installed.Activator.ReadPublishedScopes()).ExtensionId);
                 RequirePinned(installed);
                 execution.Accept(); var state = execution.State;
@@ -90,9 +88,9 @@ public sealed class ManagedInstalledTests
             originalManifest: inputs.Manifest, originalManifestBytes: inputs.ManifestBytes);
         try
         {
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled); Assert.NotNull(activation.ActivationId);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+
             Assert.Equal("game-checkin", Assert.Single(installed.Activator.ReadPublishedScopes()).ExtensionId);
             RequirePinned(installed);
             await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10));

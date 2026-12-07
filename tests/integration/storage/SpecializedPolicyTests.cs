@@ -22,8 +22,8 @@ public sealed class SpecializedPolicyTests
             originalManifestBytes: input.ManifestBytes, packageArchive: input.Archive);
         try
         {
-            _ = await installed.Session().ApplyAsync(installed.Prepared, default);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+            _ = await installed.InstallAsync();
+
             var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
             var service = new AutomationDefinitionService(catalog.Instance, contracts, catalog.Database, catalog.Lease,
                 catalog.Resources, installed.Roots);
@@ -62,9 +62,8 @@ public sealed class SpecializedPolicyTests
             });
             Assert.Equal(imported with { IsNew = false }, importer.Apply(operation, "policy-author", incoming, roots,
                 current.Revision, preview.PreviewDigest, new Dictionary<Guid, string>(), default));
-            var bound = new NexusPipeline.Platform.Extensions.ExtensionInstalledEvidence(
-                catalog.Instance, catalog.Database, contracts, installed.Roots).ReadCurrent("bettergi")!;
-            var extra = Path.Combine(bound.Footprint.TargetPath, "fixture-extra-unlisted.txt");
+            var bound = new NexusPipeline.Platform.Extensions.ExtensionInstallations(catalog.Database, contracts, installed.Roots).ReadCurrent("bettergi")!;
+            var extra = Path.Combine(installed.Target, "fixture-extra-unlisted.txt");
             IEnumerable<AutomationScript> ChangedNamespace()
             {
                 yield return current.Scripts[0];
@@ -106,8 +105,8 @@ public sealed class SpecializedPolicyTests
             originalManifestBytes: input.ManifestBytes, packageArchive: input.Archive);
         try
         {
-            _ = await installed.Session().ApplyAsync(installed.Prepared, default);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
+            _ = await installed.InstallAsync();
+
             var service = new AutomationDefinitionService(catalog.Instance, new(), catalog.Database, catalog.Lease,
                 catalog.Resources, installed.Roots);
             var cases = new AutomationUseCases(service, new(new()));

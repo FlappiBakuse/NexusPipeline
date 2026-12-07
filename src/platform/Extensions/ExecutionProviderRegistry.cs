@@ -93,16 +93,14 @@ public sealed class ExecutionProviderRegistry
                 throw new IOException("execution_extension_provider_unavailable");
         }
         var held = registration.Package.Hold();
-        InstallationReadLease? consumption = null;
         var retainedId = registration.Package.Declaration.Launcher is null ? Guid.Empty : Guid.NewGuid();
         try
         {
             Require(registration);
-            consumption = registration.Package.OpenConsumptionLease();
             if (retainedId != Guid.Empty) ReserveRetained(retainedId);
-            return new(this, registration, held, retainedId, consumption);
+            return new(this, registration, held, retainedId);
         }
-        catch { if (retainedId != Guid.Empty) ReleaseReservation(retainedId, false); consumption?.Dispose(); held.Dispose(); throw; }
+        catch { if (retainedId != Guid.Empty) ReleaseReservation(retainedId, false); held.Dispose(); throw; }
     }
 
     [SupportedOSPlatform("windows")]
@@ -197,8 +195,6 @@ public sealed class ExecutionProviderRegistry
         private readonly Registration _registration;
         private readonly object _gate = new();
         private IDisposable? _held;
-        private readonly InstallationReadLease? _consumption;
-        private readonly object _consumptionGate = new();
         private int _uses;
         private bool _disposed;
         internal Guid RetainedReservationId { get; }
@@ -208,9 +204,8 @@ public sealed class ExecutionProviderRegistry
         [SupportedOSPlatform("windows")]
         internal VerifiedProviderPackage Package => Use(package => package);
 
-        internal PreparedExecutionProvider(ExecutionProviderRegistry owner, Registration registration, IDisposable held, Guid retainedId,
-            InstallationReadLease? consumption)
-        { _owner = owner; _registration = registration; _held = held; RetainedReservationId = retainedId; _consumption = consumption; }
+        internal PreparedExecutionProvider(ExecutionProviderRegistry owner, Registration registration, IDisposable held, Guid retainedId)
+        { _owner = owner; _registration = registration; _held = held; RetainedReservationId = retainedId; }
 
         [SupportedOSPlatform("windows")]
         internal T Use<T>(Func<VerifiedProviderPackage, T> action)
@@ -223,11 +218,7 @@ public sealed class ExecutionProviderRegistry
             try
             {
                 _owner.RequireRegistered(_registration);
-                lock (_consumptionGate)
-                {
-                    if (_consumption is null) _registration.Package.RequireConsumptionEligibility();
-                    else _consumption.RequireCurrent();
-                }
+                _registration.Package.RequireConsumptionEligibility();
                 _owner.RequireRegistered(_registration);
                 return action(_registration.Package);
             }
@@ -235,7 +226,7 @@ public sealed class ExecutionProviderRegistry
             {
                 IDisposable? release = null;
                 lock (_gate) if (--_uses == 0 && _disposed) release = Interlocked.Exchange(ref _held, null);
-                if (release is not null) { _consumption?.Dispose(); release.Dispose(); }
+                release?.Dispose();
             }
         }
 
@@ -268,7 +259,7 @@ public sealed class ExecutionProviderRegistry
                 if (_uses == 0) release = Interlocked.Exchange(ref _held, null);
             }
             if (RetainedReservationId != Guid.Empty) _owner.ReleaseReservation(RetainedReservationId, onlyUnclaimed: true);
-            if (release is not null) { _consumption?.Dispose(); release.Dispose(); }
+            release?.Dispose();
         }
     }
 }

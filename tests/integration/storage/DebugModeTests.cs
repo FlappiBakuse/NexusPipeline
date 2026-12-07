@@ -282,12 +282,12 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
             """);
         DebugExtensionFixtures.LoadFixture(database, id, directory, DebugProfile.Light);
         using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
-        var saved = ExtensionDocumentRows.Read(connection, null, id, "tasks", database.ExtensionAssets);
+        var saved = ExtensionDocumentRows.Read(connection, null, id, "tasks");
         Assert.NotNull(saved);
         var asset = Assert.Single(ExtensionImageRows.List(connection, null, id, "tasks"));
         using var content = JsonDocument.Parse(saved.Json);
         Assert.Equal(asset.Id, content.RootElement.GetProperty("asset").GetString());
-        Assert.Equal(image, ExtensionImageRows.Read(connection, null, id, asset.Id, database.ExtensionAssets).Content.ToArray());
+        Assert.Equal(image, ExtensionImageRows.Read(connection, null, id, asset.Id).Content.ToArray());
     }
 
     [Theory]
@@ -325,9 +325,9 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
                     """);
             }))
         {
-            _ = await installed.Session().ApplyAsync(installed.Prepared, default);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-            original = new ExtensionInstalledEvidence(instance, catalog.Database, catalog.Contracts, roots).ReadCurrent("fixture-plugin")!.Metadata;
+            _ = await installed.InstallAsync();
+
+            original = new NexusPipeline.Platform.Extensions.ExtensionInstallations(catalog.Database, catalog.Contracts, roots).ReadCurrent("fixture-plugin")!.Metadata;
             values = new HostSettingsStore(catalog.Database).Read().Values;
             File.WriteAllBytes(settings, HostSettingsDocument.Encode(values, true));
         }
@@ -365,7 +365,7 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
         using var lease = InstanceLease.Acquire(instance, new());
         lease.BindDebugSession(session);
         var database = RuntimeStorage.Initialize(instance, lease);
-        var current = new ExtensionInstalledEvidence(instance, database, new(), roots).ReadCurrent("fixture-plugin");
+        var current = new NexusPipeline.Platform.Extensions.ExtensionInstallations(database, new(), roots).ReadCurrent("fixture-plugin");
         Assert.Equal(original, current?.Metadata);
         Assert.Equal(enabled, Assert.Single(new HostSettingsStore(database).Read().Values.Extensions).Enabled);
         var recoveryIndex = new NexusPipeline.Core.Configuration.RecoveryIndex();
@@ -378,7 +378,7 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
         Assert.Null(listed.ActivationId);
         Assert.Equal(enabled ? "debug_simulation_readonly" : null, listed.UnavailableReason);
         using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
-        var document = ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "tasks", database.ExtensionAssets);
+        var document = ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "tasks");
         Assert.NotNull(document);
         using var json = JsonDocument.Parse(document.Json);
         Assert.True(json.RootElement.GetProperty("sample").GetBoolean());
@@ -417,7 +417,7 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
         var instance = fixture.Instance;
         var roots = new PayloadApplyRoots(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions"));
         using (var installed = new InstallRuntimeFixture(savedEnabled: false, catalog: fixture, payloadRoots: roots))
-            _ = await installed.Session().ApplyAsync(installed.Prepared, default);
+            _ = await installed.InstallAsync();
 
         SetPermission(instance);
         var coordinator = new DebugRuntimeCoordinator(instance);

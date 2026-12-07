@@ -8,22 +8,21 @@ namespace NexusPipeline.Platform.Extensions;
 internal sealed class ExtensionApplyActivation : IAsyncDisposable
 {
     private readonly ExtensionActivator.ApplyReservation _inventory;
-    private readonly PreparedExtensionActivation _source;
+    private readonly InstalledActivation _source;
     private readonly ExtensionScope _scope;
     private readonly Task _callback;
-    private bool _published;
     private bool _committed;
     private int _disposed;
 
     private ExtensionApplyActivation(ExtensionActivator.ApplyReservation inventory,
-        PreparedExtensionActivation source, ExtensionScope scope, Task callback)
+        InstalledActivation source, ExtensionScope scope, Task callback)
     { _inventory = inventory; _source = source; _scope = scope; _callback = callback; }
 
     internal Guid ActivationId => _scope.ActivationId;
-    internal PreparedExtensionActivation Source => _source;
+    internal InstalledActivation Source => _source;
 
     internal static async ValueTask<ExtensionApplyActivation> PrepareAsync(ExtensionActivator.ApplyReservation inventory,
-        PreparedExtensionActivation source, ContractReader contracts, ExecutionProviderRegistry? providers, InstalledPortFactory? ports)
+        InstalledActivation source, ContractReader contracts, ExecutionProviderRegistry? providers, InstalledPortFactory? ports)
     {
         source.RequireReservation(inventory); source.RequireBeforeCallback();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -32,7 +31,6 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
         Task runner;
         try
         {
-            source.RegisterCallback(scope, completion.Task);
             if (source.ReadManifest().Execution is not null)
                 provider = VerifiedProviderPackage.VerifyInstalled(source, contracts);
             runner = Task.Run(async () =>
@@ -49,7 +47,7 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
                             await scope.OwnAsync(runtime).ConfigureAwait(false);
                             inventory.AttachRuntime(scope, runtime);
                             await runtime.ActivateAsync(scope, linked.Token, provider).ConfigureAwait(false);
-                            source.RequireForPreparation(scope.ActivationId);
+                            source.RequireBeforeCallback();
                         }
                     }
                     completion.TrySetResult();
@@ -62,7 +60,6 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
         {
             provider?.Dispose();
             completion.TrySetException(preparationFailure); Observe(completion.Task);
-            source.RecordCallbackFailure(completion.Task, preparationFailure);
             await scope.DisposeAsync().ConfigureAwait(false); inventory.CandidateEnded(); throw;
         }
         Observe(runner);
@@ -74,58 +71,19 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
         }
         catch (Exception activationFailure)
         {
-            source.RecordCallbackFailure(completion.Task, activationFailure);
-            var cleanup = source.DisposeAsync().AsTask(); Observe(cleanup);
-            try { await cleanup.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            var cleanup = scope.DisposeAsync().AsTask(); Observe(cleanup);
+            try { await Task.WhenAll(cleanup, runner).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
             catch (Exception cleanupFailure)
             { throw new AggregateException("extension_activation_cleanup_pending", activationFailure, cleanupFailure); }
             throw;
         }
     }
 
-    internal void RequirePreparedInsidePublication()
+    internal void Publish(Action? commit = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _inventory.RequireCallbackReturned(_scope); _source.RequireLifetime();
-        if (_published || _scope.Activation.IsPublished) throw new IOException("extension_candidate_already_published");
-    }
-
-    internal void Publish(BlobReference preparation)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _inventory.PublishCandidate(_source, _scope, preparation);
-        _published = true;
-    }
-
-    internal void PublishInstalled()
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _inventory.PublishInstalledCandidate(_source, _scope);
-        _published = true;
-    }
-
-    internal void RequirePublishedInsidePublication()
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _inventory.RequireCallbackReturned(_scope); _source.RequireLifetime();
-        if (!_published || !_callback.IsCompletedSuccessfully || !_scope.Activation.IsPublished || !_scope.Activation.IsAccepting)
-            throw new IOException("extension_candidate_publication_unconfirmed");
-    }
-
-    internal BoundExtensionPayload CompleteCommitted()
-        => CompletePublication() ?? throw new IOException("extension_committed_installation_missing");
-
-#if NEXUS_FAST_BUILD
-    internal void CompleteDevelopment() => _ = CompletePublication();
-#endif
-
-    private BoundExtensionPayload? CompletePublication()
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _source.RequireOwnerHeld();
-        var committed = _inventory.AcceptCandidateCommit(_source, _scope);
+        _inventory.PublishCandidate(_source, _scope, commit);
         _committed = true;
-        return committed;
     }
 
     public async ValueTask DisposeAsync()

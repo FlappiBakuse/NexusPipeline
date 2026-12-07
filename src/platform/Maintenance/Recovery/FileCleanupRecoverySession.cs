@@ -18,21 +18,14 @@ public sealed class CleanupRecoveryHandler(RuntimeInstance instance, ContractRea
 
     public IJournalRecoveryWork Prepare(RegisteredJournal journal)
     {
+        _ = (executionLease, recoveryOwnership);
         var frozen = journal with { ResourceKeys = Array.AsReadOnly(journal.ResourceKeys.ToArray()) };
         Verify(frozen);
         return new Work(() =>
         {
             Verify(frozen);
             if (!new OperationStateStore(instance, contracts).Exists(frozen.JournalId)) new FileCleanupAcceptance(instance, contracts, database, null, null).MaterializeInitial(frozen);
-            var plan = CleanupJournalBinding.ReadPlan(instance, contracts, frozen, database, payloadRoots);
-            ExtensionWorkExecution? work = null;
-            if (plan.ExtensionWork is { } origin && frozen.Phase != JournalPhase.Committed && executionLease is not null && recoveryOwnership is not null)
-            {
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                work = ExtensionWorkExecution.Recovery(instance, database, executionLease, contracts,
-                    payloadRoots ?? throw new IOException("extension_work_roots_required"), origin, recoveryOwnership, RuntimePayloadStore.PlanReference(instance, frozen.PlanPath, frozen.PlanDigest));
-            }
-            return new(instance, frozen.JournalId, contracts, database, () => writers(frozen.JournalId), observer, payloadRoots, work, null);
+            return new(instance, frozen.JournalId, contracts, database, () => writers(frozen.JournalId), observer, payloadRoots);
         });
     }
 
@@ -81,16 +74,15 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
     private readonly Func<CleanupWriterObservation> _writers;
     private readonly ICleanupPersistenceObserver? _observer;
     private readonly JsonObject _journal;
-    private readonly WorkCleanupItems? _work;
     private readonly InstanceLease? _executionLease;
 
     public CleanupRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         Func<CleanupWriterObservation> writers, ICleanupPersistenceObserver? observer, PayloadApplyRoots? payloadRoots)
-        : this(instance, journalId, contracts, database, writers, observer, payloadRoots, null, null) { }
+        : this(instance, journalId, contracts, database, writers, observer, payloadRoots, null) { }
 
     internal CleanupRecoverySession(RuntimeInstance instance, Guid journalId, ContractReader contracts, NexusStateDatabase database,
         Func<CleanupWriterObservation> writers, ICleanupPersistenceObserver? observer, PayloadApplyRoots? payloadRoots,
-        ExtensionWorkExecution? workExecution, InstanceLease? executionLease)
+        InstanceLease? executionLease)
     {
         if (database.InstanceId != instance.InstanceId) throw new IOException("cleanup_database_unbound");
         executionLease?.VerifyHeld(instance);
@@ -99,9 +91,7 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
         _store = new(instance, contracts); _registry = new(database); _outbox = new(database);
         var bound = CleanupJournalBinding.Read(instance, contracts, _registry.ReadSnapshot(journalId), journalId, database, payloadRoots);
         _plan = bound.Plan; _journal = bound.Document;
-        if (_plan.ExtensionWork is not null)
-            _work = new(instance, database, contracts, payloadRoots ?? throw new IOException("extension_work_roots_required"), _plan, workExecution);
-        _projection = new(_store, _registry, _outbox, observer, database, workExecution);
+        _projection = new(_store, _registry, _outbox, observer);
         _cleanup = new(instance, database);
     }
 
@@ -114,15 +104,14 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
         var registered = _registry.ReadJournal(_plan.JournalId);
         var agrees = registered.Phase == Phase && registered.Revision == Revision;
         var observed = Observe();
-        var inspected = _work is null ? _cleanup.Inspect(_plan.Items.Where(item =>
+        var inspected = _cleanup.Inspect(_plan.Items.Where(item =>
             !_journal["receipts"]!.AsArray().Any(node => node!["stepId"]!.GetValue<string>() == item.StepId &&
-                node["effect"]!.GetValue<string>() is "completed" or "notExecuted")).ToArray(), readReferences) : null;
-        IReadOnlyList<CleanupItemInspection> items = _work is not null ? _work.InspectItems(_journal) :
+                node["effect"]!.GetValue<string>() is "completed" or "notExecuted")).ToArray(), readReferences);
+        IReadOnlyList<CleanupItemInspection> items =
             Array.AsReadOnly(_plan.Items.Select(item => new CleanupItemInspection(item.StepId, InspectItem(item, inspected!))).ToArray());
         // A durable cancellation marks items skipped; its proof still comes from their current physical inventory.
         var noEffects = Phase == JournalPhase.Prepared &&
-            (_work is null ? inspected!.Values.All(state => state is CleanupItemState.VerifiedUnreferenced or CleanupItemState.Referenced) :
-                items.All(item => item.State == CleanupItemState.VerifiedUnreferenced)) &&
+            inspected.Values.All(state => state is CleanupItemState.VerifiedUnreferenced or CleanupItemState.Referenced) &&
             _outbox.Read(_plan.JournalId).All(item => item.State is FileEffectState.Pending or FileEffectState.NotExecuted) &&
             _journal["receipts"]!.AsArray().All(node => node!["stepId"]!.GetValue<string>() == "verify-no-effect");
         var reconciles = Phase == JournalPhase.Committed && items.All(item => item.State is CleanupItemState.DeletedWithEvidence or CleanupItemState.SkippedWithEvidence);
@@ -144,8 +133,6 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
         RequireStopped();
         if (Inspect().Items.Any(item => item.State == CleanupItemState.Unknown)) throw new IOException("cleanup_inventory_unverified");
         Synchronize(hasVerifiedRecoveryEvidence);
-        foreach (var step in _work?.PendingCompletions(_journal) ?? [])
-            Save(JournalPhase.Applying, step, "completed", "cleanup_deleted", hasVerifiedRecoveryEvidence);
         Save(JournalPhase.Applying, "begin-cleanup", "started", "cleanup_applying", hasVerifiedRecoveryEvidence);
     }
 
@@ -159,8 +146,7 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
         CleanupStepResult result;
         try
         {
-            result = _work is null ? _cleanup.RemoveVerified(_plan.Items.Single(item => item.StepId == stepId)) :
-                _work.Remove(stepId, _journal);
+            result = _cleanup.RemoveVerified(_plan.Items.Single(item => item.StepId == stepId));
         }
         catch (IOException) { return CleanupStepResult.Unknown; }
         if (result == CleanupStepResult.Deleted)
@@ -174,7 +160,6 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
     public void RecordReferencedSkip(string stepId)
     {
         RequireStopped();
-        if (_work is not null) throw new IOException("extension_work_referenced_skip_rejected");
         var item = _plan.Items.Single(item => item.StepId == stepId);
         if (_cleanup.Inspect(item, true) == CleanupItemState.Unknown) throw new IOException("cleanup_referenced_object_unverified");
         Save(JournalPhase.Applying, stepId, "notExecuted", "cleanup_referenced", false);
@@ -253,8 +238,7 @@ public sealed class CleanupRecoverySession : ICleanupRecoverySession
 
     private void Publish(Action action)
     {
-        if (_work is not null) _work.Publish(action);
-        else if (_executionLease is not null) _executionLease.PublishExecution(action);
+        if (_executionLease is not null) _executionLease.PublishExecution(action);
         else action();
     }
 

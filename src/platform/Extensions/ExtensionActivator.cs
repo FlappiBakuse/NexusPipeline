@@ -287,14 +287,14 @@ public sealed partial class ExtensionActivator
         }
 
         [SupportedOSPlatform("windows")]
-        internal ValueTask<ExtensionApplyActivation> PrepareCandidateAsync(PreparedExtensionActivation source)
+        internal ValueTask<ExtensionApplyActivation> PrepareCandidateAsync(InstalledActivation source)
         {
             source.RequireReservation(this);
             return ExtensionApplyActivation.PrepareAsync(this, source, _owner._reader, _owner._providers, _owner._ports);
         }
 
         [SupportedOSPlatform("windows")]
-        internal ExtensionScope BeginCandidate(PreparedExtensionActivation source, Task callback)
+        internal ExtensionScope BeginCandidate(InstalledActivation source, Task callback)
         {
             source.RequireReservation(this); RequireCurrent();
             lock (_gate)
@@ -343,58 +343,25 @@ public sealed partial class ExtensionActivator
                     throw new IOException("extension_candidate_callback_unconfirmed");
         }
 
-        [SupportedOSPlatform("windows")]
-        internal void PublishCandidate(PreparedExtensionActivation source, ExtensionScope scope, BlobReference preparation)
+            [SupportedOSPlatform("windows")]
+        internal void PublishCandidate(InstalledActivation source, ExtensionScope scope, Action? commit)
         {
             source.RequireReservation(this);
-            source.RequireForPublication(scope.ActivationId, preparation);
-            PublishCandidateCore(source, scope);
-        }
-
-        [SupportedOSPlatform("windows")]
-        internal void PublishInstalledCandidate(PreparedExtensionActivation source, ExtensionScope scope)
-        {
-            source.RequireReservation(this);
-            source.RequireForInstalledPublication();
-            PublishCandidateCore(source, scope);
-        }
-
-        [SupportedOSPlatform("windows")]
-        private void PublishCandidateCore(PreparedExtensionActivation source, ExtensionScope scope)
-        {
             RequireCallbackReturned(scope);
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 lock (_owner._gate)
                 {
-                    source.RequireLifetime();
-                    if (!ReferenceEquals(_slot.Reservation, _marker) || !ReferenceEquals(_slot.CandidateScope, scope) ||
-                        _slot.CandidateClosed || !scope.Activation.IsAccepting) throw new IOException("extension_candidate_activation_revoked");
-                    if (!scope.Activation.IsPublished) scope.Publish();
-                }
-            }
-        }
-
-        [SupportedOSPlatform("windows")]
-        internal BoundExtensionPayload? AcceptCandidateCommit(PreparedExtensionActivation source, ExtensionScope scope)
-        {
-            source.RequireReservation(this); RequireCallbackReturned(scope);
-            var committed = source.AcceptCommitted(scope);
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                lock (_owner._gate)
-                {
-                    source.RequireOwnerHeld();
-                    if (!ReferenceEquals(_slot.Reservation, _marker) || !ReferenceEquals(_slot.CandidateScope, scope) ||
-                        _slot.CandidateClosed || !scope.Activation.IsPublished || !scope.Activation.IsAccepting)
+                    if (_owner._shutdown.IsStopping || !ReferenceEquals(_slot.Reservation, _marker) ||
+                        !ReferenceEquals(_slot.CandidateScope, scope) || _slot.CandidateClosed || !scope.Activation.IsAccepting)
                         throw new IOException("extension_candidate_activation_revoked");
+                    commit?.Invoke();
+                    scope.Publish();
                     _slot.CandidateCommitted = true;
                     _owner.NotifyPublishedChanged();
                 }
             }
-            return committed;
         }
 
         internal void CandidateEnded()

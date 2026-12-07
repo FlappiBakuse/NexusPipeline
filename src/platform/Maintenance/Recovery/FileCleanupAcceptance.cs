@@ -18,37 +18,18 @@ public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractRead
 {
     public CleanupAcceptanceResult Accept(OperationIdentity operation, FrozenFileCleanup candidate, DateTimeOffset acceptedAt)
     {
-        if (candidate.ExtensionWork is not null) throw new IOException("extension_work_prepared_authority_required");
-        return AcceptCore(operation, candidate, acceptedAt, null);
-    }
-
-    [SupportedOSPlatform("windows")]
-    internal CleanupAcceptanceResult AcceptPrepared(OperationIdentity operation, PreparedWorkCleanup prepared,
-        DateTimeOffset acceptedAt) => prepared.Publish(candidate => operation == prepared.Identity ? AcceptCore(operation, candidate, acceptedAt, prepared.Execution) :
-            throw new IOException("extension_work_acceptance_identity_unbound"));
-
-    private CleanupAcceptanceResult AcceptCore(OperationIdentity operation, FrozenFileCleanup candidate, DateTimeOffset acceptedAt,
-        ExtensionWorkExecution? work)
-    {
         if (operation.OperationId != candidate.OperationId || database.InstanceId != instance.InstanceId)
             throw new IOException("cleanup_acceptance_identity_unbound");
         var blobs = new RuntimePayloadStore(instance, contracts);
         var codec = new CleanupPlanCodec(instance, contracts, blobs, database, payloadRoots);
         var reference = codec.Persist(candidate);
-        work?.RequirePlanReference(reference);
         using var held = blobs.OpenVerified(reference);
         var plan = codec.Read(reference);
         var registered = new RegisteredJournal(plan.JournalId, plan.OperationId, JournalKind.FileCleanup, JournalPhase.Prepared, 1,
             reference.RelativePath, reference.Sha256, FileCleanupItems.Keys(plan));
         var effects = FileCleanupItems.Steps(plan).Select(step => new FileEffect(plan.JournalId, step, FileEffectAction.RemoveOwned,
             FileEffectState.Pending, reference.Sha256, null)).ToArray();
-        var result = work is null ? new OperationRecoveryStore(database).AcceptPrepared(operation, registered, effects, acceptedAt, null) :
-            database.Write((connection, transaction) =>
-            {
-                work.RequireInside(connection, transaction, allowUnaccepted: true);
-                return OperationRecoveryStore.AcceptPreparedInside(connection, transaction, operation, registered, effects,
-                    acceptedAt, FileCleanupItems.Claims(plan), JournalWriterRegistration.CurrentWriter);
-            }, false);
+        var result = new OperationRecoveryStore(database).AcceptPrepared(operation, registered, effects, acceptedAt, null);
         if (!result.Acceptance.IsNew)
         {
             var original = new OperationRecoveryStore(database).ReadJournal(result.JournalId);
@@ -72,4 +53,3 @@ public sealed class FileCleanupAcceptance(RuntimeInstance instance, ContractRead
         new OperationStateStore(instance, contracts).Create(JsonSerializer.SerializeToUtf8Bytes(document));
     }
 }
-

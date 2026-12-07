@@ -24,7 +24,7 @@ internal static class RuntimeCleanupGuard
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledExtensionRuntime : IAsyncDisposable
 {
-    private readonly PreparedExtensionActivation _source;
+    private readonly InstalledActivation _source;
     private readonly ExtensionScope _scope;
     private readonly IDisposable _files;
     private readonly InstalledNativeSlot _nativeSlot;
@@ -41,22 +41,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
     internal Guid ActivationId => _scope.ActivationId;
     private int _disposed;
 
-    internal IDisposable ProtectWorkTarget(string workspace)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var current = Storage.PhysicalPathPolicy.NormalizeWithoutLinks(_source.TargetPath);
-        workspace = Storage.PhysicalPathPolicy.NormalizeWithoutLinks(workspace);
-        if (Overlaps(current, workspace) || Overlaps(workspace, current))
-            throw new IOException("extension_work_scope_referenced");
-        // A scope use keeps its package and native lifetime held while another installation's tree retires.
-        return _scope.BeginUse();
-    }
-
-    private static bool Overlaps(string parent, string path) =>
-        StringComparer.OrdinalIgnoreCase.Equals(parent, path) ||
-        path.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-
-    private InstalledExtensionRuntime(PreparedExtensionActivation source, ExtensionScope scope, IDisposable files, InstalledNativeSlot nativeSlot, InstalledNativeSource nativeSource,
+    private InstalledExtensionRuntime(InstalledActivation source, ExtensionScope scope, IDisposable files, InstalledNativeSlot nativeSlot, InstalledNativeSource nativeSource,
         PackageLoadContext? context, ConstructorInfo? entry, ExtensionActivationContext? activationContext,
         TaskAdapterExecutor? adapter, ExecutionProviderRegistry? providers, InstalledExtensionConsumption? adapterConsumption)
     {
@@ -66,7 +51,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         if (context is { HasDeclaredNative: true }) _nativeLifetime = new(files, context.Unload);
     }
 
-    internal static InstalledExtensionRuntime Load(PreparedExtensionActivation source, ExtensionScope scope, ContractReader contracts, ExecutionProviderRegistry? providers,
+    internal static InstalledExtensionRuntime Load(InstalledActivation source, ExtensionScope scope, ContractReader contracts, ExecutionProviderRegistry? providers,
         InstalledPortFactory? ports, InstalledNativeSlot nativeSlot)
     {
         using var timing = Storage.StartupProfile.Measure("managed.load");
@@ -104,7 +89,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         catch { try { context?.ReleaseNativeLibraries(); } finally { context?.Unload(); files.Dispose(); } throw; }
     }
 
-    private static TaskAdapterExecutor ReadAdapter(PreparedExtensionActivation source, ExtensionScope scope, ContractReader contracts)
+    private static TaskAdapterExecutor ReadAdapter(InstalledActivation source, ExtensionScope scope, ContractReader contracts)
     {
         var manifest = source.ReadManifest();
         var path = manifest.Specialized!.AdapterEntry;
@@ -248,7 +233,7 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
         internal Assembly LoadEntry(string path)
         {
             if (!_assemblies.Values.Any(item => item.Path == path)) throw new IOException("extension_managed_entry_unbound");
-            return LoadFromAssemblyPath(path);
+            return LoadPackageAssembly(path);
         }
 
         protected override Assembly? Load(AssemblyName name)
@@ -267,7 +252,14 @@ internal sealed class InstalledExtensionRuntime : IAsyncDisposable
             }
             if (name.Name is null || !_assemblies.TryGetValue(name.Name, out var file) || file.Identity != name.FullName)
                 throw new FileLoadException("extension_dependency_not_declared");
-            return LoadFromAssemblyPath(file.Path);
+            return LoadPackageAssembly(file.Path);
+        }
+
+        private Assembly LoadPackageAssembly(string path)
+        {
+            // File-backed assembly mappings can outlive the scope and block directory rollback.
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return LoadFromStream(stream);
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName) => _native.Load(unmanagedDllName);

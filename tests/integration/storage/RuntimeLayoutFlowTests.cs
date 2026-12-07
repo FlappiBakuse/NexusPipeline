@@ -100,7 +100,7 @@ public sealed class RuntimeLayoutFlowTests
         Assert.Equal("fixture-plugin", restored.ExtensionId);
         Assert.True(restored.IsInstalled);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings", database.ExtensionAssets));
+        Assert.NotNull(ExtensionDocumentRows.Read(connection, null, "fixture-plugin", "settings"));
         Assert.Single(ExtensionImageRows.List(connection, null, "fixture-plugin", "settings"));
         foreach (var legacy in new[] { "journals", "blobs", "domain-state" })
             Assert.False(Path.Exists(Path.Combine(instance.RuntimeRoot, legacy)), legacy);

@@ -18,8 +18,8 @@ public sealed class DataPackageTests
         using var input = new BuiltExtensionInputs(extensionId, row.GetProperty("receipt").GetString()!, explicitPath: true);
         using (var valid = new BoundPackageFixture(input.Archive, input.Manifest, input.ManifestBytes, null, NexusPipeline.Core.Extensions.ExtensionStoreChannel.Stable))
         {
-            valid.Publish(); using var owner = valid.Acquire(); using var package = valid.Prepare(owner);
-            Assert.Equal(extensionId, package.Manifest.ExtensionId);
+            valid.Publish(); valid.VerifyArchive();
+            Assert.Equal(extensionId, valid.AcceptedEntry.ExtensionId);
         }
         foreach (var name in new[] { "native/core.dll", "upstream.exe", "worker/main.js", "compiler/main.js", "frontend/main.js" })
         {
@@ -28,8 +28,8 @@ public sealed class DataPackageTests
             using (var zip = ZipFile.Open(altered, ZipArchiveMode.Update))
             using (var stream = zip.CreateEntry(name).Open()) stream.Write("synthetic undeclared payload"u8);
             using var invalid = new BoundPackageFixture(altered, input.Manifest, input.ManifestBytes, null, NexusPipeline.Core.Extensions.ExtensionStoreChannel.Stable);
-            invalid.Publish(); using var owner = invalid.Acquire();
-            Assert.Throws<IOException>(() => invalid.Prepare(owner));
+            invalid.Publish();
+            Assert.Throws<IOException>(() => invalid.VerifyArchive());
         }
         input.VerifyUnchanged();
     }

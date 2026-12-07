@@ -136,11 +136,9 @@ public sealed class CompiledProjectTests
             payloadRoots: provider.Roots, existingActivator: provider.Activator, catalogSequence: 2);
         try
         {
-            _ = await consumer.Session().ApplyAsync(consumer.Prepared, default);
-            consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
+            _ = await consumer.InstallAsync();
+
             var catalog = project.Catalog;
-            ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
-                catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
             var service = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
                 catalog.Contracts, provider.Roots, provider.Activator, protectedWorker ? new SecretDocumentService(catalog.Instance,
                     catalog.Database, catalog.Lease, catalog.Resources, catalog.Contracts, null, null) : null);
@@ -284,7 +282,7 @@ public sealed class CompiledProjectTests
         Assert.True(File.Exists(payload));
         File.Delete(payload);
         Assert.False(File.Exists(payload));
-        var installed = new ExtensionInstalledEvidence(instance, catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
         var adapters = new TaskAdapterService(instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
             provider.Activator, new(instance, catalog.Database, catalog.Lease, catalog.Resources));
         for (var index = 0; index < 2; index++)
@@ -441,7 +439,7 @@ public sealed class CompiledProjectTests
     private static async Task<TaskAdapterService> AssertAdapterService(InstallRuntimeFixture provider, ProjectSourceFixture project)
     {
         var catalog = project.Catalog;
-        var installed = new ExtensionInstalledEvidence(catalog.Instance, catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
+        var installed = new NexusPipeline.Platform.Extensions.ExtensionInstallations(catalog.Database, new(), provider.Roots).ReadCurrent("maas")!;
         var adapters = new TaskAdapterService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), provider.Roots,
             provider.Activator, new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources));
         var selection = new AdapterSelection(Guid.NewGuid(), project.Binding, 1, "maas", installed.Metadata.Revision,

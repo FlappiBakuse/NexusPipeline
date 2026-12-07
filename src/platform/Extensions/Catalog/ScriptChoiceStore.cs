@@ -27,7 +27,7 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, NexusStateData
         if (!source.IsScriptAuthority) throw new IOException("project_script_authority_required");
         ExtensionIdentifiers.Require(providerId);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var saved = ExtensionDocumentRows.Read(connection, null, providerId, Name(source.Script.Id), database.ExtensionAssets);
+        var saved = ExtensionDocumentRows.Read(connection, null, providerId, Name(source.Script.Id));
         if (saved is null) return null;
         using var parsed = StrictJson.Parse(saved.Json);
         var value = JsonSerializer.Deserialize<Document>(parsed.RootElement) ?? throw Invalid();
@@ -59,7 +59,7 @@ internal sealed class ScriptChoiceStore(RuntimeInstance instance, NexusStateData
         return database.Write((connection, transaction) =>
         {
             requireCurrent(); source.RequireCurrent();
-            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, bytes, digest, database.ExtensionAssets);
+            return ExtensionDocumentRows.Write(connection, transaction, identity, providerId, name, expectedRevision, bytes, digest);
         }, durable: true);
     }
 

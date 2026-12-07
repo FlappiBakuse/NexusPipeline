@@ -155,7 +155,7 @@ public sealed class SecretDocumentTests
     internal static ExtensionDocument? ReadDocument(ExtensionCatalogFixture fixture, string name)
     {
         using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
-        return ExtensionDocumentRows.Read(connection, null, Extension, name, fixture.Database.ExtensionAssets);
+        return ExtensionDocumentRows.Read(connection, null, Extension, name);
     }
 
     internal static void AssertDocument(ExtensionCatalogFixture fixture, string name, long revision, byte[] json)

@@ -55,7 +55,7 @@ internal static class CompiledProjectCodec
         var references = value.Assets.Select(item => item.Content).Concat(value.SourceFiles.Select(item => item.Content))
             .Concat(value.ConfigurationFiles.Select(item => item.Content)).Concat(value.Configurations.Select(item => item.Snapshot))
             .Concat(value.ResourceTrees.Select(item => item.Archive).OfType<BlobReference>()).ToList();
-        references.AddRange([value.Consumer.Installed.Footprint, value.Consumer.Manifest, value.Provider.Installed.Footprint, value.Provider.Manifest]);
+        references.AddRange([value.Consumer.Manifest, value.Provider.Manifest]);
         if (value.Choice is { } choice) references.AddRange([choice.Snapshot, choice.Content]);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long resourceBytes = 0;

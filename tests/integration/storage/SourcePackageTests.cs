@@ -30,11 +30,9 @@ public sealed class SourcePackageTests
             originalManifestBytes: input.ManifestBytes, packageArchive: input.Archive);
         try
         {
-            var activation = await installed.Session().ApplyAsync(installed.Prepared, default);
+            var activation = await installed.InstallAsync();
             Assert.True(activation.IsInstalled); Assert.True(activation.IsEnabled);
-            installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
-            ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease, new(),
-                installed.Roots, catalog.Resources, catalog.Index);
+
             var directory = Path.Combine(source.Path, "discover"); Directory.CreateDirectory(directory);
             var files = extensionId == "baah" ? new Dictionary<string, string> {
                 ["BAAH.exe"] = "not executed", ["BAAH_CONFIGS/one.json"] = "{}", ["BAAH_CONFIGS/two.json"] = "{}",
