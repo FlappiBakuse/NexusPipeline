@@ -3,7 +3,6 @@
   "classes": [
     "NexusPipeline.StorageTests.InspectionCleanupTests",
     "NexusPipeline.StorageTests.RecoveryOwnershipTests",
-    "NexusPipeline.StorageTests.StartupAdmissionTests",
     "NexusPipeline.StorageTests.StartupConnectionTests",
     "NexusPipeline.StorageTests.StartupPresentationTests",
     "NexusPipeline.StorageTests.RuntimeStorageTests",

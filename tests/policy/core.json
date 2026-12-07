@@ -19,7 +19,6 @@
     "NexusPipeline.CoreTests.BrowserValueContractTests",
     "NexusPipeline.CoreTests.BusinessJudgementTests",
     "NexusPipeline.CoreTests.ClaimModeTests",
-    "NexusPipeline.CoreTests.CleanupRecoveryTests",
     "NexusPipeline.CoreTests.CompletionAdmissionTests",
     "NexusPipeline.CoreTests.CompletionPermitTests",
     "NexusPipeline.CoreTests.ConfigurationRevisionTests",

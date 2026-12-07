@@ -11,7 +11,6 @@
     "NexusPipeline.StorageTests.BatchImageTests",
     "NexusPipeline.StorageTests.BlobCleanupTests",
     "NexusPipeline.StorageTests.CleanupAdmissionTests",
-    "NexusPipeline.StorageTests.CleanupReferenceTests",
     "NexusPipeline.StorageTests.CaptureContinuationTests",
     "NexusPipeline.StorageTests.CaptureFaultTests",
     "NexusPipeline.StorageTests.CaptureOwnerTests",

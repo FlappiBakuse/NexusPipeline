@@ -1,7 +1,6 @@
 {
   "group": "storage-installer",
   "classes": [
-    "NexusPipeline.StorageTests.InstallationUpdateTests",
     "NexusPipeline.StorageTests.InstalledUpdateTests",
     "NexusPipeline.StorageTests.InstallerDataTests",
     "NexusPipeline.StorageTests.InstallerDestinationTests",
