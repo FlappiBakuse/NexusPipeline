@@ -138,7 +138,7 @@ public sealed class RetentionSettingsTests
         var retention = new RecordHistoryRetention(source.Database, fixture.Retirement, clock);
         var records = new RunRecordStore(source.Database);
         retention.Tick(); Assert.Single(records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
-        Assert.Equal(0, fixture.Hooks.Base.Count("record_content_retirements"));
+        Assert.Equal(0, fixture.Hooks.Base.Count("run_media_retirements"));
         var before = source.Settings.Read(); var change = new HostSettingsChange(before.Revision, before.Values with { HistoryRetentionDays = 1 });
         source.Settings.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "retention-fixture", change), change, DateTimeOffset.UtcNow);
         for (var index = 0; index < 12 && records.ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items.Count != 0; index++) retention.Tick();
@@ -163,7 +163,7 @@ public sealed class RetentionSettingsTests
         var after = source.Snapshot();
         Assert.Equal(before.Rows, after.Rows); Assert.Equal(before.Files, after.Files);
         Assert.Single(new RunRecordStore(source.Database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items);
-        Assert.Equal(0, fixture.Base.Count("record_content_retirements"));
+        Assert.Equal(0, fixture.Base.Count("run_media_retirements"));
     }
 
     [Fact(DisplayName = "Cross Midnight Runs Keep Their Starting Folder Until The End Date Expires And Reading Releases It")]

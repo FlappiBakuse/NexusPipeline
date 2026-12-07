@@ -38,29 +38,6 @@ internal sealed class RecordRetirementFixture : IDisposable
         catch { result.Dispose(); throw; }
     }
 
-    internal FrozenFileCleanup Plan(ContentRetirementPage page)
-    {
-        var registered = new OperationRecoveryStore(Source.Database).ReadSnapshot().Journals.Single(item => item.JournalId == page.CleanupJournalId);
-        return new CleanupPlanCodec(Source.Instance, new(), new(Source.Instance, new()), null, null)
-            .Read(new(registered.PlanPath, new FileInfo(Path.Combine(Source.Instance.RuntimeRoot, registered.PlanPath)).Length, registered.PlanDigest));
-    }
-
-    internal FileCleanupResult Cleanup(ContentRetirementPage page) => WithCleanupRoot(page, root =>
-        new OwnedCleanupExecutor(Source.Instance, new(), Source.Database, Hooks.Base.Index)
-            .Execute(page.CleanupJournalId, Source.Lease, root, Source.PayloadRoots));
-
-    internal T WithCleanupRoot<T>(ContentRetirementPage page, Func<ResourceOperationLease, T> action)
-    {
-        var plan = Plan(page);
-        var claims = plan.Items.Select(item => new ResourceClaim(CleanupCandidateFiles.ResourceKey(item.Blob), ResourceClaimMode.Mutation)).ToArray();
-        using var root = Hooks.Base.Resources.TryAcquire(page.OperationId, claims).Lease;
-        Assert.NotNull(root);
-        using var borrow = root!.Borrow(Hooks.Base.Resources, page.OperationId, claims);
-        return borrow.Use(() => action(root));
-    }
-
-    internal string PathOf(BlobReference reference) => Path.Combine(Source.Instance.RuntimeRoot, reference.RelativePath);
-
     internal void RequireOriginalMetadata(byte[] journal)
     {
         Assert.Equal(journal, new OperationStateStore(Source.Instance, new()).Read(Receipt.JournalId).Export());

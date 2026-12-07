@@ -94,8 +94,6 @@ internal static class DatabaseTables
         ["notification_scheduled_deliveries"] = DatabaseDomain.Notifications,
         ["execution_log_catalog"] = DatabaseDomain.Records,
         ["execution_log_entries"] = DatabaseDomain.Records,
-        ["record_content_retirements"] = DatabaseDomain.Records,
-        ["record_retired_contents"] = DatabaseDomain.Records,
         ["execution_image_catalog"] = DatabaseDomain.Records,
         ["execution_image_entries"] = DatabaseDomain.Records,
         ["execution_image_asset_catalog"] = DatabaseDomain.Records,

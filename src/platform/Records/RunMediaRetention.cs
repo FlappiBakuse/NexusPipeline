@@ -6,6 +6,8 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Records;
 
+internal enum RetirementContentKind { Logs, Images }
+
 internal static class RunMediaRetention
 {
     private static readonly object Gate = new();
@@ -28,9 +30,7 @@ internal static class RunMediaRetention
     {
         using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
         using var command = DatabaseConnections.Command(connection, null,
-            "SELECT 1 FROM run_media_retirements WHERE run_id=$run AND kind=$kind;");
-        command.Parameters.AddWithValue("$run", run.ToString("D"));
-        command.Parameters.AddWithValue("$kind", (int)kind);
+            "SELECT 1 FROM run_media_retirements WHERE run_id=$0 AND kind=$1;", run.ToString("D"), (int)kind);
         return command.ExecuteScalar() is not null;
     }
 
@@ -54,11 +54,11 @@ internal static class RunMediaRetention
             var directory = kind == RetirementContentKind.Logs ? location.Directory : location.Screenshots(instance);
             var extension = kind == RetirementContentKind.Logs ? ".log" : ".png";
             if (!Directory.Exists(directory)) return;
-            foreach (var file in Directory.EnumerateFiles(PhysicalPathPolicy.NormalizeWithoutLinks(directory), "*" + extension))
+            foreach (var file in Directory.EnumerateFiles(PathGuard.Resolve(instance.RuntimeRoot, directory), "*" + extension))
             {
                 if (!Path.GetExtension(file).Equals(extension, StringComparison.OrdinalIgnoreCase))
                     continue;
-                File.Delete(PhysicalPathPolicy.NormalizeWithoutLinks(file));
+                File.Delete(PathGuard.Resolve(instance.RuntimeRoot, file));
             }
         }
         finally { lock (Gate) OpenRuns.Remove(key); }
@@ -67,9 +67,7 @@ internal static class RunMediaRetention
     internal static void MarkInside(SqliteConnection connection, SqliteTransaction? transaction, Guid run, RetirementContentKind kind)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
-            "INSERT INTO run_media_retirements VALUES($run,$kind) ON CONFLICT DO NOTHING;");
-        command.Parameters.AddWithValue("$run", run.ToString("D"));
-        command.Parameters.AddWithValue("$kind", (int)kind);
+            "INSERT INTO run_media_retirements VALUES($0,$1) ON CONFLICT DO NOTHING;", run.ToString("D"), (int)kind);
         command.ExecuteNonQuery();
     }
 

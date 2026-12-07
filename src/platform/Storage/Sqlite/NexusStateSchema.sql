@@ -1144,34 +1144,6 @@ CREATE TABLE "execution_log_entries"(
     PRIMARY KEY(attempt_id,position),
     UNIQUE(attempt_id,step_id,role)) STRICT;
 
-CREATE TABLE record_content_retirements(
-    operation_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL REFERENCES run_records(run_id),
-    family_digest TEXT NOT NULL CHECK(length(family_digest)=64),
-    cleanup_journal_id TEXT NOT NULL UNIQUE,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
-    FOREIGN KEY(cleanup_journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE INDEX record_content_retirements_run ON record_content_retirements(run_id,operation_id);
-
-CREATE TABLE record_retired_contents(
-    operation_id TEXT NOT NULL REFERENCES record_content_retirements(operation_id),
-    run_id TEXT NOT NULL REFERENCES run_records(run_id),
-    digest TEXT NOT NULL CHECK(length(digest)=64),
-    content_kind INTEGER NOT NULL CHECK(content_kind IN(0,1)),
-    size_bytes INTEGER NOT NULL CHECK(
-        (content_kind=0 AND size_bytes BETWEEN 0 AND 1048576) OR
-        (content_kind=1 AND size_bytes BETWEEN 57 AND 8388608)),
-    relative_path TEXT NOT NULL,
-    PRIMARY KEY(operation_id,digest),
-    UNIQUE(run_id,digest)) STRICT;
-
-CREATE INDEX record_retired_contents_run_digest ON record_retired_contents(run_id,digest,operation_id);
-
 CREATE TABLE execution_image_catalog(
     attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES attempt_receipts(attempt_id),
     run_id TEXT NOT NULL,

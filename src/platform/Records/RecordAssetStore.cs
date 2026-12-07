@@ -97,8 +97,9 @@ public sealed class RecordAssetStore(NexusStateDatabase database, RuntimePayload
                 throw new IOException("record_asset_reference_unbound");
             reference = new(row.GetString(1), row.GetInt64(0), asset.Sha256);
         }
-        if (asset.Kind == RecordAssetKind.Screenshot)
-            VerifiedImageRetirement.ForAsset(blobs.Instance, database, new(), asset.RunId, reference)?.ThrowRetired();
+        if (asset.Kind == RecordAssetKind.Screenshot &&
+            RunMediaRetention.IsRetired(blobs.Instance, asset.RunId, RetirementContentKind.Images))
+            throw new RetiredContentException();
         // The verified handle pins only this immutable file, leaving SQLite free while a subscriber reads slowly.
         return blobs.OpenVerified(reference);
     }

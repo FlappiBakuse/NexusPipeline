@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Runtime.Versioning;
-using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Core.Records;
@@ -102,7 +101,7 @@ public sealed class RecordHistoryRetention
             run = command.ExecuteScalar() is string id ? Guid.ParseExact(id, "D") : null;
         }
         if (run is null)
-        { _after = null; _nextSweep = DateOnly.FromDateTime(localDate).AddDays(1); SetFailure(null); return; }
+        { _after = null; _nextSweep = today.AddDays(1); SetFailure(null); return; }
         try
         {
             var summary = NexusPipeline.Platform.Execution.RunSummaryArchive.ReadIndexed(_retirement.Instance, run.Value);

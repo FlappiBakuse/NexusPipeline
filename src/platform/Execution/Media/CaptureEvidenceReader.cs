@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
+using NexusPipeline.Core.Records;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Media;
 using NexusPipeline.Platform.Processes;
@@ -26,15 +27,12 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, NexusState
     private IReadOnlyList<BlobReference> ReadRetainedReferences(RegisteredJournal journal, RunAttemptPlan attempt,
         ExecutionPlan total, IReadOnlyList<JournalDocument> history)
     {
-        var retirements = new VerifiedImageRetirement.ReadScope(instance, database, contracts, Guid.Parse(attempt.RunId));
+        var retired = RunMediaRetention.IsRetired(instance, Guid.Parse(attempt.RunId), RetirementContentKind.Images);
         return ReadMetadata(journal, attempt, total, history, null).SelectMany(saved =>
         {
-            if (saved.Result is null) return saved.References;
-            var groups = CaptureFramePolicy.Images(saved.Result, saved.State.Binding.CaptureId)
-                .GroupBy(frame => frame.Png).ToArray();
-            var fullyRetired = groups.Where(group => group.All(frame => retirements.ForFrame(saved, frame) is not null))
-                .Select(group => group.Key).ToHashSet();
-            return saved.References.Where(reference => !fullyRetired.Contains(reference));
+            if (!retired || saved.Result is null) return saved.References;
+            var images = CaptureFramePolicy.Images(saved.Result, saved.State.Binding.CaptureId).Select(frame => frame.Png).ToHashSet();
+            return saved.References.Where(reference => !images.Contains(reference));
         }).Distinct().ToArray();
     }
 
@@ -101,8 +99,8 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, NexusState
         RequireActuallyStopped(saved);
         var frame = CaptureFramePolicy.Images(saved.Result!, binding.CaptureId).SingleOrDefault(value =>
             value.FrameId == frameId) ?? throw Invalid();
-        new VerifiedImageRetirement.ReadScope(instance, database, contracts, binding.Primary.RunId)
-            .ForFrame(saved, frame)?.ThrowRetired();
+        if (RunMediaRetention.IsRetired(instance, binding.Primary.RunId, RetirementContentKind.Images))
+            throw new RetiredContentException();
         new MuMuCaptureEvidence(new(instance, contracts)).RequireCapturedMapping(saved);
         return OpenPng(saved, frame.Png);
     }
@@ -111,7 +109,7 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, NexusState
     internal void RequireResolvedForRecovery(RegisteredJournal journal, RunAttemptPlan attempt,
         ExecutionPlan total, IReadOnlyList<JournalDocument> history, string? stepId)
     {
-        var retirements = new VerifiedImageRetirement.ReadScope(instance, database, contracts, Guid.Parse(attempt.RunId));
+        var retired = RunMediaRetention.IsRetired(instance, Guid.Parse(attempt.RunId), RetirementContentKind.Images);
         foreach (var saved in ReadMetadata(journal, attempt, total, history, null).Where(value =>
             stepId is null || value.State.Binding.Primary.StepId == stepId))
         {
@@ -120,8 +118,11 @@ internal sealed class CaptureEvidenceReader(RuntimeInstance instance, NexusState
             if (saved.Result.Outcome == "captured")
             {
                 new MuMuCaptureEvidence(new(instance, contracts)).RequireCapturedMapping(saved);
+                if (retired) continue;
                 foreach (var frame in CaptureFramePolicy.Images(saved.Result, saved.State.Binding.CaptureId))
-                    if (retirements.ForFrame(saved, frame) is null) { using var png = OpenPng(saved, frame.Png); }
+                {
+                    using var png = OpenPng(saved, frame.Png);
+                }
             }
         }
     }

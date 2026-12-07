@@ -96,8 +96,6 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         using (StartupProfile.Measure("inventory.ExecutionCancellationStore"))
             Execution.ExecutionCancellationStore.VerifyTargets(database);
-        using (StartupProfile.Measure("inventory.RecordRetirementInventory"))
-            Records.RecordRetirementInventory.VerifyReadOnly(instance, database, contracts);
         using (StartupProfile.Measure("inventory.LogCatalogInventory"))
             Execution.LogCatalogInventory.VerifyCatalog(database);
         using (StartupProfile.Measure("inventory.ImageCatalogInventory"))

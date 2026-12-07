@@ -34,7 +34,6 @@ public sealed class RecordSummaryReader(NexusStateDatabase database, RuntimeInst
         return result.AsReadOnly();
     }
 
-    private string Schema => archive is null ? "records" : "main";
     private SqliteConnection OpenHistory() => archive is { } instance ? NexusStateDatabase.OpenCurrent(instance, readOnly: true)
         : DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
 
@@ -49,7 +48,7 @@ public sealed class RecordSummaryReader(NexusStateDatabase database, RuntimeInst
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT run_id,automation_id,user_id,ended_at_utc_ticks,duration_milliseconds,attempt_id,attempt_ordinal," +
             "engine_outcome,business_outcome,lifecycle_outcome,recovery_outcome,reason_code,duration_kind,end_time_kind " +
-            "FROM " + Schema + (userId.HasValue ? ".account_history" : ".run_records") +
+            (userId.HasValue ? "FROM main.account_history" : "FROM main.run_records") +
             " WHERE run_id=$run AND history_retired_at_utc_ticks IS NULL" + (userId.HasValue ? " AND user_id=$user" : "") + ";";
         command.Parameters.AddWithValue("$run", runId.ToString("D"));
         if (userId.HasValue) command.Parameters.AddWithValue("$user", userId.Value.ToString("D"));
@@ -103,7 +102,7 @@ public sealed class RecordSummaryReader(NexusStateDatabase database, RuntimeInst
         command.Parameters.AddWithValue("$offset", query.OffsetMinutes * TimeSpan.TicksPerMinute);
         command.Parameters.AddWithValue("$day", TimeSpan.TicksPerDay);
         command.CommandText = "SELECT (ended_at_utc_ticks+$offset)/$day AS day," + Measures +
-            $" FROM {Schema}.account_history WHERE " + where + " GROUP BY day ORDER BY day DESC;";
+            " FROM main.account_history WHERE " + where + " GROUP BY day ORDER BY day DESC;";
         var days = new List<RecordDay>();
         using (var reader = command.ExecuteReader())
             while (reader.Read()) days.Add(new(new DateTime(reader.GetInt64(0) * TimeSpan.TicksPerDay, DateTimeKind.Utc)
@@ -120,7 +119,7 @@ public sealed class RecordSummaryReader(NexusStateDatabase database, RuntimeInst
         var userWhere = where;
         if (query.AfterUserId is { } after)
         { userWhere += " AND user_id>$after"; command.Parameters.AddWithValue("$after", after.ToString("D")); }
-        command.CommandText = "SELECT user_id," + Measures + $" FROM {Schema}.account_history WHERE " + userWhere +
+        command.CommandText = "SELECT user_id," + Measures + " FROM main.account_history WHERE " + userWhere +
             " GROUP BY user_id ORDER BY user_id LIMIT 201;";
         var users = new List<RecordUser>();
         using (var reader = command.ExecuteReader())
