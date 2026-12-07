@@ -62,6 +62,9 @@ internal sealed class AdapterPlanCapture(ExtensionActivator activator, SecretAcc
         var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(original.Manifest, identity.ExtensionId);
         var manifestHash = Digest(original.Manifest); var scriptHash = Digest(original.Script);
         if (manifestHash != source.Installed.Package.ManifestSha256) throw new IOException("execution_adapter_manifest_unbound");
+#if NEXUS_FAST_BUILD
+        source.Development?.PersistFootprint(blobs);
+#endif
         var descriptor = new ExecutionAdapter
         {
             InstalledRevision = source.Installed.Revision, InstalledJournalId = source.Installed.JournalId.ToString("D"),

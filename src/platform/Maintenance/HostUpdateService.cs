@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
@@ -10,6 +11,12 @@ namespace NexusPipeline.Platform.Maintenance;
 [SupportedOSPlatform("windows")]
 internal sealed class HostUpdateService : IAsyncDisposable
 {
+#if NEXUS_FAST_BUILD
+    internal static bool ProductUpdatesAvailable => false;
+#else
+    internal static bool ProductUpdatesAvailable => true;
+#endif
+    internal const string ProductUpdatesUnavailable = "fast_product_updates_unavailable";
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly InstanceLease _lease;
@@ -33,7 +40,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
             throw new IOException("maintenance_service_unbound");
         _readSourceRoot = readSourceRoot ?? (() => null);
         _instance = instance; _database = database; _lease = lease; _resources = resources; _contracts = contracts; _roots = roots;
-        if (trust is not null)
+        if (ProductUpdatesAvailable && trust is not null)
         {
             _verifier = new(contracts, trust.Policy);
             _feeds = new(instance, database, lease, resources, contracts, _verifier);
@@ -49,6 +56,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
 
     internal async Task<HostUpdateFeed> RefreshAsync(string subject, HostUpdateChannel channel, CancellationToken cancellation)
     {
+        _lease.RequireReal();
         RequireAvailable();
         if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) || !Enum.IsDefined(channel))
             throw new ArgumentException("maintenance_feed_request_invalid");
@@ -67,6 +75,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
     internal async Task<HostUpdateOperation> PrepareAsync(HostUpdateRequest request, CancellationToken cancellation,
         Action<long, long>? received)
     {
+        _lease.RequireReal();
         RequireAvailable();
         var identity = UpdateRequestIdentity.Create(request);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _stopping.Token);
@@ -108,6 +117,7 @@ internal sealed class HostUpdateService : IAsyncDisposable
 
     private void RequireAvailable()
     {
+        if (!ProductUpdatesAvailable) throw new IOException(ProductUpdatesUnavailable);
         _lease.VerifyHeld(_instance);
         if (_stopping.IsCancellationRequested) throw new IOException("maintenance_service_stopping");
         if (_feeds is null) throw new IOException("maintenance_release_trust_unavailable");

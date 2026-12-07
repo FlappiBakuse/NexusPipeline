@@ -113,6 +113,13 @@ internal sealed class ExtensionApplyActivation : IAsyncDisposable
     }
 
     internal BoundExtensionPayload CompleteCommitted()
+        => CompletePublication() ?? throw new IOException("extension_committed_installation_missing");
+
+#if NEXUS_FAST_BUILD
+    internal void CompleteDevelopment() => _ = CompletePublication();
+#endif
+
+    private BoundExtensionPayload? CompletePublication()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         _source.RequireOwnerHeld();

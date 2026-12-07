@@ -10,13 +10,18 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationManifest Condition="'$(NexusTestHost)' == 'true' and '$(NexusRequireAdministrator)' != 'true'">test.manifest</ApplicationManifest>
+    <DefineConstants Condition="'$(NexusFastBuild)' == 'true' and '$(NexusTestHost)' == 'true'">$(DefineConstants);NEXUS_FAST_BUILD</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="$(NexusWebRoot)/**/*" Condition="'$(NexusWebRoot)' != ''">
+    <EmbeddedResource Include="$(NexusWebRoot)/**/*" Condition="'$(NexusWebRoot)' != '' and ('$(NexusFastBuild)' != 'true' or '$(NexusTestHost)' != 'true')">
       <LogicalName>nexus.web/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <InternalsVisibleTo Include="NexusPipeline.StorageTests" />
     <ProjectReference Include="../../src/core/NexusPipeline.Core.csproj" />
     <ProjectReference Include="../../src/platform/NexusPipeline.Platform.csproj" />
   </ItemGroup>
+  <Target Name="ValidateFastBuildProfile" BeforeTargets="PrepareForBuild;Restore"
+      Condition="'$(NexusFastBuild)' == 'true' and '$(NexusTestHost)' != 'true'">
+    <Error Code="NEXUS001" Text="NexusFastBuild requires NexusTestHost=true." />
+  </Target>
 </Project>

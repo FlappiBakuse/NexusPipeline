@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Core.Configuration;
@@ -19,6 +20,7 @@ public sealed class ExecutionAdmissionService
     private readonly ExecutionPlanBuilder _builder;
     private readonly ExecutionAdmissionPort _port;
     private readonly ResourceLeaseManager _resources;
+    private readonly InstanceLease _lease;
     private readonly Action<TaskAdapterService> _configureAdapters;
 
     public ExecutionAdmissionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
@@ -30,7 +32,7 @@ public sealed class ExecutionAdmissionService
         if (!resources.UsesRecoveryIndex(index)) throw new IOException("execution_admission_recovery_index_unbound");
         inbox.Bind(instance, resources, index);
         _builder = new(instance, database, contracts, lease, limits, judgementRuntime, providers);
-        _resources = resources;
+        _resources = resources; _lease = lease;
         _configureAdapters = adapter => { adapter.RequireOwner(instance, database, lease, resources); _builder.ConfigureTaskAdapters(adapter); };
         _port = new(instance, database, contracts, lease, resources, index, inbox, _builder, observer,
             payloadRoots ?? new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(instance.RuntimeRoot, "extensions")));
@@ -48,10 +50,16 @@ public sealed class ExecutionAdmissionService
     public ExecutionPlanDraft DryRun(ExecutionSelectionRequest request, DateTimeOffset createdAt) => _builder.Prepare(request, createdAt);
 
     public AttemptAcceptanceResult Start(Guid operationId, string subject, ExecutionSelectionRequest request, DateTimeOffset createdAt)
-        => (AttemptAcceptanceResult)_coordinator.Start(operationId, subject, request, createdAt);
+    {
+        RequireReal();
+        return (AttemptAcceptanceResult)_coordinator.Start(operationId, subject, request, createdAt);
+    }
+
+    internal void RequireReal() => _lease.RequireReal();
 
     internal AttemptAcceptanceResult StartScheduled(PreparedExecutionOrigin origin, DateTimeOffset createdAt)
     {
+        RequireReal();
         var port = _port.WithScheduledOrigin(origin);
         var identity = port.Identity(origin.OperationId, origin.SubjectId, origin.Request);
         if (port.Lookup(identity) is AttemptAcceptanceResult replay) return replay;
@@ -70,6 +78,7 @@ public sealed class ExecutionAdmissionService
 
     internal AttemptAcceptanceResult StartRetry(PreparedExecutionRetry origin, DateTimeOffset createdAt)
     {
+        RequireReal();
         var port = _port.WithRetry(origin);
         var identity = port.Identity(origin.Frozen.NextOperationId, origin.Intent.SubjectId, origin.Request);
         if (port.Lookup(identity) is AttemptAcceptanceResult replay) return replay;
@@ -78,7 +87,10 @@ public sealed class ExecutionAdmissionService
     }
 
     internal AttemptAcceptanceResult StartWithDiscoveries(Guid operationId, string subject, ExecutionSelectionRequest request,
-        DateTimeOffset createdAt, IReadOnlyDictionary<Guid, PreparedMuMuDiscovery> discoveries) =>
-        (AttemptAcceptanceResult)new AdmissionCoordinator(_resources, _port.WithTargetDiscoveries(discoveries))
+        DateTimeOffset createdAt, IReadOnlyDictionary<Guid, PreparedMuMuDiscovery> discoveries)
+    {
+        RequireReal();
+        return (AttemptAcceptanceResult)new AdmissionCoordinator(_resources, _port.WithTargetDiscoveries(discoveries))
             .Start(operationId, subject, request, createdAt);
+    }
 }

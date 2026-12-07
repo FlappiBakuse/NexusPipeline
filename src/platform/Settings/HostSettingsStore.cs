@@ -57,9 +57,19 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
             if (startup is not null) StartupIntentRows.Register(connection, transaction, startup, database.InstanceId, operation.OperationId, before, next);
             else HostSettingsRows.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation.OperationId);
             var result = ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
-            if (OperatingSystem.IsWindows() && !before.Values.Extensions.SequenceEqual(next.Values.Extensions))
+            var previousExtensions = before.Values.Extensions;
+            var nextExtensions = next.Values.Extensions;
+#if NEXUS_FAST_BUILD
+            if (!previousExtensions.SequenceEqual(nextExtensions))
+            {
+                var development = FastExtensionPayloads.ForApplication(PhysicalPathPolicy.RuntimeApplicationDirectory(), new ContractReader());
+                previousExtensions = previousExtensions.Where(item => !development.ContainsKey(item.ExtensionId)).ToImmutableArray();
+                nextExtensions = nextExtensions.Where(item => !development.ContainsKey(item.ExtensionId)).ToImmutableArray();
+            }
+#endif
+            if (OperatingSystem.IsWindows() && !previousExtensions.SequenceEqual(nextExtensions))
                 new ExtensionInstallRegistry(new(database.InstanceId, database.RuntimeRoot, default))
-                    .RecordPreferences(before.Values.Extensions, next.Values.Extensions);
+                    .RecordPreferences(previousExtensions, nextExtensions);
             return result;
         }, durable: true);
     }
@@ -196,7 +206,7 @@ internal static class HostSettingsRows
         if (configuration.SettingsInvalid) throw new HostSettingsException("settings_revision_conflict");
         EnsureFrozen(connection, transaction, before);
         EnsureFrozen(connection, transaction, next);
-        var payload = RuntimeDocumentFile.Encode(next.Values);
+        var payload = HostSettingsDocument.Encode(next.Values, configuration.DebugEnabled);
         Execute(connection, transaction, "UPDATE main.settings_current SET revision=$0,config_fingerprint=$1 WHERE singleton=1;",
             next.Revision, ConfigFingerprint.Hash(payload).ToString("x16", CultureInfo.InvariantCulture));
         DatabaseConfiguration.Open(connection, transaction).PrepareInside(connection, transaction, configuration.Revision,

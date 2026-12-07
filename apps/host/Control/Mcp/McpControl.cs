@@ -198,6 +198,8 @@ internal sealed class McpControl(ControlAuthentication authority, McpControlTool
         catch (OperationConflictException) { return McpNotificationTools.Failure("operation_conflict"); }
         catch (NotificationTaskException error) { return McpNotificationTools.Failure(error.Message); }
         catch (RetiredContentException) { return McpNotificationTools.Failure("record_content_retired"); }
+        catch (IOException error) when (error.Message == NexusPipeline.Platform.Settings.DebugSessionState.Blocked)
+        { return McpNotificationTools.Failure(error.Message); }
         catch (IOException) { return McpNotificationTools.Failure("resource_unavailable"); }
         catch (InvalidOperationException) { return McpNotificationTools.Failure("operation_unavailable"); }
     }

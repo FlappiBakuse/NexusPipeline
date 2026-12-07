@@ -176,6 +176,7 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
     public NotificationTestAcceptance EnqueueTaskTest(Guid operation, string subject,
         long expectedCatalogRevision, Guid taskId, long expectedTaskRevision)
     {
+        _lease.RequireReal();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         _lease.VerifyHeld(_instance);
         var identity = TaskTestCodec.Identity(operation, subject,

@@ -32,6 +32,9 @@ internal sealed class ExtensionFileReconciliation(RuntimeInstance instance, Nexu
             lease.VerifyHeld(instance);
             foreach (var id in ExtensionInstalledRows.ReadIds(database, installedOnly: true))
             {
+#if NEXUS_FAST_BUILD
+                if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).ContainsKey(id)) continue;
+#endif
                 cancellation.ThrowIfCancellationRequested();
                 NexusPipeline.Core.Extensions.ExtensionIdentifiers.Require(id);
                 try

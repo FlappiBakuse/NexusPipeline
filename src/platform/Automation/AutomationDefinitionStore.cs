@@ -189,8 +189,11 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
 
     internal void VerifyRoots(IEnumerable<AutomationRoot> roots)
     {
+        var simulationRoot = database.RuntimeLease?.IsSimulation == true
+            ? Settings.DebugSimulationData.ScriptRoot(database.Instance) : null;
         foreach (var root in roots)
         {
+            if (simulationRoot is not null && root is { Kind: AutomationRootKind.Script } && root.Path == simulationRoot) continue;
             if (root is null || PhysicalPathPolicy.NormalizeSyntax(root.Path) != root.Path ||
                 Within(root.Path, database.RuntimeRoot) || Within(database.RuntimeRoot, root.Path))
                 throw new AutomationDefinitionException("automation_root_overlaps_runtime");

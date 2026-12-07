@@ -43,26 +43,29 @@ internal sealed class StartupProgress : IDisposable
     internal DesktopResponseSigner Signer => _signer;
 
     internal StartupProgress(RuntimeInstance instance, string payloadRoot, InstanceLease lease,
-        UpdateWindowIntent? resume, bool manual)
+        UpdateWindowIntent? resume, bool manual, string? desktopProfile = null)
     {
         _instance = instance;
         try
         {
             var presentation = StartupPresentation.Read(instance, lease);
-            Intent = resume ?? new(presentation.Desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser,
-                manual || presentation.Desktop.OpenOnStartup, "/");
+            Intent = WindowIntent(presentation.Desktop, resume, manual);
             Advance(StartupStage.OpeningInstance);
             _desktop = Task.Run(() =>
             {
                 using var profile = StartupProfile.Begin("desktop.launch", null);
                 var desktop = new OwnedDesktop(instance, payloadRoot, _signer, Intent, presentation.Desktop.MinimizeToTray, _channel,
-                    presentation.Locale == HostLocale.ZhCn ? "zh-CN" : "en-US", presentation.Theme);
+                    presentation.Locale == HostLocale.ZhCn ? "zh-CN" : "en-US", presentation.Theme, desktopProfile);
                 try { desktop.Start(); return desktop; }
                 catch { desktop.Dispose(); throw; }
             });
         }
         catch { _channel.Dispose(); _signer.Dispose(); throw; }
     }
+
+    internal static UpdateWindowIntent WindowIntent(DesktopPreferences desktop, UpdateWindowIntent? resume, bool manual) =>
+        resume ?? new(desktop.Mode == DesktopMode.Desktop ? UpdateWindowMode.Desktop : UpdateWindowMode.Browser,
+            manual || desktop.OpenOnStartup, "/");
 
     internal void Activate() => _channel.Publish(new { kind = "activate" });
 

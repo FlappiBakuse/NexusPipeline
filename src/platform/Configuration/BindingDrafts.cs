@@ -196,6 +196,11 @@ public sealed class BindingDrafts : IDisposable
 
         bool Matches(ExtensionInstalledMetadata expected)
         {
+#if NEXUS_FAST_BUILD
+            var development = FastExtensionPayloads.ForApplication(PhysicalPathPolicy.RuntimeApplicationDirectory(), new ContractReader());
+            if (development.TryGetValue(expected.ExtensionId, out var payload))
+                return payload.Evidence.Metadata == expected;
+#endif
             if (!installations.TryGetValue(expected.ExtensionId, out var current))
                 installations.Add(expected.ExtensionId, current = ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, expected.ExtensionId));
             return current is { IsInstalled: true } && current == expected;

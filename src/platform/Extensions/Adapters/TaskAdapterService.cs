@@ -72,7 +72,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
             batch.Changes.Single(change => change.Address.ResourceId == BindingConfigurationSource.ResourceId).Tree);
         script = BindingScriptSource.Resolve(script, next);
         var extension = script.ExtensionId ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
-        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(extension)
+        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadRuntime(extension)
             ?? throw new ConfigurationException("configuration_edit_adapter_unavailable");
         var selection = new AdapterSelection(operationId, bindingId, binding.Revision, extension, installed.Metadata.Revision,
             script.AdapterResources.Select(item => new AdapterResourceSelection(item.ResourceId, 1, item.RelativePath)).ToImmutableArray(), default);
@@ -137,7 +137,7 @@ internal sealed class TaskAdapterService : ITaskAdapterPort
         if (_resources.ReadConfigurationRecovery(item.Binding.Id) is { } recoveryIssue) throw new IOException(recoveryIssue);
         var script = item.Script;
         if (script.AdapterResources.IsEmpty || script.ExtensionId is null) throw new IOException("execution_adapter_declaration_required");
-        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(script.ExtensionId)
+        var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadRuntime(script.ExtensionId)
             ?? throw new IOException("execution_extension_adapter_unavailable");
         var revisions = new ConfigurationRevisionStore(_instance, _database, _contracts);
         var selection = new AdapterSelection(actualRoot?.OperationId ?? Guid.NewGuid(), item.Binding.Id, item.Binding.Revision,

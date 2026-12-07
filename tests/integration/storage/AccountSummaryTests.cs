@@ -138,7 +138,7 @@ public sealed class AccountSummaryTests
         var source = fixture.Source;
         var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
         var execution = active ?? new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
-        return new(definitions, new(source.Database, null), execution, clock ?? TimeProvider.System);
+        return new(definitions, new(source.Database, null), execution, clock ?? TimeProvider.System, null);
     }
     private static JsonElement Read(ExecutionAdmissionFixture fixture, ExecutionRuntimeConsumer? active = null) => JsonSerializer.SerializeToElement(
         Service(fixture, active).Read(new(ControlOrigin.Local, "summary-reader", null, () => new(true, true))), JsonSerializerOptions.Web);

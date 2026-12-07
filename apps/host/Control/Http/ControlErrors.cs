@@ -148,6 +148,7 @@ internal static class ControlExceptionBoundary
                 ConfigurationException => (400, "configuration_invalid"),
                 IOException { Message: "upstream_program_already_running" or "upstream_program_stop_unconfirmed" } => (409, error.Message),
                 IOException { Message: "task_script_timeout" } => (409, error.Message),
+                IOException { Message: NexusPipeline.Platform.Settings.DebugSessionState.Blocked or "debug_switch_pending" } => (409, error.Message),
                 IOException { Message: ConfigurationRecoveryCodes.Pending or ConfigurationRecoveryCodes.Lost } => (409, error.Message),
                 IOException { Message: "wallpaper_revision_conflict" or "extension_revision_conflict" } => (409, "revision_conflict"),
                 IOException => (409, "resource_unavailable"),

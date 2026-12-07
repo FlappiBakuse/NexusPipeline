@@ -377,7 +377,7 @@ public sealed partial class ExtensionActivator
         }
 
         [SupportedOSPlatform("windows")]
-        internal BoundExtensionPayload AcceptCandidateCommit(PreparedExtensionActivation source, ExtensionScope scope)
+        internal BoundExtensionPayload? AcceptCandidateCommit(PreparedExtensionActivation source, ExtensionScope scope)
         {
             source.RequireReservation(this); RequireCallbackReturned(scope);
             var committed = source.AcceptCommitted(scope);

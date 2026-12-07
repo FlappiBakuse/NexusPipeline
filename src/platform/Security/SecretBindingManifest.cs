@@ -26,6 +26,20 @@ internal sealed class SecretBindingManifest(RuntimeInstance instance)
     private sealed record Inventory(Guid InstanceId, Guid PublicationId, byte[] CredentialKey, Binding[] Fields);
     private sealed record SealedInventory(Inventory Inventory, byte[] Seal);
 
+    internal void VerifyCurrent(SqliteConnection connection, SqliteTransaction? transaction = null)
+    {
+        if (File.Exists(Pending)) throw new IOException("debug_secret_publication_pending");
+        var inventory = Read(Published);
+        if (Decision(connection, transaction) != inventory?.PublicationId.ToString("D"))
+            throw new IOException("debug_secret_binding_mismatch");
+        if (inventory is null) return;
+        foreach (var binding in inventory.Fields)
+        {
+            if (binding.Payload is not { } payload) continue;
+            using var held = _files.HoldReadable(payload, binding.Key);
+        }
+    }
+
     internal static bool HasChanges(SqliteTransaction transaction) => Changes.TryGetValue(transaction, out _);
 
     internal static void Stage(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity operation,

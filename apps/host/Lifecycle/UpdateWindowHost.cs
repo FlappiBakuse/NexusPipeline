@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Platform.Networking;
@@ -176,12 +177,14 @@ internal sealed class UpdateWindowSession : IAsyncDisposable
 internal static class UpdateWindowHost
 {
     internal static bool IsDefault(string root, RuntimeInstance instance) =>
+        HostMaintenanceController.ProductUpdatesAvailable &&
         StringComparer.OrdinalIgnoreCase.Equals(instance.RuntimeRoot, Path.Combine(root, "runtime")) &&
         StringComparer.OrdinalIgnoreCase.Equals(PhysicalPathPolicy.RuntimeProcessPath(), Path.Combine(root, ApplicationTree.HostEntry));
 
     internal static async Task ServeAsync(string root, HostUpdateService updates, HostMaintenanceController maintenance,
         HostSettingsService settings, UpdateWindowIntent window, CancellationToken cancellation, int? caller)
     {
+        if (!HostMaintenanceController.ProductUpdatesAvailable) return;
         NamedPipeServerStream pipe;
         try { pipe = UpdateWindowPipe.Listen(root); }
         catch (IOException error) when (caller is null)
@@ -235,6 +238,11 @@ internal static class UpdateWindowHost
 
     internal static async Task<int> RunAsync(int caller)
     {
+        if (!HostMaintenanceController.ProductUpdatesAvailable)
+        {
+            Console.Error.WriteLine(HostUpdateService.ProductUpdatesUnavailable);
+            return 1;
+        }
         try
         {
             var root = PhysicalPathPolicy.RuntimeApplicationDirectory();
@@ -305,13 +313,14 @@ internal static class RuntimeReadiness
         var database = RuntimeStorage.Initialize(instance, lease);
         reportProgress?.Invoke(StartupStage.RecoveringOperations);
         var index = new StartupJournalRecovery(instance, contracts, database, roots, trust).Recover(lease);
-        Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
-            new Platform.Windows.StartupRegistrationEffects());
+        if (!lease.IsSimulation)
+            Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
+                new Platform.Windows.StartupRegistrationEffects());
         return new(database, index, null);
     }
 }
 
-internal sealed class StorageAdmission(RuntimeConfigStore config, NexusStateDatabase state)
+internal sealed class StorageAdmission(RuntimeConfigStore config, NexusStateDatabase state, bool simulation = false)
 {
     internal bool AllowsAutomation() => AllowsAutomation(config.Read(refresh: false));
     internal bool AllowsNotifications() => AllowsNotifications(config.Read(refresh: false));
@@ -335,11 +344,11 @@ internal sealed class StorageAdmission(RuntimeConfigStore config, NexusStateData
     }
 
     private bool AllowsAutomation(RuntimeConfigSnapshot snapshot) =>
-        !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending &&
+        !simulation && !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending &&
         snapshot.Diagnostics.All(issue => issue.FileName is "interface.json" or "notifications.json");
 
     private bool AllowsNotifications(RuntimeConfigSnapshot snapshot) =>
-        !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending && !snapshot.SettingsInvalid &&
+        !simulation && !state.Recovery.RequiresConfirmation && !state.HistoryRebuildPending && !snapshot.SettingsInvalid &&
         !state.StorageDiagnostics.Any(issue => issue.Code == "secret_binding_manifest_unverified") &&
         snapshot.Diagnostics.All(issue => issue.FileName != "notifications.json");
 }

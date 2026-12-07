@@ -29,6 +29,10 @@ internal sealed class ExtensionApplyWorkflow(RuntimeInstance instance, NexusStat
     internal async Task<ExtensionApplyCompletion> RunAsync(Guid operationId, string subject, ExtensionApplyRequest request,
         Action<PayloadAcceptanceResult> accepted, CancellationToken hostCancellation, LocalExtensionInput? input)
     {
+#if NEXUS_FAST_BUILD
+        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).ContainsKey(request.ExtensionId))
+            throw new ExtensionApplyException("fast_extension_payload_managed");
+#endif
         _ = request.Identity(operationId, subject);
         if (ReadAccepted(operationId, subject, request) is { } replay)
         { accepted(replay); return new(replay, null, true); }

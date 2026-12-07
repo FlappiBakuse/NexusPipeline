@@ -1,6 +1,7 @@
 using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 
@@ -14,6 +15,14 @@ internal sealed class RuntimeLeaseServices(InstanceLease lease) : IInstanceLease
     private readonly AttemptReadRegistry _attemptReads = new();
     internal RunBudgetOwner RunBudgets { get; } = new(lease);
     internal LiveLogHub LiveLogs { get; } = new(lease);
+    internal DebugSessionState? DebugSession { get; private set; }
+
+    internal void BindDebugSession(DebugSessionState session)
+    {
+        lease.VerifyHeld(lease.Instance);
+        if (DebugSession is not null) throw new IOException("debug_generation_already_bound");
+        DebugSession = session;
+    }
 
     public void Close()
     {

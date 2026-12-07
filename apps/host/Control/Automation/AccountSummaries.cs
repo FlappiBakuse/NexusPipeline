@@ -13,7 +13,7 @@ namespace NexusPipeline.Host.Control.Automation;
 
 [SupportedOSPlatform("windows")]
 internal sealed class AccountSummaries(AutomationDefinitionService definitions, RecordSummaryReader records,
-    ExecutionRuntimeConsumer execution, TimeProvider clock)
+    ExecutionRuntimeConsumer execution, TimeProvider clock, DebugRunningProjection? running)
 {
     private readonly object _gate = new();
     private ScheduleProjection? _schedule;
@@ -31,7 +31,9 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
             .Where(binding => binding.IsEnabled && scripts.Contains(binding.ScriptId)).ToArray();
         var latest = records.ReadBindings(bindings).ToDictionary(item => item.BindingId);
         var next = NextRuns(catalog, now);
-        var active = execution.ReadActive(request.SubjectId).SelectMany(run => run.Steps.Where(step => step.HasTaskReport && step.UserId is not null &&
+        var progress = running?.Read();
+        var runs = progress?.Items ?? execution.ReadActive(request.SubjectId);
+        var active = runs.SelectMany(run => run.Steps.Where(step => step.HasTaskReport && step.UserId is not null &&
                 step.BindingId is not null && step.Phase is "preparing" or "running" or "collecting" or "restoring")
                 .Select(step => (run.RunId, step.BindingId, UserId: Guid.Parse(step.UserId!))))
             .Distinct().GroupBy(item => item.UserId).ToDictionary(group => group.Key, group => group.Count());
@@ -48,7 +50,7 @@ internal sealed class AccountSummaries(AutomationDefinitionService definitions, 
                 queueId = upcoming?.QueueId, bindings = reports };
         }).ToArray();
         Require(request);
-        return new { catalogRevision = catalog.Revision, progressRevision = execution.ProgressRevision, observedAt = now, items };
+        return new { catalogRevision = catalog.Revision, progressRevision = progress?.Revision ?? execution.ProgressRevision, observedAt = now, items };
     }
 
     private IReadOnlyDictionary<Guid, AccountNextRun> NextRuns(AutomationCatalog catalog, DateTimeOffset now)

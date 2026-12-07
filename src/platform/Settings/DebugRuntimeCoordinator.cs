@@ -1,0 +1,392 @@
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
+
+namespace NexusPipeline.Platform.Settings;
+
+internal enum DebugProfile { Off, Empty, Light, Heavy }
+internal enum DebugSeedMode { Fixed, Random }
+internal enum DebugStoragePhase { Archiving, Publishing, Active, Restoring }
+
+internal sealed record DebugBackupSummary(DateTimeOffset CreatedAt, int AccountCount, int ScriptCount, int BindingCount, long HistoryCount);
+internal sealed record DebugSessionState(bool DebugEnabled, DebugProfile ActiveProfile, int HistoryScale,
+    DebugSeedMode SeedMode, int Seed, DebugBackupSummary? BackupSummary)
+{
+    internal bool IsSimulation => ActiveProfile != DebugProfile.Off;
+    internal const string Blocked = "debug_mock_mode_blocked";
+
+    internal void RequireReal()
+    {
+        if (IsSimulation) throw new IOException(Blocked);
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<DebugStoragePhase>? published = null)
+{
+    private const int FixedSeed = 1800;
+    private static readonly string[] OtherRoots = ["state/nexus.db", "secrets", "extensions/registry.json",
+        "extensions/.receipts", "temp/payload-files"];
+    private const string InterfaceFile = "data/config/interface.json";
+    private readonly RuntimeLayout _layout = new(instance);
+    private readonly string _root = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "debug-backup"));
+    private string StateFile => Path.Combine(_root, "state.json");
+    private string IntentFile => Path.Combine(_root, "request.json");
+    private string Real => Path.Combine(_root, "real");
+    internal string DesktopProfile => Path.Combine(_root, "desktop-profile");
+
+    internal sealed record Intent(Guid InstanceId, Guid OperationId, DebugProfile SourceProfile, DebugProfile TargetProfile,
+        int HistoryScale, DebugSeedMode SeedMode, int Seed, DateTimeOffset RequestedAt);
+    private sealed record Source(string Path, long? Length);
+    private sealed record State(Intent Intent, DebugStoragePhase Phase, DebugBackupSummary BackupSummary,
+        Source[] Sources, bool DisableOnRestore = false, bool RestoreVerified = false);
+
+    internal Intent Request(DebugSessionState session, DebugProfile target, int historyScale, DebugSeedMode mode, Guid operationId)
+    {
+        if (File.Exists(IntentFile)) throw new IOException("debug_switch_pending");
+        WindowsSecretDirectory.Protect(_root);
+        var intent = new Intent(instance.InstanceId, operationId, session.ActiveProfile, target, historyScale, mode,
+            mode == DebugSeedMode.Fixed ? FixedSeed : RandomNumberGenerator.GetInt32(int.MaxValue), DateTimeOffset.Now);
+        Write(IntentFile, intent);
+        return intent;
+    }
+
+    internal void Cancel(Intent intent)
+    {
+        if (Read<Intent>(IntentFile) == intent) File.Delete(IntentFile);
+    }
+
+    internal DebugSessionState PrepareBeforeStartup(InstanceLease lease, bool installing)
+    {
+        lease.VerifyHeld(instance);
+        var state = Read<State>(StateFile);
+        var intent = Read<Intent>(IntentFile);
+        if (state is null && Directory.Exists(Real)) throw new IOException("debug_archive_state_missing");
+        if (lease.Database is not null && (state is not null || intent is not null))
+            throw new IOException("debug_storage_already_open");
+        if (state is not null || intent is not null) WindowsSecretDirectory.Protect(_root);
+        if (state is not null) Validate(state);
+        if (intent is not null) Validate(intent);
+        var enabled = state is null or { Phase: DebugStoragePhase.Active } &&
+            ReadPermission(_layout.Config, requireValid: state is not null) == true;
+
+        if (state is { Phase: DebugStoragePhase.Archiving }) state = Archive(state);
+        if (state is { Phase: DebugStoragePhase.Publishing })
+        {
+            var restore = intent is { TargetProfile: DebugProfile.Off } ? intent : null;
+            var disabled = ReadPermission(_layout.Config, requireValid: false) == false;
+            if (restore is not null || disabled) state = BeginRestore(state, restore, disabled);
+            else
+            {
+                state = Publish(state, lease);
+                enabled = ReadPermission(_layout.Config) == true;
+            }
+        }
+        if (state is { Phase: DebugStoragePhase.Restoring })
+        {
+            Restore(state);
+            return Off(!state.DisableOnRestore);
+        }
+        if (state is not null) VerifyInventory(state);
+        if (intent is not null && intent.OperationId == state?.Intent.OperationId) { Cancel(intent); intent = null; }
+
+        if (state is not null && (!enabled || intent?.TargetProfile == DebugProfile.Off))
+        {
+            Restore(BeginRestore(state, intent, disable: !enabled));
+            return Off(enabled);
+        }
+        if (intent is not null)
+        {
+            if (!enabled || intent.TargetProfile == DebugProfile.Off) Cancel(intent);
+            else state = Switch(lease, state, intent);
+        }
+        if (state is null) return Off(enabled);
+        if (installing) throw new IOException(DebugSessionState.Blocked);
+        return new(true, state.Intent.TargetProfile, state.Intent.HistoryScale, state.Intent.SeedMode, state.Intent.Seed, state.BackupSummary);
+    }
+
+    private static DebugSessionState Off(bool enabled) => new(enabled, DebugProfile.Off, 600, DebugSeedMode.Fixed, FixedSeed, null);
+
+    private State Switch(InstanceLease lease, State? state, Intent intent)
+    {
+        if (intent.SourceProfile != (state?.Intent.TargetProfile ?? DebugProfile.Off))
+            throw new IOException("debug_switch_source_mismatch");
+        if (state is null)
+        {
+            Checkpoint();
+            using var read = OpenDatabase(_layout.Database);
+            VerifyDatabase(read);
+            using var configuration = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+            var config = configuration.Read(true);
+            if (!config.DebugEnabled || config.Diagnostics.Count != 0 || config.Automation is not { } automation)
+                throw new IOException("debug_source_configuration_invalid");
+            new SecretBindingManifest(instance).VerifyCurrent(read);
+            var summary = new DebugBackupSummary(DateTimeOffset.UtcNow, automation.Catalog.Users.Length, automation.Scripts.Length,
+                automation.Catalog.Bindings.Length, (long)DatabaseConnections.Scalar(read, "SELECT count(*) FROM history_runs;"));
+            state = Archive(Save(new(intent, DebugStoragePhase.Archiving, summary, Inventory(instance.RuntimeRoot))));
+        }
+        else state = Save(state with { Intent = intent, Phase = DebugStoragePhase.Publishing });
+        return Publish(state, lease);
+    }
+
+    private State Archive(State state)
+    {
+        if (!Directory.Exists(Real))
+        {
+            var stage = PathFor(_root, "archive-stage");
+            DeleteTree(stage);
+            if (!state.Sources.SequenceEqual(Inventory(instance.RuntimeRoot))) throw new IOException("debug_archive_source_changed");
+            Copy(state.Sources, instance.RuntimeRoot, stage);
+            VerifyInventory(state, stage);
+            Directory.Move(stage, Real);
+        }
+        VerifyInventory(state);
+        VerifyArchive();
+        return Save(state with { Phase = DebugStoragePhase.Publishing });
+    }
+
+    private State Publish(State state, InstanceLease lease)
+    {
+        VerifyInventory(state);
+        VerifyArchive();
+        ResetWorkspace();
+        WindowsSecretDirectory.Initialize(instance);
+        _layout.CreateUserDirectories(DesktopProfile);
+        using var configuration = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+        configuration.Initialize(File.ReadAllBytes(PathFor(Real, "data/config/settings.json")));
+        var keep = state.Sources.Where(item => item.Path == InterfaceFile ||
+            item.Path == "extensions/registry.json" || InTree(item.Path, "extensions/.receipts")).ToArray();
+        File.Delete(PathFor(instance.RuntimeRoot, InterfaceFile));
+        Copy(keep, Real, instance.RuntimeRoot);
+        var database = NexusStateDatabase.CreateDebugGeneration(instance, lease);
+        DebugSimulationData.Populate(instance, database, configuration, state.Intent, PathFor(Real, "state/nexus.db"));
+        var active = Save(state with { Phase = DebugStoragePhase.Active });
+        Cancel(state.Intent);
+        return active;
+    }
+
+    private State BeginRestore(State state, Intent? requested, bool disable) => Save(state with
+    {
+        Intent = (requested ?? state.Intent) with { SourceProfile = state.Intent.TargetProfile, TargetProfile = DebugProfile.Off },
+        Phase = DebugStoragePhase.Restoring, DisableOnRestore = disable
+    });
+
+    private void Restore(State state)
+    {
+        if (!state.RestoreVerified)
+        {
+            VerifyInventory(state);
+            VerifyArchive();
+            ResetWorkspace();
+            WindowsSecretDirectory.Initialize(instance);
+            Copy(state.Sources, Real, instance.RuntimeRoot);
+            if (!state.Sources.SequenceEqual(Inventory(instance.RuntimeRoot))) throw new IOException("debug_restore_inventory_mismatch");
+            if (state.DisableOnRestore)
+            {
+                using var restored = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+                var config = restored.Read(true);
+                if (config.Settings is not { } settings) throw new IOException("debug_restore_settings_invalid");
+                RuntimeDocumentFile.Replace(PathFor(_layout.Config, "settings.json"), HostSettingsDocument.Encode(settings, false), durable: true);
+            }
+            VerifyRestored(state.DisableOnRestore);
+            state = Save(state with { RestoreVerified = true });
+        }
+        else VerifyRestored(state.DisableOnRestore);
+        DeleteTree(Real);
+        File.Delete(IntentFile);
+        File.Delete(StateFile);
+    }
+
+    private void VerifyRestored(bool disabled)
+    {
+        using var connection = OpenDatabase(_layout.Database);
+        VerifyDatabase(connection);
+        using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
+        var snapshot = config.Read(true);
+        if (snapshot.Diagnostics.Count != 0 || snapshot.DebugEnabled == disabled)
+            throw new IOException("debug_restore_configuration_invalid");
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        _ = HostSettingsRows.ReadHead(connection, transaction, config);
+        new SecretBindingManifest(instance).VerifyCurrent(connection, transaction);
+    }
+
+    private void VerifyArchive()
+    {
+        using var connection = OpenDatabase(PathFor(Real, "state/nexus.db"));
+        VerifyDatabase(connection);
+        var backup = instance with { RuntimeRoot = Real };
+        using var configuration = new RuntimeConfigStore(backup, watch: false, beforeCapture: null);
+        if (configuration.Read(true) is not { DebugEnabled: true, Diagnostics.Count: 0 })
+            throw new IOException("debug_archive_configuration_invalid");
+        new SecretBindingManifest(backup).VerifyCurrent(connection);
+    }
+
+    private void VerifyDatabase(SqliteConnection connection)
+    {
+        DatabaseInspector.VerifyIdentity(connection, instance.InstanceId, null);
+        DatabaseSchema.VerifyCatalog(connection, null);
+        if (!Equals(DatabaseConnections.Scalar(connection, "PRAGMA quick_check(1);"), "ok"))
+            throw new IOException("debug_database_integrity_failed");
+    }
+
+    private static SqliteConnection OpenDatabase(string path)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = new Uri(PhysicalPathPolicy.NormalizeWithoutLinks(path)).AbsoluteUri + "?immutable=1",
+            Mode = SqliteOpenMode.ReadOnly, Pooling = false
+        }.ToString());
+        try { connection.Open(); return connection; }
+        catch { connection.Dispose(); throw; }
+    }
+
+    private void Checkpoint()
+    {
+        using var connection = DatabaseConnections.Open(_layout.Database, readOnly: false, allowPooling: false);
+        using var command = DatabaseConnections.Command(connection, null, "PRAGMA wal_checkpoint(TRUNCATE);");
+        using var result = command.ExecuteReader();
+        if (!result.Read() || result.GetInt32(0) != 0 || result.GetInt32(1) != 0 || result.GetInt32(2) != 0)
+            throw new IOException("debug_database_checkpoint_busy");
+    }
+
+    private static bool? ReadPermission(string config, bool requireValid = true)
+    {
+        var path = PathFor(config, "settings.json");
+        if (!File.Exists(path)) return null;
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length > StrictJson.MaximumBytes)
+        {
+            if (requireValid) throw new IOException("debug_permission_invalid");
+            return null;
+        }
+        var bytes = new byte[checked((int)input.Length)];
+        input.ReadExactly(bytes);
+        try
+        {
+            using var json = StrictJson.Parse(bytes);
+            _ = HostSettingsDocument.Decode(json.RootElement, out _, out var enabled);
+            return enabled;
+        }
+        catch (Exception error) when (error is JsonException or NexusPipeline.Core.Settings.HostSettingsException)
+        {
+            if (requireValid) throw new IOException("debug_permission_invalid", error);
+            return null;
+        }
+    }
+
+    private void ResetWorkspace()
+    {
+        var subroots = Roots(instance.RuntimeRoot).ToArray();
+        foreach (var relative in subroots) _ = Inventory(instance.RuntimeRoot, [relative]);
+        foreach (var relative in subroots) DeleteTree(PathFor(instance.RuntimeRoot, relative));
+        File.Delete(PhysicalPathPolicy.NormalizeWithoutLinks(_layout.Database + "-wal"));
+        File.Delete(PhysicalPathPolicy.NormalizeWithoutLinks(_layout.Database + "-shm"));
+    }
+
+    private static void DeleteTree(string path)
+    {
+        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        else File.Delete(path);
+    }
+
+    private static Source[] Inventory(string root) => Inventory(root, Roots(root));
+
+    private static Source[] Inventory(string root, IEnumerable<string> roots)
+    {
+        var result = new List<Source>();
+        foreach (var relative in roots) Visit(relative);
+        return result.OrderBy(item => item.Path, StringComparer.Ordinal).ToArray();
+
+        void Visit(string relative)
+        {
+            var physical = PathFor(root, relative);
+            if (File.Exists(physical)) result.Add(new(relative, new FileInfo(physical).Length));
+            else if (Directory.Exists(physical))
+            {
+                result.Add(new(relative, null));
+                foreach (var child in Directory.EnumerateFileSystemEntries(physical)) Visit(relative + "/" + Path.GetFileName(child));
+            }
+        }
+    }
+
+    private static IEnumerable<string> Roots(string root) => OtherRoots.Concat(Children(root, "data", "logs"))
+        .Concat(Children(root, "data/logs", "host"));
+
+    private static IEnumerable<string> Children(string root, string relative, string except)
+    {
+        var physical = PathFor(root, relative);
+        return Directory.Exists(physical) ? Directory.EnumerateFileSystemEntries(physical).Select(Path.GetFileName)
+            .Where(name => !StringComparer.OrdinalIgnoreCase.Equals(name, except)).Select(name => relative + "/" + name) : [];
+    }
+
+    private void VerifyInventory(State state, string? root = null)
+    {
+        root ??= Real;
+        if (!Directory.Exists(root) || !state.Sources.SequenceEqual(Inventory(root))) throw new IOException("debug_archive_inventory_mismatch");
+    }
+
+    private static void Copy(IEnumerable<Source> entries, string from, string to)
+    {
+        foreach (var entry in entries)
+        {
+            var target = PathFor(to, entry.Path);
+            if (entry.Length is null) { Directory.CreateDirectory(target); continue; }
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var source = PathFor(from, entry.Path);
+            using var reader = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+            using var writer = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan);
+            reader.CopyTo(writer);
+        }
+    }
+
+    private static string PathFor(string root, string relative)
+    {
+        if (relative.Split('/').Any(part => !RuntimeFileNames.IsLeaf(part))) throw new IOException("debug_source_path_invalid");
+        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, relative));
+    }
+
+    private static bool InTree(string path, string root) => path == root || path.StartsWith(root + "/", StringComparison.Ordinal);
+
+    private void Validate(Intent intent)
+    {
+        if (intent.InstanceId != instance.InstanceId || intent.OperationId == Guid.Empty || !Enum.IsDefined(intent.SourceProfile) ||
+            !Enum.IsDefined(intent.TargetProfile) || !Enum.IsDefined(intent.SeedMode) || intent.HistoryScale is not (600 or 2000) ||
+            intent.Seed < 0 || intent.SeedMode == DebugSeedMode.Fixed && intent.Seed != FixedSeed)
+            throw new IOException("debug_intent_unrecognized");
+    }
+
+    private void Validate(State state)
+    {
+        Validate(state.Intent);
+        if (state.BackupSummary is null || state.Sources is null || !Enum.IsDefined(state.Phase) ||
+            state.RestoreVerified && state.Phase != DebugStoragePhase.Restoring ||
+            state.Sources.Any(item => item is null || item.Length < 0 || string.IsNullOrEmpty(item.Path) ||
+                !OtherRoots.Any(root => InTree(item.Path, root)) &&
+                (!item.Path.StartsWith("data/", StringComparison.Ordinal) || InTree(item.Path, "data/logs/host"))) ||
+            !state.Sources.Any(item => item is { Path: "state/nexus.db", Length: > 0 }) ||
+            !state.Sources.Any(item => item is { Path: "data/.state-receipt.json", Length: > 0 }))
+            throw new IOException("debug_state_unrecognized");
+    }
+
+    private State Save(State state)
+    {
+        Write(StateFile, state);
+        published?.Invoke(state.Phase);
+        return state;
+    }
+
+    private static T? Read<T>(string path) where T : class
+    {
+        path = PhysicalPathPolicy.NormalizeWithoutLinks(path);
+        if (!File.Exists(path)) return null;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return JsonSerializer.Deserialize<T>(stream, RuntimeDocumentFile.Json) ?? throw new IOException("debug_state_unrecognized");
+    }
+
+    private static void Write<T>(string path, T value) => RuntimeDocumentFile.Replace(path, RuntimeDocumentFile.Encode(value), durable: true);
+}

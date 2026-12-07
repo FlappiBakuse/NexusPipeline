@@ -57,7 +57,7 @@ internal static class SpecializedScriptPolicy
 
         internal ExtensionManifest ReadCurrent(string extensionId)
         {
-            var installed = _installed.ReadCurrent(extensionId);
+            var installed = _installed.ReadRuntime(extensionId);
             if (installed?.Metadata.IsInstalled != true) throw new IOException("automation_extension_missing");
             if (_verified.TryGetValue(installed.Metadata, out var listing))
             {
@@ -74,8 +74,18 @@ internal static class SpecializedScriptPolicy
         {
             var evidence = _verified.ToDictionary(item => item.Key.ExtensionId, StringComparer.Ordinal);
             foreach (var listing in evidence.Values)
+            {
+#if NEXUS_FAST_BUILD
+                if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).TryGetValue(listing.Key.ExtensionId, out var development))
+                {
+                    if (development.Evidence.Metadata != listing.Key) throw new IOException("extension_installed_evidence_changed");
+                    listing.Value.Tree.RequireNamespace(default);
+                    continue;
+                }
+#endif
                 if (ExtensionInstalledRows.ReadCurrentMetadata(connection, transaction, listing.Key.ExtensionId) != listing.Key)
                     throw new IOException("extension_installed_evidence_changed");
+            }
             var matched = new HashSet<string>(StringComparer.Ordinal);
             foreach (var script in scripts)
             {

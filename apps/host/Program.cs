@@ -1,7 +1,9 @@
 using System.Reflection;
 using NexusPipeline.Core.Extensions;
+using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Composition;
 using NexusPipeline.Host.Desktop;
+using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
 
 if (OperatingSystem.IsWindows() && args.Length > 0 && args[0] is "serve" or "control" or "--version")
@@ -45,6 +47,14 @@ if (args is ["control", .. var command])
         : await NexusPipeline.Host.Control.Cli.ControlCli.RunAsync(command);
 }
 
+#if NEXUS_FAST_BUILD
+if (args is ["maintenance-apply" or "maintenance-start" or "update-session", ..])
+{
+    Console.Error.WriteLine(NexusPipeline.Platform.Maintenance.HostUpdateService.ProductUpdatesUnavailable);
+    return 1;
+}
+#endif
+
 if (args is ["maintenance-apply", ..] && OperatingSystem.IsWindows())
     return await NexusPipeline.Host.Lifecycle.MaintenanceApplication.RunAsync(args);
 
@@ -61,6 +71,18 @@ if (args is ["--version"])
     return 0;
 }
 
+UpdateWindowIntent? debugWindow = null;
+if (OperatingSystem.IsWindows() && args is ["debug-resume", var predecessor, var creation, "serve" or "desktop",
+    "--runtime-root", var successorRoot, "--port", var successorPort, .. var windowArguments] &&
+    int.TryParse(predecessor, out var predecessorPid) && predecessorPid > 0 && long.TryParse(creation, out var createdAt) && createdAt > 0)
+{
+    if ((args[3] == "serve" && windowArguments.Length != 0) ||
+        !DebugColdRestart.TryReadWindowArguments(windowArguments, out debugWindow)) return 2;
+    try { await DebugColdRestart.WaitForPredecessorAsync(predecessorPid, createdAt); }
+    catch (IOException error) { Console.Error.WriteLine(error.Message); return 1; }
+    args = [args[3], "--runtime-root", successorRoot, "--port", successorPort];
+}
+
 if (OperatingSystem.IsWindows() && (args.Length == 5 || args.Length == 7 && args[5] == "--native-client-pid" &&
      int.TryParse(args[6], out var parsedPid) && parsedPid > 0) &&
     args is [var entry, "--runtime-root", var runtimeRoot, "--port", var portValue, ..] &&
@@ -71,7 +93,7 @@ if (OperatingSystem.IsWindows() && (args.Length == 5 || args.Length == 7 && args
     {
         int? port = portValue == "saved" ? null : int.Parse(portValue, System.Globalization.CultureInfo.InvariantCulture);
         return await NexusPipeline.Host.Desktop.DesktopStartup.RunAsync(runtimeRoot, port, args.Length == 7 ? int.Parse(args[6]) : null,
-            launchDesktop: entry == "desktop", showStartupProgress: interactiveDesktopLaunch, startupLease: null, maintenanceOrigin: null, resumeWindow: null, installationBundle: default);
+            launchDesktop: entry == "desktop", showStartupProgress: interactiveDesktopLaunch, startupLease: null, maintenanceOrigin: null, resumeWindow: debugWindow, installationBundle: default);
     }
     catch (Exception exception) when (exception is IOException or System.Text.Json.JsonException or ArgumentException or
         System.ComponentModel.Win32Exception or UnauthorizedAccessException)

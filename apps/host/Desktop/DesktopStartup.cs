@@ -1,8 +1,10 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Host.Composition;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Settings;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -53,10 +55,13 @@ internal static class DesktopStartup
         using var diagnostics = HostDiagnosticWriter.Install(instance);
         try
         {
+            var debugStorage = new DebugRuntimeCoordinator(instance);
+            var debugSession = debugStorage.PrepareBeforeStartup(lease, installationBundle is not null);
+            lease.BindDebugSession(debugSession);
             if (desktopRequested)
             {
                 progress = new(instance, PhysicalPathPolicy.RuntimeApplicationDirectory(),
-                    lease, resumeWindow, showStartupProgress);
+                    lease, resumeWindow, showStartupProgress, debugSession.IsSimulation ? debugStorage.DesktopProfile : null);
                 if (activatePending) progress.Activate();
             }
             HostRestartTarget? previous = null;
@@ -67,7 +72,7 @@ internal static class DesktopStartup
                 {
                     var result = await ApplicationHost.RunCoreAsync(previous?.Reply.Port ?? requestedPort,
                         nativeClientProcessId, lease, maintenanceOrigin, resumeWindow, installationBundle,
-                        showStartupProgress && previous is null, progress, restart);
+                        showStartupProgress && previous is null, progress, restart, debugStorage, debugSession, desktopRequested);
                     if (restart.Next is not { } next) return result;
                     lease.BeginServiceGeneration();
                     previous = next;
@@ -78,6 +83,7 @@ internal static class DesktopStartup
         }
         catch (Exception error) when (desktopRequested)
         {
+            Console.Error.WriteLine($"startup_failed {StartupProgress.Reason(error)}");
             if (progress is not null) await progress.FailAsync(error);
             else StartupProgress.ShowFailure(StartupProgress.Reason(error), error.HResult, instance.RuntimeRoot);
             return 1;

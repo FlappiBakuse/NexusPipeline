@@ -80,9 +80,11 @@ internal static class WindowsDataProtection
 [SupportedOSPlatform("windows")]
 internal static class WindowsSecretDirectory
 {
-    internal static void Initialize(RuntimeInstance instance)
+    internal static void Initialize(RuntimeInstance instance) => Protect(Path.Combine(instance.RuntimeRoot, "secrets"));
+
+    internal static void Protect(string directory)
     {
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, "secrets"));
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(directory);
         Directory.CreateDirectory(path);
         using var held = StableDirectoryLease.Acquire(path);
         using var identity = WindowsIdentity.GetCurrent();

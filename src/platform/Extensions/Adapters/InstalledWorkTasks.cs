@@ -1,12 +1,14 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Extensibility.Scheduling;
 using NexusPipeline.Platform.Scheduling;
+using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledWorkTasks(InstalledExtensionConsumption consumption, PersistentScheduleService scheduling,
-    ExtensionScope scope, bool allowed) : IWorkTasks
+    ExtensionScope scope, InstanceLease lease, bool allowed) : IWorkTasks
 {
     public async ValueTask<WorkTaskSnapshot> ReadAsync(string providerId, IReadOnlyList<Guid> taskIds, CancellationToken cancellationToken)
     {
@@ -45,6 +47,7 @@ internal sealed class InstalledWorkTasks(InstalledExtensionConsumption consumpti
 
     public async ValueTask<ManualRunReceipt> RunAsync(string providerId, Guid taskId, long expectedRevision, CancellationToken cancellationToken)
     {
+        lease.RequireReal();
         Require();
         using var use = await consumption.BeginAsync(cancellationToken).ConfigureAwait(false);
         if (consumption.FrontendOperationId is not { } operation || consumption.ClientId is not { } clientId)

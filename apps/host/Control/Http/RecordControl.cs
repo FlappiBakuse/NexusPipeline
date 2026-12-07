@@ -176,7 +176,8 @@ internal sealed class RecordSummaryControl(ControlAuthentication authority, Reco
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExecutionReportControl(ControlAuthentication authority, ExecutionLogReader reader)
+internal sealed class ExecutionReportControl(ControlAuthentication authority, ExecutionLogReader reader,
+    DebugRunningProjection? running)
 {
     internal void Map(WebApplication app)
     {
@@ -184,7 +185,8 @@ internal sealed class ExecutionReportControl(ControlAuthentication authority, Ex
         {
             _ = authority.Require(context, ControlCapability.RecordsRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            return Results.Json(reader.ReadArchivedReport(ControlQueryValues.Id(runId), ControlQueryValues.Id(attemptId)), NotificationUseCases.Json);
+            var run = ControlQueryValues.Id(runId); var attempt = ControlQueryValues.Id(attemptId);
+            return Results.Json(running?.Find(run, attempt) ?? reader.ReadArchivedReport(run, attempt), NotificationUseCases.Json);
         });
     }
 }

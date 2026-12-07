@@ -17,6 +17,7 @@ internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpd
         app.MapGet("/control/v1/maintenance/feed/{channel}", (HttpContext context, string channel) =>
         {
             _ = authority.Require(context, ControlCapability.MaintenanceRead); Query(context);
+            HostMaintenanceController.RequireProductUpdates();
             var feed = updates.ReadCached(Channel(channel));
             // An empty cache still needs a JSON body for the strict control client.
             return feed is null ? (IResult)Results.Text("null", "application/json")
@@ -25,12 +26,14 @@ internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpd
         app.MapPost("/control/v1/maintenance/feed/{channel}/refresh", async (HttpContext context, string channel) =>
         {
             var request = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context); Empty(context);
+            HostMaintenanceController.RequireProductUpdates();
             return Results.Json(await updates.RefreshAsync(request.SubjectId, Channel(channel), context.RequestAborted),
                 NotificationUseCases.Json);
         });
         app.MapPost("/control/v1/maintenance/prepare", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
+            HostMaintenanceController.RequireProductUpdates();
             using var body = await ControlRequestBody.ReadAsync(context, 2097152);
             body.RequireSchema(contracts, "control-maintenance-prepare.schema.json");
             return Results.Json(await updates.PrepareAsync(Parse(body.Root, request.SubjectId), context.RequestAborted, null),

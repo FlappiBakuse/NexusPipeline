@@ -79,6 +79,7 @@ internal sealed class ExecutionUseCases(ExecutionAdmissionService admission, Exe
         ExecutionSelectionRequest selection)
     {
         request.Require(ControlCapability.ExecutionStart);
+        admission.RequireReal();
         if (request.Origin != ControlOrigin.Local) return control.Start(operationId, request.SubjectId, selection, DateTimeOffset.UtcNow);
         var accepted = localAuthorization.StartLocal(admission, operationId, request.SubjectId, selection, DateTimeOffset.UtcNow);
         return control.DescribeAccepted(accepted, request.SubjectId);

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
@@ -132,6 +133,7 @@ public sealed class HostSettingsService
     private IReadOnlyList<ResourceClaim> SaveClaims(HostSettingsChange change)
     {
         var source = _store.ReadRevision(change.ExpectedRevision);
+        if (source.Values.AutoStart != change.Values.AutoStart) _instanceLease.RequireReal();
         HostSettingsPolicy.Validate(change.Values);
         var preferencesOnly = source.Values == (change.Values with { Extensions = source.Values.Extensions });
         var claims = new List<ResourceClaim>

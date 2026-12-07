@@ -81,7 +81,7 @@ public sealed class InstalledPortFactory
         return new(
             schedules is null ? unavailable : new InstalledSchedulePort(source, consumption, schedules, _dependencies.Scheduling!, scope),
             secrets is null ? unavailable : new InstalledSecretPort(consumption, secrets),
-            notifications is null ? unavailable : new InstalledNotificationPort(consumption, notifications),
+            notifications is null || _lease.IsSimulation ? unavailable : new InstalledNotificationPort(consumption, notifications),
             previews is null ? unavailable : new InstalledMediaPort(source, consumption, previews),
             screenshots is null ? unavailable : new InstalledScreenshotPort(consumption, screenshots),
             source.CaptureAssets(scope, consumption, files),
@@ -101,7 +101,7 @@ public sealed class InstalledPortFactory
             new InstalledNotificationTargets(consumption,
                 new NotificationCatalogService(_instance, _database, _lease, _resources, _recovery, _contracts, null),
                 manifest.Capabilities.Contains("notification.submit", StringComparer.Ordinal)),
-            _dependencies.Scheduling is null ? null : new InstalledWorkTasks(consumption, _dependencies.Scheduling, scope,
+            _dependencies.Scheduling is null ? null : new InstalledWorkTasks(consumption, _dependencies.Scheduling, scope, _lease,
                 manifest.Capabilities.Contains("schedule.register", StringComparer.Ordinal)),
             effects, new InstalledCompilerPort(source, consumption, scope, _activator.Compilers, manifest),
             new InstalledEmulatorPort(source, consumption, scope, _activator.Emulators, manifest));

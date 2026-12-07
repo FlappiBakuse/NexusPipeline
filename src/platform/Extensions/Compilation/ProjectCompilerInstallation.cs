@@ -17,6 +17,9 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     private readonly object _runtime;
     private readonly RuntimeInstance _instance;
     private readonly byte[] _manifest;
+#if NEXUS_FAST_BUILD
+    private readonly FastExtensionPayload? _development;
+#endif
     internal ExtensionInstalledMetadata Metadata { get; }
     internal ExtensionManifest Manifest { get; }
     internal BlobReference ManifestContent { get; }
@@ -25,17 +28,20 @@ internal sealed class ProjectCompilerInstallation : IDisposable
         PayloadApplyRoots roots, ExtensionActivator activator, string extensionId)
     {
         _instance = instance; _evidence = new(instance, database, contracts, roots); _activator = activator;
-        var installed = _evidence.ReadCurrent(extensionId) ?? throw Invalid();
+#if NEXUS_FAST_BUILD
+        _development = FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).GetValueOrDefault(extensionId);
+#endif
+        var installed = _evidence.ReadRuntime(extensionId) ?? throw Invalid();
         Metadata = installed.Metadata;
         if (!Metadata.IsInstalled) throw Invalid();
         _runtime = activator.RequirePublishedRuntime(extensionId);
-        _held = TreeReadLease.AcquireMetadata(installed.Footprint.TargetPath, installed.Footprint.ParentIdentity, installed.Footprint.Payload);
+        _held = TreeReadLease.AcquireMetadata(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         try
         {
-            var entry = installed.Footprint.Payload.Snapshot.Entries.Single(item => item.RelativePath == "manifest.json");
+            var entry = installed.Tree.Snapshot.Entries.Single(item => item.RelativePath == "manifest.json");
             if (entry.Sha256 != Metadata.Package.ManifestSha256 || entry.SizeBytes is < 1 or > 262144) throw Invalid();
             ManifestContent = new($"blobs/content/{entry.Sha256}.bin", entry.SizeBytes, entry.Sha256!);
-            _manifest = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.Footprint.TargetPath, "manifest.json")));
+            _manifest = File.ReadAllBytes(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(installed.TargetPath, "manifest.json")));
             if (_manifest.LongLength != entry.SizeBytes || Convert.ToHexStringLower(SHA256.HashData(_manifest)) != entry.Sha256) throw Invalid();
             Manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(_manifest, extensionId);
             RequireCurrent();
@@ -47,6 +53,9 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     {
         RequireCurrent();
         if (blobs.Instance != _instance) throw Invalid();
+#if NEXUS_FAST_BUILD
+        _development?.PersistFootprint(blobs);
+#endif
         var reference = blobs.PersistContent(_manifest, cancellation);
         if (reference != ManifestContent) throw Invalid();
         return reference;
@@ -55,7 +64,7 @@ internal sealed class ProjectCompilerInstallation : IDisposable
     internal void RequireCurrent()
     {
         RequireActive();
-        if (_evidence.ReadCurrent(Metadata.ExtensionId)?.Metadata != Metadata) throw Invalid();
+        if (_evidence.ReadRuntime(Metadata.ExtensionId)?.Metadata != Metadata) throw Invalid();
     }
 
     internal void RequireActive()

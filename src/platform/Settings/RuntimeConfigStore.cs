@@ -23,6 +23,7 @@ internal sealed record RuntimeConfigSnapshot(string Revision, IReadOnlyDictionar
     internal IReadOnlyDictionary<string, string> JudgementSources { get; init; } = new Dictionary<string, string>();
     internal AutomationConfigStore.Definitions? Automation { get; init; }
     internal HostSettings? Settings { get; init; }
+    internal bool DebugEnabled { get; init; }
 }
 
 internal sealed class RuntimeConfigConflictException() : IOException("config_revision_conflict_refresh_or_overwrite");
@@ -85,7 +86,7 @@ internal sealed class RuntimeConfigStore : IDisposable
         catch { watcher.Dispose(); throw; }
     }
 
-    internal void Initialize()
+    internal void Initialize(byte[]? settingsBytes = null)
     {
         lock (_gate)
         {
@@ -93,7 +94,7 @@ internal sealed class RuntimeConfigStore : IDisposable
                 return;
             var defaults = Names.ToDictionary(name => name, name => name switch
             {
-                "settings.json" => RuntimeDocumentFile.Encode(HostSettings.Default),
+                "settings.json" => settingsBytes ?? RuntimeDocumentFile.Encode(HostSettings.Default),
                 "interface.json" => InterfacePreferences.InitialBytes(_instance.InstanceId),
                 NotificationConfigDocument.FileName => RuntimeDocumentFile.Encode(NotificationConfigDocument.Empty),
                 "emulators.json" => RuntimeDocumentFile.Encode(AutomationConfigStore.EmulatorDocument.Empty),
@@ -128,7 +129,11 @@ internal sealed class RuntimeConfigStore : IDisposable
 
     internal RuntimeConfigSnapshot Save(string expectedRevision, IReadOnlyDictionary<string, JsonElement> changes, bool overwrite)
     {
-        return Save(expectedRevision, changes.ToDictionary(pair => pair.Key, pair => (byte[]?)RuntimeDocumentFile.Encode(pair.Value), StringComparer.Ordinal), overwrite, default, null, false);
+        if (changes.TryGetValue(HostSettingsDocument.FileName, out var settings) &&
+            settings.ValueKind == JsonValueKind.Object && settings.TryGetProperty("debug", out _))
+            throw new RuntimeConfigValidationException([new(HostSettingsDocument.FileName, 1, "settings_debug_disk_only", "debug")]);
+        return Save(expectedRevision, changes.ToDictionary(pair => pair.Key, pair => (byte[]?)RuntimeDocumentFile.Encode(pair.Value),
+            StringComparer.Ordinal), overwrite, default, null, false, preserveDebug: true);
     }
 
     internal void PrepareInside(SqliteConnection connection, SqliteTransaction transaction, string expectedRevision,
@@ -171,7 +176,7 @@ internal sealed class RuntimeConfigStore : IDisposable
     }
 
     internal RuntimeConfigSnapshot Save(string expectedRevision, Dictionary<string, byte[]?> changes, bool overwrite,
-        Guid? publicationId, Action? commit, bool notificationPublication)
+        Guid? publicationId, Action? commit, bool notificationPublication, bool preserveDebug = false)
     {
         if (changes.Count is 0 or > 8201 || changes.Any(pair => !IsTarget(pair.Key) || pair.Value is null && !IsJudgementTarget(pair.Key)) ||
             (publicationId is null) != (commit is null)) throw new ArgumentException("config_targets_invalid");
@@ -180,6 +185,12 @@ internal sealed class RuntimeConfigStore : IDisposable
             var current = Inspect(out var before);
             if (current.Diagnostics.Any(item => item.FileName == PendingFile)) throw new IOException("config_commit_pending");
             if (!overwrite && current.Revision != expectedRevision) throw new RuntimeConfigConflictException();
+            if (preserveDebug && current.DebugEnabled && changes.GetValueOrDefault(HostSettingsDocument.FileName) is { } settingsBytes)
+            {
+                using var settings = StrictJson.Parse(settingsBytes);
+                if (settings.RootElement.ValueKind == JsonValueKind.Object)
+                    changes[HostSettingsDocument.FileName] = HostSettingsDocument.WithDebug(settings.RootElement);
+            }
             var candidate = before.ToDictionary(pair => pair.Key, pair => pair.Value.Bytes, StringComparer.Ordinal);
             foreach (var (name, bytes) in changes)
             {
@@ -189,7 +200,7 @@ internal sealed class RuntimeConfigStore : IDisposable
                 else candidate[name] = bytes;
             }
             var diagnostics = ConfigDocuments.Parse(candidate.Where(pair => !IsJudgementTarget(pair.Key)).ToDictionary(),
-                _instance.InstanceId, out _, out var automation, out _).ToList();
+                _instance.InstanceId, out _, out var automation, out _, out _).ToList();
             _ = ReadJudgements(automation, name => candidate.TryGetValue(name, out var bytes) ? bytes :
                 changes.ContainsKey(name) ? null : ReadFile(PathFor(name), JudgementDocument.MaximumBytes)?.Bytes, diagnostics);
             if (diagnostics.Any(item => changes.ContainsKey(item.FileName) || !current.Diagnostics.Contains(item)))
@@ -224,8 +235,9 @@ internal sealed class RuntimeConfigStore : IDisposable
         if (_documents?.Revision != documentVersion || errors.Count != 0)
         {
             errors.AddRange(ConfigDocuments.Parse(contents.ToDictionary(pair => pair.Key, pair => pair.Value.Bytes, StringComparer.Ordinal),
-                _instance.InstanceId, out var files, out var automation, out var settings));
-            _documents = new(documentVersion, files, errors.ToArray()) { Automation = automation, Settings = settings };
+                _instance.InstanceId, out var files, out var automation, out var settings, out var debugEnabled));
+            _documents = new(documentVersion, files, errors.ToArray())
+                { Automation = automation, Settings = settings, DebugEnabled = debugEnabled };
         }
         var documents = _documents;
         errors = new(documents.Diagnostics);
@@ -493,7 +505,7 @@ internal static class RuntimeStorage
         lease.VerifyHeld(instance);
         var layout = new RuntimeLayout(instance);
         WindowsSecretDirectory.Initialize(instance);
-        layout.CreateUserDirectories();
+        layout.CreateUserDirectories(lease.IsSimulation ? Path.Combine(instance.RuntimeRoot, "debug-backup", "desktop-profile") : null);
         var state = lease.OpenState();
         try { new NexusPipeline.Platform.Security.SecretBindingManifest(instance).Reconcile(state, (file, code) => state.RecordStorageDiagnostic(file, code, null)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)

@@ -27,6 +27,9 @@ internal sealed class ExtensionRegistryRecovery(RuntimeInstance instance, NexusS
             runtime.Catalog, runtime.Activator, transport, null);
         foreach (var entry in entries.OrderBy(item => item.Package.Catalog?.Identity.Sequence ?? 0))
         {
+#if NEXUS_FAST_BUILD
+            if (runtime.OwnsDevelopment(entry.ExtensionId)) continue;
+#endif
             if (database.ExtensionRecoveryBlocked(entry.ExtensionId))
             {
                 failed(entry.ExtensionId, "extension_asset_recovery_unverified");

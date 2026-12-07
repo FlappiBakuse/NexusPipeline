@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Maintenance;
 using System.Collections.Concurrent;
 using System.Runtime.Versioning;
@@ -85,6 +86,7 @@ public sealed class ConfigurationEditController : IDisposable
     private async Task<ConfigurationEditStatus> BeginAsync(Guid sessionId, string subject, ConfigurationEditRequest request,
         DateTimeOffset acceptedAt, BindingEditorSession? owner, Func<ConfigurationTarget, FileTreeSnapshot, FileTreeSnapshot>? initialize)
     {
+        _instanceLease.RequireReal();
         request = ConfigurationEditPolicy.Freeze(request);
         if (request.Editor is null || request.Targets.Any(target => target.WritePolicy is null))
             throw new ConfigurationException("configuration_editor_declaration_required");
@@ -156,6 +158,7 @@ public sealed class ConfigurationEditController : IDisposable
 
     public async Task<ConfigurationBatchResult> SaveAsync(Guid operationId, string subject, Guid sessionId, long expectedSessionRevision, DateTimeOffset acceptedAt)
     {
+        _instanceLease.RequireReal();
         ValidateFinish(operationId, subject, sessionId, expectedSessionRevision);
         var state = GetSession(sessionId); await state.Gate.WaitAsync().ConfigureAwait(false);
         try
@@ -268,6 +271,7 @@ public sealed class ConfigurationEditController : IDisposable
     public async Task<BindingEditorSave> SaveBindingAsync(Guid operationId, string subject, Guid sessionId, long revision,
         string? confirmedCandidateId, DateTimeOffset acceptedAt)
     {
+        _instanceLease.RequireReal();
         ValidateFinish(operationId, subject, sessionId, revision);
         var session = Required(sessionId, subject);
         if (!session.IsDraft && !IsBindingProfile(session))

@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Maintenance;
@@ -44,6 +45,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusState
         Action authorize, CancellationToken cancellation)
     {
         authorize();
+        lease.RequireReal();
         var catalog = ReadCatalog(revision);
         var selected = rootIds.Select(id => catalog.Roots.SingleOrDefault(value => value.Id == id)
             ?? throw new IOException("emulator_root_missing")).ToArray();

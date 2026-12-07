@@ -1,4 +1,5 @@
 using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Composition;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -29,6 +30,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
     private readonly BlobReference _physical;
     private readonly byte[] _manifest;
     private readonly InstalledActivationOrigin? _installedOrigin;
+#if NEXUS_FAST_BUILD
+    private readonly FastExtensionPayload? _development;
+#endif
     private readonly ImmutableArray<FileTreeEntry> _files;
     private readonly ArchivedFileTree _runtimeTree;
     private readonly BlobReference _archive;
@@ -115,6 +119,45 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
         catch { held?.Dispose(); borrow.Dispose(); throw; }
     }
 
+#if NEXUS_FAST_BUILD
+    private PreparedExtensionActivation(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+        ContractReader contracts, PayloadApplyRoots roots, ResourceOperationLease root, ResourceOperationBorrow borrow,
+        ExtensionActivator.ApplyReservation inventory, FastExtensionPayload payload, TreeReadLease tree, CancellationToken cancellation)
+    {
+        _instance = instance; _database = database; _lease = lease; _contracts = contracts; _roots = roots;
+        _root = root; _borrow = borrow; _inventory = inventory; _development = payload;
+        _acceptedCancellation = cancellation;
+        var evidence = payload.Evidence;
+        ExtensionId = evidence.Metadata.ExtensionId; TargetPath = evidence.TargetPath; JournalId = evidence.Metadata.JournalId;
+        Source = _originalPlan = _physical = evidence.Metadata.Footprint;
+        _archive = payload.IndexProof; _manifest = payload.ReadManifest(); _runtimeTree = evidence.Tree;
+        _files = _runtimeTree.Snapshot.Entries.Where(item => item.Kind == FileObjectKind.File).ToImmutableArray();
+        _trees = new(tree, TargetPath, evidence.ParentIdentity, _runtimeTree, _archive);
+    }
+
+    internal static PreparedExtensionActivation PrepareDevelopment(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+        ContractReader contracts, PayloadApplyRoots roots, ResourceOperationLease root, ExtensionActivator.ApplyReservation inventory,
+        FastExtensionPayload payload, CancellationToken cancellation)
+    {
+        var borrow = inventory.BorrowForActivation(root);
+        TreeReadLease? held = null;
+        try
+        {
+            held = payload.Hold();
+            return new(instance, database, lease, contracts, roots, root, borrow, inventory, payload, held, cancellation);
+        }
+        catch { held?.Dispose(); borrow.Dispose(); throw; }
+    }
+
+    private bool RequireDevelopment()
+    {
+        if (_development is not { } payload) return false;
+        RequireLifetime();
+        if ((_lease.IsSimulation && !DebugExtensionFixtures.MayActivate(ExtensionId)) || !payload.Enabled(_database)) throw Invalid();
+        return true;
+    }
+#endif
+
     internal ExtensionManifest ReadManifest() => new ExtensionManifestAdmission(_contracts)
         .ReadCurrent(ReadManifestBytes(), ExtensionId);
     internal byte[] ReadManifestBytes() { RequireLifetime(); return _manifest.ToArray(); }
@@ -144,6 +187,13 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
 
     internal ReadProviderPackage ReadPackageInputs(List<IDisposable> held)
     {
+#if NEXUS_FAST_BUILD
+        if (RequireDevelopment())
+        {
+            held.Add(_trees.Borrow());
+            return _development!.ReadProviderInputs(held);
+        }
+#endif
         using var paths = _installedOrigin?.ProtectPaths() ?? DirectoryAttributeScope.Hold(_instance);
         RequireLifetime();
         return _trees.ReadPackage(_instance, ExtensionId, _manifest, _contracts, held);
@@ -171,6 +221,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
 
     internal void RequireBeforeCallback()
     {
+#if NEXUS_FAST_BUILD
+        if (RequireDevelopment()) return;
+#endif
         var bound = RequireApplied();
         if (_installedOrigin is null && bound.Preparation is not null) throw Invalid();
     }
@@ -178,6 +231,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
     internal void RequireForPreparation(Guid activationId)
     {
         if (activationId == Guid.Empty) throw Invalid();
+#if NEXUS_FAST_BUILD
+        if (RequireDevelopment()) return;
+#endif
         var bound = RequireApplied();
         if (_installedOrigin is null && bound.Preparation is not null && bound.Preparation.ActivationId != activationId) throw Invalid();
     }
@@ -191,6 +247,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
 
     internal void RequireForInstalledPublication()
     {
+#if NEXUS_FAST_BUILD
+        if (RequireDevelopment()) return;
+#endif
         if (_installedOrigin is null) throw Invalid();
         _ = RequireApplied();
     }
@@ -218,6 +277,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
             if (_consumption is not null) return _consumption;
             var facts = new InstalledConsumptionFacts(_instance, _database, _lease, _contracts, _roots, _originalPlan,
                 Source, _physical, JournalId, scope.ActivationId, ExtensionId, _installedOrigin is not null);
+#if NEXUS_FAST_BUILD
+            facts.Development = _development;
+#endif
             scope.OwnAsync(facts).GetAwaiter().GetResult();
             return _consumption = facts;
         }
@@ -234,10 +296,14 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
         Observe(callback);
     }
 
-    internal BoundExtensionPayload AcceptCommitted(ExtensionScope scope)
+    internal BoundExtensionPayload? AcceptCommitted(ExtensionScope scope)
     {
         _inventory.RequireCandidate(scope); RequireOwnerHeld();
+#if NEXUS_FAST_BUILD
+        var bound = RequireDevelopment() ? null : RequireCommitted(scope.ActivationId);
+#else
         var bound = RequireCommitted(scope.ActivationId);
+#endif
         lock (_gate)
         {
             if (_dispose is not null || !ReferenceEquals(_scope, scope) ||
@@ -297,6 +363,9 @@ internal sealed class PreparedExtensionActivation : IAsyncDisposable
 
     internal FailedCallback? CaptureFailedCallback()
     {
+#if NEXUS_FAST_BUILD
+        if (_development is not null) return null;
+#endif
         ExtensionScope scope;
         lock (_gate)
         {

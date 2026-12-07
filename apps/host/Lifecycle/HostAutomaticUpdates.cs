@@ -53,6 +53,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 
     internal async Task<bool> ApplyStartupAsync()
     {
+        if (!HostMaintenanceController.ProductUpdatesAvailable) return false;
         try
         {
             if (await ApplyPendingAsync(true)) return true;
@@ -70,6 +71,7 @@ internal sealed class HostAutomaticUpdates : IAsyncDisposable
 
     internal void Start(bool applyStartup)
     {
+        if (!HostMaintenanceController.ProductUpdatesAvailable) return;
         if (_loop is not null) throw new InvalidOperationException("automatic_updates_already_started");
         _loop = RunAsync(applyStartup);
     }

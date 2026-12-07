@@ -28,6 +28,10 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
     private readonly InstalledActivationService _activation;
     private readonly ExtensionFileReconciliation _files;
     private readonly InstalledExtensionFileProtection _fileProtection = new();
+#if NEXUS_FAST_BUILD
+    private readonly IReadOnlyDictionary<string, FastExtensionPayload> _development;
+    internal bool OwnsDevelopment(string id) => _development.ContainsKey(id);
+#endif
     private readonly Dictionary<string, string> _failures = new(StringComparer.Ordinal);
     private FileSystemWatcher? _watcher;
     private long _listingChanges;
@@ -54,6 +58,9 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
             !resources.UsesRecoveryIndex(recovery)) throw new IOException("extension_runtime_instance_unbound");
         _instance = instance; _database = database; _lease = lease; _contracts = contracts;
         _roots = roots; _resources = resources; _recovery = recovery;
+#if NEXUS_FAST_BUILD
+        _development = FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts);
+#endif
         Activator = new(contracts, lease, resources, providers) { InstalledFiles = _fileProtection };
         Activator.PublishedChanged += InvalidateListing;
         _files = new(instance, database, lease, contracts, roots, resources, recovery, Activator);
@@ -111,19 +118,30 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         using var reads = DatabaseReadScope.Hold(_database.DatabasePath);
         using var paths = DirectoryAttributeScope.Hold(_instance);
         var settings = new HostSettingsStore(_database).Read();
+        var profile = _lease.ActiveDebugProfile;
+        var project = DebugSimulationExtensions.ProjectsStates(profile);
         var active = Activator.ReadPublishedScopes().ToDictionary(item => item.ExtensionId, StringComparer.Ordinal);
         var result = new List<ExtensionRuntimeState>();
+#if NEXUS_FAST_BUILD
+        foreach (var payload in _development.Values)
+            result.Add(ReadDevelopmentState(payload, settings.Values.Extensions, active.GetValueOrDefault(payload.Manifest.ExtensionId)?.ActivationId));
+#endif
         foreach (var id in ExtensionInstalledRows.ReadIds(_database, false))
         {
+#if NEXUS_FAST_BUILD
+            if (_development.ContainsKey(id)) continue;
+#endif
             var saved = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(id)
                 ?? throw new IOException("extension_runtime_installation_missing");
             var desired = settings.Values.Extensions.SingleOrDefault(item => item.ExtensionId == id)?.Enabled == true;
             string? failure;
             lock (_gate) _failures.TryGetValue(id, out failure);
             if (desired && saved.Metadata.IsInstalled && !HasReleaseTrust && saved.Operation.Source.Package?.Catalog is not null) failure = "extension_release_trust_unprovisioned";
-            var physicalFailure = ExtensionFileReconciliation.Observe(saved);
+            var physicalFailure = project ? null : ExtensionFileReconciliation.Observe(saved);
             NexusPipeline.Extensibility.Protocol.ExtensionManifest? manifest = null;
-            if (saved.Metadata.IsInstalled)
+            if (saved.Metadata.IsInstalled && project)
+                manifest = ExtensionDetailsReader.ReadArchivedListing(_instance, saved, _contracts);
+            else if (saved.Metadata.IsInstalled)
             {
                 try
                 {
@@ -137,6 +155,8 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
                 }
             }
             failure = physicalFailure ?? failure;
+            if (desired && saved.Metadata.IsInstalled && _lease.IsSimulation && !DebugExtensionFixtures.MayActivate(id) && failure is null)
+                failure = DebugSimulationExtensions.ReadOnly;
             if (!saved.Metadata.IsInstalled) failure = null;
             result.Add(new(id, saved.Metadata.Revision, saved.Metadata.IsInstalled, desired,
                 active.TryGetValue(id, out var scope) ? scope.ActivationId : null, failure)
@@ -144,8 +164,89 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
                     Capabilities = manifest?.Capabilities ?? [], IsUnofficial = saved.Operation.Source.Package?.LocalApproval is not null, Metadata = ExtensionListingMetadata.Read(_database, saved,
                         ExtensionMetadataReader.Read(manifest?.Metadata)) });
         }
-        return result.AsReadOnly();
+        return DebugSimulationExtensions.Project(profile, result.AsReadOnly());
     }
+
+#if NEXUS_FAST_BUILD
+    private ExtensionRuntimeState ReadDevelopmentState(FastExtensionPayload payload,
+        IReadOnlyList<NexusPipeline.Core.Settings.ExtensionPreference> preferences, Guid? activation)
+    {
+        var manifest = payload.Manifest;
+        var id = manifest.ExtensionId;
+        var desired = preferences.SingleOrDefault(item => item.ExtensionId == id)?.Enabled ?? true;
+        string? failure;
+        lock (_gate) _failures.TryGetValue(id, out failure);
+        if (desired && _lease.IsSimulation && !DebugExtensionFixtures.MayActivate(id))
+            failure = DebugSimulationExtensions.ReadOnly;
+        return new(id, payload.Evidence.Metadata.Revision, true, desired, activation, failure)
+        {
+            PackageVersion = manifest.PackageVersion, Kind = manifest.Kind, ArtifactName = manifest.ArtifactName,
+            Capabilities = manifest.Capabilities, IsUnofficial = true, Metadata = ExtensionMetadataReader.Read(manifest.Metadata)
+        };
+    }
+
+    private static IReadOnlyList<ResourceClaim> DevelopmentClaims(string id) =>
+        [new("extension:" + id, ResourceClaimMode.Mutation), new("settings:host", ResourceClaimMode.Reference)];
+
+    private async ValueTask ActivateDevelopmentAsync(ResourceOperationLease root,
+        ExtensionActivator.ApplyReservation inventory, FastExtensionPayload payload, CancellationToken cancellation)
+    {
+        await using var source = PreparedExtensionActivation.PrepareDevelopment(_instance, _database, _lease, _contracts,
+            _roots, root, inventory, payload, cancellation);
+        await using var activation = await inventory.PrepareCandidateAsync(source).ConfigureAwait(false);
+        activation.PublishInstalled();
+        activation.CompleteDevelopment();
+    }
+
+    private async Task<ExtensionRuntimeState> ReconcileDevelopmentAsync(FastExtensionPayload payload,
+        ExtensionRuntimeSelection selection, CancellationToken cancellation)
+    {
+        var id = selection.ExtensionId;
+        using var root = await ReservePreferenceAsync(DevelopmentClaims(id), cancellation).ConfigureAwait(false);
+        var intent = new HostSettingsStore(_database).Read();
+        if (selection.ExpectedInstalledRevision != payload.Evidence.Metadata.Revision ||
+            selection.ExpectedSettingsRevision != intent.Revision)
+            throw new IOException("extension_runtime_revision_conflict");
+        var desired = intent.Values.Extensions.SingleOrDefault(item => item.ExtensionId == id)?.Enabled ?? true;
+        if (desired && Activator.ReadPublishedScopes().Any(item => item.ExtensionId == id))
+            return ReadStates().Single(item => item.ExtensionId == id);
+        using var inventory = await Activator.ReserveForApplyAsync(root, id, cancellation, false).ConfigureAwait(false);
+        try
+        {
+            if (desired) await ActivateDevelopmentAsync(root, inventory, payload, cancellation).ConfigureAwait(false);
+            SetFailure(id, null);
+        }
+        catch
+        {
+            SetFailure(id, "extension_preference_activation_failed");
+            throw;
+        }
+        return ReadStates().Single(item => item.ExtensionId == id);
+    }
+
+    private async Task StartDevelopmentAsync(CancellationToken cancellation)
+    {
+        var selected = _development.Values.Where(payload => (!_lease.IsSimulation ||
+            DebugExtensionFixtures.MayActivate(payload.Manifest.ExtensionId)) && payload.Enabled(_database));
+        await Parallel.ForEachAsync(selected, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellation },
+            async (payload, token) =>
+            {
+                var id = payload.Manifest.ExtensionId;
+                try
+                {
+                    using var root = await ReservePreferenceAsync(DevelopmentClaims(id), token).ConfigureAwait(false);
+                    using var inventory = await Activator.ReserveForApplyAsync(root, id, token, false).ConfigureAwait(false);
+                    await ActivateDevelopmentAsync(root, inventory, payload, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"fast_extension_activation_failed {id} {error.GetType().Name} {error.HResult}");
+                    SetFailure(id, "extension_startup_activation_failed");
+                }
+            }).ConfigureAwait(false);
+    }
+#endif
 
     public Task ReconcileFilesAsync(CancellationToken cancellation) => ReconcileFilesAsync(cancellation, force: true);
 
@@ -200,12 +301,17 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         CancellationToken acceptedHostCancellation)
     {
         ArgumentNullException.ThrowIfNull(selection); ExtensionIdentifiers.Require(selection.ExtensionId);
+        if (!DebugExtensionFixtures.MayActivate(selection.ExtensionId)) _lease.RequireReal();
         if (selection.ExpectedInstalledRevision is < 1 or > 9007199254740991 ||
             selection.ExpectedSettingsRevision is < 0 or > 9007199254740991)
             throw new ArgumentException("extension_runtime_selection_invalid");
         _lease.VerifyHeld(_instance); acceptedHostCancellation.ThrowIfCancellationRequested();
         lock (_gate) if (_stopping) throw new IOException("extension_runtime_stopping");
-        await ReconcileFilesAsync(acceptedHostCancellation).ConfigureAwait(false);
+#if NEXUS_FAST_BUILD
+        if (_development.TryGetValue(selection.ExtensionId, out var payload))
+            return await ReconcileDevelopmentAsync(payload, selection, acceptedHostCancellation).ConfigureAwait(false);
+#endif
+        if (!_lease.IsSimulation) await ReconcileFilesAsync(acceptedHostCancellation).ConfigureAwait(false);
         ExtensionProjectionPublication.PublishIfDirty(_instance, _database, _lease, _contracts, _roots, _resources, _recovery);
         var installed = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots).ReadCurrent(selection.ExtensionId)
             ?? throw new IOException("extension_not_installed");
@@ -265,19 +371,30 @@ public sealed class ExtensionRuntimeLifecycle : IExtensionRuntimeLifecycle, IAsy
         await Task.Yield();
         cancellationToken.ThrowIfCancellationRequested();
         ExtensionProjectionPublication.PublishIfDirty(_instance, _database, _lease, _contracts, _roots, _resources, _recovery);
-        await new ExtensionRegistryRecovery(_instance, _database, _lease, _contracts, _roots, _resources, _recovery, this)
-            .RestoreAsync(cancellationToken, SetFailure).ConfigureAwait(false);
-        await ReconcileFilesAsync(cancellationToken).ConfigureAwait(false);
+        if (!_lease.IsSimulation)
+        {
+            await new ExtensionRegistryRecovery(_instance, _database, _lease, _contracts, _roots, _resources, _recovery, this)
+                .RestoreAsync(cancellationToken, SetFailure).ConfigureAwait(false);
+            await ReconcileFilesAsync(cancellationToken).ConfigureAwait(false);
+        }
         var evidence = new ExtensionInstalledEvidence(_instance, _database, _contracts, _roots);
         foreach (var id in ExtensionInstalledRows.ReadIds(_database, installedOnly: true))
         {
+#if NEXUS_FAST_BUILD
+            if (_development.ContainsKey(id)) continue;
+#endif
             cancellationToken.ThrowIfCancellationRequested();
             try { if (evidence.ReadCurrent(id) is { } installed) _fileProtection.ProtectExisting(installed); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             { SetFailure(id, "extension_file_protection_failed"); }
         }
         var published = Activator.ReadPublishedScopes().Select(scope => scope.ExtensionId).ToHashSet(StringComparer.Ordinal);
-        var selected = ReadEnabledInstallations().Where(id => !published.Contains(id) && !_database.ExtensionRecoveryBlocked(id));
+        var selected = ReadEnabledInstallations().Where(id => (!_lease.IsSimulation || DebugExtensionFixtures.MayActivate(id)) &&
+            !published.Contains(id) && !_database.ExtensionRecoveryBlocked(id));
+#if NEXUS_FAST_BUILD
+        selected = selected.Where(id => !_development.ContainsKey(id));
+        await StartDevelopmentAsync(cancellationToken).ConfigureAwait(false);
+#endif
         var executor = _lease.ExecutorIdentity;
         await Parallel.ForEachAsync(selected, new ParallelOptions
         {

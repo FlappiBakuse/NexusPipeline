@@ -69,7 +69,7 @@ internal sealed class OwnedDesktop : IDisposable
     internal NativeClientBinding Binding { get; }
 
     internal OwnedDesktop(RuntimeInstance instance, string payloadRoot, DesktopResponseSigner signer,
-        UpdateWindowIntent intent, bool minimizeToTray, StartupChannel channel, string locale, string theme)
+        UpdateWindowIntent intent, bool minimizeToTray, StartupChannel channel, string locale, string theme, string? profileDirectory = null)
     {
         _observer = _job.ObserveProcessStarts(_ => { });
         DesktopLaunch? launch = null;
@@ -78,7 +78,7 @@ internal sealed class OwnedDesktop : IDisposable
         try
         {
             var executable = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(payloadRoot, ApplicationTree.DesktopEntry));
-            var profile = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, RuntimeInstance.DesktopProfileDirectory));
+            var profile = PhysicalPathPolicy.NormalizeWithoutLinks(profileDirectory ?? new RuntimeLayout(instance).DesktopProfile);
             Directory.CreateDirectory(profile);
             foreach (var name in new[] { "session", "dumps", "logs" })
                 Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(profile, name)));

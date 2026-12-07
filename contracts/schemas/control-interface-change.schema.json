@@ -83,7 +83,7 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^(service|remote|proxy|advanced|updates|diagnostics|extension:[a-z0-9-]{1,80}:[a-z0-9-]{1,40})$"
+        "pattern": "^(service|remote|proxy|advanced|updates|diagnostics|debug|extension:[a-z0-9-]{1,80}:[a-z0-9-]{1,40})$"
       }
     }
   }

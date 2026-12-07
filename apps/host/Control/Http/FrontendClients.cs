@@ -3,6 +3,9 @@ using System.Security.Cryptography;
 using System.Text;
 using NexusPipeline.Core.Control;
 using System.Reflection;
+#if NEXUS_FAST_BUILD
+using NexusPipeline.Platform.Storage;
+#endif
 
 namespace NexusPipeline.Host.Control.Http;
 
@@ -166,18 +169,69 @@ internal sealed class FrontendClients(TimeProvider clock, Guid? instanceId) : ID
 
 internal static class WebAssets
 {
+#if NEXUS_FAST_BUILD
+    private static IReadOnlyDictionary<string, string>? _assets;
+    private static IReadOnlyDictionary<string, string> Assets => LazyInitializer.EnsureInitialized(ref _assets,
+        () => ReadExternalAssets(Path.Combine(PhysicalPathPolicy.RuntimeApplicationDirectory(), "resources", "web")));
+
+    internal static IReadOnlyDictionary<string, string> ReadExternalAssets(string root)
+    {
+        root = PhysicalPathPolicy.NormalizeWithoutLinks(root);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.TryPop(out var directory))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                var path = PhysicalPathPolicy.NormalizeWithoutLinks(entry);
+                var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                PhysicalPathPolicy.ValidateRelativePath(relative);
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) pending.Push(path);
+                else
+                {
+                    var route = "/" + relative;
+                    if (relative.IndexOfAny(['{', '}', '%', '#']) >= 0 || Pages.Contains(route) ||
+                        route.StartsWith("/control/", StringComparison.OrdinalIgnoreCase) ||
+                        route.StartsWith("/plugin/", StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("fast_web_asset_route_invalid");
+                    result.Add(route, path);
+                }
+            }
+        if (!result.ContainsKey("/index.html")) throw new IOException("fast_web_entry_missing");
+        return result;
+    }
+
+    private static bool PluginPage(string? path) => path is { Length: > 8 } &&
+        path.StartsWith("/plugin/", StringComparison.Ordinal) &&
+        path[8..].Split('/').All(segment => segment.Length > 0 &&
+            segment.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.')
+            && segment is not ("." or ".."));
+#else
     private static readonly IReadOnlyDictionary<string, string> Assets = Assembly.GetExecutingAssembly().GetManifestResourceNames()
         .Where(name => name.StartsWith("nexus.web/", StringComparison.Ordinal))
         .ToDictionary(name => "/" + name["nexus.web/".Length..].Replace('\\', '/'), name => name, StringComparer.Ordinal);
+#endif
     private static readonly HashSet<string> Pages = new(StringComparer.Ordinal)
+#if NEXUS_FAST_BUILD
+        { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/emulators", "/history", "/plugins", "/notifications", "/settings" };
+#else
         { "/", "/dashboard", "/dispatch", "/queues", "/scripts", "/users", "/history", "/plugins", "/notifications", "/settings" };
+#endif
 
     internal static bool IsPublic(HttpContext context) => context.Request.Method == "GET" &&
         (Pages.Contains(context.Request.Path.Value ?? "") || Assets.ContainsKey(context.Request.Path.Value ?? "") ||
+#if NEXUS_FAST_BUILD
+         PluginPage(context.Request.Path.Value) ||
+#endif
          context.Request.Path.Value == "/control/v1/maintenance/restart-observer.js" && !context.Request.QueryString.HasValue);
 
     internal static void Map(WebApplication app)
     {
+#if NEXUS_FAST_BUILD
+        _ = Assets;
+        app.MapGet("/plugin/{**route}", (HttpContext context) => PluginPage(context.Request.Path.Value)
+            ? Serve(context, "/index.html") : Results.NotFound()).WithMetadata(ControlRequestLimits.ResponseStream);
+#endif
         foreach (var path in Pages)
             app.MapGet(path, (HttpContext context) => Serve(context, "/index.html")).WithMetadata(ControlRequestLimits.ResponseStream);
         foreach (var path in Assets.Keys)
@@ -197,6 +251,11 @@ internal static class WebAssets
             ".css" => "text/css; charset=utf-8", ".svg" => "image/svg+xml", ".png" => "image/png",
             ".woff2" => "font/woff2", _ => "application/octet-stream"
         };
+#if NEXUS_FAST_BUILD
+        return Results.Stream(new FileStream(PhysicalPathPolicy.NormalizeWithoutLinks(resource), FileMode.Open,
+            FileAccess.Read, FileShare.Read), type);
+#else
         return Results.Stream(Assembly.GetExecutingAssembly().GetManifestResourceStream(resource)!, type);
+#endif
     }
 }

@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
@@ -17,6 +18,9 @@ internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, NexusS
     private readonly object _gate = new();
     private InstallationReadLease? _evidence;
     private bool _disposed;
+#if NEXUS_FAST_BUILD
+    internal FastExtensionPayload? Development { get; set; }
+#endif
 
     internal void PublishCurrent(ResourceLeaseManager resources, RecoveryIndex recovery) =>
         ExtensionProjectionPublication.PublishIfDirty(instance, database, lease, contracts, roots, resources, recovery);
@@ -26,6 +30,9 @@ internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, NexusS
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+#if NEXUS_FAST_BUILD
+            if (Development is not null) return null;
+#endif
             return InstallationReadLease.TryAcquire(instance, database, lease, contracts, roots, journal, ReadCurrent);
         }
     }
@@ -35,6 +42,9 @@ internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, NexusS
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+#if NEXUS_FAST_BUILD
+            if (Development is not null) return null;
+#endif
             return _evidence ??= InstallationReadLease.TryAcquire(instance, database, lease, contracts, roots, journal, ReadCurrent);
         }
     }
@@ -43,6 +53,15 @@ internal sealed class InstalledConsumptionFacts(RuntimeInstance instance, NexusS
     {
         lock (_gate)
         {
+#if NEXUS_FAST_BUILD
+            if (Development is { } payload)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                lease.VerifyHeld(instance);
+                if ((lease.IsSimulation && !DebugExtensionFixtures.MayActivate(extension)) || !payload.Enabled(database)) throw Unavailable();
+                return;
+            }
+#endif
             var held = BorrowReadLease();
             if (held is null) _ = ReadCurrent();
             else held.RequireCurrent();

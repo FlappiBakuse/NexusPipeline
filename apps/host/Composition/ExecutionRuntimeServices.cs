@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
@@ -27,6 +28,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     private Task _configurationCleanupTask = Task.CompletedTask;
     private readonly ConfigurationWorkspaceCleanup _configurationCleanup;
     private readonly NexusStateDatabase _state;
+    private readonly bool _simulation;
     private int _stopped;
     internal ExecutionAdmissionService Admission { get; }
     internal ExecutionRuntimeConsumer Consumer { get; }
@@ -45,6 +47,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         Func<bool>? automationAllowed, Func<bool>? notificationsAllowed)
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
+        _simulation = lease.IsSimulation;
         var inbox = new ExecutionAdmissionInbox();
         _state = lease.OpenState();
         Retention = new(database, new(instance, database, contracts, lease, resources, recovery), null);
@@ -53,7 +56,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
             judgementRuntime: new(PhysicalPathPolicy.RuntimeProcessPath(),
                 JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers, observer: null, payloadRoots: null);
         Notifications = new(instance, database, contracts, lease, resources, recovery, secrets) { AutomaticAllowed = notificationsAllowed };
-        try { Notifications.InitializeStartup(notifications); }
+        try { if (!_simulation) Notifications.InitializeStartup(notifications); }
         catch { Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
         var finality = new ExecutionRunFinality(instance, database, contracts);
         try { Authorization = new(instance, database, contracts, lease, finality, nativeBinding); }
@@ -89,6 +92,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
     internal void Start(IHostApplicationLifetime lifetime)
     {
         Exit.Bind(lifetime);
+        if (_simulation) return;
         _shutdown = lifetime.ApplicationStopping.Register(_retryStopping.Cancel);
         Notifications.Start();
         _ = Completion.RunAsync();

@@ -50,10 +50,10 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
     {
         var active = ReadActivation(id);
         var installed = ReadInstallation(id);
-        var held = TreeReadLease.Acquire(installed.Footprint.TargetPath, installed.Footprint.ParentIdentity, installed.Footprint.Payload);
+        var held = TreeReadLease.Acquire(installed.TargetPath, installed.ParentIdentity, installed.Tree);
         try
         {
-            var bytes = File.ReadAllBytes(Path.Combine(installed.Footprint.TargetPath, "manifest.json"));
+            var bytes = File.ReadAllBytes(Path.Combine(installed.TargetPath, "manifest.json"));
             if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
                 throw new IOException("emulator_manifest_changed");
             var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(bytes, id);
@@ -66,16 +66,21 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
 
     private Guid ReadActivation(string id)
     {
-        if (!new HostSettingsStore(database).Read().Values.Extensions.Any(item => item.ExtensionId == id && item.Enabled))
+        var preference = new HostSettingsStore(database).Read().Values.Extensions.SingleOrDefault(item => item.ExtensionId == id);
+#if NEXUS_FAST_BUILD
+        if (!(preference?.Enabled ?? FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).ContainsKey(id)))
+#else
+        if (preference?.Enabled != true)
+#endif
             throw new IOException("emulator_extension_disabled");
         var active = activator.ReadPublishedScopes().SingleOrDefault(item => item.ExtensionId == id)
             ?? throw new IOException("emulator_extension_inactive");
         return active.ActivationId;
     }
 
-    private BoundExtensionInstallation ReadInstallation(string id)
+    private RuntimeExtensionEvidence ReadInstallation(string id)
     {
-        var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadCurrent(id)
+        var installed = new ExtensionInstalledEvidence(instance, database, contracts, roots).ReadRuntime(id)
             ?? throw new IOException("emulator_extension_not_installed");
         if (!installed.Metadata.IsInstalled) throw new IOException("emulator_extension_not_installed");
         return installed;

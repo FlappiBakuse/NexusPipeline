@@ -70,10 +70,17 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
 
     public LocalExtensionSnapshot ReadLocalIntake() => _intake.Read();
 
-    public Task<LocalExtensionSnapshot> ScanLocalIntakeAsync() => _intake.ScanAsync();
+    public Task<LocalExtensionSnapshot> ScanLocalIntakeAsync()
+    {
+        _lease.RequireReal();
+        return _intake.ScanAsync();
+    }
 
-    public Task<LocalExtensionApply> EnableLocalAsync(string candidateId, Guid operationId, string subject) =>
-        _intake.EnableAsync(candidateId, operationId, subject);
+    public Task<LocalExtensionApply> EnableLocalAsync(string candidateId, Guid operationId, string subject)
+    {
+        _lease.RequireReal();
+        return _intake.EnableAsync(candidateId, operationId, subject);
+    }
 
     internal void StartCleanup(ICleanupPersistenceObserver? observer) => _cleanupLoop = RunCleanupAsync(observer, _stopping.Token);
 
@@ -126,6 +133,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
 
     internal async Task InstallLocalAsync(string directory, ExtensionStoreChannel channel, bool onlyUninstalled)
     {
+        _lease.RequireReal();
         RequireAvailable();
         await _refresh.WaitAsync(_stopping.Token).ConfigureAwait(false);
         try
@@ -161,6 +169,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
         var reference = new BlobReference($"blobs/content/{entry.ArtifactSha256}.bin", entry.ArtifactBytes, entry.ArtifactSha256);
         using var cached = File.Exists(ExtensionReceiptFiles.PackagePath(_instance, reference))
             ? new RuntimePayloadStore(_instance, _contracts).OpenVerified(reference) : null;
+        if (cached is null) _lease.RequireReal();
         using var download = cached is null ? await OwnedExtensionDownload.Receive(_instance, _lease, _resources,
             Guid.NewGuid(), entry, (destination, token) => _transport!.Artifact(catalog, extensionId, destination, token),
             cancellation.Token).ConfigureAwait(false) : null;
@@ -197,6 +206,7 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     public async Task<ExtensionCatalogView> RefreshAsync(string subject, ExtensionStoreChannel channel,
         CancellationToken cancellationToken)
     {
+        _lease.RequireReal();
         RequireAvailable();
         if (subject is not { Length: >= 1 and <= 256 } || subject.Any(char.IsControl) || !Enum.IsDefined(channel))
             throw new ArgumentException("extension_catalog_refresh_invalid");
@@ -217,7 +227,11 @@ public sealed class ExtensionPackageService : IExtensionPackages, IAsyncDisposab
     public async Task<ExtensionApplyAccepted> ApplyAsync(Guid operationId, string subject, ExtensionApplyCommand request,
         CancellationToken clientCancellation)
     {
+        _lease.RequireReal();
         _lease.VerifyHeld(_instance); ArgumentNullException.ThrowIfNull(request);
+#if NEXUS_FAST_BUILD
+        if (_runtime.OwnsDevelopment(request.ExtensionId)) throw new ExtensionApplyException("fast_extension_payload_managed");
+#endif
         var action = request.Action switch
         {
             ExtensionApplyAction.Install => PayloadAction.Install, ExtensionApplyAction.Upgrade => PayloadAction.Upgrade,

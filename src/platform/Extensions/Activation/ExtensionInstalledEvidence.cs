@@ -8,9 +8,25 @@ namespace NexusPipeline.Platform.Extensions;
 internal sealed record BoundExtensionInstallation(ExtensionInstalledMetadata Metadata,
     ExtensionInstalledFootprint Footprint, BoundExtensionPayload Operation);
 
+internal sealed record RuntimeExtensionEvidence(ExtensionInstalledMetadata Metadata, string TargetPath,
+    PhysicalObjectIdentity ParentIdentity, ArchivedFileTree Tree)
+{
+    internal static RuntimeExtensionEvidence FromInstallation(BoundExtensionInstallation installation) =>
+        new(installation.Metadata, installation.Footprint.TargetPath, installation.Footprint.ParentIdentity, installation.Footprint.Payload);
+}
+
 internal sealed class ExtensionInstalledEvidence(RuntimeInstance instance, NexusStateDatabase database,
     ContractReader contracts, PayloadApplyRoots roots)
 {
+    internal RuntimeExtensionEvidence? ReadRuntime(string extensionId)
+    {
+#if NEXUS_FAST_BUILD
+        if (FastExtensionPayloads.ForApplication(roots.HostPayloadRoot, contracts).TryGetValue(extensionId, out var development))
+            return development.Evidence;
+#endif
+        return ReadCurrent(extensionId) is { } installation ? RuntimeExtensionEvidence.FromInstallation(installation) : null;
+    }
+
     internal BoundExtensionInstallation? ReadCurrent(string extensionId)
     {
         ExtensionInstalledMetadata? saved;

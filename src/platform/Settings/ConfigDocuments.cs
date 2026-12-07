@@ -19,13 +19,15 @@ internal static class ConfigDocuments
     };
 
     internal static IReadOnlyList<RuntimeConfigDiagnostic> Parse(Dictionary<string, byte[]> contents, Guid instanceId,
-        out IReadOnlyDictionary<string, JsonElement> documents, out AutomationConfigStore.Definitions? automation, out HostSettings? settings)
+        out IReadOnlyDictionary<string, JsonElement> documents, out AutomationConfigStore.Definitions? automation,
+        out HostSettings? settings, out bool debugEnabled)
     {
         var parsed = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var identities = new Dictionary<string, HashSet<Guid>>(StringComparer.Ordinal);
         var errors = new List<RuntimeConfigDiagnostic>();
         NotificationConfigDocument? notifications = null;
         settings = null;
+        debugEnabled = false;
         foreach (var (name, bytes) in contents)
         {
             try
@@ -33,7 +35,7 @@ internal static class ConfigDocuments
                 using var strict = StrictJson.Parse(bytes, StrictJson.MaximumBytes, StrictJson.MaximumStringBytes,
                     preserveSyntaxLocation: true);
                 var value = strict.RootElement;
-                if (name == "settings.json") settings = ReadSettings(value);
+                if (name == HostSettingsDocument.FileName) settings = HostSettingsDocument.Decode(value, out value, out debugEnabled);
                 else if (name == "interface.json") _ = InterfacePreferences.ParseValues(value, instanceId);
                 else if (name == NotificationConfigDocument.FileName)
                 {
@@ -107,13 +109,6 @@ internal static class ConfigDocuments
         return member == "$.path" ? "roots.json" : "scripts.json";
     }
 
-    internal static HostSettings ReadSettings(JsonElement value)
-    {
-        var settings = value.Deserialize<HostSettings>(RuntimeDocumentFile.Json) ?? throw new JsonException("settings_shape_invalid");
-        HostSettingsPolicy.Validate(settings);
-        return settings;
-    }
-
     private static HashSet<Guid> ReadIds(JsonElement values)
     {
         if (values.ValueKind != JsonValueKind.Array) throw new JsonException("config_array_required");
@@ -174,4 +169,40 @@ internal static class ConfigDocuments
     }
 
     private static long LineAt(byte[] bytes, int offset) => 1L + bytes.AsSpan(0, offset).Count((byte)'\n');
+}
+
+internal static class HostSettingsDocument
+{
+    internal const string FileName = "settings.json";
+
+    internal static HostSettings Decode(JsonElement disk, out JsonElement business, out bool debugEnabled)
+    {
+        if (disk.ValueKind != JsonValueKind.Object) throw new JsonException("settings_shape_invalid");
+        business = disk;
+        var enabled = false;
+        if (disk.TryGetProperty("debug", out var debug))
+        {
+            if (debug.ValueKind != JsonValueKind.Object || debug.EnumerateObject().Count() != 1 ||
+                !debug.TryGetProperty("enabled", out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new JsonException("settings_debug_invalid");
+            enabled = value.GetBoolean();
+            business = JsonSerializer.SerializeToElement(disk.EnumerateObject().Where(property => property.Name != "debug")
+                .ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal));
+        }
+        var settings = business.Deserialize<HostSettings>(RuntimeDocumentFile.Json) ?? throw new JsonException("settings_shape_invalid");
+        HostSettingsPolicy.Validate(settings);
+        debugEnabled = enabled;
+        return settings;
+    }
+
+    internal static byte[] Encode(HostSettings settings, bool debugEnabled) => debugEnabled
+        ? WithDebug(JsonSerializer.SerializeToElement(settings, RuntimeDocumentFile.Json))
+        : RuntimeDocumentFile.Encode(settings);
+
+    internal static byte[] WithDebug(JsonElement business)
+    {
+        var members = business.EnumerateObject().ToDictionary(property => property.Name, property => property.Value, StringComparer.Ordinal);
+        members.Add("debug", JsonSerializer.SerializeToElement(new { enabled = true }));
+        return RuntimeDocumentFile.Encode(members);
+    }
 }

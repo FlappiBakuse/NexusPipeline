@@ -151,8 +151,8 @@ public sealed class InterfacePreferences
             throw new ArgumentException("interface_values_invalid");
         CheckCards(values.DashboardCards);
         if (values.DashboardAvailableCards is not null) CheckCards(values.DashboardAvailableCards);
-        Check(values.PinnedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics"], settings: true);
-        Check(values.CollapsedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics"], settings: true);
+        Check(values.PinnedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics", "debug"], settings: true);
+        Check(values.CollapsedSettings, ["service", "remote", "proxy", "advanced", "updates", "diagnostics", "debug"], settings: true);
     }
     private static void CheckCards(IReadOnlyList<string> cards)
     {

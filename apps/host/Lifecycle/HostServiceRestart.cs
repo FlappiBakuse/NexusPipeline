@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Host.Composition;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
@@ -64,6 +65,12 @@ internal sealed record HostHandoffDiagnostic(Guid InstanceId, Guid OperationId, 
 [SupportedOSPlatform("windows")]
 internal sealed class HostMaintenanceController : IAsyncDisposable
 {
+    internal static bool ProductUpdatesAvailable => HostUpdateService.ProductUpdatesAvailable;
+    internal static void RequireProductUpdates()
+    {
+        if (!ProductUpdatesAvailable) throw new ControlRequestException(503, HostUpdateService.ProductUpdatesUnavailable);
+    }
+
     private readonly SemaphoreSlim _serial = new(1, 1);
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
@@ -195,14 +202,19 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
         finally { if (entered) _serial.Release(); }
     }
 
-    internal IReadOnlyList<PendingHostUpdate> Pending() => Store().Pending();
+    internal IReadOnlyList<PendingHostUpdate> Pending() => ProductUpdatesAvailable ? Store().Pending() : [];
 
     internal HostUpdateOperation? Read(Guid operationId, string subject)
-        => Store().Read(operationId, subject) ?? (subject.StartsWith("local:", StringComparison.Ordinal)
+    {
+        RequireProductUpdates();
+        return Store().Read(operationId, subject) ?? (subject.StartsWith("local:", StringComparison.Ordinal)
             ? Store().Read(operationId, HostAutomaticUpdates.Subject) : null);
+    }
 
     internal HostUpdateOperation? Cancel(Guid operationId, string subject)
     {
+        RequireProductUpdates();
+        _lease.RequireReal();
         var store = Store();
         return store.Read(operationId, subject) is not null ? store.Cancel(operationId, subject) :
             subject.StartsWith("local:", StringComparison.Ordinal) ? store.Cancel(operationId, HostAutomaticUpdates.Subject) : null;
@@ -210,6 +222,7 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
 
     internal async Task BindWindowAsync(NativeClientBinding window, CancellationToken cancellation)
     {
+        RequireProductUpdates();
         await _serial.WaitAsync(cancellation);
         try
         {
@@ -224,6 +237,8 @@ internal sealed class HostMaintenanceController : IAsyncDisposable
     internal async Task<HostUpdateOperation> StartAsync(Guid operationId, string subject, CancellationToken cancellation,
         NativeClientBinding? window)
     {
+        RequireProductUpdates();
+        _lease.RequireReal();
         await _serial.WaitAsync(cancellation);
         var stage = "update-admission";
         try

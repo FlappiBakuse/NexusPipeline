@@ -147,8 +147,8 @@ internal sealed class ProjectPreviewService : IAsyncDisposable
         if ((value.IsScript ? script?.Revision : binding?.Revision) != value.OwnerRevision || script?.Revision != value.ScriptRevision ||
             root?.Id != value.RootId || root.Revision != value.RootRevision || PhysicalObjectIdentity.Read(root.Path) != value.RootIdentity)
             throw Unavailable();
-        if (_installed.ReadCurrent(value.Consumer.ExtensionId)?.Metadata != value.Consumer ||
-            _installed.ReadCurrent(value.Provider.ExtensionId)?.Metadata != value.Provider) throw Unavailable();
+        if (_installed.ReadRuntime(value.Consumer.ExtensionId)?.Metadata != value.Consumer ||
+            _installed.ReadRuntime(value.Provider.ExtensionId)?.Metadata != value.Provider) throw Unavailable();
         _ = _activator.RequirePublishedRuntime(value.Consumer.ExtensionId); _ = _activator.RequirePublishedRuntime(value.Provider.ExtensionId);
         if (value.Draft is not null) return;
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);

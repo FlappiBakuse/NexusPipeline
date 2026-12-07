@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using NexusPipeline.Core.Configuration;
@@ -22,6 +23,12 @@ public static class HostStartupSettings
     internal static HostSettingsService Create(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, RecoveryIndex recovery, RuntimeConfigStore? config, SettingsStartupValues? startup)
     {
+        if (lease.IsSimulation)
+        {
+            var values = new HostSettingsStore(database).Read().Values;
+            return new(instance, database, lease, resources, startup ?? new(values.Desktop.Mode, values.Service, values.Updates.PluginSource, default), null)
+                { Config = config };
+        }
         var host = PhysicalPathPolicy.RuntimeProcessPath();
         var executable = host;
         var imageSha256 = lease.ExecutorIdentity.ReadCurrent().ImageSha256;

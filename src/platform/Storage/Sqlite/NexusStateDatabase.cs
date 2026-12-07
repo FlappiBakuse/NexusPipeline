@@ -94,6 +94,18 @@ public sealed class NexusStateDatabase
         return state;
     }
 
+    internal static NexusStateDatabase CreateDebugGeneration(RuntimeInstance instance, InstanceLease lease)
+    {
+        lease.VerifyHeld(instance);
+        var state = new NexusStateDatabase(instance, null, false) { RuntimeLease = lease };
+        if (Sidecars.Any(suffix => File.Exists(PhysicalPathPolicy.NormalizeWithoutLinks(state.DatabasePath + suffix))) ||
+            File.Exists(state._layout.StateReceipt)) throw new IOException("debug_database_target_occupied");
+        Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(state._layout.State));
+        _ = state.Create(null, null);
+        state.WriteReceipt(new(instance.InstanceId, null, null));
+        return state;
+    }
+
     private static RuntimeInstance RequireInstance(RuntimeInstance expected)
     {
         var actual = new InstanceRoot(new ContractReader()).OpenExisting(expected.RuntimeRoot);

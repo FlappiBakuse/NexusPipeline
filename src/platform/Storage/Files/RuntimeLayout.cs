@@ -31,12 +31,12 @@ internal sealed class RuntimeLayout(RuntimeInstance instance)
             Directory.EnumerateFileSystemEntries(PhysicalPathPolicy.NormalizeWithoutLinks(path)).Any())
         || File.Exists(Path.Combine(instance.RuntimeRoot, "secrets", "bindings.json"));
 
-    internal void CreateUserDirectories()
+    internal void CreateUserDirectories(string? desktopProfile = null)
     {
         string[] directories = [Config, Judgements, Profiles,
             HostLogs, RunLogs, Screenshots,
             Path.Combine(Data, "plugins"), Backups, Path.Combine(instance.RuntimeRoot, "extensions"),
-            Path.Combine(instance.RuntimeRoot, "secrets"), Temp, DesktopProfile];
+            Path.Combine(instance.RuntimeRoot, "secrets"), Temp, desktopProfile ?? DesktopProfile];
         foreach (var directory in directories) Directory.CreateDirectory(PhysicalPathPolicy.NormalizeWithoutLinks(directory));
     }
 }

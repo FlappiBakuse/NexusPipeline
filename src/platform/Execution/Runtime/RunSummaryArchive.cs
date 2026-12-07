@@ -84,6 +84,23 @@ internal static class RunSummaryArchive
         Require(instance, summary);
         var location = RunFileLocation.Create(instance, summary.Record.FinalAttempt.RunId, summary.StartedAt, summary.Name);
         Directory.CreateDirectory(location.Directory);
+        return Write(instance, summary, location);
+    }
+
+    internal static string PublishDebugGeneration(RuntimeInstance instance, RunSummary summary, RunFileLocation location)
+    {
+        Require(instance, summary);
+        if (summary.Record.FinalAttempt.RunId != location.RunId || summary.StartedAt != location.StartedAt ||
+            summary.Name != location.Name) throw Invalid();
+        // A fresh debug generation is invisible until its indexes and active state are published.
+        // Interrupted generations are discarded before publication resumes.
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(location.Directory, "run.json"));
+        WriteDocument(path, summary);
+        return Path.GetRelativePath(instance.RuntimeRoot, path).Replace('\\', '/');
+    }
+
+    private static string Write(RuntimeInstance instance, RunSummary summary, RunFileLocation location)
+    {
         var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(location.Directory, "run.json"));
         if (File.Exists(path))
         {
@@ -99,16 +116,19 @@ internal static class RunSummaryArchive
         var staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
-            {
-                JsonSerializer.Serialize(output, summary, Json);
-                output.WriteByte((byte)'\n');
-                if (output.Position > MaximumBytes) throw Invalid();
-            }
+            WriteDocument(staging, summary);
             File.Move(staging, path, overwrite: true);
             return Path.GetRelativePath(instance.RuntimeRoot, path).Replace('\\', '/');
         }
         finally { if (File.Exists(staging)) File.Delete(staging); }
+    }
+
+    private static void WriteDocument(string path, RunSummary summary)
+    {
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536);
+        JsonSerializer.Serialize(output, summary, Json);
+        output.WriteByte((byte)'\n');
+        if (output.Position > MaximumBytes) throw Invalid();
     }
 
     internal static IEnumerable<(RunSummary Summary, string Relative)> ReadForRebuild(RuntimeInstance instance, CancellationToken stopping)
