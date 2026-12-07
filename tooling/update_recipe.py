@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from application_manifest import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, kind
+from product_publish import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, kind
 from desktop_bundle import safe_name
 from product_assembly import valid_name
 

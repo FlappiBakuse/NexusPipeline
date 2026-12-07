@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="VerifyPublicSdkPackage" BeforeTargets="GenerateNuspec">
+    <Error Condition="'$(NexusPublicContractsDir)' == '' Or !Exists('$(NexusPublicContractsDir)/fingerprint.json')"
+           Text="Stage the public SDK contract closure via NexusPublicContractsDir before packing." />
+  </Target>
+</Project>

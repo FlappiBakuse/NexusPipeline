@@ -1,19 +1,17 @@
 """Build the same Web assets for the Host and Electron in an owned external slot."""
 import argparse
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
 import uuid
-
-from build_product import update_export, build_environment
-from source_snapshot import digest, write_json, external_directory
-from build_inputs import WEB_LINT_ROOTS, web_inputs
-from web_artifacts import artifact_records, reuse_web
+from build_inputs import web_inputs
+from build_product import build_environment, update_export
+from datetime import datetime, timezone
+from pathlib import Path
+from source_snapshot import digest, external_directory, write_json
 
 
 def verify_lock(root):
@@ -31,7 +29,6 @@ def build_web(root, output, update_lock, source, prepare_only):
     output = external_directory(root, output)
     source = source or update_export(root, output, captured=None)
     frozen = Path(source["exportRoot"])
-    baseline = frozen / "tooling/lint-baseline.json"
     work = output / "web-workspace"
     run = output / "web-runs" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8])
     run.mkdir(parents=True)
@@ -96,11 +93,6 @@ def build_web(root, output, update_lock, source, prepare_only):
                 ("lint", [node, str(frozen / "tooling/frontend_syntax.mjs"), "--root", str(frozen), "--modules", str(project / "node_modules")]),
                 ("lint", [node, str(frozen / "tooling/frontend_theme.mjs"), "--root", str(frozen)]),
                 ("lint", [node, str(frozen / "tooling/frontend_boundaries.mjs"), "--root", str(frozen), "--modules", str(project / "node_modules"), "--output", str(run / 'boundaries.json')]),
-                ("lint", [node, str(frozen / "tooling/frontend_lint.mjs"), "--root", str(frozen),
-                          "--modules", str(project / "node_modules"), "--repo", "host",
-                          "--output", str(run / "code-lint.json"),
-                          *(["--baseline", str(baseline)] if baseline.is_file() else []),
-                          *[value for folder in WEB_LINT_ROOTS for value in ("--include", folder)]]),
                 ("typecheck", [node, str(project / "node_modules/vue-tsc/bin/vue-tsc.js"), "--noEmit"]),
                 ("build", [node, str(project / "node_modules/vite/bin/vite.js"), "build"])])
     results = []
@@ -141,6 +133,38 @@ def build_web(root, output, update_lock, source, prepare_only):
     write_json(run / "receipt.json", receipt)
     write_json(output / ("web-preparation.json" if prepare_only else "web-receipt.json"), receipt)
     return code
+
+
+def artifact_records(directory):
+    directory = Path(directory)
+    records = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("Browser artifact cannot be a link")
+        if path.is_file():
+            data = path.read_bytes()
+            records.append({"path": path.relative_to(directory).as_posix(), "sizeBytes": len(data), "sha256": digest(data)})
+    if not records:
+        raise ValueError("Reusable browser assets are missing")
+    return records
+
+
+def reuse_web(output, component):
+    latest = output / "web-receipt.json"
+    if not latest.is_file():
+        return None
+    previous = json.loads(latest.read_bytes())
+    if previous.get("status") != "PASS" or previous.get("componentInputs") != component or not previous.get("artifacts"):
+        return None
+    original = Path(previous.get("originalReceipt", ""))
+    if not original.is_file() or digest(original.read_bytes()) != previous.get("originalReceiptSha256"):
+        raise ValueError("Original browser build evidence changed")
+    compiled = json.loads(original.read_bytes())
+    if any(previous.get(key) != compiled.get(key) for key in ("status", "componentInputs", "artifacts", "output", "responsibilities")):
+        raise ValueError("Browser reuse metadata differs from its original compiler evidence")
+    if artifact_records(previous["output"]) != previous["artifacts"]:
+        raise ValueError("Reusable browser artifact set or bytes changed")
+    return previous
 
 
 if __name__ == "__main__":

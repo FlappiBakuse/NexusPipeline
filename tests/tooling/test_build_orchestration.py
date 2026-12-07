@@ -296,7 +296,7 @@ class BuildOrchestrationTests(unittest.TestCase):
                    componentInputs=dict(sha256="web"), artifacts=[], originalReceiptSha256="original")
         component = dict(projectNames=names)
         build = dict(status="PASS", profile="production", exitCode=0, compileExitCode=0, runId="fixture",
-                     sdkApi=dict(exitCode=0), sourceBoundaries=dict(exitCode=0), responsibilities=dict(lint=dict(status="PASS")),
+                     responsibilities=dict(lint=dict(status="PASS")),
                      source=source, web=web, componentInputs=dict(component, webInputs="web", webArtifacts=[]),
                      requestedProjects=names, projectInputs={name: {} for name in names}, restoreLocks=None)
         receipt = build_root / "runs/fixture/build-receipt.json"

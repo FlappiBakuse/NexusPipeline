@@ -14,7 +14,7 @@ from schema_exports import public_schemas
 class ContractFingerprintTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(os.environ["NEXUS_TEST_ROOT"]) / ("fingerprint-" + uuid.uuid4().hex)
-        for relative in ("contracts/schemas", "sdk/dotnet/Media", "sdk/frontend/src", "tooling/boundaries"):
+        for relative in ("contracts/schemas", "sdk/dotnet/Media", "sdk/frontend/src", "tooling"):
             (self.root / relative).mkdir(parents=True)
         self.write("contracts/schemas/example.schema.json", {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -42,8 +42,7 @@ class ContractFingerprintTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2]
         for relative in ("contracts/ui-elements.json", "contracts/ui-types.json", "tooling/contract_codegen.py",
                          "tooling/schema_exports.py", "tooling/contract_identity.py", "tooling/ui_codegen.py",
-                         "tooling/sdk_frontend_surface.mjs", "tooling/boundaries/Program.cs",
-                         "tooling/boundaries/PublicSdkSurface.cs",
+                         "tooling/sdk_frontend_surface.mjs",
                          "sdk/dotnet/NexusPipeline.Extensibility.csproj", "sdk/frontend/package.json",
                          "sdk/frontend/tsconfig.json", "sdk/frontend/build.mjs", "Directory.Build.props"):
             target = self.root / relative

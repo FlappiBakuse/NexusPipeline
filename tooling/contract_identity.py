@@ -1,4 +1,4 @@
-"""Compute public semantic compatibility identity from public schemas, UI ABI and compiled SDK APIs."""
+"""Compute public semantic compatibility identity from public schemas, UI ABI and checked-in SDK API descriptors."""
 import hashlib
 import json
 
@@ -17,7 +17,7 @@ def api_descriptor(root, name, expected):
     value = json.loads((root / "contracts" / name).read_bytes())
     if set(value) != {"format", "version", "assembly", "declarations"} or \
             value["format"] != expected or value["version"] != 1 or not value["declarations"]:
-        raise ValueError("Missing compiled public API descriptor")
+        raise ValueError("Invalid public API descriptor")
     return value
 
 

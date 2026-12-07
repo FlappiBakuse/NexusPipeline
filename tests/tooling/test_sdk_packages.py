@@ -23,8 +23,8 @@ class SdkPackageTests(unittest.TestCase):
             (path / "sdk.cs").write_bytes(b"public sealed class Exported {}")
         self.manifest = self.scope / "source-manifest.json"
         write_json(self.manifest, {"files": source_files(self.source, contents=None)})
-        self.receipt = {"profile": "test", "exitCode": 0, "sdkApi": {"exitCode": 0},
-            "componentInputs": {"projectNames": ["NexusPipeline.Extensibility", "NexusPipeline.Boundaries"]},
+        self.receipt = {"profile": "test", "exitCode": 0,
+            "componentInputs": {"projectNames": ["NexusPipeline.Extensibility"]},
             "source": {"sourceManifestPath": str(self.manifest), "sourceSnapshotHash": digest(self.manifest.read_bytes()),
                        "exportRoot": str(self.frozen)}}
 
@@ -43,20 +43,10 @@ class SdkPackageTests(unittest.TestCase):
         self.assertEqual(self.frozen, frozen)
         self.assertEqual(source_files(self.source, contents=None), files)
 
-    def test_api_verification(self):
-        for value in ({}, {"exitCode": 1}):
-            with self.subTest(value=value):
-                self.receipt["sdkApi"] = value
-                with self.assertRaises(ValueError):
-                    self.read()
-
-    def test_sdk_projects(self):
-        for missing in ("NexusPipeline.Extensibility", "NexusPipeline.Boundaries"):
-            with self.subTest(missing=missing):
-                self.receipt["componentInputs"]["projectNames"] = [name for name in
-                    ("NexusPipeline.Extensibility", "NexusPipeline.Boundaries") if name != missing]
-                with self.assertRaises(ValueError):
-                    self.read()
+    def test_missing_sdk_project(self):
+        self.receipt["componentInputs"]["projectNames"] = []
+        with self.assertRaisesRegex(ValueError, "current compiled SDK"):
+            self.read()
 
     def test_source_drift(self):
         (self.source / "sdk.cs").write_bytes(b"changed current source")

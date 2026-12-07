@@ -8,7 +8,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
-from application_manifest import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, create_manifest, kind
+from product_publish import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, create_manifest, kind
 from product_assets import transport, write_archive
 from update_recipe import CAPABILITIES, GUIDES, RECIPE, create, encode, parse, validate
 

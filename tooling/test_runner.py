@@ -16,10 +16,10 @@ from build_product import build_environment, build_product, update_export
 from source_snapshot import digest, write_json, external_directory
 from binary_inputs import capture_binary_inputs, verify_binary_inputs, hash_file, read_build_binaries
 from desktop_bundle import require_no_links, read_desktop_bundle
-from frozen_build import reuse_build
+from build_product import reuse_build
 from source_snapshot import source_files
 from test_selection import select_tests, suite_classes, suite_filter
-from native_bundles import prepare_bundles, verify_bundles
+from product_publish import prepare_bundles, verify_bundles
 from dotnet_sdk import resolve_sdk, VSTEST
 
 

@@ -1,26 +1,26 @@
 """Publish a frozen Host and maintenance runtime with the pinned desktop shell."""
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from datetime import datetime, timezone
+import hashlib
 import json
-from pathlib import Path
+import re
 import subprocess
 import time
 import uuid
-
+import xml.etree.ElementTree as ET
 from artifact_lock import artifact_lock
 from binary_inputs import hash_file, read_build_binaries
 from build_inputs import project_inputs, solution_inputs, verified_source_files
-from build_product import build_environment, build_product
+from build_product import build_environment, build_product, capture_build
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime, timezone
 from desktop_bundle import bundle_desktop, require_no_links
 from dotnet_bundle import verify_publish
-from application_manifest import create_manifest
-from frozen_build import capture_build
-from git_source import clean_commit, git_identity
-from source_snapshot import digest, ordinary_path, source_files, write_json, external_directory
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
+from git_source import clean_commit, git_identity
+from pathlib import Path
 from sdk_locks import lock_arguments
+from source_snapshot import digest, external_directory, ordinary_path, source_files, write_json
 from verify_manifests import pe_subsystem, verify_execution_level
-from web_artifacts import reuse_web
+from web_build import reuse_web
 
 
 PROJECTS = ('Host', 'Launcher', 'Maintenance', 'Installer', 'Uninstaller')
@@ -62,8 +62,7 @@ def verify_compilation(root, build_root, path, profile, env):
     if path != build_root / 'runs' / build['runId'] / 'build-receipt.json':
         raise ValueError('Product publication requires the original compile receipt')
     if (build['profile'] != profile or build['status'] != 'PASS' or build['compileExitCode'] != 0 or
-            build['exitCode'] != 0 or build['sdkApi']['exitCode'] != 0 or
-            build['sourceBoundaries']['exitCode'] != 0 or build['responsibilities']['lint']['status'] != 'PASS'):
+            build['exitCode'] != 0 or build['responsibilities']['lint']['status'] != 'PASS'):
         raise ValueError('Compilation profile or successful compile boundaries differ')
     source = build['source']
     manifest = ordinary_path(source['sourceManifestPath']).resolve(strict=True)
@@ -85,7 +84,6 @@ def verify_compilation(root, build_root, path, profile, env):
     sdk = resolve_sdk(frozen, env)
     context = build['componentInputs']
     selected = build['requestedProjects']
-    selected = sorted(set(selected) | {'NexusPipeline.Boundaries'}) if selected is not None else None
     actual = solution_inputs(frozen, profile, env, selected, records, sdk=sdk, verified_files=verified, runtime_identifier=None)
     web = build['web']
     work = build_root / 'web-workspace/apps/web/dist'
@@ -356,3 +354,143 @@ def reusable_restore(receipt, directory, key):
     if value.get('format') != 'nexus.product.restore' or value.get('version') != 1 or value.get('inputs') != key:
         return False
     return bool(value['files']) and restore_inventory(directory) == value['files']
+
+
+def prepare_bundles(source, build_root, run_root, methods):
+    required = {'NexusPipeline.StorageTests.MaintenanceContentTests.PinsVerifiedContents'} | {
+        'NexusPipeline.StorageTests.MaintenanceBinaryTests.' + name for name in (
+            'RestoresFailedCandidate', 'RestoresDerivedPayload', 'CommitsPreparedCandidate', 'RejectsUnconfirmedParentStop',
+            'ConsumesStartupUpdate', 'ConsumesDeferredStartup', 'RestartsOwnedDesktop')}
+    if not any(required_method == selected or required_method.startswith(selected + '.')
+               for required_method in required for selected in methods):
+        return None
+    output = build_root / 'test-publication'
+    require_no_links(output)
+    marker = output / 'workspace.json'
+    owner = dict(format='nexus.test.publication', version=1, buildRoot=str(build_root))
+    if output.exists() and any(output.iterdir()) and (not marker.is_file() or json.loads(marker.read_bytes()) != owner):
+        raise ValueError('Native bundle workspace has unknown ownership')
+    write_json(marker, owner)
+    build = json.loads((build_root / 'build-receipt.json').read_bytes())
+    sdk = build['componentInputs']['context']['dotnet']
+    env = sdk_environment(build_environment(build_root), sdk)
+    report = dict(status='RUNNING', profile='test', executionLevel=desktop_execution_level('test', False),
+                  source=build['source'], dotnet=sdk, commands=[])
+    run = output / 'runs' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
+    run.mkdir(parents=True)
+    published = {}
+    try:
+        for project in ('Host', 'Maintenance', 'Launcher'):
+            publish_component(source, build_root, output, 'test', build, build['source'], source, run,
+                              env, report, published, project)
+        report.update(status='PASS', published=published)
+    except Exception as error:
+        report.update(status='FAIL', error=str(error))
+        raise
+    finally:
+        write_json(run / 'publish-receipt.json', report)
+    proof = dict(root=str(output / 'publish'), receipt=str(run / 'publish-receipt.json'),
+                 receiptSha256=hash_file(run / 'publish-receipt.json'), files=inventory(output / 'publish'))
+    write_json(run_root / 'maintenance-bundles.json', proof)
+    return proof
+
+
+def verify_bundles(proof):
+    if proof is not None and (hash_file(Path(proof['receipt'])) != proof['receiptSha256'] or
+                              inventory(Path(proof['root'])) != proof['files']):
+        raise ValueError('Executable maintenance fixture inputs changed during the native method')
+
+
+HOST = 'NexusPipeline.exe'
+LAUNCHER = 'resources/desktop/NexusPipeline.Launcher.exe'
+HELPER = 'NexusPipeline.update.exe'
+ENTRY = 'resources/desktop/NexusPipeline.Desktop.exe'
+ASAR = 'resources/desktop/resources/app.asar'
+MANIFEST = 'resources/payload-manifest.json'
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('utf-8')
+
+
+def product_version(root, source_rows):
+    name = 'Directory.Build.props'
+    original = next(item for item in source_rows if item['path'] == name)
+    data = (root / name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != original['sha256']:
+        raise ValueError('Published version source changed')
+    version = ET.fromstring(data).findtext('./PropertyGroup/Version')
+    if not version:
+        raise ValueError('Published version source is missing its Version')
+    return version
+
+
+def kind(name):
+    fixed = {HOST: 'host', HELPER: 'update-entry', 'README.md': 'readme', ENTRY: 'desktop-entry', ASAR: 'desktop-app',
+        'resources/desktop/LICENSE': 'license', 'resources/desktop/LICENSES.chromium.html': 'license',
+        'resources/desktop/version': 'runtime-manifest'}
+    if name in fixed:
+        return fixed[name]
+    if name.startswith('resources/desktop/'):
+        return 'desktop-runtime'
+    raise ValueError('Path outside the public application: ' + name)
+
+
+def create_manifest(root, source, profile, published, desktop, frontend):
+    if profile not in ('test', 'production'):
+        raise ValueError('Known publication profile required')
+    commit, tree = source['sourceCommit'], source['sourceTree']
+    if (commit is None) != (tree is None) or any(value is not None and re.fullmatch('[a-f0-9]{40}', value) is None for value in (commit, tree)):
+        raise ValueError('Application source identity is invalid')
+    if profile == 'production' and (source['sourceMode'] != 'git-commit' or commit is None):
+        raise ValueError('Production application publication requires its exact clean Git source')
+    source_file = root / 'tooling/application-readme.md'
+    raw = Path(source['sourceManifestPath']).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != source['sourceSnapshotHash']:
+        raise ValueError('Application source manifest changed')
+    source_rows = json.loads(raw)['files']
+    version = product_version(root, source_rows)
+    readme = next(item for item in source_rows if item['path'] == 'tooling/application-readme.md')
+    if hashlib.sha256(source_file.read_bytes()).hexdigest() != readme['sha256']:
+        raise ValueError('Application README changed from the frozen source')
+    rows = []
+    for project, name in (('Host', HOST), ('Launcher', LAUNCHER), ('Maintenance', HELPER)):
+        records = published[project]
+        if len(records) != 1 or records[0]['path'] != 'NexusPipeline.' + project + '.exe':
+            raise ValueError('Only single-file product publications belong to the application')
+        rows.append(dict(path=name, sizeBytes=records[0]['sizeBytes'], sha256=records[0]['sha256'], kind=kind(name)))
+    rows.append(dict(path='README.md', sizeBytes=readme['sizeBytes'], sha256=readme['sha256'], kind='readme'))
+    for item in desktop['files']:
+        name = 'resources/desktop/' + item['path']
+        rows.append(dict(path=name, sizeBytes=item['sizeBytes'], sha256=item['sha256'], kind=kind(name)))
+    rows.sort(key=lambda item: item['path'])
+    names = [item['path'] for item in rows] + [MANIFEST]
+    required = {HOST, LAUNCHER, HELPER, 'README.md', ENTRY, ASAR, 'resources/desktop/locales/en-US.pak', 'resources/desktop/locales/zh-CN.pak'}
+    if not required <= set(names) or any(item['sizeBytes'] <= 0 for item in rows if item['path'] in required):
+        raise ValueError('Application public entries and selected locales are incomplete')
+    directories = {''} | {'/'.join(name.split('/')[:index]) for name in names for index in range(1, len(name.split('/')))}
+    if (len(rows) > 4095 or len({item['path'].casefold() for item in rows}) != len(rows) or
+            len(names) + len(directories) > 4096 or
+            sum(item['sizeBytes'] for item in rows) > 512 * 1024 * 1024 or
+            any(not 0 <= item['sizeBytes'] <= 256 * 1024 * 1024 for item in rows)):
+        raise ValueError('Application exceeds the public file or byte bound')
+    if rows[0]['sha256'] == rows[1]['sha256']:
+        raise ValueError('Host and update entry must be distinct programs')
+    runtime = dict(desktop['runtimeIdentity'])
+    # The final desktop closure also owns the GUI launcher. Keep the Electron archive/profile
+    # identity intact and bind every final helper byte, without claiming it came from that archive.
+    runtime_inventory = dict(schemaVersion=1, electronVersion=desktop['runtime']['version'],
+        electronArchiveSha256=desktop['runtime']['sha256'], runtimeProfileId=runtime['runtimeProfileId'],
+        runtimeProfileSha256=runtime['runtimeProfileSha256'],
+        files=[dict(path=item['path'][18:], sizeBytes=item['sizeBytes'], sha256=item['sha256'])
+               for item in rows if item['path'].startswith('resources/desktop/') and item['kind'] != 'desktop-app'])
+    runtime['runtimeInventorySha256'] = hashlib.sha256(canonical(runtime_inventory)).hexdigest()
+    desktop_identity = dict(entryPoint=ENTRY, appArchive=ASAR, electronVersion=desktop['runtime']['version'],
+        electronArchiveSha256=desktop['runtime']['sha256'],
+        packageLockSha256=hashlib.sha256((root / 'tooling/desktop-tools/package-lock.json').read_bytes()).hexdigest(),
+        bootstrapProtocolVersion=1, **runtime)
+    inputs = dict(sourceSnapshotHash=source['sourceSnapshotHash'], sourceSha=commit, sourceTreeSha=tree,
+        hostVersion=version, sdkVersion='0.1.0', profile=profile, frontendHash=frontend, desktop=desktop_identity, files=rows)
+    return dict(schemaVersion=1, product='NexusPipeline', productVersion=version, installationGeneration='v1', rid='win-x64',
+        sourceSha=commit, sourceTreeSha=tree, buildId=hashlib.sha256(canonical(inputs)).hexdigest(), frontendHash=frontend,
+        desktop=desktop_identity, files=rows)

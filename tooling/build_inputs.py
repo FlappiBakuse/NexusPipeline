@@ -266,12 +266,9 @@ def web_inputs(root, environment, *, verified_files):
     paths.update(root / 'apps/desktop' / name for name in ('startup-content.css', 'nexuspipeline.ico'))
     paths.update(path for folder in WEB_LINT_ROOTS for path in (root / folder).rglob("*")
                  if path.is_file() and path.suffix in WEB_LINT_SUFFIXES)
-    paths.update(python_inputs(root, ["web_build.py", "code_lint.py"]))
+    paths.update(python_inputs(root, ["web_build.py"]))
     paths.update(root / "tooling" / name for name in
-                 ("frontend_syntax.mjs", "frontend_boundaries.mjs", "frontend_lint.mjs", "generated_sources.json"))
-    baseline = root / "tooling/lint-baseline.json"
-    if baseline.is_file():
-        paths.add(baseline)
+                 ("frontend_syntax.mjs", "frontend_theme.mjs", "frontend_boundaries.mjs", "generated_sources.json"))
     value = {"algorithm": "nexus-web-inputs-v1", "files": file_records(root, paths, verified_files),
              "node": runtime_identity("node"), "context": web_context(environment)}
     return {**value, "sha256": digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())}

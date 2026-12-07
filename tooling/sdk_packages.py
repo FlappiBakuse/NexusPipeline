@@ -10,6 +10,7 @@ import time
 import zipfile
 
 from build_product import build_environment
+from contract_checks import check_contracts
 from contract_codegen import public_contract_files
 from sdk_workspace import records, synchronize
 from source_snapshot import digest, source_files, write_json, ordinary_path
@@ -22,8 +23,8 @@ def require_build(root, build):
     receipt = json.loads(receipt_path.read_bytes())
     if receipt["profile"] not in {"production", "test"} or receipt["exitCode"] != 0:
         raise ValueError("SDK packages require a successful current Host build")
-    if not {"NexusPipeline.Extensibility", "NexusPipeline.Boundaries"}.issubset(receipt.get("componentInputs", {}).get("projectNames", [])) or receipt.get("sdkApi", {}).get("exitCode") != 0:
-        raise ValueError("SDK packages require the current SDK and its successful compiled API verification")
+    if "NexusPipeline.Extensibility" not in receipt.get("componentInputs", {}).get("projectNames", []):
+        raise ValueError("SDK packages require the current compiled SDK")
     source = receipt["source"]
     manifest = Path(source["sourceManifestPath"])
     if digest(manifest.read_bytes()) != source["sourceSnapshotHash"]:
@@ -41,7 +42,7 @@ def require_build(root, build):
 
 def compile_inputs(build, producer, host_records, consumer_records, sdk, node, contracts):
     names = {"Directory.Build.props", "Directory.Build.targets", "global.json", "NuGet.Config",
-             "tooling/sdk_packages.py", "tooling/sdk_workspace.py", "tooling/contract_codegen.py"}
+             "tooling/sdk_packages.py", "tooling/sdk_pack.targets", "tooling/sdk_workspace.py", "tooling/contract_codegen.py"}
     files = [row for row in host_records if row["path"] in names or row["path"].startswith(("sdk/", "contracts/"))]
     binary = build / "build/bin/NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll"
     assembly = next(row for row in read_build_binaries(producer) if row["path"] ==
@@ -126,6 +127,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only):
 
     try:
         consumer_records = {kind: records(consumers / kind) for kind in ("dotnet", "frontend")}
+        check_contracts(frozen)
         staged_contracts = public_contract_files(frozen)
         signature = compile_inputs(build, receipt, host_records, consumer_records, sdk, node,
                                    staged_contracts) if compile_only else None
@@ -151,6 +153,7 @@ def build_sdk(root, build, consumers, output, cache, compile_only):
              "--configuration", "Release", "--output", str(packages), f"-p:NexusArtifactsRoot={build / 'build'}",
              f'-p:NexusSdkKey={sdk_key(sdk)}', '-p:DeterministicTimestamp=2000-01-01T00:00:00Z',
              f"-p:NexusPublicContractsDir={stage_contracts}",
+             f"-p:CustomAfterMicrosoftCommonTargets={frozen / 'tooling/sdk_pack.targets'}",
              f"-p:NexusPackagesRoot={env['NUGET_PACKAGES']}"], frozen, "dotnet-pack", additions=None)
         nupkg = packages / "NexusPipeline.Extensibility.0.1.0.nupkg"
         with zipfile.ZipFile(nupkg) as archive:

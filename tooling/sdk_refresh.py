@@ -1,4 +1,4 @@
-"""Regenerate SDK API descriptors from compiled public assemblies and TypeScript declarations."""
+"""Regenerate the frontend SDK descriptor and its contract identity."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -11,7 +11,6 @@ import time
 from build_product import build_environment, update_export
 from sdk_workspace import synchronize
 from source_snapshot import digest, source_files, write_json, external_directory
-from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
 
 
 def refresh(root, output):
@@ -49,18 +48,6 @@ def refresh(root, output):
     execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py"), "--shapes-only"], root, "shapes")
     source = update_export(root, output / "snapshot", captured=None)
     frozen = Path(source["exportRoot"])
-    sdk = resolve_sdk(frozen, env)
-    env = sdk_environment(env, sdk)
-    for name, relative in [("sdk", "sdk/dotnet/NexusPipeline.Extensibility.csproj"),
-                           ("boundaries", "tooling/boundaries/NexusPipeline.Boundaries.csproj")]:
-        execute([sdk['path'], "build", str(frozen / relative), "--configuration", "Release", "--nologo",
-                 "--disable-build-servers", "-m:1", f"-p:NexusArtifactsRoot={output / 'build'}",
-                 f'-p:NexusSdkKey={sdk_key(sdk)}',
-                 f"-p:NexusPackagesRoot={output.parent / 'cache/nuget'}"], frozen, name)
-    assembly = output / "build/bin/NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll"
-    reader = output / "build/bin/NexusPipeline.Boundaries/release/NexusPipeline.Boundaries.dll"
-    execute([sdk['path'], str(reader), "--sdk-surface", str(assembly), "--write",
-             str(root / "contracts/sdk-public-api.json")], frozen, "dotnet-api")
     frontend = output / "frontend-sdk"
     synchronize(frozen / "sdk/frontend", frontend, output / "frontend-owner.json")
     node, npm = shutil.which("node"), shutil.which("npm")
@@ -77,12 +64,12 @@ def refresh(root, output):
               str(frontend / "node_modules/typescript/lib/typescript.js"), str(frontend / "dist"), "--write",
              str(root / "contracts/sdk-frontend-api.json")], frozen, "frontend-api")
     expected = json.loads(Path(source["sourceManifestPath"]).read_bytes())["files"]
-    changed = {"contracts/sdk-public-api.json", "contracts/sdk-frontend-api.json"}
+    changed = {"contracts/sdk-frontend-api.json"}
     if [item for item in source_files(root, contents=None) if item["path"] not in changed] != [item for item in expected if item["path"] not in changed]:
         raise ValueError("Source changed during SDK descriptor generation")
     execute([sys.executable, "-B", str(root / "tooling/contract_codegen.py")], root, "identity")
-    receipt = {"status": "GENERATED", "scope": "Compiled SDK descriptors; package consumers and product validation not run",
-               "source": source, "commands": commands, "sdkVersion": "0.1.0", "dotnet": sdk,
+    receipt = {"status": "GENERATED", "scope": "Frontend API descriptor and SDK contract identity",
+               "source": source, "commands": commands, "sdkVersion": "0.1.0",
                "contractFingerprint": json.loads((root / "contracts/fingerprint.json").read_bytes())["contractFingerprint"]}
     write_json(run / "generation-receipt.json", receipt)
     print(json.dumps({"status": "GENERATED", "receipt": str(run / "generation-receipt.json")}))

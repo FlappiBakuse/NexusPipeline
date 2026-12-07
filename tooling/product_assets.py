@@ -11,9 +11,9 @@ from binary_inputs import hash_file
 from artifact_lock import artifact_lock
 from build_inputs import python_inputs
 from desktop_bundle import require_no_links
-from application_manifest import MANIFEST, kind, product_version
+from product_publish import MANIFEST, kind, product_version
 from product_assembly import owned_inventory
-from initial_extensions import from_assembly, records
+from product_assembly import from_assembly, records
 from source_snapshot import write_json
 import update_recipe
 from installer_lifecycle import render_runtime

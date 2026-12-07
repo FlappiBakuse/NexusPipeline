@@ -1,21 +1,21 @@
 """Build a frozen byte export with explicitly external dependencies and outputs."""
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
-
-from source_snapshot import ALGORITHM, digest, export_source, source_files, write_json, external_directory
-from source_snapshot import preserve_source
-from frozen_build import save_build, compile_receipt
-from build_inputs import solution_inputs, project_inputs, verified_source_files
-from source_checks import check_source
+from binary_inputs import PROJECTS, hash_file, read_build_binaries
+from build_inputs import project_inputs, solution_inputs, verified_source_files, web_inputs
+from datetime import datetime, timezone
 from dotnet_sdk import resolve_sdk, sdk_environment, sdk_key
-from sdk_locks import prepare_locks, prepare_native_locks, lock_arguments
+from pathlib import Path
+from sdk_locks import lock_arguments, prepare_locks, prepare_native_locks
+from source_checks import check_source
+from source_snapshot import (
+    ALGORITHM, digest, export_source, external_directory, preserve_source, source_files, write_json,
+)
 
 
 def update_export(root, output, *, captured):
@@ -110,7 +110,7 @@ def build_product(root, output, profile, projects, *, source, runtime_identifier
     sdk = resolve_sdk(source_root, env)
     msbuild_env = sdk_environment(env, sdk)
     packages = Path(env["NUGET_PACKAGES"])
-    selected = sorted(set(projects) | {"NexusPipeline.Boundaries"}) if projects is not None else None
+    selected = sorted(set(projects)) if projects is not None else None
     source_records = json.loads(archived_manifest.read_bytes())["files"]
     verified_files = verified_source_files(source_root, source_records)
     component = solution_inputs(source_root, profile, env, selected, source_records, sdk=sdk,
@@ -201,43 +201,22 @@ def build_product(root, output, profile, projects, *, source, runtime_identifier
     source_check = None
     if code == 0:
         try:
-            code = check_source(source_root, source_records, lint_details=False)
+            code = check_source(source_root, source_records)
             source_check = {"exitCode": code}
         except (OSError, ValueError) as error:
             code = 1
             source_check = {"exitCode": code, "error": str(error)}
             print(f"ERROR: {error}", file=sys.stderr, flush=True)
-    boundaries = None
-    if code == 0:
-        boundary_command = [sdk['path'], str(output / "build/bin/NexusPipeline.Boundaries/release/NexusPipeline.Boundaries.dll"),
-                            "--source-boundaries", str(source_root)]
-        boundary_report = run_root / 'source-boundaries.json'
-        with boundary_report.open('w', encoding='utf-8', newline='\n') as stream:
-            code = subprocess.run(boundary_command, cwd=source_root, env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
-        boundaries = {'command': boundary_command, 'exitCode': code, 'nativeReport': str(boundary_report)}
-    api_command = [sdk['path'], str(output / "build/bin/NexusPipeline.Boundaries/release/NexusPipeline.Boundaries.dll"),
-                   "--sdk-surface", str(output / "build/bin/NexusPipeline.Extensibility/release/NexusPipeline.Extensibility.dll"),
-                   "--verify", str(source_root / "contracts/sdk-public-api.json")]
-    api_code = None
-    if code == 0 and "NexusPipeline.Extensibility" in component["projectNames"]:
-        with (run_root / "sdk-api.log").open("w", encoding="utf-8", newline="\n") as api_log:
-            api_code = subprocess.run(api_command, cwd=source_root, env=env, stdout=api_log,
-                                      stderr=subprocess.STDOUT).returncode
-        code = api_code
     lint_status = "NOT_RUN" if compile_code else "FAIL" if code else "PASS"
-    sdk_api = {"command": api_command, "exitCode": api_code, "nativeLog": str(run_root / "sdk-api.log")}
     receipt = {
         "responsibilities": {
-            "lint": {"status": lint_status, "sourceCheck": source_check,
-                     "sourceBoundaries": boundaries, "sdkApi": sdk_api},
+            "lint": {"status": lint_status, "sourceCheck": source_check},
             "typecheck": {"status": "PASS" if compile_code == 0 else "FAIL", "evidence": str(run_root / "build.log")},
             "test": {"status": "NOT_RUN"},
             "build": {"status": "PASS" if compile_code == 0 else "FAIL", "reusedCompilation": reusable},
         },
         "compileExitCode": compile_code,
         "web": web_receipt,
-        "sdkApi": sdk_api,
-        "sourceBoundaries": boundaries,
         "status": "PASS" if code == 0 else "FAIL", "profile": profile,
         "runId": run_id, "nativeLog": str(run_root / "build.log"),
         "scope": "Selected project closure" if selected is not None else "Complete solution; no product acceptance",
@@ -256,3 +235,111 @@ def write_build_result(output, run_root, receipt):
     write_json(run_root / "build-receipt.json", receipt)
     write_json(output / "build-receipt.json", receipt)
     return receipt["exitCode"]
+
+
+def compile_receipt(output, component, profile, *, project_components):
+    path = output / "build-receipt.json"
+    if not path.is_file() or (component is not None and component.get("conservativeReasons")):
+        return None
+    receipt = json.loads(path.read_bytes())
+    if receipt.get("status") != "PASS" or receipt.get("profile") != profile:
+        return None
+    previous = receipt.get("componentInputs", {})
+    if component is None or previous != component:
+        if project_components is None:
+            return None
+        covered = set(previous.get("projectNames", ()))
+        if component is not None and not set(component["projectNames"]).issubset(covered):
+            return None
+        current = project_components()
+        prior_projects = receipt.get("projectInputs", {})
+        if not current or any(name not in covered or inputs.get("conservativeReasons") or
+                not set(inputs["projectNames"]).issubset(covered) or prior_projects.get(name) != inputs
+                for name, inputs in current.items()):
+            return None
+    lock_arguments(receipt.get('restoreLocks'))
+    if read_build_binaries(receipt) != capture_build(output):
+        raise ValueError("Frozen build artifacts changed")
+    original = output / "runs" / receipt["runId"] / "build-receipt.json"
+    if original.read_bytes() != path.read_bytes():
+        raise ValueError("Original build evidence changed")
+    return {"path": str(original), "sha256": digest(original.read_bytes())}
+
+
+def capture_build(output):
+    directory = output / "build/bin"
+    records = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("Build artifacts contain a reparse point")
+        if path.is_file():
+            records.append({"path": path.relative_to(directory).as_posix(),
+                            "sizeBytes": path.stat().st_size, "sha256": hash_file(path)})
+    if not records:
+        raise ValueError("A reusable build must contain binaries")
+    return records
+
+
+def reuse_build(root, output, group, projects, *, verified_source, runtime_identifier):
+    receipt_path = output / "build-receipt.json"
+    if not receipt_path.exists():
+        return False
+    receipt = json.loads(receipt_path.read_bytes())
+    if receipt.get("status") != "PASS" or receipt.get("profile") != "test" or "binaryManifest" not in receipt:
+        return False
+    source = receipt["source"]
+    manifest = Path(source["sourceManifestPath"])
+    data = manifest.read_bytes()
+    if digest(data) != source["sourceSnapshotHash"]:
+        raise ValueError("Frozen source manifest changed")
+    from build_product import build_environment
+    env = build_environment(output)
+    previous = receipt.get("componentInputs", {})
+    current_records, verified_files = None, None
+    input_root = root
+    if verified_source is not None:
+        current_manifest = Path(verified_source["sourceManifestPath"]).read_bytes()
+        if digest(current_manifest) != verified_source["sourceSnapshotHash"]:
+            raise ValueError("Current source owner manifest changed")
+        current_records = json.loads(current_manifest)["files"]
+        verified_files = {record["path"]: (record["sizeBytes"], record["sha256"]) for record in current_records}
+        input_root = Path(verified_source["exportRoot"])
+    selected = projects if projects is not None else PROJECTS.get(group) if group else None
+    if selected:
+        def selected_components():
+            return project_inputs(input_root, "test", env, selected,
+                                  web_inputs(input_root, env, verified_files=verified_files)["sha256"],
+                                  previous.get("webArtifacts"), current_records, verified_files=verified_files,
+                                  runtime_identifier=runtime_identifier, sdk=None)
+
+        reusable = compile_receipt(output, None, "test", project_components=selected_components)
+    else:
+        component = solution_inputs(input_root, "test", env, source_records=current_records,
+                                    verified_files=verified_files, runtime_identifier=runtime_identifier, projects=None, sdk=None)
+        component.update(webInputs=web_inputs(input_root, env, verified_files=verified_files)["sha256"],
+                         webArtifacts=previous.get("webArtifacts"))
+        reusable = compile_receipt(output, component, "test", project_components=None)
+    if reusable is None:
+        return False
+    if verified_source is not None:
+        return True
+    current = json.loads((output / "source-receipt.json").read_bytes())
+    current_manifest = Path(current["sourceManifestPath"])
+    if digest(current_manifest.read_bytes()) != current["sourceSnapshotHash"]:
+        raise ValueError("Current source owner manifest changed")
+    expected = json.loads(current_manifest.read_bytes())["files"]
+    exported = Path(current["exportRoot"])
+    actual = {path.relative_to(exported).as_posix() for path in exported.rglob("*") if path.is_file()}
+    if actual != {record["path"] for record in expected}:
+        raise ValueError("Frozen source export set changed")
+    for record in expected:
+        path = exported / record["path"]
+        if path.is_symlink() or path.is_junction() or hash_file(path) != record["sha256"]:
+            raise ValueError("Frozen source export changed")
+    return True
+
+
+def save_build(output, run_root):
+    path = run_root / "build-binaries.json"
+    write_json(path, capture_build(output))
+    return {"path": str(path), "sha256": digest(path.read_bytes())}

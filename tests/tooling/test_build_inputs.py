@@ -9,13 +9,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tooling'))
 from build_inputs import project_inputs, solution_inputs, web_inputs
-from frozen_build import reuse_build, save_build
+from build_product import build_environment, build_product, reuse_build, save_build, update_export
 from source_snapshot import digest, write_json, export_source
-from build_product import build_environment, build_product, update_export
 from binary_inputs import capture_binary_inputs, verify_binary_inputs
 from sdk_locks import verify_native_lock
 from test_selection import select_tests
-from web_artifacts import artifact_records, reuse_web
+from web_build import artifact_records, reuse_web
 
 
 class BuildInputTests(unittest.TestCase):
@@ -33,7 +32,7 @@ class BuildInputTests(unittest.TestCase):
             'lib/Lib.cs': 'class Lib {}', 'shared/Shared.cs': 'class Shared {}', 'assets/input.json': '{}',
             'tooling/build_product.py': 'pass\n', 'tooling/web_build.py': 'pass\n',
             'tooling/frontend_syntax.mjs': 'export {};', 'tooling/frontend_boundaries.mjs': 'export {};',
-            'tooling/frontend_lint.mjs': 'export {};', 'tooling/code_lint.py': 'pass\n',
+            'tooling/frontend_theme.mjs': 'export {};',
             'tooling/generated_sources.json': '{}', 'apps/web/package.json': '{}',
             'apps/web/package-lock.json': '{}', 'apps/web/src/main.ts': 'export {};',
             'apps/desktop/startup-content.css': 'html {}', 'apps/desktop/nexuspipeline.ico': 'icon fixture bytes',
@@ -157,25 +156,19 @@ class BuildInputTests(unittest.TestCase):
                 self.assertTrue(self.inputs()['conservativeReasons'])
 
     def test_build_entry_reuses_only_covered_subset(self):
-        boundaries = 'NexusPipeline.Boundaries'
-        self.write('tooling/boundaries/NexusPipeline.Boundaries.csproj', '<Project Sdk="Microsoft.NET.Sdk" />')
         self.write('other/Other.csproj', '<Project Sdk="Microsoft.NET.Sdk" />')
         self.write('other/Other.cs', 'class Other {}')
         self.write('NexusPipeline.slnx', '<Solution><Project Path="app/App.csproj" />'
                    '<Project Path="lib/Lib.csproj" />'
-                   '<Project Path="other/Other.csproj" />'
-                   '<Project Path="tooling/boundaries/NexusPipeline.Boundaries.csproj" /></Solution>')
+                   '<Project Path="other/Other.csproj" /></Solution>')
         output = self.root.parent / 'slot'
         other_artifact = 'Other/release/Other.dll'
         stale_binary = output / 'build/bin' / other_artifact
         self.sdk.return_value['directory'] = str(self.root)
-        _, original, _ = self.seed_build(output, ['App', 'Other', boundaries], extra_outputs=[other_artifact])
+        _, original, _ = self.seed_build(output, ['App', 'Other'], extra_outputs=[other_artifact])
         self.write('other/Other.cs', 'class Other { int changed; }')
         with patch('build_product.resolve_sdk', self.sdk), patch('build_product.check_source', return_value=0) as check, \
                 patch('build_product.subprocess', wraps=subprocess) as native:
-            # Git continues to run normally; this fixture has no compiled Boundaries executable.
-            native.run.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0) \
-                if '--source-boundaries' in args[0] else subprocess.run(*args, **kwargs)
             native.Popen.side_effect = RuntimeError('native compilation required')
             self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None, jobs=None))
             check.assert_called_once()
@@ -183,7 +176,7 @@ class BuildInputTests(unittest.TestCase):
             result = json.loads((output / 'build-receipt.json').read_bytes())
             self.assertEqual(str(original), result['reusedCompilation']['path'])
             self.assertIsNone(result['command'])
-            self.assertEqual(['App', 'Lib', boundaries], result['componentInputs']['projectNames'])
+            self.assertEqual(['App', 'Lib'], result['componentInputs']['projectNames'])
             self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None, jobs=None))
             native.Popen.assert_not_called()
             self.assertTrue(stale_binary.is_file())
@@ -210,8 +203,8 @@ class BuildInputTests(unittest.TestCase):
         self.assertIsNotNone(cached())
         for name in ('apps/web/package-lock.json', 'apps/web/src/asset.svg', 'sdk/frontend/src/index.ts',
                      'apps/desktop/startup-content.css', 'apps/desktop/nexuspipeline.ico',
-                     'tooling/code_lint.py', 'tooling/frontend_lint.mjs',
-                     'tooling/lint-baseline.json', 'tests/frontend/new.test.ts'):
+                     'tooling/frontend_syntax.mjs', 'tooling/frontend_theme.mjs',
+                     'tooling/frontend_boundaries.mjs', 'tests/frontend/new.test.ts'):
             path = self.root / name
             before = path.read_bytes() if path.exists() else None
             self.write(name, '# changed\n' if path.suffix == '.py' else '// changed')
