@@ -89,7 +89,10 @@ def build_environment(output):
     return env
 
 
-def build_product(root, output, profile, projects, *, source, runtime_identifier):
+def build_product(root, output, profile, projects, *, source, runtime_identifier, jobs):
+    jobs = jobs if jobs is not None else min(os.cpu_count() or 2, 4)
+    if jobs < 1:
+        raise ValueError('Build jobs must be positive')
     if runtime_identifier is not None and (runtime_identifier != "win-x64" or profile != "test" or projects is None):
         raise ValueError("Win-x64 outputs require selected native test projects")
     output = external_directory(root, output)
@@ -176,7 +179,7 @@ def build_product(root, output, profile, projects, *, source, runtime_identifier
     else:
         locks = json.loads(Path(reusable['path']).read_bytes()).get('restoreLocks')
     command = [sdk['path'], "build", str(solution), "--configuration", "Release", "--nologo", "--disable-build-servers",
-               "-m:1", *properties, *lock_arguments(locks)]
+               f"-m:{jobs}", *properties, *lock_arguments(locks)]
     if runtime_identifier is not None:
         command.append("-p:RestoreLockedMode=true")
     started_at = datetime.now(timezone.utc).isoformat()

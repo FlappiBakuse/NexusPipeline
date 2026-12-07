@@ -1,7 +1,8 @@
 """Merge verified Host and maintenance publications into the application layout."""
+import hashlib
 import json
+import os
 from pathlib import Path
-import shutil
 
 from binary_inputs import hash_file
 from desktop_bundle import require_no_links, safe_name
@@ -28,10 +29,13 @@ def assemble_product(workspace, output, bundle_root, replace_application):
     execution_level = desktop_execution_level(published['profile'], published['acceptance'])
     if published['executionLevel'] != execution_level:
         raise ValueError('Publication execution level differs from its profile and purpose')
-    sources = collect_inputs(workspace, published)
+    sources, verified = collect_inputs(workspace, published)
     initial, initial_receipt = collect_initial(bundle_root, published['profile']) if bundle_root is not None else ({}, None)
-    expected = [dict(path=name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
-                for name, path in sorted(sources.items())]
+    if published['profile'] == 'test' and published['acceptance']:
+        expected = [verified[name] for name in sorted(verified)]
+    else:
+        expected = [dict(path=name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
+                    for name, path in sorted(sources.items())]
     ownership = output / 'assembly.json'
     application = output
     previous = dict(files=[])
@@ -116,9 +120,34 @@ def copy_application(application, sources, expected, previous):
         require_no_links(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.exists():
-            shutil.copyfile(sources[item['path']], destination)
+            copy_file(sources[item['path']], destination, item, immutable_slot=None)
     if owned_inventory(application, expected) != expected:
         raise ValueError('Assembly changed while copying verified inputs')
+
+
+def copy_file(source, target, expected, *, immutable_slot):
+    require_no_links(source)
+    require_no_links(target)
+    if (immutable_slot is not None and os.environ.get('PROJECT_SANDBOX_PYTHON')
+            and source.is_relative_to(immutable_slot) and target.is_relative_to(immutable_slot)):
+        try:
+            os.link(source, target)
+        except OSError:
+            pass
+        else:
+            if target.stat().st_size != expected['sizeBytes']:
+                target.unlink()
+                raise ValueError('Immutable assembly input changed: ' + str(source))
+            return
+    checksum = hashlib.sha256()
+    size = 0
+    with source.open('rb') as incoming, target.open('xb') as outgoing:
+        while block := incoming.read(1024 * 1024):
+            checksum.update(block)
+            size += outgoing.write(block)
+    if size != expected['sizeBytes'] or checksum.hexdigest() != expected['sha256']:
+        target.unlink()
+        raise ValueError('Assembly input changed while copying: ' + str(source))
 
 
 def copy_initial(application, inputs):
@@ -135,6 +164,7 @@ def copy_initial(application, inputs):
 
 def collect_inputs(workspace, published):
     sources = {}
+    verified = {}
     for project, records in published['published'].items():
         entries = {'Host': 'NexusPipeline.exe', 'Maintenance': 'NexusPipeline.update.exe',
                    'Launcher': 'resources/desktop/NexusPipeline.Launcher.exe'}
@@ -151,6 +181,7 @@ def collect_inputs(workspace, published):
             if name in sources and hash_file(sources[name]) != record['sha256']:
                 raise ValueError('Product component byte conflict: ' + name)
             sources[name] = path
+            verified[name] = dict(record, path=name)
     desktop = workspace / 'desktop'
     if hash_file(desktop / 'desktop-bundle.json') != published['desktopReceiptSha256']:
         raise ValueError('Desktop ownership receipt changed')
@@ -165,6 +196,7 @@ def collect_inputs(workspace, published):
         if name in sources:
             raise ValueError('Desktop runtime conflicts with a published product entry')
         sources[name] = desktop / record['path']
+        verified[name] = dict(record, path=name)
     for entry in ('NexusPipeline.exe', 'NexusPipeline.update.exe', 'resources/desktop/NexusPipeline.Launcher.exe',
                   'resources/desktop/NexusPipeline.Desktop.exe'):
         if entry not in sources:
@@ -179,9 +211,12 @@ def collect_inputs(workspace, published):
     if readme.stat().st_size != record['sizeBytes'] or hash_file(readme) != record['sha256']:
         raise ValueError('Application README differs from its bound source')
     sources['README.md'] = readme
+    verified['README.md'] = dict(path='README.md', sizeBytes=record['sizeBytes'], sha256=record['sha256'])
     manifest = published['applicationManifest']
     path = ordinary_path(Path(manifest['path']))
     if workspace not in path.parents or hash_file(path) != manifest['sha256']:
         raise ValueError('Application manifest differs from its bound publication')
     sources['resources/payload-manifest.json'] = path
-    return sources
+    verified['resources/payload-manifest.json'] = dict(path='resources/payload-manifest.json',
+                                                      sizeBytes=path.stat().st_size, sha256=manifest['sha256'])
+    return sources, verified

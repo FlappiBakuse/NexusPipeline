@@ -58,7 +58,7 @@ def run_experiment(root, build_root, output):
     receipt = dict(status="FAIL", exitCode=1, preparation="FAIL", responsibilities=responsibilities)
     started = time.monotonic()
     try:
-        code = build_product(root, build_root, "test", projects, source=None, runtime_identifier=None)
+        code = build_product(root, build_root, "test", projects, source=None, runtime_identifier=None, jobs=None)
         if code:
             receipt.update(exitCode=code, reason="Storage experiment fixture build failed")
             return code

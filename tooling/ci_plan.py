@@ -12,7 +12,10 @@ DEFAULTS = ["@bundled"]
 
 
 def source_identity(root, commit):
-    records = source_files(root, contents=None)
+    return recorded_source_identity(root, commit, source_files(root, contents=None))
+
+
+def recorded_source_identity(root, commit, records):
     manifest = (json.dumps({"manifestAlgorithm": ALGORITHM, "files": records},
                            ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     identity = git_identity(root, commit, records) if commit else {

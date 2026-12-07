@@ -125,7 +125,7 @@ def publish_components(root, build_root, output, profile, build, source, frozen,
                     continue
                 image = published[binding[1]][0]['sha256'] if binding else None
                 future = pool.submit(publish_component, root, build_root, output, profile, build, source, frozen,
-                                     run, env, report['executionLevel'], sdk, project, binding, image)
+                                     run, env, report['executionLevel'], sdk, project, binding, image, jobs)
                 active[future] = project
                 pending.remove(project)
             if not active:
@@ -175,7 +175,7 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
     if build_receipt is None:
         if profile == 'production':
             raise ValueError('Production publication requires --build-receipt')
-        result = build_product(root, build_root, profile, ['NexusPipeline.' + name for name in PROJECTS], source=None, runtime_identifier=None)
+        result = build_product(root, build_root, profile, ['NexusPipeline.' + name for name in PROJECTS], source=None, runtime_identifier=None, jobs=jobs)
         if result:
             raise ValueError('Product compile failed; original build reports retained')
         current = json.loads((build_root / 'build-receipt.json').read_bytes())
@@ -230,13 +230,13 @@ def publish_workspace(root, build_root, output, runtime_archive, profile, accept
 
 
 def publish_component(root, build_root, output, profile, build, source, frozen, run, env, level, sdk_binary,
-                      project, binding, image_hash):
+                      project, binding, image_hash, jobs):
     destination = output / 'publish' / project.lower()
     slot_receipt = output / ('publish-' + project.lower() + '-files.json')
     proof_path = output / ('publish-' + project.lower() + '-proof.json')
     component = build['projectInputs']['NexusPipeline.' + project]
     sdk, sdk_hash = sdk_binary if binding is None else (None, None)
-    ready = project in ('Host', 'Launcher')
+    ready = profile == 'production' and project in ('Host', 'Launcher')
     execution_level = 'asInvoker' if project in ('Installer', 'Uninstaller') else level
     locks = build['restoreLocks']
     restore_args = lock_arguments(locks)
@@ -265,7 +265,7 @@ def publish_component(root, build_root, output, profile, build, source, frozen, 
     dotnet = build['componentInputs']['context']['dotnet']
     command = [dotnet['path'], 'publish', str(frozen / 'apps' / project.lower() / ('NexusPipeline.' + project + '.csproj')),
                '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'false', '--nologo',
-               '--disable-build-servers', '-m:1', '--output', str(destination),
+               '--disable-build-servers', f'-m:{jobs}', '--output', str(destination),
                f'-p:NexusArtifactsRoot={output / "work" / project.lower()}',
                f'-p:NexusPackagesRoot={env["NUGET_PACKAGES"]}',
                f'-p:NexusSdkKey={sdk_key(dotnet)}',

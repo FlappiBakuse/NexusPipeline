@@ -55,6 +55,24 @@ class BuildOrchestrationTests(unittest.TestCase):
         previous = next_sequence(self.root)
         self.assertGreater(next_sequence(self.root), previous)
 
+    def test_acceptance_rehashes_cache_after_same_size_timestamp_replacement(self):
+        tree = dict(root=str(self.slot / "payload"), paths=["artifact.dll"])
+        path = Path(tree["root"]) / "artifact.dll"
+        path.parent.mkdir()
+        path.write_bytes(b"original")
+        stamp = path.stat()
+        run = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {}, started=None)
+        run.step("compile", {}, [], lambda log: (dict(trees=[tree]), [path]), cache=True)
+        write_json(self.slot / "file-digests.json",
+                   {str(path): [stamp.st_mtime_ns, stamp.st_size, digest(b"original")]})
+        path.write_bytes(b"modified")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual((stamp.st_size, stamp.st_mtime_ns), (path.stat().st_size, path.stat().st_mtime_ns))
+        replay = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {}, started=None)
+        replay.step("compile", {}, [], lambda log: self.fail("Cached corruption must remain a failure"), cache=True)
+        self.assertEqual("FAILED", replay.records["compile"]["status"])
+        self.assertEqual("Cached node evidence changed", replay.records["compile"]["error"])
+
     def test_invocation_scrubs_signing_environment(self):
         with (patch.dict(os.environ, NEXUS_SIGNING_KEY="secret", NEXUS_SIGNING_PASSPHRASE="secret"),
               patch("orchestrate_build.subprocess.run") as command):
@@ -109,7 +127,14 @@ class BuildOrchestrationTests(unittest.TestCase):
             ready.wait(timeout=10)
             return {}, []
 
-        def sign(log, host, root, packages, channel, sequence):
+        signed = Barrier(2)
+        sequences = {}
+
+        def sign(log, host, root, packages, channel, sequence, producer_sha256, frozen):
+            self.assertEqual("source-digest", producer_sha256)
+            self.assertIs(frozen, frozen_packages)
+            sequences[channel] = sequence
+            signed.wait(timeout=10)
             root.mkdir(parents=True)
             bundle = root / "bundle"
             bundle.mkdir()
@@ -130,11 +155,13 @@ class BuildOrchestrationTests(unittest.TestCase):
                        files=[], initialExtensions=dict(files=[dict(path=name)])))
 
         runs = []
+        frozen_packages = [({}, {}, self.root / "package.zip")]
         with (patch("orchestrate_build.scopes", return_value=scope),
               patch("orchestrate_build.host_compile", return_value=({}, [])),
               patch("orchestrate_build.sdk_compile", side_effect=compile_sdk) as sdk,
               patch("orchestrate_build.publish_host", side_effect=publish) as product,
               patch("orchestrate_build.build_packages") as build_packages,
+              patch("release_catalog.package_inputs", return_value=frozen_packages) as freeze,
               patch("orchestrate_build.sign_store", side_effect=sign),
               patch("orchestrate_build.invoke", side_effect=assemble_application)):
             for revision in ("first", "second"):
@@ -148,9 +175,11 @@ class BuildOrchestrationTests(unittest.TestCase):
                     sdk.return_value = (dict(receipt="sdk"), [])
                     product.side_effect = AssertionError("Host publication should be reused")
                 build_local(args, run, self.root, self.root, self.root, [],
-                            dict(host={}, plugins=revision, toolchain={}, electron={}, maa={}))
+                            dict(host={}, plugins=revision, toolchain={}, electron={}, maa={}, producerSourceSha256="source-digest"))
                 self.assertEqual("PASS", run.publish(final=True)["status"])
                 runs.append(Path(run.records["application"]["result"]["candidateRoot"]))
+                self.assertLess(sequences["develop"], sequences["stable"])
+        self.assertEqual(2, freeze.call_count)
         self.assertNotEqual(*runs)
         self.assertTrue(all((candidate / "release-payload/assembly.json").is_file() for candidate in runs))
         self.assertEqual(str(runs[1]), json.loads((self.slot / "application-current.json").read_bytes())["candidateRoot"])
@@ -214,7 +243,8 @@ class BuildOrchestrationTests(unittest.TestCase):
 
     def test_publish_dependencies_and_failure_isolation(self):
         def perform(*args):
-            project, binding, sha = args[-3:]
+            project, binding, sha, jobs = args[-4:]
+            self.assertEqual(2, jobs)
             if project == "Host":
                 raise ValueError("host failed")
             if project == "Uninstaller":

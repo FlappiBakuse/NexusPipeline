@@ -84,7 +84,7 @@ def run_tests(root, build_root, output, group, fixture_volume_root, method, desk
         reused = reuse_build(root, build_root, group, projects, verified_source=invocation_source,
                              runtime_identifier=runtime_identifier) if projects else False
         code = 0 if not projects or reused else build_product(root, build_root, "test", projects, source=invocation_source,
-                                                              runtime_identifier=runtime_identifier)
+                                                              runtime_identifier=runtime_identifier, jobs=None)
     except (OSError, ValueError) as reason:
         code, error = 1, str(reason)
         print(f"ERROR: {error}", file=sys.stderr)

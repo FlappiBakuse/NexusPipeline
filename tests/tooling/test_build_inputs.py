@@ -177,18 +177,18 @@ class BuildInputTests(unittest.TestCase):
             native.run.side_effect = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0) \
                 if '--source-boundaries' in args[0] else subprocess.run(*args, **kwargs)
             native.Popen.side_effect = RuntimeError('native compilation required')
-            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None))
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None, jobs=None))
             check.assert_called_once()
             native.Popen.assert_not_called()
             result = json.loads((output / 'build-receipt.json').read_bytes())
             self.assertEqual(str(original), result['reusedCompilation']['path'])
             self.assertIsNone(result['command'])
             self.assertEqual(['App', 'Lib', boundaries], result['componentInputs']['projectNames'])
-            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None))
+            self.assertEqual(0, build_product(self.root, output, 'test', ['App'], source=None, runtime_identifier=None, jobs=None))
             native.Popen.assert_not_called()
             self.assertTrue(stale_binary.is_file())
             with self.assertRaisesRegex(RuntimeError, 'native compilation required'):
-                build_product(self.root, output, 'test', ['Other'], source=None, runtime_identifier=None)
+                build_product(self.root, output, 'test', ['Other'], source=None, runtime_identifier=None, jobs=None)
 
     def test_checks_browser(self):
         output = Path(self.scope.name) / 'web'

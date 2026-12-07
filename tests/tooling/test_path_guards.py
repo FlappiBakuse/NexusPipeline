@@ -36,7 +36,7 @@ class PathGuardTests(GitFixture):
         try:
             with patch("build_product.update_export", side_effect=AssertionError("Output guard must precede source export")):
                 with self.assertRaisesRegex(ValueError, "[Ll]ink|reparse"):
-                    build_product(self.repo, link / "build", "test", projects=None, source=None, runtime_identifier=None)
+                    build_product(self.repo, link / "build", "test", projects=None, source=None, runtime_identifier=None, jobs=None)
             self.assertEqual(["preserve.txt"], [path.name for path in target.iterdir()])
         finally:
             link.rmdir() if os.name == "nt" else link.unlink()

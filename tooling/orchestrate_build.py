@@ -8,7 +8,6 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import shutil
-import stat
 import subprocess
 import sys
 from threading import Lock
@@ -20,10 +19,10 @@ from artifact_lock import artifact_lock
 from binary_inputs import hash_file
 from build_inputs import build_context, runtime_identity
 from ci_assets import desktop_archive
-from ci_plan import difference, host_scope, plugins, source_identity
+from ci_plan import difference, host_scope, plugins, recorded_source_identity, source_identity
 from release_check import producer
 from product_publish import PROJECTS
-from source_snapshot import digest, external_directory, ordinary_path, write_json
+from source_snapshot import SlotDigests, digest, external_directory, ordinary_path, source_files, tree_files, write_json
 
 
 GOOD = {"BUILT", "REUSED"}
@@ -61,6 +60,7 @@ class BuildRun:
         self.state = slot / "node-state"
         self.state.mkdir(exist_ok=True)
         self.records = {}
+        self.digests = SlotDigests(slot) if mode == "acceptance" else None
         self.summary_lock = Lock()
         self.started = monotonic() if started is None else started
         self.info = dict(format="nexus.build.summary", version=1, mode=mode, jobs=jobs, inputs=inputs,
@@ -87,7 +87,7 @@ class BuildRun:
                         log.write_text("Cached artifacts verified.\n", encoding="utf-8")
                 if "status" not in record:
                     result, paths = action(log)
-                    files = evidence(paths, result.get("trees", []))
+                    files = evidence(paths, result.get("trees", []), self.digests)
                     proof = dict(version=1, inputIdentity=signature, result=result, files=files,
                                  outputIdentity=identity([result, files]), exitCode=0)
                     if cache:
@@ -104,12 +104,11 @@ class BuildRun:
             self.publish(final=False)
         return record.get("result")
 
-    @staticmethod
-    def verify_cached(prior):
+    def verify_cached(self, prior):
         if (prior.get("version") != 1
                 or prior["outputIdentity"] != identity([prior["result"], prior["files"]])):
             raise ValueError("Cached node evidence changed")
-        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", [])) != prior["files"]:
+        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", []), self.digests) != prior["files"]:
             raise ValueError("Cached node evidence changed")
 
     def publish(self, *, final):
@@ -164,37 +163,24 @@ def tree(root, paths):
     return dict(root=str(root), paths=sorted(paths))
 
 
-def tree_files(root):
-    with os.scandir(root) as entries:
-        for entry in entries:
-            attributes = entry.stat(follow_symlinks=False)
-            if (stat.S_ISLNK(attributes.st_mode) or
-                    getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                raise ValueError("Node file inventory crosses a link: " + entry.path)
-            if stat.S_ISDIR(attributes.st_mode):
-                yield from tree_files(entry.path)
-            elif stat.S_ISREG(attributes.st_mode):
-                yield Path(entry.path), attributes.st_size
-            else:
-                raise ValueError("Node inventory contains a non-file: " + entry.path)
-
-
-def evidence(paths, trees):
+def evidence(paths, trees, digests):
     remaining = {Path(path) for path in paths}
     records = {}
     for item in trees:
         root = ordinary_path(item["root"])
         pending = set(item["paths"])
-        for path, size in tree_files(root):
+        for path, attributes in tree_files(root, excluded=()):
             name = path.relative_to(root).as_posix()
             if name not in pending or path not in remaining:
                 raise ValueError("Node file membership changed: " + str(path))
             pending.remove(name)
             remaining.remove(path)
-            records[path] = dict(path=str(path), sizeBytes=size, sha256=hash_file(path))
+            records[path] = digests.record(path, attributes) if digests else dict(
+                path=str(path), sizeBytes=attributes.st_size, sha256=hash_file(path))
         if pending:
             raise ValueError("Cached node file membership changed: " + str(root))
-    records.update((path, file_record(path)) for path in remaining)
+    for path in remaining:
+        records[path] = digests.record(ordinary_path(path), path.stat()) if digests else file_record(path)
     return [records[path] for path in sorted(records)]
 
 
@@ -236,11 +222,11 @@ def scopes(host, partner, mode):
     return dict(scope, extensions=sorted(selection), changedPaths=dict(host=host_changes, plugins=plugin_changes))
 
 
-def host_compile(log, host, build, projects, expected):
+def host_compile(log, host, build, projects, expected, jobs):
     arguments = []
     for project in projects:
         arguments.extend(("--project", project))
-    invoke(log, host, python(host, "tooling/nexus.py", "build", "--profile", "test", "--output", build, *arguments), signing_key=None)
+    invoke(log, host, python(host, "tooling/nexus.py", "build", "--profile", "test", "--output", build, "--jobs", jobs, *arguments), signing_key=None)
     current = build / "build-receipt.json"
     value = document(current)
     original = build / "runs" / value["runId"] / "build-receipt.json"
@@ -327,14 +313,16 @@ def next_sequence(root):
     return sequence
 
 
-def sign_store(log, host, root, package_set, channel, sequence):
+def sign_store(log, host, root, package_set, channel, sequence, producer_sha256, packages):
     from release_catalog import create_catalog
     output = root / channel
     root.mkdir(parents=True, exist_ok=True)
     package_set = Path(package_set)
     if channel == "stable":
         selected = document(package_set)
-        selected["runs"] = [item for item in selected["runs"] if document(Path(item["receipt"]))["bundledByDefault"]]
+        packages = [item for item in packages if item[0]["bundledByDefault"]]
+        labels = {item[0]["extensionId"] + "-package" for item in packages}
+        selected["runs"] = [item for item in selected["runs"] if item["label"] in labels]
         package_set = root / "first-install-packages.json"
         write_json(package_set, selected)
     key = root / (channel + "-fixture.der")
@@ -346,7 +334,7 @@ def sign_store(log, host, root, package_set, channel, sequence):
             published_at=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             metadata_root="https://store.example.test/metadata/store/1/",
             artifact_root="https://assets.example.test/releases/download/", profile="test", channel=channel,
-            distribution_catalog=None))
+            distribution_catalog=None, frozen_packages=packages, producer_sha256=producer_sha256))
     finally:
         key.unlink()
     log.write_text(result["status"] + "\n", encoding="utf-8")
@@ -355,6 +343,7 @@ def sign_store(log, host, root, package_set, channel, sequence):
 
 
 def assemble(log, host, candidate, publication, plugins_result, sdk, stable, develop):
+    from product_assembly import copy_file
     app = candidate / "release-payload"
     invoke(log, host, python(host, "tooling/nexus.py", "product-assemble", "--publication-root", publication,
                             "--output", app, "--bundle-root", Path(stable["receipt"]).parent), signing_key=None)
@@ -372,10 +361,7 @@ def assemble(log, host, candidate, publication, plugins_result, sdk, stable, dev
         bundle.mkdir(parents=True)
         for row in document(Path(store["receipt"]))["files"]:
             target = bundle / row["path"]
-            shutil.copyfile(ordinary_path(Path(store["bundle"]) / row["path"]), target)
-            copied = file_record(target)
-            if (copied["sizeBytes"], copied["sha256"]) != (row["sizeBytes"], row["sha256"]):
-                raise ValueError("Copied acceptance store differs from its signed inventory")
+            copy_file(Path(store["bundle"]) / row["path"], target, row, immutable_slot=candidate.parents[1])
             paths.append(target)
         stores[channel] = dict(bundle=str(bundle))
     catalog = document(candidate / "stores/develop/catalog.json")
@@ -392,6 +378,28 @@ def assemble(log, host, candidate, publication, plugins_result, sdk, stable, dev
                 trees=[tree(candidate, (path.relative_to(candidate).as_posix() for path in paths))]), paths
 
 
+def sign_acceptance_stores(run, host, slot_root, packaged, inputs):
+    from release_catalog import package_inputs
+    channels = ("develop", "stable")
+    reservations = {channel: next_sequence(slot_root) for channel in channels}
+    freeze = Lock()
+    packages = None
+
+    def store(channel):
+        def sign(log):
+            nonlocal packages
+            with freeze:
+                if packages is None:
+                    packages = package_inputs(Path(packaged["packageSet"]))
+            sequence = reservations[channel]
+            return sign_store(log, host, run.slot / "stores" / str(sequence), packaged["packageSet"], channel,
+                              sequence, inputs["producerSourceSha256"], packages)
+        return run.step("store-" + channel, inputs["host"], ["plugins-batch"], sign, cache=True)
+
+    with ThreadPoolExecutor(max_workers=min(run.info["jobs"], len(channels))) as pool:
+        list(pool.map(store, channels))
+
+
 def build_local(args, run, host, partner, slot_root, versions, inputs):
     slot, scope = run.slot, scopes(host, partner, args.mode)
     run.info["scope"] = scope
@@ -404,7 +412,7 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
     prerequisites = tuple(versions)
     if projects:
         compiled = run.step("host-compile", [inputs["host"], projects, inputs["toolchain"]], prerequisites,
-                            lambda log: host_compile(log, host, build, projects, inputs["host"]), cache=True)
+                            lambda log: host_compile(log, host, build, projects, inputs["host"], args.jobs), cache=True)
 
     def plugin_branch():
         sdk = run.step("sdk-compile-only", [inputs["plugins"], inputs["toolchain"]], ["host-compile"],
@@ -413,11 +421,7 @@ def build_local(args, run, host, partner, slot_root, versions, inputs):
                             lambda log: build_packages(log, partner, slot / "plugins", sdk, names, args.jobs,
                                                        args.maa_archive, inputs["plugins"]), cache=True)
         if args.mode == "acceptance":
-            for channel in ("develop", "stable"):
-                def sign(log):
-                    sequence = next_sequence(slot_root)
-                    return sign_store(log, host, slot / "stores" / str(sequence), packaged["packageSet"], channel, sequence)
-                run.step("store-" + channel, inputs["host"], ["plugins-batch"], sign, cache=True)
+            sign_acceptance_stores(run, host, slot_root, packaged, inputs)
         return sdk, packaged
     if scope["web"] and "NexusPipeline.Host" not in projects:
         def web(log):
@@ -474,6 +478,9 @@ def run_build(args, *, signing_key):
     host, partner = (ordinary_path(path).resolve(strict=True) for path in (args.host_root, args.plugins_root))
     slot_root, output = (external_directory(partner, external_directory(host, path))
                          for path in (args.slot_root, args.output))
+    if args.mode == "fast":
+        from fast_build import run_fast
+        return run_fast(args, host, partner, slot_root, output, started=started)
     with artifact_lock(slot_root):
         slot_root.mkdir(parents=True, exist_ok=True)
         active = slot_root / (args.mode + "-active.json")
@@ -485,17 +492,20 @@ def run_build(args, *, signing_key):
             slot = ordinary_path(document(active)["slot"]).resolve(strict=True)
             if slot.parent != slot_root / args.mode:
                 raise ValueError("Build slot is outside its mode workspace")
-        inputs = dict(host=source_identity(host, commit=None), plugins=source_identity(partner, commit=None),
+        host_records = source_files(host, contents=None)
+        inputs = dict(host=recorded_source_identity(host, None, host_records), plugins=source_identity(partner, commit=None),
                       electron=file_record(args.electron_archive) if args.electron_archive else
                       file_record(host / "apps/desktop/runtime-lock.json"),
                       maa=file_record(args.maa_archive) if args.maa_archive else
                       file_record(partner / "plugins/managed/maa-framework/runtime.release.json"),
                       toolchain=toolchain(host))
+        if args.mode == "acceptance":
+            inputs["producerSourceSha256"] = digest(json.dumps(host_records, sort_keys=True).encode())
         run = BuildRun(slot, output, args.mode, args.jobs, inputs, started=started)
         versions = ["versions"]
         run.step("versions", [inputs["host"], inputs["plugins"]], [],
                  lambda log: checks(log, host, version_commands(host, partner)), cache=False)
-        if args.check:
+        if args.check or args.mode == "acceptance":
             run.step("static-checks", [inputs["host"], inputs["plugins"]], ["versions"],
                      lambda log: checks(log, host, static_commands(host, partner)), cache=False)
             versions.append("static-checks")
@@ -528,10 +538,11 @@ def parse(argv):
     parser.add_argument("--plugins-root", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--slot-root", type=Path, required=True)
-    parser.add_argument("--mode", choices=("dev", "acceptance", "release"), default="dev")
-    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--mode", choices=("dev", "fast", "acceptance", "release"), default="dev")
+    parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 4))
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--stage-deploy", action="store_true")
     parser.add_argument("--electron-archive", type=Path)
     parser.add_argument("--maa-archive", type=Path)
     for name in RELEASE_FIELDS:
@@ -539,6 +550,8 @@ def parse(argv):
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.stage_deploy and args.mode != "fast":
+        parser.error("--stage-deploy requires --mode fast")
     if args.mode == "release":
         require_release_workflow()
         if any(not getattr(args, name) for name in RELEASE_FIELDS):

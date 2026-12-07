@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
+from threading import Lock
 from source_evidence import preserve_source
 from git_source import clean_commit, git_identity
 
@@ -19,14 +21,74 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class SlotDigests:
+    """Share byte digests for verified files within a locked build."""
+    def __init__(self, root):
+        self.root = root
+        self.path = ordinary_path(root / "file-digests.json")
+        self.current = {}
+        self.links = {}
+        self.lock = Lock()
+
+    def load_persisted(self):
+        if self.path.is_file():
+            self.current = json.loads(self.path.read_bytes())
+
+    def record(self, path, attributes):
+        stamp = [attributes.st_mtime_ns, attributes.st_size]
+        key = str(path)
+        local = path.is_relative_to(self.root)
+        link = (attributes.st_dev, attributes.st_ino, *stamp) if local and attributes.st_ino else None
+        with self.lock:
+            previous = self.current.get(key) if local else None
+            linked = self.links.get(link)
+        if isinstance(previous, list) and len(previous) == 3 and previous[:2] == stamp:
+            value = previous[2]
+        elif linked is not None:
+            value = linked
+        else:
+            with path.open("rb") as stream:
+                value = hashlib.file_digest(stream, "sha256").hexdigest()
+        if local:
+            with self.lock:
+                self.current[key] = [*stamp, value]
+                if link is not None:
+                    self.links[link] = value
+        return dict(path=key, sizeBytes=stamp[1], sha256=value)
+
+    def save(self):
+        pending = ordinary_path(self.path.with_suffix(".pending"))
+        write_json(pending, self.current)
+        pending.replace(self.path)
+
+
 def ordinary_path(path):
     path = Path(path)
     if not path.is_absolute():
         raise ValueError("An explicit absolute path is required")
     for item in (path, *path.parents):
-        if item.is_symlink() or item.is_junction():
+        try:
+            info = item.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError("Paths cannot traverse a link or reparse point")
     return path
+
+
+def tree_files(root, *, excluded):
+    with os.scandir(root) as entries:
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("File inventory crosses a link: " + entry.path)
+            if stat.S_ISDIR(info.st_mode):
+                if entry.name not in excluded:
+                    yield from tree_files(entry.path, excluded=excluded)
+            elif stat.S_ISREG(info.st_mode):
+                yield Path(entry.path), info
+            else:
+                raise ValueError("File inventory contains a non-file: " + entry.path)
 
 
 def external_directory(root, output):

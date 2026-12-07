@@ -82,6 +82,7 @@ def main():
     build.add_argument("--profile", choices=["production", "test"], required=True)
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--project", action="append", help="Compile only explicitly selected project closures")
+    build.add_argument("--jobs", type=int)
     build.add_argument("--git-commit", help="Compile the exact clean Git commit")
     test = commands.add_parser("test", help="Run implemented real suites with verified native reports")
     test.add_argument("--group", choices=["contracts", "core", "windows", "windows-secrets", "storage", "storage-checkin", "storage-wal", "storage-startup", "storage-automation", "storage-execution", "storage-android", "storage-provider", "storage-judgement", "storage-file-logs", "storage-settings", "storage-secrets", "storage-config-revisions", "storage-config-output", "storage-config-controller", "storage-config-cross-volume", "tooling", "host-boundary"], required=True)
@@ -154,7 +155,7 @@ def main():
         if args.command == "storage-experiment":
             return run_experiment(root, args.build_root.resolve(), args.output)
         source = export_source(root, args.output, args.git_commit, captured=None) if args.git_commit else None
-        return build_product(root, args.output, args.profile, args.project, source=source, runtime_identifier=None)
+        return build_product(root, args.output, args.profile, args.project, source=source, runtime_identifier=None, jobs=args.jobs)
     except (OSError, ValueError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
