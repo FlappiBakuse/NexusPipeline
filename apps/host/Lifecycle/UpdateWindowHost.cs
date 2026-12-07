@@ -313,8 +313,18 @@ internal static class RuntimeReadiness
         reportProgress?.Invoke(StartupStage.RecoveringOperations);
         var index = new StartupJournalRecovery(instance, contracts, database, roots, trust).Recover(lease);
         if (!lease.IsSimulation)
+        {
+            if (!database.Recovery.RequiresConfirmation)
+            {
+                using var connection = database.Open();
+                using var incomplete = DatabaseConnections.Command(connection, null,
+                    "SELECT 1 FROM active_backups WHERE backup_complete=0 LIMIT 1;");
+                if (incomplete.ExecuteScalar() is not null) index.BlockUnknown("configuration_backup_incomplete");
+                new Platform.Notifications.NotificationDeliveryService(database).RecoverInterrupted(DateTimeOffset.UtcNow);
+            }
             Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
                 new Platform.Windows.StartupRegistrationEffects());
+        }
         return new(database, index);
     }
 }
