@@ -7,6 +7,7 @@ PYTHON_GROUPS = {'tooling', 'host-boundary'}
 DATA_CLASSES = {'DateFilterTests', 'RecordStoreTests', 'RecordSummaryTests', 'RecordTimingTests'}
 DATA_ASSEMBLY = 'NexusPipeline.StorageDataTests'
 METHOD_FIXTURES = {
+    'NexusPipeline.StorageTests.CatalogStoreTests.SeparatesChannelFloors': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.FreezesTrustInputs': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.RequiresCurrentTrust': (),

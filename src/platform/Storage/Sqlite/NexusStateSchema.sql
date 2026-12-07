@@ -808,20 +808,10 @@ CREATE TABLE extension_catalog_acceptances (
     first_operation_id TEXT NOT NULL UNIQUE,
     PRIMARY KEY(format,channel,sequence),
     UNIQUE(format,channel,generation_id),
-    UNIQUE(format,channel,sequence,catalog_sha),
     FOREIGN KEY(first_operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE extension_catalog_heads (
-    format TEXT NOT NULL CHECK(format='nexus.store.catalog'),
-    channel TEXT NOT NULL CHECK(channel IN ('stable','develop')),
-    sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
-    catalog_sha TEXT NOT NULL CHECK(length(catalog_sha)=64),
-    PRIMARY KEY(format,channel),
-    FOREIGN KEY(format,channel,sequence,catalog_sha)
-        REFERENCES extension_catalog_acceptances(format,channel,sequence,catalog_sha)) STRICT;
-
-CREATE TABLE extension_installation_revisions (
+CREATE TABLE extensions (
     extension_id TEXT NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),
     revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
     is_installed INTEGER NOT NULL CHECK(is_installed IN (0,1)),
@@ -835,11 +825,6 @@ CREATE TABLE extension_installation_revisions (
     PRIMARY KEY(extension_id,revision),
     FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-
-CREATE TABLE extension_installations (
-    extension_id TEXT PRIMARY KEY NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
-    FOREIGN KEY(extension_id,revision) REFERENCES extension_installation_revisions(extension_id,revision)) STRICT;
 
 CREATE TABLE extension_documents (
     extension_id TEXT NOT NULL CHECK(length(extension_id) BETWEEN 1 AND 80),

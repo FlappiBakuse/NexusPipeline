@@ -196,7 +196,7 @@ public sealed class FastHostLoaderTests
         Assert.Equal(Path.Combine(payloads["maa-framework"].Evidence.TargetPath, "worker", "NexusPipeline.MaaWorker.exe"),
             worker.Use(package => package.Worker.Path));
         var installed = new EmulatorInstalledReader(source.Instance, source.Database, contracts, roots, runtime.Activator);
-        using var emulator = installed.Open("emulator-support", "emulator.provide");
+        var emulator = installed.Open("emulator-support", "emulator.provide");
         installed.Require(emulator);
 
         var revision = SavePreference(source.Settings, "bettergi", false);
@@ -274,7 +274,7 @@ public sealed class FastHostLoaderTests
         var layout = new RuntimeLayout(instance);
         Assert.False(File.Exists(Path.Combine(instance.RuntimeRoot, "extensions", "registry.json")));
         using var connection = DatabaseConnections.Open(layout.Database, readOnly: true, allowPooling: false);
-        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT COUNT(*) FROM extension_installations;"));
+        Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT COUNT(*) FROM extensions;"));
         Assert.Equal(0L, DatabaseConnections.Scalar(connection, "SELECT COUNT(*) FROM extension_catalog_acceptances;"));
     }
 

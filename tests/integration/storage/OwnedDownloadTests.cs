@@ -60,7 +60,7 @@ public sealed class OwnedDownloadTests
         var bytes = File.ReadAllBytes(ExtensionReceiptFiles.PackagePath(fixture.Instance, source.Archive));
         using var stop = new CancellationTokenSource();
         var body = new DownloadBodyFixture(bytes, fixture.Instance.RuntimeRoot, fault, stop);
-        using var signer = ECDsa.Create(); signer.ImportPkcs8PrivateKey(UpdateSourceSeed.TestSigningKey(), out _);
+        using var signer = UpdateSourceSeed.CreateSigner();
         var trust = new UpdateReleaseTrust(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
             new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
             [new("https://assets.example.test/releases/download/")], 1, 1);

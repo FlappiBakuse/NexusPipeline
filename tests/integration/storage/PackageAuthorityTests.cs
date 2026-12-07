@@ -75,7 +75,7 @@ public sealed class PackageAuthorityTests
         Assert.Single(signedButUnaccepted.Entries);
         using var root = fixture.Acquire();
         Assert.Throws<IOException>(() => fixture.Prepare(root));
-        Assert.Equal(0, fixture.Catalog.Count("extension_catalog_heads"));
+        Assert.Equal(0, fixture.Catalog.Count("extension_catalog_acceptances"));
     }
 
     [Theory(DisplayName = "A Trusted Catalog Still Rejects An Unbound Archive Or Original Manifest")]

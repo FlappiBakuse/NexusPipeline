@@ -125,8 +125,8 @@ public sealed class PayloadAcceptanceTests
             var change = new HostSettingsChange(before.Revision, before.Values with { Extensions = [new("fixture-plugin", false)] });
             _ = store.Commit(HostSettingsStore.Identity(Guid.NewGuid(), "local", change), change, DateTimeOffset.UtcNow);
         }
-        else if (changed == "catalog") fixture.Package.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=1," +
-            "catalog_sha=(SELECT catalog_sha FROM main.extension_catalog_acceptances WHERE channel='stable' AND sequence=1) WHERE channel='stable';");
+        else if (changed == "catalog") fixture.Package.Catalog.Sql("UPDATE main.operations SET status='accepted' WHERE operation_id=" +
+            "(SELECT first_operation_id FROM main.extension_catalog_acceptances WHERE channel='stable' ORDER BY sequence DESC LIMIT 1);");
         else if (changed == "physical") Directory.CreateDirectory(fixture.Target);
         else fixture.Package.Catalog.Index.BlockUnknown("fixture_recovery_block");
         var count = fixture.Package.Catalog.Count("operations");

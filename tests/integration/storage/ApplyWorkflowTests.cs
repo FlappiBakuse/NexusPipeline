@@ -3,6 +3,7 @@ using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
@@ -28,7 +29,7 @@ public sealed class ApplyWorkflowTests
         Assert.Equal(JournalPhase.Committed, fixture.Binding().Read(accepted.JournalId, accepted.Plan).Registered.Phase);
         Assert.True(new OperationRecoveryStore(fixture.Package.Catalog.Database).ReadSnapshot().IsReady);
         Assert.Equal(1, fixture.Handler.Requests);
-        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Package.Catalog.Instance.RuntimeRoot, "staging")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(new RuntimeLayout(fixture.Package.Catalog.Instance).Downloads));
     }
 
     [Fact(DisplayName = "Durable Replay Uses The Original Request Before Downloading Or Choosing The New Catalog Head")]
@@ -109,7 +110,7 @@ public sealed class ApplyWorkflowTests
             Assert.Equal("extension_store_download_invalid", acceptance.Message);
         }
         Assert.Equal(before, fixture.Package.Catalog.Count("operations"));
-        Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(fixture.Package.Catalog.Instance.RuntimeRoot, "staging")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(new RuntimeLayout(fixture.Package.Catalog.Instance).Downloads));
         Assert.Null(fixture.Workflow.ReadAccepted(id, "local", fixture.Request));
     }
 }

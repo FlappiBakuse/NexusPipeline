@@ -209,7 +209,7 @@ public sealed class BundledStartupTests
         var state = Path.Combine(host.Root, "runtime", "state");
         using var database = DatabaseConnections.Open(Path.Combine(state, "nexus.db"), readOnly: true, allowPooling: true);
         using var query = database.CreateCommand();
-        query.CommandText = "SELECT (SELECT count(*) FROM main.operations WHERE subject_id='host:initial-extensions' AND operation_kind='extension.apply') + (SELECT count(*) FROM main.extension_installations);";
+        query.CommandText = "SELECT (SELECT count(*) FROM main.operations WHERE subject_id='host:initial-extensions' AND operation_kind='extension.apply') + (SELECT count(*) FROM main.extensions);";
         Assert.Equal(0L, query.ExecuteScalar());
     }
 

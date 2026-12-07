@@ -213,7 +213,7 @@ public sealed class InstalledActivationTests
             context.Database.Write((connection, transaction) =>
             {
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "DELETE FROM main.extension_catalog_heads;";
+                command.CommandText = "UPDATE main.operations SET status='accepted' WHERE operation_id IN (SELECT first_operation_id FROM main.extension_catalog_acceptances);";
                 return command.ExecuteNonQuery();
             }, false);
             try { Assert.Throws<IOException>(() => origin.RequireCurrent()); }
@@ -222,8 +222,7 @@ public sealed class InstalledActivationTests
                 context.Database.Write((connection, transaction) =>
                 {
                     using var command = connection.CreateCommand(); command.Transaction = transaction;
-                    command.CommandText = "INSERT INTO main.extension_catalog_heads(format,channel,sequence,catalog_sha) " +
-                        "SELECT format,channel,sequence,catalog_sha FROM main.extension_catalog_acceptances;";
+                    command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id IN (SELECT first_operation_id FROM main.extension_catalog_acceptances);";
                     return command.ExecuteNonQuery();
                 }, false);
             }

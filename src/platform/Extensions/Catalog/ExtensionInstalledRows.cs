@@ -14,36 +14,29 @@ internal static class ExtensionInstalledRows
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
-        command.CommandText = installedOnly
-            ? "SELECT h.extension_id FROM main.extension_installations h JOIN main.extension_installation_revisions r " +
-                "ON r.extension_id=h.extension_id AND r.revision=h.revision WHERE r.is_installed=1 ORDER BY h.extension_id LIMIT 257;"
-            : "SELECT extension_id FROM main.extension_installations ORDER BY extension_id LIMIT 257;";
+        command.CommandText = "SELECT r.extension_id" + Current +
+            (installedOnly ? " AND r.is_installed=1" : "") + " ORDER BY r.extension_id LIMIT 257;";
         using var rows = command.ExecuteReader(); var result = new List<string>();
         while (rows.Read()) result.Add(rows.GetString(0));
         if (result.Count > 256) throw new IOException("extension_runtime_installation_capacity");
         return result.ToArray();
     }
 
-    internal static HashSet<string> ReadContentDigests(NexusStateDatabase database)
-        => ReadDigests(database, includeManifest: true);
+    internal const string Current = " FROM main.extensions r WHERE " +
+        "r.revision=(SELECT max(e.revision) FROM main.extensions e WHERE e.extension_id=r.extension_id)";
 
-    private static HashSet<string> ReadDigests(NexusStateDatabase database, bool includeManifest)
+    internal static HashSet<string> ReadContentDigests(NexusStateDatabase database)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT extension_id FROM main.extension_installations UNION SELECT extension_id FROM main.extension_installation_revisions;";
-        var extensions = new List<string>();
-        using (var rows = command.ExecuteReader())
-            while (rows.Read()) extensions.Add(rows.GetString(0));
+        using var connection = database.Open();
+        using var command = DatabaseConnections.Command(connection, null,
+            "SELECT r.archive_sha256,r.manifest_sha256" + Current + " AND r.is_installed=1;");
+        using var rows = command.ExecuteReader();
         var digests = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var extension in extensions)
-            if (ReadCurrentMetadata(connection, transaction, extension) is { IsInstalled: true } installed)
-            {
-                digests.Add(installed.Package.ArchiveSha256);
-                if (includeManifest) digests.Add(installed.Package.ManifestSha256);
-            }
-        transaction.Commit();
+        while (rows.Read())
+        {
+            digests.Add(rows.GetString(0));
+            digests.Add(rows.GetString(1));
+        }
         return digests;
     }
 
@@ -51,27 +44,18 @@ internal static class ExtensionInstalledRows
         SqliteTransaction transaction, string extensionId)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = Select + " FROM main.extension_installations h LEFT JOIN main.extension_installation_revisions r " +
-            "ON r.extension_id=h.extension_id AND r.revision=h.revision " + Joins +
-            " WHERE h.extension_id=$id;";
+        command.CommandText = Select + " FROM main.extensions r " + Joins +
+            " WHERE r.extension_id=$id ORDER BY r.revision DESC LIMIT 1;";
         command.Parameters.AddWithValue("$id", extensionId);
-        ExtensionInstalledMetadata? result;
-        using (var row = command.ExecuteReader()) result = row.Read() ? Read(row, extensionId) : null;
-        command.CommandText = "SELECT revision FROM main.extension_installation_revisions WHERE extension_id=$id ORDER BY revision DESC LIMIT 1;";
-        using var latest = command.ExecuteReader();
-        if (latest.Read())
-        {
-            if (result is null || latest.GetInt64(0) != result.Revision) throw Invalid();
-        }
-        else if (result is not null) throw Invalid();
-        return result;
+        using var row = command.ExecuteReader();
+        return row.Read() ? Read(row, extensionId) : null;
     }
 
     internal static ExtensionInstalledMetadata ReadMetadataAt(SqliteConnection connection, SqliteTransaction transaction,
         string extensionId, long revision)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = Select + " FROM main.extension_installation_revisions r " + Joins +
+        command.CommandText = Select + " FROM main.extensions r " + Joins +
             " WHERE r.extension_id=$id AND r.revision=$revision;";
         command.Parameters.AddWithValue("$id", extensionId); command.Parameters.AddWithValue("$revision", revision);
         using var row = command.ExecuteReader();
@@ -110,7 +94,7 @@ internal static class ExtensionInstalledRows
                 (installed.Package.ArchiveSha256 != footprint.Package.ArchiveSha256 ||
                     installed.Package.ManifestSha256 != footprint.Package.ManifestSha256)) throw Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.extension_installation_revisions(extension_id,revision,is_installed," +
+        command.CommandText = "INSERT INTO main.extensions(extension_id,revision,is_installed," +
             "package_version,package_kind,archive_sha256,manifest_sha256,journal_id,footprint_sha256,footprint_size) " +
             "VALUES($id,$revision,$installed,$version,$kind,$archive,$manifest,$journal,$footprint,$size);";
         command.Parameters.AddWithValue("$id", footprint.ExtensionId);
@@ -123,14 +107,6 @@ internal static class ExtensionInstalledRows
         command.Parameters.AddWithValue("$journal", footprint.JournalId.ToString("D"));
         command.Parameters.AddWithValue("$footprint", reference.Sha256);
         command.Parameters.AddWithValue("$size", reference.SizeBytes);
-        if (command.ExecuteNonQuery() != 1) throw Invalid();
-        if (source.ExpectedInstalledRevision == 0)
-            command.CommandText = "INSERT INTO main.extension_installations(extension_id,revision) VALUES($id,$revision);";
-        else
-        {
-            command.CommandText = "UPDATE main.extension_installations SET revision=$revision WHERE extension_id=$id AND revision=$expected;";
-            command.Parameters.AddWithValue("$expected", source.ExpectedInstalledRevision);
-        }
         if (command.ExecuteNonQuery() != 1) throw Invalid();
     }
 

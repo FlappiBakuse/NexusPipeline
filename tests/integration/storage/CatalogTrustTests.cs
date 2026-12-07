@@ -104,7 +104,7 @@ public sealed class CatalogTrustTests
         };
         if (fault == "channel") Assert.Throws<IOException>(() => fixture.Verify(bytes, ExtensionStoreChannel.Develop));
         else Assert.Throws<IOException>(() => fixture.Verify(invalid));
-        Assert.Equal(0, fixture.Count("extension_catalog_heads"));
+        Assert.Equal(0, fixture.Count("extension_catalog_acceptances"));
     }
 
     private static SignedCatalogBytes TamperSignedBytes(SignedCatalogBytes bytes)

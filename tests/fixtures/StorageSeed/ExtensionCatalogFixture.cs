@@ -106,7 +106,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
 
     internal long Count(string table)
     {
-        if (table is not ("extension_catalog_heads" or "extension_catalog_acceptances" or "operations")) throw new ArgumentException();
+        if (table is not ("extension_catalog_acceptances" or "operations")) throw new ArgumentException();
         using var connection = DatabaseConnections.Open(Database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM " + DatabaseTables.Name(table) + ";";
         return (long)command.ExecuteScalar()!;

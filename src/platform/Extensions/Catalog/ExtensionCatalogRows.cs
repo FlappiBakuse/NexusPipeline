@@ -17,22 +17,11 @@ internal static class ExtensionCatalogRows
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT c.generation_id,c.sequence,c.catalog_sha,c.key_id," +
             "c.pointer_sha,c.pointer_size,c.catalog_size,c.signature_sha,c.signature_size,o.request_digest,o.operation_kind,o.status " +
-            "FROM main.extension_catalog_heads h LEFT JOIN main.extension_catalog_acceptances c " +
-            "ON c.format=h.format AND c.channel=h.channel AND c.sequence=h.sequence AND c.catalog_sha=h.catalog_sha " +
-            "LEFT JOIN main.operations o ON o.operation_id=c.first_operation_id WHERE h.format='nexus.store.catalog' AND h.channel=$channel;";
+            "FROM main.extension_catalog_acceptances c LEFT JOIN main.operations o ON o.operation_id=c.first_operation_id " +
+            "WHERE c.format='nexus.store.catalog' AND c.channel=$channel ORDER BY c.sequence DESC LIMIT 1;";
         command.Parameters.AddWithValue("$channel", Channel(channel));
-        ExtensionCatalogSaved? saved;
-        using (var row = command.ExecuteReader()) saved = row.Read() ? Read(row, channel) : null;
-        command.CommandText = "SELECT sequence,catalog_sha FROM main.extension_catalog_acceptances " +
-            "WHERE format='nexus.store.catalog' AND channel=$channel ORDER BY sequence DESC LIMIT 1;";
-        using var last = command.ExecuteReader();
-        if (last.Read())
-        {
-            if (saved is null || last.GetInt64(0) != saved.Identity.Sequence || last.GetString(1) != saved.Identity.Sha256)
-                throw Invalid();
-        }
-        else if (saved is not null) throw Invalid();
-        return saved;
+        using var row = command.ExecuteReader();
+        return row.Read() ? Read(row, channel) : null;
     }
 
     internal static string RequireAcceptedInside(SqliteConnection connection, SqliteTransaction transaction,
@@ -87,10 +76,6 @@ internal static class ExtensionCatalogRows
         command.Parameters.AddWithValue("$signature", candidate.Signature.Sha256);
         command.Parameters.AddWithValue("$ssize", candidate.Signature.SizeBytes);
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        command.ExecuteNonQuery();
-        command.CommandText = "INSERT INTO main.extension_catalog_heads(format,channel,sequence,catalog_sha) " +
-            "VALUES('nexus.store.catalog',$channel,$seq,$sha) ON CONFLICT(format,channel) " +
-            "DO UPDATE SET sequence=excluded.sequence,catalog_sha=excluded.catalog_sha;";
         command.ExecuteNonQuery();
     }
 

@@ -63,7 +63,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         {
             var queues = _database.AutomationConfig.ReadQueueCount();
             var waiting = Count(connection, transaction, "SELECT COUNT(*) FROM main.schedule_state WHERE waiting=1;");
-            var installed = " FROM main.extension_installations i JOIN main.extension_installation_revisions r ON r.extension_id=i.extension_id AND r.revision=i.revision WHERE r.is_installed=1";
+            var installed = Extensions.ExtensionInstalledRows.Current + " AND r.is_installed=1";
             var extensionCount = Count(connection, transaction, "SELECT COUNT(*)" + installed + ";");
             var managed = Count(connection, transaction, "SELECT COUNT(*)" + installed + " AND r.package_kind='managed-code';");
             var data = Count(connection, transaction, "SELECT COUNT(*)" + installed + " AND r.package_kind='data-specialized';");

@@ -24,20 +24,18 @@ internal static class DebugExtensionFixtures
         var source = new Uri(archiveDatabase).AbsoluteUri + "?mode=ro&immutable=1";
         using (var attach = DatabaseConnections.Command(connection, null, "ATTACH DATABASE $0 AS archived;", source)) attach.ExecuteNonQuery();
         using var transaction = connection.BeginTransaction();
-        using (var installed = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM archived.extension_installations;"))
+        using (var installed = DatabaseConnections.Command(connection, transaction, "SELECT count(*) FROM archived.extensions;"))
             if ((long)installed.ExecuteScalar()! == 0) return;
         using (var query = DatabaseConnections.Command(connection, transaction, """
             PRAGMA defer_foreign_keys=ON;
             INSERT INTO main.operations SELECT o.* FROM archived.operations o
               WHERE o.operation_id IN (SELECT first_operation_id FROM archived.extension_catalog_acceptances UNION
                 SELECT operation_id FROM archived.operation_journals WHERE journal_id IN
-                  (SELECT journal_id FROM archived.extension_installation_revisions));
+                  (SELECT journal_id FROM archived.extensions));
             INSERT INTO main.operation_journals SELECT j.* FROM archived.operation_journals j
-              JOIN archived.extension_installation_revisions e USING(journal_id);
+              JOIN archived.extensions e USING(journal_id);
             INSERT INTO main.extension_catalog_acceptances SELECT * FROM archived.extension_catalog_acceptances;
-            INSERT INTO main.extension_catalog_heads SELECT * FROM archived.extension_catalog_heads;
-            INSERT INTO main.extension_installation_revisions SELECT * FROM archived.extension_installation_revisions;
-            INSERT INTO main.extension_installations SELECT * FROM archived.extension_installations;
+            INSERT INTO main.extensions SELECT * FROM archived.extensions;
             """)) query.ExecuteNonQuery();
         foreach (var table in new[] { "journal_resources", "journal_resource_claims", "journal_effect_gates", "file_effects",
             "operation_state_versions", "journal_writers", "journal_writer_jobs", "journal_writer_job_roots", "journal_writer_job_closures" })
@@ -169,7 +167,7 @@ internal static class DebugExtensionFixtures
             if (assets.Count != 0)
             {
                 var operation = Guid.NewGuid();
-                DatabaseConnections.Execute(connection, transaction, "INSERT INTO operations VALUES($0,$1,$2,'extension.document.write','completed',$3,NULL);",
+                DatabaseConnections.Execute(connection, transaction, "INSERT INTO operations(operation_id,subject_id,request_digest,operation_kind,status,created_at,initial_journal_id) VALUES($0,$1,$2,'extension.document.write','completed',$3,NULL);",
                     operation, "debug:fixture:" + id, ExtensionDocumentRows.Digest(operation.ToByteArray()), DateTimeOffset.UtcNow.ToString("O"));
                 foreach (var asset in assets.Values.DistinctBy(item => item.Info.Id))
                 {

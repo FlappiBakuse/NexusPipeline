@@ -31,7 +31,7 @@ public sealed class CatalogStoreTests
         var reopenedStore = new ExtensionCatalogStore(fixture.Instance, reopened, fixture.Lease, fixture.Resources, fixture.Contracts, fixture.Verifier);
         Assert.Equal(newer.Identity, reopenedStore.ReadCached(ExtensionStoreChannel.Stable)!.Identity);
         Assert.Equal(develop.Identity, fixture.Store.ReadCached(ExtensionStoreChannel.Develop)!.Identity);
-        Assert.Equal(3, fixture.Count("extension_catalog_acceptances")); Assert.Equal(2, fixture.Count("extension_catalog_heads"));
+        Assert.Equal(3, fixture.Count("extension_catalog_acceptances"));
     }
 
     [Fact(DisplayName = "Same Sequence Cannot Replace The Original Signed Generation And Operation Replay Cannot Change Its Subject")]
@@ -53,11 +53,11 @@ public sealed class CatalogStoreTests
     {
         using var fixture = new ExtensionCatalogFixture(); var operation = Guid.NewGuid();
         var original = fixture.Verify(fixture.Signed());
-        fixture.Sql("CREATE TRIGGER main.fixture_catalog_fail BEFORE INSERT ON extension_catalog_heads " +
+        fixture.Sql("CREATE TRIGGER main.fixture_catalog_fail BEFORE INSERT ON extension_catalog_acceptances " +
             "BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         try { Assert.Throws<SqliteException>(() => fixture.Store.Accept(operation, "fixture", original)); }
         finally { fixture.Sql("DROP TRIGGER main.fixture_catalog_fail;"); }
-        Assert.Equal(0, fixture.Count("extension_catalog_acceptances")); Assert.Equal(0, fixture.Count("extension_catalog_heads"));
+        Assert.Equal(0, fixture.Count("extension_catalog_acceptances"));
         Assert.Equal(0, fixture.Count("operations")); Assert.Null(fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
         fixture.Store.Accept(operation, "fixture", original);
         Assert.Equal(original.Identity, fixture.Store.ReadCached(ExtensionStoreChannel.Stable)!.Identity);
@@ -79,11 +79,11 @@ public sealed class CatalogStoreTests
         }
         else
         {
-            using var replacement = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var replacement = new CatalogSigningKey();
             var revoked = fixture.NewStore(fixture.NewVerifier(replacement.ExportSubjectPublicKeyInfo()));
             Assert.Throws<IOException>(() => revoked.ReadCached(ExtensionStoreChannel.Stable));
         }
-        Assert.Equal(1, fixture.Count("extension_catalog_heads")); Assert.Equal(1, fixture.Count("extension_catalog_acceptances"));
+        Assert.Equal(1, fixture.Count("extension_catalog_acceptances"));
     }
 
     [Fact(DisplayName = "Actual Metadata Lease Conflict And Host Draining Cannot Advance The Catalog")]
@@ -98,19 +98,19 @@ public sealed class CatalogStoreTests
         }
         _ = fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
         Assert.Throws<IOException>(() => fixture.Store.Accept(Guid.NewGuid(), "fixture", original));
-        Assert.Equal(0, fixture.Count("extension_catalog_heads"));
+        Assert.Equal(0, fixture.Count("extension_catalog_acceptances"));
     }
 
-    [Fact(DisplayName = "A Dangling Sql Head Cannot Become An Empty Or Trusted Cache")]
-    public void RejectsDanglingHeads()
+    [Fact(DisplayName = "A Catalog Without A Completed Acceptance Operation Is Rejected")]
+    public void RejectsUncompletedAcceptance()
     {
         using var fixture = new ExtensionCatalogFixture(); var original = fixture.Verify(fixture.Signed());
         fixture.Store.Accept(Guid.NewGuid(), "fixture", original);
         using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA foreign_keys=OFF; DELETE FROM main.extension_catalog_acceptances;";
+        command.CommandText = "UPDATE main.operations SET status='accepted' WHERE operation_kind='extension.catalog.accept';";
         command.ExecuteNonQuery();
         Assert.Throws<IOException>(() => fixture.Store.ReadCached(ExtensionStoreChannel.Stable));
-        Assert.Equal(1, fixture.Count("extension_catalog_heads"));
+        Assert.Equal(1, fixture.Count("extension_catalog_acceptances"));
     }
 }

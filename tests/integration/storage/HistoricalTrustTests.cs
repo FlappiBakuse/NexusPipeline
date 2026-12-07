@@ -51,14 +51,14 @@ public sealed class HistoricalTrustTests
     {
         using var fixture = new BoundPackageFixture(); fixture.Publish();
         var original = Saved(fixture); var entry = fixture.Catalog.Store.ReadCached(ExtensionStoreChannel.Stable)!.Entries.Single();
-        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = new CatalogSigningKey();
         var store = fixture.Catalog.NewStore(fixture.Catalog.NewVerifier(other.ExportSubjectPublicKeyInfo()));
         using var root = fixture.Acquire();
         Assert.Throws<IOException>(() => { using var history = store.ProtectInstalledHistory(root, original, entry); });
         Assert.Equal(original, Saved(fixture));
     }
 
-    [Theory(DisplayName = "Broken Current Head Or Current Signed Bytes Cannot Be Hidden Behind Valid Old History")]
+    [Theory(DisplayName = "A Broken Current Acceptance Or Signed Bytes Cannot Be Hidden Behind Valid Old History")]
     [InlineData(false)]
     [InlineData(true)]
     public void RejectsBrokenHeads(bool bytes)
@@ -74,25 +74,26 @@ public sealed class HistoricalTrustTests
         {
             File.WriteAllBytes(path, changed);
         }
-        else fixture.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=1,catalog_sha='" + original.Identity.Sha256 + "' WHERE channel='stable';");
+        else fixture.Catalog.Sql("UPDATE main.operations SET status='accepted' WHERE operation_id=(SELECT first_operation_id " +
+            "FROM main.extension_catalog_acceptances WHERE channel='stable' AND sequence=2);");
         try
         {
             Assert.Throws<IOException>(() => { using var history = fixture.Catalog.Store.ProtectInstalledHistory(root, original, entry); });
             using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT sequence,catalog_sha FROM main.extension_catalog_heads WHERE channel='stable';";
+            command.CommandText = "SELECT sequence,catalog_sha FROM main.extension_catalog_acceptances WHERE channel='stable' ORDER BY sequence DESC LIMIT 1;";
             using var head = command.ExecuteReader();
             Assert.True(head.Read());
-            var expected = bytes ? current : original;
-            Assert.Equal(expected.Identity.Sequence, head.GetInt64(0));
-            Assert.Equal(expected.Identity.Sha256, head.GetString(1));
+            Assert.Equal(current.Identity.Sequence, head.GetInt64(0));
+            Assert.Equal(current.Identity.Sha256, head.GetString(1));
             Assert.False(head.Read());
             Assert.Equal(bytes ? changed : originalBytes, File.ReadAllBytes(path));
         }
         finally
         {
             if (bytes) File.WriteAllBytes(path, originalBytes);
-            else fixture.Catalog.Sql("UPDATE main.extension_catalog_heads SET sequence=2,catalog_sha='" + current.Identity.Sha256 + "' WHERE channel='stable';");
+            else fixture.Catalog.Sql("UPDATE main.operations SET status='completed' WHERE operation_id=(SELECT first_operation_id " +
+                "FROM main.extension_catalog_acceptances WHERE channel='stable' AND sequence=2);");
         }
         using var history = fixture.Catalog.Store.ProtectInstalledHistory(root, original, entry);
         Assert.Equal(originalBytes, File.ReadAllBytes(path));

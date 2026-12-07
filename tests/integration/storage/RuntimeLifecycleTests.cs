@@ -24,7 +24,7 @@ public sealed class RuntimeLifecycleTests
             new JournalStartupAdmission(fixture.Instance, new(), fixture.Roots, null, null), null);
         var index = new StartupJournalRecovery(fixture.Instance, new(), database, fixture.Roots, null).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
-        var before = fixture.History(); using var revoked = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var before = fixture.History(); using var revoked = new CatalogSigningKey();
         ExtensionReleaseTrust? trust = trustState == "unprovisioned" ? null : new(
             new Dictionary<string, byte[]> { ["fixture-only"] = trustState == "trusted" ?
                 fixture.Package.Catalog.Signer.ExportSubjectPublicKeyInfo() : revoked.ExportSubjectPublicKeyInfo() },
