@@ -48,19 +48,6 @@ public sealed class InterfacePreferenceTests
         var savedBytes = File.ReadAllBytes(path);
         source.Lease.Dispose();
         using var reopenedLease = InstanceLease.Acquire(source.Instance, new());
-        var unexpected = Path.Combine(new RuntimeLayout(source.Instance).State, "unexpected.db");
-        File.WriteAllBytes(unexpected, [9, 7, 5]);
-        try
-        {
-            Assert.Equal("database_group_unknown_entry", Assert.Throws<IOException>(() =>
-                NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease)).Message);
-            Assert.Equal("database_group_unknown_entry", Assert.Throws<IOException>(() =>
-                NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-unknown"),
-                    new JournalStartupAdmission(source.Instance, new(), null, null, null), reopenedLease)).Message);
-            Assert.Equal(new byte[] { 9, 7, 5 }, File.ReadAllBytes(unexpected));
-        }
-        finally { File.Delete(unexpected); }
-
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenCurrent(source.Instance, reopenedLease).InstanceId);
         Assert.Equal(source.Instance.InstanceId, NexusStateDatabase.OpenExisting(source.Instance, Path.Combine(source.Root, "interface-reopen"),
             new JournalStartupAdmission(source.Instance, new(), null, null, null), reopenedLease).InstanceId);

@@ -6,13 +6,13 @@ using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
-namespace NexusPipeline.Platform.Security;
+namespace NexusPipeline.Platform.Notifications;
 
-internal sealed class SecretRetirementCleanup : IDisposable
+internal sealed class NotificationRetirementCleanup : IDisposable
 {
     private readonly List<(FrozenFileCleanup Plan, ResourceOperationLease Lease)> _items = [];
 
-    internal SecretRetirementCleanup(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal NotificationRetirementCleanup(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         ResourceLeaseManager resources, IEnumerable<BlobReference> references)
     {
         try

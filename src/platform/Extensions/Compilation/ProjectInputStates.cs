@@ -22,7 +22,7 @@ internal static class ProjectInputStates
         {
             using var published = connection.CreateCommand();
             published.CommandText = """
-                SELECT f.field FROM main.secret_fields f WHERE f.owner_kind='extension' AND f.owner_id=$provider AND f.subject_id=$binding
+                SELECT f.field FROM main.secrets f WHERE f.owner_kind='extension' AND f.owner_id=$provider AND f.subject_id=$binding
                 AND EXISTS (SELECT 1 FROM main.operations o WHERE o.operation_kind=$kind AND o.status='completed'
                 AND o.subject_id='extension/' || f.owner_id || '/' || f.subject_id || '/' || f.field) ORDER BY f.field;
                 """;
@@ -34,13 +34,12 @@ internal static class ProjectInputStates
             while (reader.Read()) states.Add(Read(reader.GetString(0)));
             return states.ToArray();
         }
-        var reference = SecretDocumentRows.Find(connection, null, Guid.ParseExact(operation, "D")) ?? throw new IOException("project_secret_state_unbound");
-        var source = new SecretDocumentFormat(instance, contracts).Read(reference);
-        if (source.Document.ProjectChoice?.Change.Address != ProjectChoiceStore.Address(binding) || source.Document.ExtensionId != provider ||
-            source.Document.Name != ProjectChoicePublication.Name(binding) ||
-            new SecretDocumentPublisher(instance, database, contracts).Status(source) != "completed")
+        var source = SecretDocumentRows.Find(connection, null, Guid.ParseExact(operation, "D")) ?? throw new IOException("project_secret_state_unbound");
+        if (source.ProjectChoice?.Change.Address != ProjectChoiceStore.Address(binding) || source.ExtensionId != provider ||
+            source.Name != ProjectChoicePublication.Name(binding))
             throw new IOException("project_secret_state_unbound");
-        return source.Document.Secrets.Select(input =>
+        _ = SecretDocumentRows.ReadCommit(connection, null, source);
+        return source.Secrets.Select(input =>
         {
             if (input.SubjectId != binding) throw new IOException("project_secret_state_unbound");
             return Read(input.Field);

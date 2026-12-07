@@ -98,7 +98,7 @@ public sealed class ProjectSourceTests
         var proof = DraftProjectSecrets.Proofs(host.Instance, host.Database, candidate, "maa-framework", binding.Id, Edits(secret));
         var encrypted = DraftProjectSecrets.Prepare(host.Instance, "maa-framework", binding.Id, [key.Field], Edits(secret), null, proof);
         var protectedFile = Assert.Single(encrypted.Payloads);
-        var file = Path.Combine(host.Instance.RuntimeRoot, "secrets", "payloads", $"{protectedFile.Id:D}-{protectedFile.Payload.Sha256}.dpapi");
+        var file = Path.Combine(host.Instance.RuntimeRoot, "secrets", $"{protectedFile.Id:D}.dpapi");
         Assert.Throws<OperationConflictException>(() => encrypted.RequireProofs(
             DraftProjectSecrets.Proofs(host.Instance, host.Database, candidate, "maa-framework", binding.Id, Edits(changed))));
         drafts.StageManaged(candidate, "editor", new string('a', 64), owner, batch, encrypted, null);
@@ -113,7 +113,9 @@ public sealed class ProjectSourceTests
             Assert.Empty(fixture.Revisions.ReadCurrentRevisions(binding.Id)); Assert.False(File.Exists(file));
             return;
         }
-        using (var failed = new DraftSecretFiles(host.Instance, host.Database, [encrypted]))
+        var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding], [], [], []);
+        var operation = AutomationDefinitionStore.DraftIdentity(parent, "editor", changes, [candidate]);
+        using (var candidateFile = new SecretPayloadFiles(host.Instance, new()).WriteCandidate(protectedFile.Id, protectedFile.Payload))
         {
             Assert.True(File.Exists(file));
             Assert.Throws<IOException>(() => host.Database.Write<int>((connection, transaction) =>
@@ -122,25 +124,15 @@ public sealed class ProjectSourceTests
                 throw new IOException("fixture rollback");
             }, false));
         }
-        Assert.False(File.Exists(file)); Assert.False((await fields.GetStateAsync(key, default)).IsConfigured);
-        var changes = new AutomationChanges(catalog.Revision, [], [], [user], [binding], [], [], []);
-        var operation = AutomationDefinitionStore.DraftIdentity(parent, "editor", changes, [candidate]);
-        var part = Path.Combine(host.Instance.RuntimeRoot, "secrets", "binding-drafts", $"{protectedFile.Id:D}-{protectedFile.Payload.Sha256}.part");
+        new SecretPayloadFiles(host.Instance, new()).Reclaim(host.Database, protectedFile.Id);
         var original = new IOException("fixture transaction failed");
-        FileStream? occupied = null;
-        try
+        Assert.Same(original, Assert.Throws<IOException>(() => drafts.Commit(operation, changes, [candidate], DateTimeOffset.UtcNow, _ =>
         {
-            Assert.Same(original, Assert.Throws<IOException>(() => drafts.Commit(operation, changes, [candidate], DateTimeOffset.UtcNow, _ =>
-            {
-                occupied = new(part, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                throw original;
-            })));
-            Assert.Single(CleanupFailures.Read(original));
-            Assert.False(File.Exists(file));
-            Assert.False((await fields.GetStateAsync(key, default)).IsConfigured);
-        }
-        finally { occupied?.Dispose(); }
-        DraftSecretFiles.Recover(host.Instance, host.Database);
+            Assert.True(File.Exists(file));
+            throw original;
+        })));
+        Assert.False(File.Exists(file));
+        Assert.False((await fields.GetStateAsync(key, default)).IsConfigured);
         Assert.True(definitions.CommitDrafts(operation, changes, DateTimeOffset.UtcNow, [candidate], drafts).IsNew);
         Assert.NotNull(fixture.Revisions.Read(address)); Assert.True(File.Exists(file));
         var state = Assert.Single(ProjectInputStates.Read(host.Instance, host.Database, new(), "maa-framework", binding.Id));

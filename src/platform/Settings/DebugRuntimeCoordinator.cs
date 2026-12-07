@@ -132,7 +132,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             var config = configuration.Read(true);
             if (!config.DebugEnabled || config.Diagnostics.Count != 0 || config.Automation is not { } automation)
                 throw new IOException("debug_source_configuration_invalid");
-            new SecretBindingManifest(instance).VerifyCurrent(read);
+            SecretFieldStore.VerifyFiles(instance, read);
             var summary = new DebugBackupSummary(DateTimeOffset.UtcNow, automation.Catalog.Users.Length, automation.Scripts.Length,
                 automation.Catalog.Bindings.Length, (long)DatabaseConnections.Scalar(read, "SELECT count(*) FROM history_runs;"));
             state = Archive(Save(new(intent, DebugStoragePhase.Archiving, summary, Inventory(instance.RuntimeRoot))));
@@ -219,7 +219,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             throw new IOException("debug_restore_configuration_invalid");
         using var transaction = DatabaseConnections.BeginRead(connection);
         _ = HostSettingsRows.ReadHead(connection, transaction, config);
-        new SecretBindingManifest(instance).VerifyCurrent(connection, transaction);
+        SecretFieldStore.VerifyFiles(instance, connection, transaction);
         new ProfileSnapshots(instance).VerifyCurrentFingerprints(connection, transaction);
     }
 
@@ -231,7 +231,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         using var configuration = new RuntimeConfigStore(backup, watch: false, beforeCapture: null);
         if (configuration.Read(true) is not { DebugEnabled: true, Diagnostics.Count: 0 })
             throw new IOException("debug_archive_configuration_invalid");
-        new SecretBindingManifest(backup).VerifyCurrent(connection);
+        SecretFieldStore.VerifyFiles(backup, connection);
     }
 
     private void VerifyDatabase(SqliteConnection connection)

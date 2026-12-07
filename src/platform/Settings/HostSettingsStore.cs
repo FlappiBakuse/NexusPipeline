@@ -1,4 +1,5 @@
 using NexusPipeline.Platform.Storage;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
@@ -36,7 +37,7 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
     public SettingsSaveResult Commit(OperationIdentity operation, HostSettingsChange change, DateTimeOffset acceptedAt)
         => Commit(operation, change, acceptedAt, null);
 
-    internal SettingsSaveResult Commit(OperationIdentity operation, HostSettingsChange change, DateTimeOffset acceptedAt, StartupIntentDraft? startup)
+    internal SettingsSaveResult Commit(OperationIdentity operation, HostSettingsChange change, DateTimeOffset acceptedAt, StartupRegistrationChange? startup)
     {
         VerifyIdentity(operation, change);
         var replay = Lookup(operation, change);
@@ -50,11 +51,15 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
             var next = HostSettingsPolicy.Next(before, change.ExpectedRevision, change.Values);
             if (before.Values.AutoStart != next.Values.AutoStart && startup is null)
                 throw new HostSettingsException("settings_startup_effect_required");
-            if (StartupIntentRows.ReadAll(connection, transaction, database.InstanceId, pendingOnly: true).Count != 0)
+            if (StartupRegistrationCoordinator.HasPending(connection, transaction))
                 throw new HostSettingsException("settings_startup_recovery_required");
             HostSettingsRows.Stage(connection, transaction, head.Configuration, before, next);
-            HostSettingsRows.Execute(connection, transaction, "INSERT INTO main.settings_mutations VALUES($0,$1);", operation.OperationId, next.Revision);
-            if (startup is not null) StartupIntentRows.Register(connection, transaction, startup, database.InstanceId, operation.OperationId, before, next);
+            var effect = startup is null ? null : new StartupEffectStatus(operation.OperationId, next.Revision,
+                startup.Enable, StartupEffectState.Quarantined);
+            HostSettingsRows.Execute(connection, transaction, "INSERT INTO main.operation_deduplication VALUES($0,$1,$2,$3);",
+                operation.SubjectId, operation.OperationId, operation.RequestDigest,
+                JsonSerializer.Serialize(new SaveReceipt(next.Revision, effect), RuntimeDocumentFile.Json));
+            if (startup is not null) StartupRegistrationCoordinator.Stage(connection, transaction, startup, effect!);
             else HostSettingsRows.Execute(connection, transaction, "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", operation.OperationId);
             var result = ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
             var previousExtensions = before.Values.Extensions;
@@ -147,15 +152,17 @@ public sealed class HostSettingsStore(NexusStateDatabase database) : IHostSettin
         return OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId);
     }
 
-    private SettingsSaveResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
+    private sealed record SaveReceipt(long Revision, StartupEffectStatus? StartupEffect);
+
+    private static SettingsSaveResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT result_revision FROM main.settings_mutations WHERE operation_id=$id;";
-        command.Parameters.AddWithValue("$id", operationId.ToString("D"));
-        var revision = command.ExecuteScalar() ?? throw new IOException("settings_operation_requires_reconciliation");
-        return new(operationId, HostSettingsRows.Read(connection, transaction, Convert.ToInt64(revision)), false)
-            { StartupEffect = StartupIntentRows.Read(connection, transaction, operationId, database.InstanceId)?.Status };
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT receipt_json FROM main.operation_deduplication WHERE operation_id=$0;", operationId.ToString("D"));
+        var receipt = command.ExecuteScalar() is string json
+            ? JsonSerializer.Deserialize<SaveReceipt>(json, RuntimeDocumentFile.Json) : null;
+        if (receipt is null) throw new IOException("settings_operation_requires_reconciliation");
+        return new(operationId, HostSettingsRows.Read(connection, transaction, receipt.Revision), false)
+            { StartupEffect = receipt.StartupEffect };
     }
 
     private static void VerifyIdentity(OperationIdentity operation, HostSettingsChange change)
@@ -180,6 +187,14 @@ internal static class HostSettingsRows
 
     internal static HostSettingsSnapshot ReadCurrent(SqliteConnection connection, SqliteTransaction transaction) =>
         ReadHead(connection, transaction, null).Settings;
+
+    internal static void VerifyFrozenCurrent(SqliteConnection connection)
+    {
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        using var query = DatabaseConnections.Command(connection, transaction, "SELECT revision FROM main.settings_current WHERE singleton=1;");
+        if (query.ExecuteScalar() is not long revision) throw new IOException("settings_current_missing");
+        _ = Read(connection, transaction, revision);
+    }
 
     internal static (RuntimeConfigSnapshot Configuration, HostSettingsSnapshot Settings) ReadHead(SqliteConnection connection,
         SqliteTransaction transaction, RuntimeConfigStore? owner)

@@ -75,7 +75,7 @@ public sealed class InstalledPortFactory
             new MediaRegistrationPort(manifest, scope, _dependencies.MediaPreviews, _contracts);
         var screenshots = _dependencies.RunFrames is null || _dependencies.RunMediaAuthorization is null ? null :
             new RunScreenshotPort(manifest, scope, _dependencies.RunFrames, _dependencies.RunMediaAuthorization, _contracts);
-        var effects = _dependencies.Scheduling is null || secrets is null ? null : new InstalledWorkEffects(_instance, _database, _contracts, _resources,
+        var effects = _dependencies.Scheduling is null || secrets is null ? null : new InstalledWorkEffects(_instance, _database, _resources,
             consumption, _dependencies.Scheduling, secrets, _dependencies.Secrets!, manifest.ExtensionId,
             manifest.Capabilities.Contains("schedule.register", StringComparer.Ordinal));
         return new(
@@ -95,7 +95,7 @@ public sealed class InstalledPortFactory
             new InstalledActivationPort(consumption, scope, source.Root.WhenReleased,
                 () => facts.PublishCurrent(_resources, _recovery)),
             secrets is null ? null : new InstalledSecretDocuments(consumption,
-                new SecretDocumentService(_instance, _database, _lease, _resources, _recovery, _contracts,
+                new SecretDocumentService(_instance, _database, _lease, _resources, _contracts,
                     secretService: _dependencies.Secrets, observer: null), secrets, manifest.ExtensionId,
                 manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true, effects),
             new InstalledNotificationTargets(consumption,

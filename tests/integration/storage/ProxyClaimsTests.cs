@@ -35,7 +35,7 @@ public sealed class ProxyClaimsTests
         var secrets = Secrets(fixture); var key = SecretFieldKey.HostProxyPassword(source.Instance.InstanceId);
         using var value = new SecretValue("unreadable-formal-proxy-fixture-canary");
         var status = await secrets.ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, value, default);
-        var payload = Assert.Single(Directory.GetFiles(Path.Combine(source.Instance.RuntimeRoot, "secrets/payloads")));
+        var payload = Assert.Single(Directory.GetFiles(Path.Combine(source.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         if (missing) File.Delete(payload);
         else { var bytes = File.ReadAllBytes(payload); bytes[0] ^= 1; File.WriteAllBytes(payload, bytes); }
         var before = source.Snapshot();
@@ -122,8 +122,8 @@ public sealed class ProxyClaimsTests
         using var prepared = new ExecutionAdmissionPreparation(owner, source.Instance, source.Database, new(), source.Lease,
             fixture.Resources, fixture.Index, builder,
             new(PhysicalPathPolicy.RuntimeApplicationDirectory(), Path.Combine(source.Instance.RuntimeRoot, "extensions"))).Freeze(identity, draft, root, null);
-        fixture.Execute("INSERT INTO main.secret_fields(owner_kind,owner_id,subject_id,field,revision,secret_id) " +
-            $"VALUES('host','{source.Instance.InstanceId:D}','{source.Instance.InstanceId:D}','proxy-password',1,NULL);");
+        fixture.Execute("INSERT INTO main.secrets(owner_kind,owner_id,subject_id,field,revision,secret_id,updated_at) " +
+            $"VALUES('host','{source.Instance.InstanceId:D}','{source.Instance.InstanceId:D}','proxy-password',1,NULL,CURRENT_TIMESTAMP);");
         var before = source.Snapshot();
         var acceptance = new RunAttemptAcceptance(source.Instance, new(), source.Database, null);
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() =>

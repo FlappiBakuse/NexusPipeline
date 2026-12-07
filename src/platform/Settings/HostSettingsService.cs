@@ -1,10 +1,9 @@
 using NexusPipeline.Platform.Composition;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
-using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Settings;
 
@@ -124,9 +123,8 @@ public sealed class HostSettingsService
         var draft = before.Values.AutoStart != change.Values.AutoStart && _startup is not null
             ? PrepareStartup(operation, before, change) : null;
         var result = _store.Commit(operation, change, acceptedAt, draft);
-        if (draft is not null) NotifySaved(operation.OperationId);
         ObserveSaved();
-        if (draft is not null) result = ExecuteStartup(operation.OperationId, lease, result);
+        if (draft is not null && result.IsNew) result = ExecuteStartup(lease, result);
         return result;
     }
 
@@ -152,23 +150,16 @@ public sealed class HostSettingsService
         return claims;
     }
 
-    private StartupIntentDraft PrepareStartup(OperationIdentity operation, HostSettingsSnapshot before, HostSettingsChange change)
+    private StartupRegistrationChange PrepareStartup(OperationIdentity operation, HostSettingsSnapshot before, HostSettingsChange change)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         return _startup!.Prepare(operation, before, change);
     }
 
-    private void NotifySaved(Guid operationId)
+    private SettingsSaveResult ExecuteStartup(ResourceOperationLease lease, SettingsSaveResult result)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        _startup!.Saved(operationId);
-    }
-
-    private SettingsSaveResult ExecuteStartup(Guid operationId, ResourceOperationLease lease, SettingsSaveResult result)
-    {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        _startup!.SnapshotPublished(operationId);
-        var status = _startup.Execute(operationId, lease);
+        var status = _startup!.Apply(result.StartupEffect!, lease);
         if (status.State == StartupEffectState.Completed) _runtime.PublishStartupRegistration(status.Enable);
         return result with { StartupEffect = status };
     }

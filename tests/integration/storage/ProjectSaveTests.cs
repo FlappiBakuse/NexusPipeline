@@ -202,7 +202,7 @@ internal sealed class ProjectSaveFixture : IAsyncDisposable
         _ = await consumer.Session().ApplyAsync(consumer.Prepared, default);
         consumer.Prepared.Dispose(); consumer.Verified.Dispose(); consumer.Root.Dispose();
         var catalog = Project.Catalog;
-        Secrets = new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, observer, null);
+        Secrets = new(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Contracts, observer, null);
         Service = Reopen();
     }
 

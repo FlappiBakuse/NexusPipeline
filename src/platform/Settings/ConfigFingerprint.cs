@@ -4,7 +4,7 @@ using System.Numerics;
 
 namespace NexusPipeline.Platform.Settings;
 
-internal readonly record struct ConfigFingerprint(long Length, DateTime LastWriteTimeUtc, ulong XxHash64)
+internal readonly record struct ConfigFingerprint(long Length, ulong XxHash64)
 {
     private const ulong P1 = 11400714785074694791UL;
     private const ulong P2 = 14029467366897019727UL;

@@ -38,7 +38,7 @@ internal sealed class OwnedFileCleanup(RuntimeInstance instance, NexusStateDatab
         {
             using var check = DatabaseConnections.Command(connection, null,
                 """
-                SELECT state<>'retired' OR EXISTS(SELECT 1 FROM secret_fields WHERE secret_id=$0)
+                SELECT state<>'retired' OR EXISTS(SELECT 1 FROM secrets WHERE secret_id=$0)
                 FROM secret_payloads WHERE secret_id=$0 AND digest=$1 AND size_bytes=$2;
                 """, secret.ToString("D"), reference.Sha256, reference.SizeBytes);
             return check.ExecuteScalar() is long current ? current != 0 : throw new IOException("cleanup_secret_reference_unverified");

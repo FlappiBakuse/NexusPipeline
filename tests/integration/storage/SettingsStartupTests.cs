@@ -69,8 +69,8 @@ public sealed class SettingsStartupTests
         Assert.False(fixture.Service.Read().Effective.AutoStart);
         Assert.False(File.Exists(fixture.Effects.Path));
         fixture.Effects.BeforeMutation = RejectMutation;
-        Assert.Equal(enabled with { IsNew = false }, fixture.Service.Save(operation, change, DateTimeOffset.UtcNow));
-        Assert.Equal(disabled.Saved, new HostSettingsStore(fixture.Database).Read());
+        AssertSaved(enabled with { IsNew = false }, fixture.Service.Save(operation, change, DateTimeOffset.UtcNow));
+        AssertSaved(disabled.Saved, new HostSettingsStore(fixture.Database).Read());
         Assert.False(File.Exists(fixture.Effects.Path));
         Assert.False(fixture.Service.Read().Effective.AutoStart);
     }
@@ -134,15 +134,13 @@ public sealed class SettingsStartupTests
         var task = PhysicalObjectIdentity.Read(fixture.Effects.Path);
         var taskBytes = File.ReadAllBytes(fixture.Effects.Path);
         fixture.Effects.BeforeMutation = RejectMutation;
-        Assert.Equal(result with { IsNew = false }, fixture.Service.Save(operation, change, DateTimeOffset.UtcNow));
+        AssertSaved(result with { IsNew = false }, fixture.Service.Save(operation, change, DateTimeOffset.UtcNow));
         var path = fixture.Database.DatabasePath;
-        var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
-        Assert.Contains(before, member => member.StartsWith("system.db:", StringComparison.Ordinal));
+        var before = File.ReadAllBytes(path);
         Assert.Equal("startup_effect_creator_not_stopped", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Instance,
             System.IO.Path.Combine(fixture.Root, "diagnostics"), new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null)).Message);
-        Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System));
-        using var connection = DatabaseConnections.Open(path, readOnly: true, allowPooling: true);
-        Assert.Equal(result.StartupEffect, StartupIntentRows.Read(connection, null, operation.OperationId, fixture.Instance.InstanceId)!.Status);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(result.StartupEffect, fixture.Service.Read().StartupEffect);
         Assert.Equal(task, PhysicalObjectIdentity.Read(fixture.Effects.Path));
         Assert.Equal(taskBytes, File.ReadAllBytes(fixture.Effects.Path));
         Assert.Equal("recovery_pending", fixture.Lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid()).ReasonCode);
@@ -163,8 +161,11 @@ public sealed class SettingsStartupTests
             fixture.Service.Save(operation, next, DateTimeOffset.UtcNow)).Message);
         var store = new HostSettingsStore(fixture.Database);
         Assert.Null(store.Lookup(operation, next));
-        Assert.Equal(saved, store.Read());
+        AssertSaved(saved, store.Read());
     }
+
+    private static void AssertSaved<T>(T expected, T actual) =>
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(expected), System.Text.Json.JsonSerializer.Serialize(actual));
 
     private static void RejectMutation() => throw new InvalidOperationException("Unexpected external startup mutation");
 

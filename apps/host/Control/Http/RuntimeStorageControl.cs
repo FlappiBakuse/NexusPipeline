@@ -84,7 +84,7 @@ internal sealed class RuntimeStorageControl(ControlAuthentication authority, Run
 
     private string ConfigurationFile(RuntimeLayout layout, string id)
     {
-        if (RuntimeConfigStore.Names.Contains(id, StringComparer.Ordinal) || id == RuntimeConfigStore.PendingFile)
+        if (RuntimeConfigStore.Names.Contains(id, StringComparer.Ordinal))
             return Path.Combine(layout.Config, id);
         if (RuntimeConfigStore.IsJudgementTarget(id) && config.Read(true).Diagnostics.Any(issue => issue.FileName == id))
             return Path.Combine(layout.Judgements, id["judgements/".Length..]);

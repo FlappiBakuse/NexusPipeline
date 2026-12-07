@@ -54,8 +54,8 @@ public sealed class ControlBearerTests
         using (var command = connection.CreateCommand())
         {
             command.CommandText = fault == "foreignPayload"
-                ? "UPDATE main.secret_fields SET secret_id=NULL WHERE owner_kind='host' AND field='proxy-password'; " +
-                  "UPDATE main.secret_fields SET secret_id=$id WHERE owner_kind='host' AND field='control-bearer';"
+                ? "UPDATE main.secrets SET secret_id=NULL WHERE owner_kind='host' AND field='proxy-password'; " +
+                  "UPDATE main.secrets SET secret_id=$id WHERE owner_kind='host' AND field='control-bearer';"
                 : "UPDATE main.operations SET subject_id=$subject WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$id", foreign.SecretId!.Value.ToString("D"));
             command.Parameters.AddWithValue("$subject", "host/" + fixture.Instance.InstanceId.ToString("D") + "/proxy-password");
@@ -77,7 +77,7 @@ public sealed class ControlBearerTests
         var saved = await fixture.Service.ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, material, default);
         using var verifier = new ControlBearerVerifier(fixture.Instance, fixture.Database, fixture.Lease, fixture.Index, fixture.Service);
         var proof = Assert.IsType<VerifiedControlBearer>(verifier.Verify(First));
-        var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         var original = File.ReadAllBytes(path);
         Assert.Throws<IOException>(() => File.Delete(path));
         Assert.Throws<IOException>(() => File.WriteAllBytes(path, [1, 2, 3]));

@@ -150,7 +150,7 @@ public sealed class SecretProjectTests
     }
 
     private static SecretDocumentService Service(ExtensionCatalogFixture fixture, ISecretPreparationObserver? observer = null) =>
-        new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, fixture.Contracts, observer, null);
+        new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Contracts, observer, null);
 
     private static PreparedChoice Choice(ProjectSourceFixture project, long revision)
     {

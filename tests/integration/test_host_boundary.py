@@ -370,7 +370,7 @@ class HostBoundaryTests(unittest.TestCase):
         status, body, _ = self.secret_request(address, route + "/change", b"fixture-cipher-corruption", self.mutation())
         self.assertEqual(200, status)
         saved = json.loads(body)
-        payloads = list((runtime / "secrets/payloads").glob(saved["secretId"] + "-*.dpapi"))
+        payloads = list((runtime / "secrets").glob(saved["secretId"] + ".dpapi"))
         self.assertEqual(1, len(payloads))
         self.native_path(payloads[0]).write_bytes(b"unknown-cipher-bytes-preserve")
         before = self.durable_state(runtime)
@@ -401,7 +401,7 @@ class HostBoundaryTests(unittest.TestCase):
             self.assertEqual(409, status)
             self.assertEqual("operation_conflict", json.loads(error)["code"])
             self.assertNotIn("secretId", json.loads(error))
-        self.assertEqual(1, len(list((runtime / "secrets/payloads").glob("*.dpapi"))))
+        self.assertEqual(1, len(list((runtime / "secrets").glob("????????-????-????-????-????????????.dpapi"))))
 
     def test_rejects_duplicates(self):
         """secret duplicate operation header is rejected before acceptance."""

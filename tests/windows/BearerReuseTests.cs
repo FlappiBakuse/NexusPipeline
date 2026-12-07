@@ -86,7 +86,7 @@ public sealed class BearerReuseTests
         using (var command = connection.CreateCommand())
         {
             command.CommandText = fault == "payload"
-                ? "UPDATE main.secret_payloads SET digest=$value WHERE preparation_operation_id=$operation;"
+                ? "UPDATE main.operation_deduplication SET receipt_json=json_set(receipt_json,'$.secretId',$value) WHERE operation_id=$operation;"
                 : "UPDATE main.operation_deduplication SET receipt_json=json_set(receipt_json,'$.proof',$value) WHERE operation_id=$operation;";
             command.Parameters.AddWithValue("$value", new string('0', 64));
             command.Parameters.AddWithValue("$operation", operation.ToString("D"));

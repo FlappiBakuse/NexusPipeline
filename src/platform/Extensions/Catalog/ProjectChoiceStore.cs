@@ -47,15 +47,13 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
     {
         var digest = RequestDigest(bindingId, bindingRevision, expectedRevision, extensionId, choice, intents);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var reference = SecretDocumentRows.Find(connection, null, operationId);
-        if (reference is null) return new ConfigurationRevisionStore(instance, database, contracts)
+        var source = SecretDocumentRows.Find(connection, null, operationId);
+        if (source is null) return new ConfigurationRevisionStore(instance, database, contracts)
             .LookupSource(operationId, subject, Address(bindingId), digest);
-        var source = new SecretDocumentFormat(instance, contracts).Read(reference);
-        if (source.Document.SubjectId != subject || providerId is not null && source.Document.ExtensionId != providerId ||
-            source.Document.ProjectChoice?.Change is not { } change ||
+        if (source.SubjectId != subject || providerId is not null && source.ExtensionId != providerId ||
+            source.ProjectChoice?.Change is not { } change ||
             change.Address != Address(bindingId) || change.SourceRequestDigest != digest) throw new Core.Operations.OperationConflictException();
-        if (new SecretDocumentPublisher(instance, database, contracts).Status(source) != "completed")
-            throw new IOException("project_secret_publication_pending");
+        _ = SecretDocumentRows.ReadCommit(connection, null, source);
         return new ConfigurationRevisionStore(instance, database, contracts).LookupSource(ProjectChoicePublication.Child(operationId),
             subject, Address(bindingId), digest) is { } saved ? saved with { OperationId = operationId } : throw new IOException("project_secret_result_missing");
     }
@@ -81,14 +79,21 @@ internal sealed class ProjectChoiceStore(RuntimeInstance instance, NexusStateDat
         Action requireCurrent, CancellationToken cancellation)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var reference = SecretDocumentRows.Find(connection, null, operationId);
-        if (reference is null) throw new Core.Operations.OperationConflictException();
-        var source = new SecretDocumentFormat(instance, contracts).Read(reference);
-        var changes = source.Document.Secrets.Select(change => new SecretDocumentEdit(change.SubjectId, change.Field,
+        var source = SecretDocumentRows.Find(connection, null, operationId);
+        if (source is null) throw new Core.Operations.OperationConflictException();
+        var changes = source.Secrets.Select(change => new SecretDocumentEdit(change.SubjectId, change.Field,
             change.Before.Revision, change.Disposition, edits.SingleOrDefault(edit => edit.Intent.Key == change.Field)?.Value)).ToArray();
-        await service.WriteAsync(operationId, source.Document.SubjectId, source.Document.ExtensionId, source.Document.Name,
-            source.Document.ExpectedRevision, new SecretDocumentFormat(instance, contracts).ReadContent(source.Document), changes,
-            requireCurrent, cancellation, projectChoice: source.Document.ProjectChoice, execution: null).ConfigureAwait(false);
+        await service.WriteAsync(operationId, source.SubjectId, source.ExtensionId, source.Name,
+            source.ExpectedRevision, ReadContent(source.Content), changes,
+            requireCurrent, cancellation, projectChoice: source.ProjectChoice, execution: null).ConfigureAwait(false);
+    }
+
+    private byte[] ReadContent(BlobReference content)
+    {
+        using var stream = new RuntimePayloadStore(instance, contracts).OpenVerified(content);
+        var bytes = new byte[content.SizeBytes];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     [SupportedOSPlatform("windows")]

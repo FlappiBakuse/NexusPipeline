@@ -169,7 +169,6 @@ public sealed class ControlBearerVerifier : IDisposable
         try
         {
             payload = _secrets.HoldControlBearer(reference);
-            if (payload.Identity != producer.Payload) throw new IOException("control_credential_producer_changed");
             using var value = _secrets.ReadControlBearer(reference);
             using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
                 if (!CredentialIdentity.Matches(producer.ReplayProof, CredentialIdentity.Compute(_instance, connection, producer.Operation, value)))
@@ -222,28 +221,33 @@ public sealed class ControlBearerVerifier : IDisposable
         using (var query = connection.CreateCommand())
         {
             query.Transaction = transaction;
-            query.CommandText = "SELECT p.preparation_operation_id,o.subject_id,o.request_digest,o.operation_kind,o.status," +
-                "json_extract(m.receipt_json,'$.revision'),json_extract(m.receipt_json,'$.secretId'),p.state,json_extract(m.receipt_json,'$.readable'),json_extract(m.receipt_json,'$.proof') FROM main.secret_payloads p " +
-                "JOIN main.operations o ON o.operation_id=p.preparation_operation_id JOIN main.operation_deduplication m ON m.operation_id=o.operation_id AND m.subject=o.subject_id AND m.request_digest=o.request_digest " +
-                "WHERE p.secret_id=$id;";
+            query.CommandText = """
+                SELECT o.operation_id,o.subject_id,o.request_digest,o.operation_kind,o.status,
+                    json_extract(m.receipt_json,'$.revision'),json_extract(m.receipt_json,'$.readable'),json_extract(m.receipt_json,'$.proof')
+                FROM main.operation_deduplication m JOIN main.operations o USING(operation_id)
+                WHERE json_valid(m.receipt_json) AND json_extract(m.receipt_json,'$.kind')='secret.change'
+                    AND json_extract(m.receipt_json,'$.secretId')=$id AND m.subject=$subject AND m.request_digest=$digest;
+                """;
+            var expected = SecretFieldOperation.Identity(secret, key, reference.Revision - 1, SecretDisposition.Set);
             query.Parameters.AddWithValue("$id", secret.ToString("D"));
+            query.Parameters.AddWithValue("$subject", expected.SubjectId);
+            query.Parameters.AddWithValue("$digest", expected.RequestDigest);
             using var row = query.ExecuteReader();
             if (!row.Read()) throw new IOException("control_credential_producer_unbound");
             var operationId = Guid.ParseExact(row.GetString(0), "D");
             operation = SecretFieldOperation.Identity(operationId, key, reference.Revision - 1, SecretDisposition.Set);
             if (row.GetString(0) != operationId.ToString("D") || row.GetString(1) != operation.SubjectId || row.GetString(2) != operation.RequestDigest ||
                 row.GetString(3) != operation.Kind || row.GetString(4) != "completed" || row.GetInt64(5) != reference.Revision ||
-                row.IsDBNull(6) || row.GetString(6) != secret.ToString("D") || row.GetString(7) != "committed" || !row.GetBoolean(8) ||
-                row.IsDBNull(9) || !FileEffectRows.IsDigest(row.GetString(9)))
+                !row.GetBoolean(6) || row.IsDBNull(7) || !FileEffectRows.IsDigest(row.GetString(7)))
                 throw new IOException("control_credential_producer_unbound");
-            replayProof = row.GetString(9);
+            replayProof = row.GetString(7);
+            if (row.Read()) throw new IOException("control_credential_producer_unbound");
         }
-        var payload = SecretFieldStore.ReadPayload(connection, transaction, secret, false);
         transaction.Commit();
-        return new(operation, payload, replayProof);
+        return new(operation, replayProof);
     }
 
-    private sealed record CredentialProducer(NexusPipeline.Core.Operations.OperationIdentity Operation, SecretPayloadIdentity Payload, string ReplayProof);
+    private sealed record CredentialProducer(NexusPipeline.Core.Operations.OperationIdentity Operation, string ReplayProof);
 
     private void Invalidate() { _loaded?.Dispose(); _loaded = null; }
 

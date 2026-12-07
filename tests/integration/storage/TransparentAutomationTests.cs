@@ -89,7 +89,6 @@ public sealed class TransparentAutomationTests
     {
         using var fixture = new PlanBuilderFixture(saveConfigurations: false);
         var directory = new RuntimeLayout(fixture.Instance).Config;
-        var marker = Path.Combine(directory, ".commit-pending.json");
         var catalog = fixture.Definitions.Read();
         var account = catalog.Users.Single(item => item.Id == fixture.UserA);
         var change = new AutomationChanges(catalog.Revision, [], [], [], [], [], [],
@@ -98,7 +97,6 @@ public sealed class TransparentAutomationTests
         using (var editor = new FileStream(Path.Combine(directory, "bindings.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             Assert.Throws<AutomationConflictException>(() => fixture.Definitions.Commit(operation, change, PlanBuilderFixture.CreatedAt));
-            Assert.False(File.Exists(marker));
             Assert.Contains(fixture.BindingA, Ids(directory, "bindings.json"));
             Assert.Contains(fixture.Definitions.Read().Users, item => item.Id == account.Id);
         }
@@ -110,15 +108,12 @@ public sealed class TransparentAutomationTests
         Assert.DoesNotContain(recovered.Bindings, item => item.Id == fixture.BindingA);
         Assert.Equal(catalog.Revision + 1, recovered.Revision);
         Assert.False(reopened.Commit(operation, change, PlanBuilderFixture.CreatedAt).IsNew);
-        Assert.False(File.Exists(marker));
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void PreservesTheFileAtomicallyReplacedAfterConfigValidation(bool delete, bool sameContent)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreservesTheFileAtomicallyReplacedAfterConfigValidation(bool delete)
     {
         using var fixture = new PlanBuilderFixture(saveConfigurations: false);
         var layout = new RuntimeLayout(fixture.Instance);
@@ -129,9 +124,8 @@ public sealed class TransparentAutomationTests
         };
         Commit(fixture, new(catalog.Revision, [], [script], [], [], [], [], []));
         var path = Path.Combine(layout.Judgements, JudgementDocument.FileName(script, false));
-        var original = File.ReadAllBytes(path);
         var originalIdentity = PhysicalObjectIdentity.Read(path);
-        var external = sameContent ? original : "external();"u8.ToArray();
+        var external = "external();"u8.ToArray();
         var externalPath = path + ".external";
         File.WriteAllBytes(externalPath, external);
         File.SetLastWriteTimeUtc(externalPath, File.GetLastWriteTimeUtc(path));
@@ -150,12 +144,11 @@ public sealed class TransparentAutomationTests
         var scriptsPath = Path.Combine(layout.Config, "scripts.json");
         var originalScripts = File.ReadAllBytes(scriptsPath);
 
-        Assert.Throws<RuntimeConfigConflictException>(() => config.Save(prior.Revision, changes, false, default, null, false));
+        Assert.Throws<RuntimeConfigConflictException>(() => config.Save(prior.Revision, changes, false));
 
         Assert.Equal(external, File.ReadAllBytes(path));
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
         Assert.Equal(originalScripts, File.ReadAllBytes(scriptsPath));
-        Assert.False(File.Exists(Path.Combine(layout.Config, RuntimeConfigStore.PendingFile)));
     }
 
     [Fact]

@@ -7,15 +7,13 @@ namespace NexusPipeline.WindowsTests;
 
 public sealed class SecretAccessTests
 {
-    [Fact(DisplayName = "Credential identity uses the protected state database key")]
+    [Fact(DisplayName = "Credential identity uses the DPAPI-protected instance key")]
     public void ProtectsCredentialIdentity()
     {
         using var fixture = SecretTestRuntime.Create();
-        using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
-        using var query = connection.CreateCommand();
-        query.CommandText = "SELECT ciphertext FROM main.secret_credential_key WHERE singleton=1;";
-        Assert.InRange(Assert.IsType<byte[]>(query.ExecuteScalar()).Length, 33, 4096);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/keys")));
+        var path = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "credential-key.dpapi");
+        Assert.InRange(new FileInfo(path).Length, 33, 4096);
+        NexusPipeline.Platform.Security.CredentialIdentity.Verify(fixture.Instance);
     }
 
     [Fact(DisplayName = "Fresh Secret Directories And Ciphertext Only Grant The Current User And System Through The Private Acl")]

@@ -20,6 +20,37 @@ public sealed class SecretDocumentTests
     private const string Extension = "fixture-plugin";
     private const string Document = "tasks";
 
+    [Fact]
+    public async Task IsolatesSameNamedFieldsAndRollsBackFailedDocumentCommit()
+    {
+        using var fixture = new ExtensionCatalogFixture();
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), null, null);
+        var subjects = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        using var alpha = new SecretValue("alpha-fixture");
+        using var beta = new SecretValue("beta-fixture");
+        const string field = "credential";
+        var edits = new[] { new SecretDocumentEdit(subjects[0], field, 0, SecretDisposition.Set, alpha),
+            new SecretDocumentEdit(subjects[1], field, 0, SecretDisposition.Set, beta) };
+        var operation = Guid.NewGuid();
+        using (var connection = fixture.Database.Open())
+        using (var command = DatabaseConnections.Command(connection, null,
+            "CREATE TRIGGER fail_document BEFORE INSERT ON extension_documents BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;"))
+            command.ExecuteNonQuery();
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => service.WriteAsync(operation, "editor", Extension, Document,
+            0, Json(1), edits, () => { }, default, null, null).AsTask());
+        var store = new SecretFieldStore(fixture.Instance, fixture.Database, null);
+        AssertUnconfigured(store, edits, 0);
+        Assert.Null(ReadDocument(fixture, Document));
+        Assert.Null(service.ReadCommit(operation, Extension, "editor"));
+        using (var connection = fixture.Database.Open())
+        using (var command = DatabaseConnections.Command(connection, null, "DROP TRIGGER fail_document;")) command.ExecuteNonQuery();
+        await service.WriteAsync(operation, "editor", Extension, Document, 0, Json(1), edits, () => { }, default, null, null);
+        using var first = await store.ReadAsync(new(Extension, subjects[0], field), default);
+        using var second = await store.ReadAsync(new(Extension, subjects[1], field), default);
+        first.Use(chars => Assert.True(chars.SequenceEqual("alpha-fixture")));
+        second.Use(chars => Assert.True(chars.SequenceEqual("beta-fixture")));
+    }
+
     [Fact(DisplayName = "A Real Accepted Run Can Complete Its Declared Atomic Credential Rotation During Host Drain While New Unaccepted Writes Remain Blocked")]
     public async Task ContinuesAcceptedRotation()
     {
@@ -28,7 +59,7 @@ public sealed class SecretDocumentTests
         using var activity = root.AcceptRun(fixture.Resources, operation, Guid.NewGuid()); root.Dispose();
         var session = Guid.NewGuid(); var close = fixture.Lifecycle.RequestClose(session, Guid.NewGuid());
         Assert.Null(close.Permit); Assert.Equal(HostLifecyclePhase.Draining, fixture.Lifecycle.Phase);
-        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), null, null);
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), null, null);
         var subject = Guid.NewGuid(); using var changes = new Edits(subject, 0, "synthetic-rotation");
         var write = Guid.NewGuid();
         var json = Json(1);
@@ -54,7 +85,7 @@ public sealed class SecretDocumentTests
         using var fixture = new ExtensionCatalogFixture();
         var subject = Guid.NewGuid();
         var fields = new SecretFieldStore(fixture.Instance, fixture.Database, null);
-        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), null, null);
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), null, null);
         var firstJson = Json(1);
         using var first = new Edits(subject, 0, "first");
         await service.WriteAsync(Guid.NewGuid(), "editor:one", Extension, Document, 0, firstJson, first.Values, () => { }, default, null, null);
@@ -67,14 +98,14 @@ public sealed class SecretDocumentTests
             AssertSecrets(fields, first.Values, 1, "first");
             Assert.Null(service.ReadCommit(operation, Extension, "editor:one"));
         });
-        service = new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), observer, null);
+        service = new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), observer, null);
         var secondJson = Json(2);
         var committed = await service.WriteAsync(operation, "editor:one", Extension, Document, 1, secondJson, second.Values, () => { }, default, null, null);
         Assert.True(observed);
         Assert.Equal(ExpectedCommit(operation, 2, secondJson), committed);
         AssertDocument(fixture, Document, 2, secondJson);
         var published = AssertSecrets(fields, second.Values, 2, "second");
-        service = new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), null, null);
+        service = new(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), null, null);
         using var wrong = new Edits(subject, 1, "different");
         await Assert.ThrowsAsync<OperationConflictException>(() => service.WriteAsync(operation, "editor:one", Extension, Document, 1,
             secondJson, wrong.Values, () => { }, default, null, null).AsTask());
@@ -100,7 +131,7 @@ public sealed class SecretDocumentTests
     public async Task RejectsStaleDocument()
     {
         using var fixture = new ExtensionCatalogFixture(); var subject = Guid.NewGuid();
-        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), null, null);
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), null, null);
         var first = Json(1); var next = Json(2);
         _ = await service.WriteAsync(Guid.NewGuid(), "editor", Extension, Document, 0, first, [], () => { }, default, null, null);
         using var edits = new Edits(subject, 0, "synthetic"); var operation = Guid.NewGuid();
@@ -135,11 +166,10 @@ public sealed class SecretDocumentTests
         Assert.Equal(json, document.Json.ToArray());
     }
 
-    internal static BoundSecretDocument? ReadPublication(ExtensionCatalogFixture fixture, Guid operation)
+    internal static SecretDocumentReceipt? ReadPublication(ExtensionCatalogFixture fixture, Guid operation)
     {
         using var connection = DatabaseConnections.Open(fixture.Database.DatabasePath, readOnly: true, allowPooling: true);
-        var reference = SecretDocumentRows.Find(connection, null, operation);
-        return reference is null ? null : new SecretDocumentFormat(fixture.Instance, fixture.Contracts).Read(reference);
+        return SecretDocumentRows.Find(connection, null, operation);
     }
 
     private static Dictionary<string, SecretFieldStatus> AssertSecrets(SecretFieldStore fields, SecretDocumentEdit[] edits, long revision, string prefix)

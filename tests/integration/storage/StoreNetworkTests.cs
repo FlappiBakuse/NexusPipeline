@@ -68,8 +68,9 @@ public sealed class StoreNetworkTests
             request.Headers.TryGetValue("Proxy-Authorization", out var value) && value == authorization
                 ? new NativeHttpReply(200, "original-secret-restored"u8.ToArray()) : Challenge());
         Save(settings, new(ProxyMode.Http, proxy.Address.AbsoluteUri, "fixture"));
-        using (var value = new SecretValue("store-unreadable-canary"))
-            await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId), 0, SecretDisposition.Set, value, default);
+        using var value = new SecretValue("store-unreadable-canary");
+        var credential = await secrets.ApplyAsync(Guid.NewGuid(), SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId),
+            0, SecretDisposition.Set, value, default);
         var reads = 0;
         var network = new ExtensionStoreNetwork(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources,
             () => { reads++; return settings.Read().Effective.Proxy; }, secrets);
@@ -79,7 +80,7 @@ public sealed class StoreNetworkTests
             Assert.Equal("extension_store_network_busy", Assert.Throws<IOException>(() => network.CreateClient()).Message);
             Assert.Equal(0, reads);
         }
-        var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "payloads")));
+        var path = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", $"{credential.SecretId:D}.dpapi");
         var original = File.ReadAllBytes(path); var changed = original.ToArray(); changed[0] ^= 1;
         File.WriteAllBytes(path, changed);
         try { Assert.Equal("secret_unavailable", Assert.Throws<IOException>(() => network.CreateClient()).Message); }

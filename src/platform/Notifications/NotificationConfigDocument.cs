@@ -120,7 +120,7 @@ internal sealed record NotificationConfigDocument(long Revision, int MaximumTask
 
     internal static NotificationConfigDocument FromSnapshot(RuntimeConfigSnapshot snapshot)
     {
-        if (snapshot.Diagnostics.Any(issue => issue.FileName is FileName or RuntimeConfigStore.PendingFile) ||
+        if (snapshot.Diagnostics.Any(issue => issue.FileName == FileName) ||
             !snapshot.Files.TryGetValue(FileName, out var value)) throw new NotificationConfigurationUnavailable(null);
         return Decode(value);
     }

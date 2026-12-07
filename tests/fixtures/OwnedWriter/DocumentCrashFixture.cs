@@ -22,14 +22,14 @@ internal static class DocumentCrashFixture
                 new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
             var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
             var operation = Guid.NewGuid(); var subject = Guid.NewGuid();
-            var service = new SecretDocumentService(instance, database, lease, resources, index, new(), null, null);
+            var service = new SecretDocumentService(instance, database, lease, resources, new(), null, null);
             _ = service.WriteAsync(Guid.NewGuid(), "fixture:editor", "fixture-plugin", "tasks", 0,
                 "{\"formatVersion\":1,\"name\":\"before\"}"u8.ToArray(), [], () => { }, default, null, null).GetAwaiter().GetResult();
             var edits = new[] { "cn", "os", "skland", "skport", "kuro", "tajiduo" }
                 .Select(field => new SecretDocumentEdit(subject, field, 0, SecretDisposition.Set, new SecretValue("synthetic-" + field))).ToArray();
             try
             {
-                service = new(instance, database, lease, resources, index, new(), new Observer(instance, operation, subject, point, report), null);
+                service = new(instance, database, lease, resources, new(), new Observer(instance, operation, subject, point, report), null);
                 _ = service.WriteAsync(operation, "fixture:editor", "fixture-plugin", "tasks", 1,
                     "{\"formatVersion\":1,\"name\":\"after\"}"u8.ToArray(), edits, () => { }, default, null, null).GetAwaiter().GetResult();
             }

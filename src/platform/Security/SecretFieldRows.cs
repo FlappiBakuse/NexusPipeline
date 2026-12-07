@@ -14,7 +14,7 @@ internal static class SecretFieldRows
         RequireDatabaseKey(connection, transaction, key);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT revision,secret_id FROM main.secret_fields WHERE owner_kind=$kind AND owner_id=$owner AND subject_id=$subject AND field=$field;";
+        command.CommandText = "SELECT revision,secret_id FROM main.secrets WHERE owner_kind=$kind AND owner_id=$owner AND subject_id=$subject AND field=$field;";
         BindKey(command, key);
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(reader.GetInt64(0), reader.IsDBNull(1) ? null : Guid.Parse(reader.GetString(1))) : new(0, null);
@@ -26,7 +26,7 @@ internal static class SecretFieldRows
         var key = SecretFieldKey.NotificationTask(instanceId, taskId, NotificationSecretField.SmtpPassword);
         RequireDatabaseKey(connection, transaction, key);
         using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT field,revision,secret_id FROM main.secret_fields
+            SELECT field,revision,secret_id FROM main.secrets
             WHERE owner_kind='notificationTask' AND owner_id=$0 AND subject_id=$1;
             """, instanceId.ToString("D"), taskId.ToString("D"));
         using var reader = command.ExecuteReader();

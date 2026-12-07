@@ -30,9 +30,9 @@ internal static class WindowsDataProtection
         }
         finally
         {
-            ClearAndFree(data, local: false);
-            ClearAndFree(context, local: false);
-            ClearAndFree(output, local: true);
+            Free(data, local: false, clear: protect);
+            Free(context, local: false, clear: false);
+            Free(output, local: true, clear: !protect);
         }
     }
 
@@ -47,11 +47,12 @@ internal static class WindowsDataProtection
         catch { Marshal.FreeHGlobal(pointer); throw; }
     }
 
-    private static void ClearAndFree(DataBlob blob, bool local)
+    private static void Free(DataBlob blob, bool local, bool clear)
     {
         if (blob.Data == 0) return;
         try
         {
+            if (!clear) return;
             var zeros = new byte[4096];
             for (long offset = 0; offset < blob.Size; offset += zeros.Length)
                 Marshal.Copy(zeros, 0, blob.Data + checked((int)offset), checked((int)Math.Min(zeros.Length, blob.Size - offset)));

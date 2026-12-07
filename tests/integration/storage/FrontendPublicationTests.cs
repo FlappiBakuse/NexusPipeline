@@ -28,7 +28,7 @@ public sealed class FrontendPublicationTests
         var proof = verifier.Verify(token)!; var caller = Caller(proof);
         using var request = proof.EnterRequest();
         var identity = clients.Resolve(grant.Token, caller, "http://fixture");
-        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, fixture.Index, new(), secretService: secrets, observer: null);
+        var service = new SecretDocumentService(fixture.Instance, fixture.Database, fixture.Lease, fixture.Resources, new(), secretService: secrets, observer: null);
         using var value = disposition == SecretDisposition.Set ? new SecretValue("synthetic-private-value") : null;
         var result = await service.WriteAsync(Guid.NewGuid(), caller.SubjectId, "fixture-plugin", "tasks", 0, "{}"u8.ToArray(),
             [new(Guid.NewGuid(), "credential", 0, disposition, value)], identity.RequireCurrent, default, null, null);

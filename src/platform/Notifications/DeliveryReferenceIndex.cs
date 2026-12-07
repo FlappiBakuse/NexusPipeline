@@ -49,7 +49,7 @@ internal static class DeliveryReferenceIndex
     internal static bool IsSecretReferenced(RuntimeInstance instance, NexusStateDatabase database,
         ContractReader contracts, Guid secretId, string digest, long sizeBytes)
     {
-        var candidate = new BlobReference($"secrets/payloads/{secretId:D}-{digest}.dpapi", sizeBytes, digest);
+        var candidate = new BlobReference($"secrets/{secretId:D}.dpapi", sizeBytes, digest);
         return ReadReferenced(instance, database, contracts, new HashSet<BlobReference> { candidate }).Contains(candidate);
     }
 

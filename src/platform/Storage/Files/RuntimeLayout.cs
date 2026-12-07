@@ -25,11 +25,17 @@ internal sealed class RuntimeLayout(RuntimeInstance instance)
     internal string DesktopProfile => Path.Combine(instance.RuntimeRoot, "desktop-profile");
 
     internal bool HasUserState() => new[] { Config, Judgements, Profiles, Backups, RunLogs, Screenshots,
-        Path.Combine(Data, "plugins"), Path.Combine(instance.RuntimeRoot, "extensions"),
-        Path.Combine(instance.RuntimeRoot, "secrets", "payloads") }
+        Path.Combine(Data, "plugins"), Path.Combine(instance.RuntimeRoot, "extensions") }
         .Any(path => Directory.Exists(path) &&
             Directory.EnumerateFileSystemEntries(PhysicalPathPolicy.NormalizeWithoutLinks(path)).Any())
-        || File.Exists(Path.Combine(instance.RuntimeRoot, "secrets", "bindings.json"));
+        || HasSecretFiles();
+
+    private bool HasSecretFiles()
+    {
+        var path = PathGuard.Resolve(instance.RuntimeRoot, "secrets");
+        return Directory.Exists(path) && Directory.EnumerateFiles(path, "*.dpapi")
+            .Any(file => Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out _));
+    }
 
     internal void CreateUserDirectories(string? desktopProfile = null)
     {

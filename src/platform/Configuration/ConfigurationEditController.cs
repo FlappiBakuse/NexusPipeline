@@ -50,7 +50,6 @@ public sealed class ConfigurationEditController : IDisposable
         _store = new(instance, database, contracts); _exchange = new(instance, database, contracts, null); _candidate = new(instance, database, contracts);
         _completion = new(instance, database, contracts, instanceLease, resources, index);
         Drafts = new(instance, database, contracts, null);
-        NexusPipeline.Platform.Security.DraftSecretFiles.Recover(instance, database);
         _adapter = activator is null ? null : new(activator, resources, instance, contracts);
     }
 

@@ -102,7 +102,7 @@ public sealed class SettingsStoreTests
         var values = HostSettings.Default with { HistoryRetentionDays = fault == "invalid" ? 0 : 20, AutoStart = fault == "startup-effect" };
         var change = new HostSettingsChange(0, values);
         if (fault == "sql-failure") Sql(fixture.Database,
-            "CREATE TRIGGER main.reject_settings BEFORE INSERT ON settings_mutations BEGIN SELECT RAISE(ABORT,'fixture-failure'); END;");
+            "CREATE TRIGGER main.reject_settings BEFORE INSERT ON operation_deduplication BEGIN SELECT RAISE(ABORT,'fixture-failure'); END;");
         var before = RuntimeFingerprint.Capture(fixture.Instance.RuntimeRoot);
         var operation = HostSettingsStore.Identity(id, "fixture", change);
         void SaveInvalid() => fixture.Store.Commit(operation, change, DateTimeOffset.UtcNow);
@@ -127,15 +127,14 @@ public sealed class SettingsStoreTests
         var fixture = Create();
         Sql(fixture.Database, fault == "missing-current" ? "DELETE FROM main.settings_current;" : "UPDATE main.settings_snapshots SET proxy_url='file:///private';");
         var path = fixture.Database.DatabasePath;
-        var before = RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System);
-        Assert.Contains(before, member => member.StartsWith("nexus.db:", StringComparison.Ordinal));
+        var before = File.ReadAllBytes(path);
         void Open() => NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"),
             new JournalStartupAdmission(fixture.Instance, new(), null, null, null), null);
         if (fault == "missing-current")
             Assert.Equal("settings_current_missing", Assert.Throws<IOException>(Open).Message);
         else
             Assert.Equal("settings_proxy_url_invalid", Assert.Throws<HostSettingsException>(Open).Message);
-        Assert.Equal(before, RuntimeFingerprint.CaptureDatabaseFiles(path, DatabaseDomain.System));
+        Assert.Equal(before, File.ReadAllBytes(path));
     }
 
     private static SettingsSaveResult Save(HostSettingsStore store, HostSettingsChange change) =>

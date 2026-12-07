@@ -39,7 +39,7 @@ public sealed class DocumentCrashTests
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "startup"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         Assert.True(index.Current.IsReady);
-        var service = new SecretDocumentService(instance, database, lease, new(new(index, TimeProvider.System)), index, new(), null, null);
+        var service = new SecretDocumentService(instance, database, lease, new(new(index, TimeProvider.System)), new(), null, null);
         var receipt = service.ReadCommit(operation, "fixture-plugin", "fixture:editor");
         Assert.Equal(committed, receipt is not null);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);

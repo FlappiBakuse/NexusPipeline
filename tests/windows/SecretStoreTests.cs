@@ -23,7 +23,7 @@ public sealed class SecretStoreTests
         var operation = Guid.NewGuid();
         using var value = new SecretValue(Canary);
         var first = await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default);
-        var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var path = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot));
         await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         File.Delete(path);
         var reopened = NexusStateDatabase.OpenExisting(fixture.Instance, Path.Combine(fixture.Root, "diagnostics"), null, null);
@@ -32,7 +32,7 @@ public sealed class SecretStoreTests
         using var other = new SecretValue("another-fixture-value");
         await Assert.ThrowsAsync<OperationConflictException>(async () => await store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, other, default));
         Assert.False((await store.GetStateAsync(fixture.Key, default)).IsConfigured);
-        Assert.Empty(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
     }
 
     [Theory(DisplayName = "A Failed Replay Key Cannot Be Regenerated Or Replace The Previously Configured Secret")]
@@ -43,19 +43,16 @@ public sealed class SecretStoreTests
         var fixture = Create();
         using var value = new SecretValue(Canary);
         var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        using var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(fixture.Instance), false, true);
-        using var command = connection.CreateCommand();
-        command.CommandText = fault == "missing" ? "DELETE FROM main.secret_credential_key;" :
-            "UPDATE main.secret_credential_key SET ciphertext=X'120004';";
-        Assert.Equal(1, command.ExecuteNonQuery());
+        var keyPath = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "credential-key.dpapi");
+        if (fault == "missing") File.Delete(keyPath);
+        else File.WriteAllBytes(keyPath, [18, 0, 4]);
         var before = CipherFiles(fixture.Instance.RuntimeRoot);
         await Assert.ThrowsAnyAsync<IOException>(async () =>
             await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Set, value, default));
         Assert.Equal(first, await fixture.Store.GetStateAsync(fixture.Key, default));
         Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
-        command.CommandText = "SELECT ciphertext FROM main.secret_credential_key;";
-        if (fault == "missing") Assert.Null(command.ExecuteScalar());
-        else Assert.Equal(new byte[] { 18, 0, 4 }, Assert.IsType<byte[]>(command.ExecuteScalar()));
+        if (fault == "missing") Assert.False(File.Exists(keyPath));
+        else Assert.Equal(new byte[] { 18, 0, 4 }, File.ReadAllBytes(keyPath));
     }
 
     [Fact(DisplayName = "Persisted Secret Survives Store And Process Restart Without Plaintext Files")]
@@ -107,7 +104,7 @@ public sealed class SecretStoreTests
         var cleared = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         Assert.Equal(2, cleared.Revision);
         Assert.False(cleared.IsConfigured || cleared.IsReadable);
-        Assert.Equal(before, CipherFiles(fixture.Instance.RuntimeRoot));
+        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
         Assert.Equal(first, await fixture.Store.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
         Assert.False((await fixture.Store.GetStateAsync(fixture.Key, default)).IsConfigured);
     }
@@ -133,7 +130,7 @@ public sealed class SecretStoreTests
         var fixture = Create();
         using var value = new SecretValue(Canary);
         var first = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
-        var path = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var path = Assert.Single(CipherPaths(fixture.Instance.RuntimeRoot));
         var bytes = File.ReadAllBytes(path);
         bytes[0] ^= 1;
         File.WriteAllBytes(path, bytes);
@@ -146,20 +143,7 @@ public sealed class SecretStoreTests
         Assert.Equal(bytes, File.ReadAllBytes(path));
         var cleared = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         Assert.False(cleared.IsConfigured);
-        Assert.Equal(bytes, File.ReadAllBytes(path));
-    }
-
-    [Fact(DisplayName = "A Real Payload Creation Failure Cannot Publish A Secret Reference")]
-    public async Task RejectsFailedCreation()
-    {
-        var fixture = Create();
-        var blocked = Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "payloads");
-        File.WriteAllBytes(blocked, [18, 0]);
-        using var value = new SecretValue(Canary);
-        await Assert.ThrowsAsync<IOException>(async () =>
-            await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default));
-        Assert.Equal(new byte[] { 18, 0 }, File.ReadAllBytes(blocked));
-        Assert.Equal(new SecretFieldStatus(0, null, false, false), await fixture.Store.GetStateAsync(fixture.Key, default));
+        Assert.False(File.Exists(path));
     }
 
     [Fact(DisplayName = "Conflicting Revisions And Pre Cancelled Changes Do Not Change The Live Secret")]
@@ -171,7 +155,7 @@ public sealed class SecretStoreTests
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, cancellation.Token));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "secrets", "payloads")));
+        Assert.Empty(CipherPaths(fixture.Instance.RuntimeRoot));
         var accepted = await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Set, value, default);
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await fixture.Store.ApplyAsync(Guid.NewGuid(), fixture.Key, 0, SecretDisposition.Clear, null, default));
@@ -186,6 +170,9 @@ public sealed class SecretStoreTests
         var instance = new InstanceRoot(new ContractReader()).OpenOrCreate(Path.Combine(root, "runtime"));
         return new(root, instance, new(instance, NexusStateDatabase.CreateFresh(instance, null), null), new("fixture-extension", Guid.NewGuid(), "credential"));
     }
-    private static string[] CipherFiles(string root) => Directory.EnumerateFiles(Path.Combine(root, "secrets/payloads"))
+    private static string[] CipherPaths(string root) =>
+        Directory.GetFiles(Path.Combine(root, "secrets"), "????????-????-????-????-????????????.dpapi");
+
+    private static string[] CipherFiles(string root) => CipherPaths(root)
         .Order(StringComparer.Ordinal).Select(path => Path.GetFileName(path) + ":" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
 }

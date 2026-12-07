@@ -1,16 +1,16 @@
+using NexusPipeline.Platform.Security;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Notifications;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
-namespace NexusPipeline.Platform.Security;
+namespace NexusPipeline.Platform.Notifications;
 
 [SupportedOSPlatform("windows")]
-internal sealed class PreparedDeliverySecrets : IDisposable
+internal sealed class NotificationDeliverySecrets : IDisposable
 {
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
@@ -21,7 +21,7 @@ internal sealed class PreparedDeliverySecrets : IDisposable
     private readonly Guid _generation;
     private readonly List<IDisposable> _held;
 
-    private PreparedDeliverySecrets(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+    private NotificationDeliverySecrets(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ContractReader contracts, ResourceOperationBorrow borrow, NotificationDeliverySnapshot snapshot,
         Guid generation, List<IDisposable> held)
     {
@@ -29,7 +29,7 @@ internal sealed class PreparedDeliverySecrets : IDisposable
         _borrow = borrow; _snapshot = snapshot; _generation = generation; _held = held;
     }
 
-    internal static PreparedDeliverySecrets Acquire(RuntimeInstance instance, NexusStateDatabase database,
+    internal static NotificationDeliverySecrets Acquire(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ContractReader contracts, ResourceOperationLease senderRoot, ResourceLeaseManager manager,
         BlobReference reference)
     {
@@ -44,7 +44,7 @@ internal sealed class PreparedDeliverySecrets : IDisposable
         var held = new List<IDisposable>();
         try
         {
-            var result = new PreparedDeliverySecrets(instance, database, lease, contracts, borrow,
+            var result = new NotificationDeliverySecrets(instance, database, lease, contracts, borrow,
                 snapshot, lease.StartupGeneration, held);
             result.RequireSending();
             var files = new SecretPayloadFiles(instance, new UserSecretProtector());

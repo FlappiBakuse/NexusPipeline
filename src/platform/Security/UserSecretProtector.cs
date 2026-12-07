@@ -30,13 +30,16 @@ public sealed class UserSecretProtector
 
     public SecretValue Unprotect(Guid instanceId, Guid secretId, SecretFieldKey key, ProtectedSecretPayload payload)
     {
-        var entropy = Entropy(instanceId, secretId, key);
         using var identity = WindowsIdentity.GetCurrent();
         if (payload.ProtectionScheme != Scheme || payload.OwnerSid != identity.User?.Value || payload.Ciphertext.Length is < 1 or > 1048576 ||
             Convert.ToHexStringLower(SHA256.HashData(payload.Ciphertext.Span)) != payload.Sha256)
             throw new IOException("secret_payload_unverified");
-        var ciphertext = payload.Ciphertext.ToArray();
-        var plaintext = WindowsDataProtection.Transform(ciphertext, entropy, protect: false, maximumOutputBytes: 1048576);
+        return Decrypt(instanceId, secretId, key, payload.Ciphertext.ToArray());
+    }
+
+    internal SecretValue Decrypt(Guid instanceId, Guid secretId, SecretFieldKey key, byte[] ciphertext)
+    {
+        var plaintext = WindowsDataProtection.Transform(ciphertext, Entropy(instanceId, secretId, key), protect: false, maximumOutputBytes: 1048576);
         try { return SecretPayloadCodec.Decode(instanceId, secretId, plaintext); }
         finally { CryptographicOperations.ZeroMemory(plaintext); }
     }
@@ -45,6 +48,6 @@ public sealed class UserSecretProtector
     {
         ArgumentNullException.ThrowIfNull(key);
         if (instanceId == Guid.Empty || secretId == Guid.Empty) throw new ArgumentException("secret_protection_identity_invalid");
-        return Encoding.UTF8.GetBytes($"nexus.secret.protection/1/{instanceId:D}/{key.OwnerKind}/{key.ExtensionId}/{key.SubjectId:D}/{key.Field}/{secretId:D}");
+        return Encoding.UTF8.GetBytes($"nexus.secret.protection/1/{instanceId:D}/{key.OwnerKind}/{key.ExtensionId ?? key.OwnerInstanceId?.ToString("D") ?? key.SubjectId.ToString("D")}/{key.SubjectId:D}/{key.Field}/{secretId:D}");
     }
 }

@@ -136,19 +136,28 @@ public sealed class BindingDrafts : IDisposable
                 if (binding is null || binding.Revision != 0 || binding.ScriptId != value.Owner.ScriptId || binding.UserId != value.Owner.UserId)
                     throw new ConfigurationException("configuration_draft_binding_changed");
             }
-            var files = OperatingSystem.IsWindows() ? new DraftSecretFiles(_instance, _database,
-                selected.Select(value => value.Secrets).OfType<DraftProjectSecrets>()) : null;
-            Exception? primary = null;
+            var ciphertext = new List<SecretPayloadLease>();
             try
             {
+                if (OperatingSystem.IsWindows())
+                {
+                    var files = new SecretPayloadFiles(_instance, new());
+                    foreach (var (secretId, payload) in selected.Select(value => value.Secrets)
+                                 .OfType<DraftProjectSecrets>().SelectMany(value => value.Payloads))
+                        ciphertext.Add(files.WriteCandidate(secretId, payload));
+                }
                 var result = write(Publish);
                 foreach (var id in ids) Discard(id, operation.SubjectId);
                 return result;
             }
-            catch (Exception error) { primary = error; throw; }
             finally
             {
-                if (OperatingSystem.IsWindows()) files?.Release(primary);
+                foreach (var candidate in ciphertext) candidate.Dispose();
+                if (OperatingSystem.IsWindows())
+                {
+                    var files = new SecretPayloadFiles(_instance, new());
+                    foreach (var candidate in ciphertext) files.Reclaim(_database, candidate.Identity.SecretId);
+                }
             }
 
             void Publish(SqliteConnection connection, SqliteTransaction transaction, AutomationCatalog before)
@@ -178,7 +187,7 @@ public sealed class BindingDrafts : IDisposable
                     });
                     if (OperatingSystem.IsWindows()) value.Secrets?.Publish(connection, transaction, child, acceptedAt);
                 }
-                if (OperatingSystem.IsWindows()) files?.RequireCurrent();
+                foreach (var candidate in ciphertext) candidate.RequireCurrent();
             }
         }
     }

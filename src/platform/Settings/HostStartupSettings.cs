@@ -59,7 +59,7 @@ public static class HostStartupSettings
             ["desktop", "--runtime-root", instance.RuntimeRoot, "--port", "saved"],
             PhysicalPathPolicy.NormalizeWithoutLinks(Path.GetDirectoryName(executable)!), DateTimeOffset.UtcNow);
         var template = new StartupRegistrationCommand(definition, imageSha256 ?? Convert.ToHexStringLower(SHA256.HashData(image)));
-        var coordinator = new StartupRegistrationCoordinator(instance, database, lease, recovery, effects, template, null);
+        var coordinator = new StartupRegistrationCoordinator(instance, database, lease, recovery, effects, template);
         var values = new HostSettingsStore(database).Read().Values;
         return new(instance, database, lease, resources, startup ?? new(values.Desktop.Mode, values.Service, values.Updates.PluginSource, default),
             coordinator) { Config = config };

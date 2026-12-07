@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage;
 namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateDatabase database, Serialization.ContractReader contracts, ResourceLeaseManager resources,
+internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateDatabase database, ResourceLeaseManager resources,
     InstalledExtensionConsumption consumption, PersistentScheduleService scheduling, ExtensionSecretPort secrets,
     SecretFieldService secretStore, string extensionId, bool allowed) : IWorkEffects
 {
@@ -25,14 +25,14 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         lock (_gate) bindings = _bindings.Values.Where(item => ReferenceEquals(item.Work, work) && item.IsPersisted).ToArray();
         if (bindings.Length == 0) return [];
         using var lifetime = Linked(cancellation); using var root = Reserve(work);
-        return await new WorkEffectRotation(instance, database, secretStore, contracts).PrepareAsync(work, bindings, edits, lifetime.Token).ConfigureAwait(false);
+        return await new WorkEffectRotation(instance, database, secretStore).PrepareAsync(work, bindings, edits, lifetime.Token).ConfigureAwait(false);
     }
 
     internal async ValueTask FinishRotationAsync(Guid operationId, IReadOnlyList<PreparedEffectRotation> prepared, CancellationToken cancellation)
     {
         if (prepared.Count == 0) return;
         var work = Actual(); using var lifetime = Linked(cancellation); using var root = Reserve(work);
-        var results = await new WorkEffectRotation(instance, database, secretStore, contracts)
+        var results = await new WorkEffectRotation(instance, database, secretStore)
             .FinishAsync(operationId, consumption.SubjectId, work, prepared, lifetime.Token).ConfigureAwait(false);
         lock (_gate)
             foreach (var id in _bindings.Keys.ToArray())

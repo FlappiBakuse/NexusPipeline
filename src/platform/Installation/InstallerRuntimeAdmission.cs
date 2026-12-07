@@ -59,7 +59,7 @@ internal sealed class InstallerRuntimeAdmission(RuntimeInstance instance, Contra
         using var connection = DatabaseConnections.Open(Path.Combine(inspection.DiagnosticCopyRoot, "nexus.db"), readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (Maintenance.MaintenanceOperationRows.ReadAll(connection, transaction).Any(row => row.State is not (HostUpdateState.Completed or HostUpdateState.Cancelled)) ||
-            StartupIntentRows.ReadAll(connection, transaction, instance.InstanceId, pendingOnly: true).Count != 0)
+            StartupRegistrationCoordinator.HasPending(connection, transaction))
             throw new IOException("installer_runtime_recovery_pending");
         using var configuration = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
         _settings = HostSettingsRows.ReadHead(connection, transaction, configuration).Settings;

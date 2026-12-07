@@ -21,7 +21,7 @@ public sealed class SecretServiceTests
         Assert.Equal(1, results[0].Revision);
         using var recovered = await fixture.Service.ReadAsync(fixture.Key, default);
         recovered.Use(chars => Assert.True(chars.SequenceEqual(plaintext)));
-        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         using var connection = fixture.Lease.OpenState().Open();
         using var receipt = DatabaseConnections.Command(connection, null,
@@ -38,11 +38,11 @@ public sealed class SecretServiceTests
         using var value = new SecretValue("secret-service-fixture");
         var operation = Guid.NewGuid();
         var first = await fixture.Service.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default);
-        var oldPath = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var oldPath = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         var cleared = await fixture.Service.ApplyAsync(Guid.NewGuid(), fixture.Key, 1, SecretDisposition.Clear, null, default);
         Assert.False(cleared.IsConfigured);
         Assert.False(File.Exists(oldPath));
-        Assert.Equal(JournalPhase.Committed, Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals, value => value.Kind == JournalKind.FileCleanup).Phase);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
         Assert.Equal(first, await fixture.Service.ApplyAsync(operation, fixture.Key, 0, SecretDisposition.Set, value, default));
         Assert.False((await fixture.Service.GetStateAsync(fixture.Key, default)).IsConfigured);
         Assert.True(fixture.Index.Current.IsReady);
@@ -70,7 +70,7 @@ public sealed class SecretServiceTests
             Assert.Equal("runtime_exclusive_lease_required", Assert.IsType<IOException>(failure).Message);
         else Assert.Equal(fault == "conflict" ? "secret_resource_conflict" : "secret_host_unavailable",
             Assert.IsType<InvalidOperationException>(failure).Message);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        Assert.Empty(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         Assert.False((await fixture.Store.GetStateAsync(fixture.Key, default)).IsConfigured);
     }
 }

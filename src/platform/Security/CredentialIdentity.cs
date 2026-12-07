@@ -13,18 +13,31 @@ namespace NexusPipeline.Platform.Security;
 [SupportedOSPlatform("windows")]
 internal static class CredentialIdentity
 {
-    internal static void Initialize(RuntimeInstance instance, SqliteConnection connection, SqliteTransaction transaction)
+    internal static void Initialize(RuntimeInstance instance)
     {
+        var path = KeyPath(instance);
+        if (File.Exists(path)) { Verify(instance); return; }
+        WindowsSecretDirectory.Initialize(instance);
         var key = RandomNumberGenerator.GetBytes(32);
-        try
-        {
-            var ciphertext = WindowsDataProtection.Transform(key, Entropy(instance.InstanceId), protect: true, maximumOutputBytes: 1048576);
-            using var insert = DatabaseConnections.Command(connection, transaction,
-                "INSERT INTO secret_credential_key VALUES(1,$0);", ciphertext);
-            insert.ExecuteNonQuery();
-        }
+        try { AtomicFile.Write(instance.RuntimeRoot, path, WindowsDataProtection.Transform(key, Entropy(instance.InstanceId), true, 4096)); }
         finally { CryptographicOperations.ZeroMemory(key); }
     }
+
+    internal static void Verify(RuntimeInstance instance) => CryptographicOperations.ZeroMemory(ReadKey(instance));
+
+    private static byte[] ReadKey(RuntimeInstance instance)
+    {
+        using var stream = new FileStream(KeyPath(instance), FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is < 1 or > 4096) throw new IOException("credential_identity_unavailable");
+        var ciphertext = new byte[stream.Length];
+        stream.ReadExactly(ciphertext);
+        var key = WindowsDataProtection.Transform(ciphertext, Entropy(instance.InstanceId), false, 32);
+        if (key.Length == 32) return key;
+        CryptographicOperations.ZeroMemory(key);
+        throw new IOException("credential_identity_unverified");
+    }
+
+    private static string KeyPath(RuntimeInstance instance) => PathGuard.Resolve(instance.RuntimeRoot, "secrets/credential-key.dpapi");
 
     internal static string Compute(RuntimeInstance instance, SqliteConnection connection, OperationIdentity operation, SecretValue value)
         => Hash(instance, connection, $"nexus.credential.operation/1/{operation.OperationId:D}/{operation.SubjectId}/{operation.RequestDigest}/", value);
@@ -39,18 +52,13 @@ internal static class CredentialIdentity
 
     private static string Hash(RuntimeInstance instance, SqliteConnection connection, string domain, SecretValue value)
     {
-        using var query = DatabaseConnections.Command(connection, null, """
-            SELECT k.ciphertext FROM main.secret_credential_key k CROSS JOIN main.state_identity i
-            WHERE k.singleton=1 AND i.singleton=1 AND i.instance_id=$0;
-            """, instance.InstanceId.ToString("D"));
-        if (query.ExecuteScalar() is not byte[] { Length: >= 1 and <= 4096 } ciphertext)
+        using var query = DatabaseConnections.Command(connection, null,
+            "SELECT instance_id FROM main.state_identity WHERE singleton=1;");
+        if (query.ExecuteScalar() is not string id || id != instance.InstanceId.ToString("D"))
             throw new IOException("credential_identity_unavailable");
-        byte[] key;
-        try { key = WindowsDataProtection.Transform(ciphertext, Entropy(instance.InstanceId), protect: false, maximumOutputBytes: 1048576); }
-        catch (CryptographicException error) { throw new IOException("credential_identity_unverified", error); }
+        var key = ReadKey(instance);
         try
         {
-            if (key.Length != 32) throw new IOException("credential_identity_unverified");
             using var hash = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
             hash.AppendData(Encoding.UTF8.GetBytes(domain));
             value.Use(chars => hash.AppendData(MemoryMarshal.AsBytes(chars)));

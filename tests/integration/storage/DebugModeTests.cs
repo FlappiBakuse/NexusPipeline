@@ -232,21 +232,24 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
     {
         var instance = NewInstance();
         var coordinator = Enable(instance);
-        var manifest = Path.Combine(instance.RuntimeRoot, "secrets", "bindings.json");
-        byte[] binding;
+        var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "token");
+        const string fixtureValue = "isolated debug archive fixture";
+        string ciphertextName;
+        byte[] ciphertext;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var state = RuntimeStorage.Initialize(instance, lease);
-            var key = new SecretFieldKey("fixture-extension", Guid.NewGuid(), "token");
-            using var secret = new SecretValue("isolated debug archive fixture");
+            using var secret = new SecretValue(fixtureValue);
             var store = new SecretFieldStore(instance, state, null);
-            _ = await store.ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, secret, default);
-            binding = File.ReadAllBytes(manifest);
+            var saved = await store.ApplyAsync(Guid.NewGuid(), key, 0, SecretDisposition.Set, secret, default);
+            ciphertextName = $"{saved.SecretId:D}.dpapi";
+            ciphertext = File.ReadAllBytes(Path.Combine(instance.RuntimeRoot, "secrets", ciphertextName));
         }
+        var live = Path.Combine(instance.RuntimeRoot, "secrets", ciphertextName);
         _ = coordinator.Request(Start(instance, coordinator), DebugProfile.Empty, 600, DebugSeedMode.Fixed, Guid.NewGuid());
         Assert.Equal(DebugProfile.Empty, Start(instance, coordinator).ActiveProfile);
-        Assert.False(File.Exists(manifest));
-        Assert.Equal(binding, File.ReadAllBytes(Path.Combine(instance.RuntimeRoot, "debug-backup", "real", "secrets", "bindings.json")));
+        Assert.False(File.Exists(live));
+        Assert.Equal(ciphertext, File.ReadAllBytes(Path.Combine(instance.RuntimeRoot, "debug-backup", "real", "secrets", ciphertextName)));
         var path = Path.Combine(new RuntimeLayout(instance).Config, "settings.json");
         if (deleteSettings) File.Delete(path);
         else File.WriteAllBytes(path, HostSettingsDocument.Encode(HostSettings.Default, false));
@@ -254,7 +257,11 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
         Assert.Equal(DebugProfile.Off, restored.ActiveProfile);
         Assert.False(restored.DebugEnabled);
         Assert.Equal(HostSettingsDocument.Encode(HostSettings.Default, false), File.ReadAllBytes(path));
-        Assert.Equal(binding, File.ReadAllBytes(manifest));
+        Assert.Equal(ciphertext, File.ReadAllBytes(live));
+        using var restoredLease = InstanceLease.Acquire(instance, new());
+        var restoredStore = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, restoredLease), null);
+        using var value = await restoredStore.ReadAsync(key, default);
+        value.Use(chars => Assert.True(chars.SequenceEqual(fixtureValue)));
     }
 
     [Fact]

@@ -117,9 +117,9 @@ internal static class CleanupCandidateFiles
 {
     internal static Guid? SecretId(BlobReference item)
     {
-        const string prefix = "secrets/payloads/";
+        const string prefix = "secrets/";
         if (!item.RelativePath.StartsWith(prefix, StringComparison.Ordinal)) return null;
-        var suffix = "-" + item.Sha256 + ".dpapi";
+        const string suffix = ".dpapi";
         var name = item.RelativePath[prefix.Length..];
         if (name.Length != 36 + suffix.Length || !name.EndsWith(suffix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(name[..36], "D", out var id) || id == Guid.Empty || name[..36] != id.ToString("D"))

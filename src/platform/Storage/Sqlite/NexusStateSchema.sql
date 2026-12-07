@@ -167,6 +167,9 @@ CREATE TABLE operation_deduplication (
     PRIMARY KEY (subject, operation_id),
     UNIQUE (operation_id)
 ) STRICT;
+CREATE INDEX secret_operation_result ON operation_deduplication(json_extract(receipt_json,'$.secretId'))
+    WHERE json_valid(receipt_json) AND json_extract(receipt_json,'$.kind')='secret.change';
+
 CREATE TABLE notification_deliveries (
     operation_id TEXT PRIMARY KEY CHECK (length(operation_id)=36),
     acceptance_id TEXT NOT NULL CHECK (length(acceptance_id)=36),
@@ -238,16 +241,6 @@ CREATE TABLE active_backup_resources (
 CREATE INDEX active_backup_resources_run ON active_backup_resources(run_id);
 
 -- Protected credential ownership and publication facts.
-CREATE TABLE secret_credential_key (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    ciphertext BLOB NOT NULL CHECK (length(ciphertext) BETWEEN 1 AND 4096)
-) STRICT;
-
-CREATE TABLE secret_binding_publication (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    publication_id TEXT NOT NULL
-) STRICT;
-
 CREATE TABLE extension_assets_rebuilt (
     extension_id TEXT PRIMARY KEY NOT NULL
 ) STRICT;
@@ -261,13 +254,14 @@ CREATE TABLE secret_payloads (
     size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
     state TEXT NOT NULL CHECK(state IN ('prepared','committed','retired'))) STRICT;
 
-CREATE TABLE secret_fields (
+CREATE TABLE secrets (
+    secret_id TEXT UNIQUE CHECK(secret_id IS NULL OR length(secret_id)=36),
     owner_kind TEXT NOT NULL CHECK(owner_kind IN ('extension','host','notificationTask')),
     owner_id TEXT NOT NULL,
     subject_id TEXT NOT NULL CHECK(length(subject_id)=36),
     field TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK(revision>=0),
-    secret_id TEXT UNIQUE REFERENCES secret_payloads(secret_id),
+    updated_at TEXT NOT NULL,
     PRIMARY KEY(owner_kind,owner_id,subject_id,field),
     CHECK(owner_kind!='host' OR (owner_id=subject_id AND field IN ('proxy-password','control-bearer'))),
     CHECK(owner_kind!='notificationTask' OR (length(owner_id)=36 AND field IN
@@ -285,20 +279,9 @@ CREATE TABLE secret_retirements (
 
 CREATE TABLE secret_document_publications (
     operation_id TEXT PRIMARY KEY,
-    extension_id TEXT NOT NULL,
-    document_name TEXT NOT NULL,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+    receipt_json TEXT NOT NULL,
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-
-CREATE TABLE secret_document_fields (
-    parent_operation_id TEXT NOT NULL REFERENCES secret_document_publications(operation_id),
-    child_operation_id TEXT NOT NULL UNIQUE,
-    subject_id TEXT NOT NULL,
-    field TEXT NOT NULL,
-    PRIMARY KEY(parent_operation_id,subject_id,field)) STRICT;
 
 -- Accepted notification origins and immutable reference membership.
 CREATE TABLE notification_delivery_secrets (
@@ -403,10 +386,6 @@ CREATE TABLE notification_manual_deliveries (
     task_id TEXT NOT NULL,
     delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id) DEFERRABLE INITIALLY DEFERRED,
     PRIMARY KEY(operation_id,task_id)) STRICT;
-
-CREATE TABLE config_publication (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    publication_id TEXT NOT NULL CHECK(length(publication_id)=36)) STRICT;
 
 CREATE TABLE operations (
     operation_id TEXT PRIMARY KEY NOT NULL CHECK(length(operation_id) = 36),
@@ -1398,24 +1377,10 @@ CREATE TABLE settings_current (
     revision INTEGER NOT NULL REFERENCES settings_snapshots(revision),
     config_fingerprint TEXT CHECK(config_fingerprint IS NULL OR length(config_fingerprint)=16)) STRICT;
 
-CREATE TABLE settings_mutations (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    result_revision INTEGER NOT NULL UNIQUE REFERENCES settings_snapshots(revision),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
 CREATE TABLE startup_registration_current (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    command_json BLOB CHECK(command_json IS NULL OR length(command_json) BETWEEN 1 AND 262144)) STRICT;
-
-CREATE TABLE startup_registration_intents (
-    operation_id TEXT PRIMARY KEY NOT NULL REFERENCES settings_mutations(operation_id),
-    settings_revision INTEGER NOT NULL UNIQUE REFERENCES settings_snapshots(revision),
-    document BLOB NOT NULL CHECK(length(document) BETWEEN 1 AND 262144),
-    document_digest TEXT NOT NULL CHECK(length(document_digest)=64),
-    phase INTEGER NOT NULL CHECK(phase BETWEEN 1 AND 4)) STRICT;
-
-CREATE UNIQUE INDEX startup_registration_single_pending ON startup_registration_intents((1)) WHERE phase<>3;
+    command_json BLOB,
+    pending_json BLOB) STRICT;
 
 CREATE TABLE trusted_update_feeds (
     format TEXT NOT NULL CHECK(format='nexus.update.feed'),

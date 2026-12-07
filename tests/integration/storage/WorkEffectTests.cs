@@ -27,7 +27,7 @@ public sealed class WorkEffectTests
                 manifest["capabilities"]!.AsArray().Add("schedule.register");
                 manifest["permissions"]!["secretAccess"] = new JsonArray("own-extension");
             });
-        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new(), null, null);
+        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), null, null);
         var fields = new[] { "credential", "one", "two", "three", "four", "five" };
         using (var material = new SecretValue("synthetic-shared-credential"))
             _ = await documents.WriteAsync(Guid.NewGuid(), "fixture:seed", "fixture-plugin", "tasks", 0, "{}"u8.ToArray(),
@@ -82,7 +82,7 @@ public sealed class WorkEffectTests
                 manifest["permissions"]!["secretAccess"] = new JsonArray("own-extension");
             });
         var first = Guid.NewGuid(); var second = Guid.NewGuid(); var input = Path.Combine(installed.ActivationDirectory, "manual-task.json");
-        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new(), null, null);
+        var documents = new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(), null, null);
         using (var material = new SecretValue("synthetic-shared-credential"))
             _ = await documents.WriteAsync(Guid.NewGuid(), "fixture:seed", "fixture-plugin", "tasks", 0, "{}"u8.ToArray(),
                 [new(first, "credential", 0, SecretDisposition.Set, material), new(second, "credential", 0, SecretDisposition.Set, material)], () => { }, default, null, null);

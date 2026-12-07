@@ -142,7 +142,7 @@ internal static class ApplicationHost
         var taskAdapters = extensions.CreateAdapterService(extensionSecrets);
         var projectCompilation = new ProjectCompilationService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator,
             new NexusPipeline.Platform.Security.SecretDocumentService(instance, runtime.Database, instanceLease, resources,
-                runtime.Recovery, contracts, secretService: secretService, observer: null));
+                contracts, secretService: secretService, observer: null));
         await using var projectPreviews = new ProjectPreviewService(instance, runtime.Database, instanceLease, resources, contracts, payloadRoots, extensions.Activator, null);
         services.Admission.ConfigureTaskAdapters(taskAdapters); services.Consumer.ConfigureTaskAdapters(taskAdapters);
         using var emulators = new NexusPipeline.Platform.Emulation.EmulatorTargetService(instance, runtime.Database, contracts,

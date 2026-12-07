@@ -50,7 +50,7 @@ public sealed class BearerPublicationTests
         {
             using var connection = NexusPipeline.Platform.Storage.Sqlite.DatabaseConnections.Open(fixture.Database.DatabasePath, false, true);
             using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE main.secret_fields SET revision=revision+1 WHERE owner_kind='host' AND field='control-bearer';";
+            command.CommandText = "UPDATE main.secrets SET revision=revision+1 WHERE owner_kind='host' AND field='control-bearer';";
             Assert.Equal(1, command.ExecuteNonQuery());
         }
         if (changed == "credential") Assert.Throws<InvalidOperationException>(() => proof.RequireCurrent());

@@ -27,8 +27,7 @@ public sealed class CheckInTests
         var secretId = Assert.IsType<Guid>(saved.SecretId);
         var identity = Payload(secretId);
         Assert.Equal(NexusPipeline.Platform.Security.UserSecretProtector.Scheme, identity.Scheme);
-        var ciphertext = Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "secrets", "payloads",
-            $"{secretId:D}-{identity.Digest}.dpapi");
+        var ciphertext = Path.Combine(fixture.Catalog.Instance.RuntimeRoot, "secrets", $"{secretId:D}.dpapi");
         var original = File.ReadAllBytes(ciphertext);
         Assert.Equal(identity.Digest, Convert.ToHexStringLower(SHA256.HashData(original)));
         Assert.Equal(task, await Publish(task, 1, "keep"));
@@ -65,9 +64,8 @@ public sealed class CheckInTests
 
         SecretPayloadIdentity Payload(Guid id)
         {
-            using var connection = DatabaseConnections.Open(fixture.Catalog.Database.DatabasePath,
-                readOnly: true, allowPooling: true);
-            return SecretFieldStore.ReadPayload(connection, null, id, false);
+            using var held = new SecretPayloadFiles(fixture.Catalog.Instance, new()).Hold(id);
+            return held.Identity;
         }
 
         async Task<Guid> Publish(Guid? taskId, long revision, string action)

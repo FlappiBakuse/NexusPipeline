@@ -31,7 +31,7 @@ public sealed class StorageRebuildTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RestoresVersionedCredentialsAndPreservesUnownedCiphertext(bool corrupt)
+    public async Task PreservesCiphertextWhenDatabaseMustBeRebuilt(bool corrupt)
     {
         var root = OwnedRoot();
         var instance = new InstanceRoot(new()).OpenOrCreate(root);
@@ -47,10 +47,10 @@ public sealed class StorageRebuildTests
             await store.ApplyAsync(Guid.NewGuid(), clearedKey, 0, SecretDisposition.Set, value, default);
             await store.ApplyAsync(Guid.NewGuid(), clearedKey, 1, SecretDisposition.Clear, null, default);
         }
-        var payloads = Path.Combine(root, "secrets", "payloads");
-        var live = Assert.Single(Directory.GetFiles(payloads, $"{current.SecretId:D}-*.dpapi"));
+        var payloads = Path.Combine(root, "secrets");
+        var live = Path.Combine(payloads, $"{current.SecretId:D}.dpapi");
         var bytes = File.ReadAllBytes(live);
-        var unknown = Path.Combine(payloads, $"{Guid.NewGuid():D}-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))}.dpapi");
+        var unknown = Path.Combine(payloads, $"{Guid.NewGuid():D}.dpapi");
         File.WriteAllBytes(unknown, bytes);
         RemoveDatabase(layout);
         if (corrupt) File.WriteAllText(layout.Database, "bad database fixture");
@@ -68,24 +68,18 @@ public sealed class StorageRebuildTests
         Assert.True(state.Recovery.RequiresConfirmation);
         Assert.Equal(bytes, File.ReadAllBytes(live));
         Assert.Equal(bytes, File.ReadAllBytes(unknown));
-        var recovered = new SecretFieldStore(instance, state, null);
-        var (content, id, revision) = await recovered.ReadVersionedAsync(currentKey, default);
-        using var material = Assert.IsType<SecretValue>(content);
+        using var material = new SecretPayloadFiles(instance, new()).Read(current.SecretId!.Value, currentKey);
         material.Use(chars => Assert.True(chars.SequenceEqual("credential rebuild fixture")));
-        Assert.Equal(current.SecretId, id);
-        Assert.Equal(current.Revision, revision);
-        var cleared = await recovered.ReadVersionedAsync(clearedKey, default);
-        Assert.Null(cleared.Content);
-        Assert.Null(cleared.SecretId);
-        Assert.Equal(2, cleared.Revision);
+        var recovered = new SecretFieldStore(instance, state, null);
+        Assert.False((await recovered.GetStateAsync(currentKey, default)).IsConfigured);
+        Assert.False((await recovered.GetStateAsync(clearedKey, default)).IsConfigured);
     }
 
     [Theory]
     [InlineData("missing")]
     [InlineData("corrupt")]
     [InlineData("old-database")]
-    [InlineData("old-database-with-marker")]
-    public async Task RestoresNotificationBindingAndReconcilesPublishedConfiguration(string fault)
+    public async Task PreservesPublishedNotificationConfigurationAndCiphertext(string fault)
     {
         var instance = new InstanceRoot(new()).OpenOrCreate(OwnedRoot());
         var layout = new RuntimeLayout(instance);
@@ -95,9 +89,6 @@ public sealed class StorageRebuildTests
         using var url = new SecretValue("https://notification-fixture.invalid/restored");
         using var oldSecret = new SecretValue("cleared credential");
         var backup = Path.Combine(instance.RuntimeRoot, "previous.db");
-        Guid publication;
-        PhysicalObjectIdentity beforeIdentity;
-        byte[] before;
         using (var lease = InstanceLease.Acquire(instance, new()))
         {
             var database = RuntimeStorage.Initialize(instance, lease);
@@ -109,48 +100,26 @@ public sealed class StorageRebuildTests
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, task, 0, input,
                 [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url),
                  new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, oldSecret)], default);
-            before = File.ReadAllBytes(document);
-            beforeIdentity = PhysicalObjectIdentity.Read(document);
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 1, task, 1, input with { Name = "confirmed" },
                 [new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Clear, null)], default);
-            using var connection = database.Open();
-            publication = Guid.Parse((string)DatabaseConnections.Scalar(connection,
-                "SELECT publication_id FROM notification_config_publication WHERE singleton=1;"));
         }
         var after = File.ReadAllBytes(document);
         RemoveDatabase(layout);
-        var marker = Path.Combine(layout.Config, RuntimeConfigStore.PendingFile);
         if (fault.StartsWith("old-database", StringComparison.Ordinal)) File.Move(backup, layout.Database);
         if (fault == "corrupt") File.WriteAllBytes(layout.Database, "corrupt notification state"u8.ToArray());
-        if (fault == "old-database-with-marker")
-            File.WriteAllBytes(marker, RuntimeDocumentFile.Encode(new
-            {
-                revision = Guid.NewGuid(), publicationId = publication, notificationPublication = true,
-                targets = new[] { new { fileName = NotificationConfigDocument.FileName, before = ConfigFingerprint.Hash(before),
-                    after = ConfigFingerprint.Hash(after), identity = beforeIdentity } }
-            }));
 
         using var reopen = InstanceLease.Acquire(instance, new());
-        var state = RuntimeStorage.Initialize(instance, reopen);
+        _ = RuntimeStorage.Initialize(instance, reopen);
         using var config = new RuntimeConfigStore(instance, watch: false, beforeCapture: null);
         Assert.Empty(config.Read(true).Diagnostics);
-        Assert.False(File.Exists(marker));
         Assert.Equal(after, File.ReadAllBytes(document));
         var saved = NotificationConfigDocument.Read(instance);
         Assert.Equal("confirmed", Assert.Single(saved.Tasks).Name);
-        var statuses = new SecretFieldStore(instance, state, null).ReadNotificationStates(task, null, null);
-        var active = statuses[NotificationSecretField.WebhookUrl];
-        Assert.True(active.IsReadable);
-        Assert.Equal(saved.SecretId(task, NotificationSecretField.WebhookUrl), active.SecretId);
-        using var reader = state.Open();
-        var payload = SecretFieldStore.ReadPayload(reader, null, active.SecretId!.Value, false);
-        using var material = new SecretPayloadFiles(instance, new()).Read(payload,
+        var secretId = saved.SecretId(task, NotificationSecretField.WebhookUrl);
+        Assert.NotNull(secretId);
+        using var material = new SecretPayloadFiles(instance, new()).Read(secretId.Value,
             SecretFieldKey.NotificationTask(instance.InstanceId, task, NotificationSecretField.WebhookUrl));
         material.Use(chars => Assert.True(chars.SequenceEqual("https://notification-fixture.invalid/restored")));
-        var cleared = statuses[NotificationSecretField.WebhookSecret];
-        Assert.False(cleared.IsConfigured);
-        Assert.Equal(2, cleared.Revision);
-        SecretFieldStore.VerifyInventory(state);
     }
 
     [Theory]
@@ -285,60 +254,6 @@ public sealed class StorageRebuildTests
         Assert.Equal(17, combined.RootElement.GetProperty("count").GetInt32());
         Assert.True(combined.RootElement.GetProperty("tasks").GetProperty("one").GetBoolean());
         fixture.VerifyOriginal();
-    }
-
-    [Fact]
-    public async Task IsolatesCorruptSecretPayloadAcrossRebuildAndReconcilesAfterRepair()
-    {
-        var root = OwnedRoot();
-        var instance = new InstanceRoot(new()).OpenOrCreate(root);
-        var layout = new RuntimeLayout(instance);
-        var healthyKey = new SecretFieldKey("test-extension", Guid.NewGuid(), "credential");
-        var brokenKey = new SecretFieldKey("test-extension", Guid.NewGuid(), "credential");
-        var extraKey = new SecretFieldKey("test-extension", Guid.NewGuid(), "credential");
-        using var healthyVal = new SecretValue("healthy-secret-value");
-        using var brokenVal = new SecretValue("broken-secret-value");
-        using var extraVal = new SecretValue("extra-secret-value");
-        SecretFieldStatus brokenStatus;
-        using (var lease = InstanceLease.Acquire(instance, new()))
-        {
-            var store = new SecretFieldStore(instance, RuntimeStorage.Initialize(instance, lease), null);
-            _ = await store.ApplyAsync(Guid.NewGuid(), healthyKey, 0, SecretDisposition.Set, healthyVal, default);
-            brokenStatus = await store.ApplyAsync(Guid.NewGuid(), brokenKey, 0, SecretDisposition.Set, brokenVal, default);
-        }
-        var payloads = Path.Combine(root, "secrets", "payloads");
-        var brokenFile = Assert.Single(Directory.GetFiles(payloads, $"{brokenStatus.SecretId:D}-*.dpapi"));
-        var originalBrokenBytes = File.ReadAllBytes(brokenFile);
-        File.WriteAllText(brokenFile, "corrupted-bytes");
-        RemoveDatabase(layout);
-
-        using (var lease = InstanceLease.Acquire(instance, new()))
-        {
-            var state = RuntimeStorage.Initialize(instance, lease);
-            Assert.Contains(state.StorageDiagnostics, d => d.Code == "secret_binding_payload_unverified");
-            var store = new SecretFieldStore(instance, state, null);
-            var (healthyContent, _, healthyRev) = await store.ReadVersionedAsync(healthyKey, default);
-            using var hMat = Assert.IsType<SecretValue>(healthyContent);
-            hMat.Use(chars => Assert.True(chars.SequenceEqual("healthy-secret-value")));
-            Assert.Equal(1, healthyRev);
-            var brokenRead = await store.ReadVersionedAsync(brokenKey, default);
-            Assert.Null(brokenRead.Content);
-            // Writing another field must NOT stamp the manifest as fully reconciled while brokenKey is still pending.
-            _ = await store.ApplyAsync(Guid.NewGuid(), extraKey, 0, SecretDisposition.Set, extraVal, default);
-        }
-
-        // Repair the corrupt .dpapi file and restart: brokenKey must now reconcile cleanly!
-        File.WriteAllBytes(brokenFile, originalBrokenBytes);
-        using (var lease = InstanceLease.Acquire(instance, new()))
-        {
-            var state = RuntimeStorage.Initialize(instance, lease);
-            Assert.Empty(state.StorageDiagnostics);
-            var store = new SecretFieldStore(instance, state, null);
-            var (repairedContent, _, repairedRev) = await store.ReadVersionedAsync(brokenKey, default);
-            using var rMat = Assert.IsType<SecretValue>(repairedContent);
-            rMat.Use(chars => Assert.True(chars.SequenceEqual("broken-secret-value")));
-            Assert.Equal(1, repairedRev);
-        }
     }
 
     [Fact]

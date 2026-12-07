@@ -80,22 +80,14 @@ internal sealed class DraftProjectSecrets
             var key = new SecretFieldKey(_provider, _binding, name);
             SecretFieldRows.RequireReference(connection, transaction, key, new(0, null));
             if (entry.State.Revision == 0) continue;
-            var id = SecretDocumentFormat.Child(parent, _binding, name);
+            var id = SecretDocumentRows.Child(parent, _binding, name);
             var disposition = entry.Payload is not null ? SecretDisposition.Set : entry.State.Revision == 0 ? SecretDisposition.Keep : SecretDisposition.Clear;
             var ordinary = SecretFieldStore.Identity(id, key, 0, disposition);
             var operation = new OperationIdentity(id, ordinary.SubjectId, ordinary.RequestDigest, PublicationKind);
             if (!OperationRows.Accept(connection, transaction, operation, acceptedAt).IsNew) throw new OperationConflictException();
             SecretPayloadIdentity? payload = null;
             if (entry.Payload is { } data && entry.State.SecretId is { } secret)
-            {
                 payload = new(secret, data.ProtectionScheme, data.OwnerSid, data.Sha256, data.Ciphertext.Length);
-                using var query = connection.CreateCommand(); query.Transaction = transaction;
-                query.CommandText = "INSERT INTO main.secret_payloads(secret_id,preparation_operation_id,protection_scheme,owner_sid,digest,size_bytes,state) VALUES($id,$operation,$scheme,$owner,$digest,$size,'prepared');";
-                query.Parameters.AddWithValue("$id", secret.ToString("D")); query.Parameters.AddWithValue("$operation", id.ToString("D"));
-                query.Parameters.AddWithValue("$scheme", data.ProtectionScheme); query.Parameters.AddWithValue("$owner", data.OwnerSid);
-                query.Parameters.AddWithValue("$digest", data.Sha256); query.Parameters.AddWithValue("$size", data.Ciphertext.Length);
-                query.ExecuteNonQuery();
-            }
             SecretFieldStore.WriteResult(connection, transaction, operation, key, SecretMutationPolicy.Apply(new(0, null), 0, disposition,
                 entry.State.SecretId), payload, payload is not null, null);
         }

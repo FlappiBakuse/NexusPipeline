@@ -30,32 +30,21 @@ internal sealed class RuntimeStateDatabaseHooks : IStateDatabaseHooks
 
     public void Initialize(SqliteConnection connection, SqliteTransaction transaction)
     {
-        if (OperatingSystem.IsWindows()) CredentialIdentity.Initialize(_instance, connection, transaction);
+        if (OperatingSystem.IsWindows()) CredentialIdentity.Initialize(_instance);
         HostSettingsRows.Insert(connection, transaction, new(0, HostSettings.Default));
         HostSettingsRows.Execute(connection, transaction, "INSERT INTO settings_current(singleton,revision) VALUES(1,0);");
-        HostSettingsRows.Execute(connection, transaction, "INSERT INTO startup_registration_current VALUES(1,NULL);");
+        HostSettingsRows.Execute(connection, transaction, "INSERT INTO startup_registration_current(singleton) VALUES(1);");
     }
 
-    public void Commit(SqliteConnection connection, SqliteTransaction transaction, bool durable, Action commit)
-    {
-        Profiles.Commit(connection, transaction, () => RuntimeConfigStore.Commit(transaction, CommitSecretBindings));
-
-        void CommitSecretBindings()
-        {
-            if (OperatingSystem.IsWindows() && SecretBindingManifest.HasChanges(transaction))
-            {
-                if (!durable) throw new IOException("secret_binding_publication_requires_durable_transaction");
-                new SecretBindingManifest(_instance).Commit(connection, transaction, commit);
-            }
-            else commit();
-        }
-    }
+    public void Commit(SqliteConnection connection, SqliteTransaction transaction, bool durable, Action commit) =>
+        Profiles.Commit(connection, transaction, () => RuntimeConfigStore.Commit(transaction, commit));
 
     public void PublishCommitted(SqliteConnection connection, SqliteTransaction transaction) =>
         ExtensionAssets.PublishCommitted(connection, transaction);
 
     public void DiscardUncommitted(SqliteTransaction transaction)
     {
+        RuntimeConfigStore.Discard(transaction);
         try { Profiles.DiscardUncommitted(transaction); }
         finally { ExtensionAssets.DiscardUncommitted(transaction); }
     }

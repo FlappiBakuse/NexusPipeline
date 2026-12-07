@@ -93,7 +93,7 @@ public sealed class MaaWorkerTests
             ExtensionProjectionPublication.PublishIfDirty(catalog.Instance, catalog.Database, catalog.Lease,
                 catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
             var secrets = protectedInput ? new SecretDocumentService(catalog.Instance, catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, catalog.Contracts, null, null) : null;
+                catalog.Resources, catalog.Contracts, null, null) : null;
             var projects = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, new(),
                 provider.Roots, provider.Activator, secrets);
             var choice = JsonSerializer.SerializeToElement(new { InterfacePath = "assets/interface.json", ClientKind = "mxu", Language = "zh_cn",

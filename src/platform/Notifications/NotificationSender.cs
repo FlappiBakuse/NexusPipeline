@@ -88,9 +88,9 @@ internal sealed class NotificationSender : IAsyncDisposable
             {
                 using var preparedNetwork = PreparedNotificationNetwork.Capture(_instance, _database,
                     actualSenderRoot, id, _secrets, network);
-                PreparedDeliverySecrets secrets;
+                NotificationDeliverySecrets secrets;
 
-                    secrets = PreparedDeliverySecrets.Acquire(_instance, _database,
+                    secrets = NotificationDeliverySecrets.Acquire(_instance, _database,
                         _lease, _contracts, actualSenderRoot, expectedOwner, reference);
                 using var preparedSecrets = secrets;
                 NotificationSecretMaterial captured;
@@ -234,7 +234,7 @@ internal sealed class NotificationSecretMaterial : IDisposable
 {
     private readonly Dictionary<NotificationSecretField, SecretValue> _values = [];
 
-    internal static NotificationSecretMaterial Capture(PreparedDeliverySecrets prepared)
+    internal static NotificationSecretMaterial Capture(NotificationDeliverySecrets prepared)
     {
         var result = new NotificationSecretMaterial();
         try

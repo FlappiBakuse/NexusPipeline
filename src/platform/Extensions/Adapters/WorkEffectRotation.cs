@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -14,7 +13,7 @@ internal sealed record PreparedEffectRotation(SecretFieldKey Key, Guid BeforeId,
 internal sealed record CompletedEffectRotation(PreparedEffectRotation Before, Guid AfterId, long AfterRevision);
 
 [SupportedOSPlatform("windows")]
-internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDatabase database, SecretFieldService secrets, ContractReader contracts)
+internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDatabase database, SecretFieldService secrets)
 {
     internal async ValueTask<IReadOnlyList<PreparedEffectRotation>> PrepareAsync(IInstalledWork work, IReadOnlyList<WorkEffectBinding> bindings,
         IReadOnlyList<SecretDocumentEdit> edits, CancellationToken cancellation)
@@ -45,19 +44,19 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDat
         IReadOnlyList<PreparedEffectRotation> prepared, CancellationToken cancellation)
     {
         if (prepared.Count == 0) return [];
-        BoundSecretDocument source;
+        SecretDocumentReceipt source;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         {
-            var reference = SecretDocumentRows.Find(connection, null, operationId) ?? throw WorkEffectRows.Invalid();
-            source = new SecretDocumentFormat(instance, contracts).Read(reference);
+            source = SecretDocumentRows.Find(connection, null, operationId) ?? throw WorkEffectRows.Invalid();
             using var transaction = DatabaseConnections.BeginRead(connection);
-            if (SecretDocumentRows.Status(connection, transaction, source) != "completed" || source.Document.SubjectId != subject ||
-                source.Document.ExtensionId != prepared[0].Key.ExtensionId) throw WorkEffectRows.Invalid();
+            _ = SecretDocumentRows.ReadCommit(connection, transaction, source);
+            if (source.SubjectId != subject ||
+                source.ExtensionId != prepared[0].Key.ExtensionId) throw WorkEffectRows.Invalid();
         }
         var results = new List<CompletedEffectRotation>();
         foreach (var item in prepared)
         {
-            var change = source.Document.Secrets.SingleOrDefault(value => value.SubjectId == item.Key.SubjectId && value.Field == item.Key.Field);
+            var change = source.Secrets.SingleOrDefault(value => value.SubjectId == item.Key.SubjectId && value.Field == item.Key.Field);
             if (change is null || change.Disposition != SecretDisposition.Set || change.Before.SecretId != item.BeforeId ||
                 change.Before.Revision != item.BeforeRevision || change.After.SecretId is not { } afterId ||
                 change.After.Revision != item.BeforeRevision + 1) throw WorkEffectRows.Invalid();

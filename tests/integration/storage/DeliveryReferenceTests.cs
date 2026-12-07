@@ -82,7 +82,7 @@ public sealed class DeliveryReferenceTests
     {
         using var fixture = new DeliveryReferenceFixture(); await fixture.Prepare(); fixture.Accept();
         var old = Assert.Single(fixture.Snapshot.Document.Secrets.Where(field => field.Payload is not null)).Payload!;
-        var payload = Path.Combine(fixture.Source.Instance.RuntimeRoot, "secrets", "payloads", $"{old.SecretId:D}-{old.Digest}.dpapi");
+        var payload = Path.Combine(fixture.Source.Instance.RuntimeRoot, "secrets", $"{old.SecretId:D}.dpapi");
         var original = File.ReadAllBytes(payload);
         Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database, new(), old.SecretId, old.Digest, old.SizeBytes));
         using (var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, false, true))

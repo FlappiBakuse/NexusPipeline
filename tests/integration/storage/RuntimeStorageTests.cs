@@ -25,7 +25,7 @@ namespace NexusPipeline.StorageTests;
 public sealed class RuntimeStorageTests
 {
     [Fact]
-    public async Task StartupCollectsOnlyVerifiedUnreferencedSecretCandidates()
+    public async Task StartupPreservesUnreferencedCiphertextForRecovery()
     {
         var root = OwnedRoot();
         await WithHost(root, _ => Task.CompletedTask);
@@ -42,13 +42,13 @@ public sealed class RuntimeStorageTests
             var committed = await store.ApplyAsync(Guid.NewGuid(), key, 0, NexusPipeline.Core.Secrets.SecretDisposition.Set, secret, default);
             var files = new NexusPipeline.Platform.Security.SecretPayloadFiles(instance, new());
             using (var orphan = files.WriteCandidate(key, secret)) orphanPath = files.PathFor(orphan.Identity);
-            livePath = Directory.GetFiles(Path.GetDirectoryName(orphanPath)!, $"{committed.SecretId:D}-*.dpapi").Single();
+            livePath = Directory.GetFiles(Path.GetDirectoryName(orphanPath)!, $"{committed.SecretId:D}.dpapi").Single();
             unknownPath = Path.Combine(Path.GetDirectoryName(orphanPath)!, $"{Guid.NewGuid():D}-{new string('0', 64)}.dpapi");
             File.WriteAllBytes(unknownPath, [1, 2, 3]);
         }
         await WithHost(root, _ =>
         {
-            Assert.False(File.Exists(orphanPath));
+            Assert.True(File.Exists(orphanPath));
             Assert.True(File.Exists(livePath));
             Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(unknownPath));
             return Task.CompletedTask;
@@ -128,55 +128,6 @@ public sealed class RuntimeStorageTests
         });
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RecoversCapturedConfigFilesAccordingToSqliteCommit(bool committed)
-    {
-        var instance = new InstanceRoot(new()).OpenOrCreate(OwnedRoot());
-        using var lease = InstanceLease.Acquire(instance, new());
-        _ = RuntimeStorage.Initialize(instance, lease);
-        using var config = new RuntimeConfigStore(instance, false, null);
-        var directory = new RuntimeLayout(instance).Config;
-        var root = new NexusPipeline.Core.Automation.AutomationRoot(Guid.NewGuid(), 1, "New root",
-            NexusPipeline.Core.Automation.AutomationRootKind.Script, OwnedRoot());
-        var changes = new Dictionary<string, byte[]?>
-        {
-            ["roots.json"] = RuntimeDocumentFile.Encode(new[] { root }),
-            ["scripts.json"] = "[ ]\n"u8.ToArray()
-        };
-        var originals = changes.Keys.ToDictionary(name => name, name => File.ReadAllBytes(Path.Combine(directory, name)));
-        var marker = Path.Combine(directory, RuntimeConfigStore.PendingFile);
-        var publication = Guid.NewGuid();
-        using (var connection = DatabaseConnections.Open(DatabaseLayout.RuntimePath(instance), readOnly: false, allowPooling: false))
-        using (var transaction = connection.BeginTransaction())
-        {
-            using var command = DatabaseConnections.Command(connection, transaction,
-                "INSERT INTO main.config_publication VALUES(1,$0) ON CONFLICT(singleton) DO UPDATE SET publication_id=excluded.publication_id;",
-                publication.ToString("D"));
-            command.ExecuteNonQuery();
-            Assert.Throws<OperationCanceledException>(() => config.Save(config.Read(true).Revision, changes, false, publication, () =>
-            {
-                Assert.True(File.Exists(marker));
-                foreach (var (name, bytes) in changes)
-                {
-                    var path = Path.Combine(directory, name);
-                    Assert.False(File.Exists(path));
-                    Assert.Equal(bytes, File.ReadAllBytes(path + ".tmp"));
-                }
-                if (committed) transaction.Commit();
-                throw new OperationCanceledException("config publication interrupted");
-            }, false));
-        }
-        using var reopened = new RuntimeConfigStore(instance, false, null);
-        Assert.Empty(reopened.Read(true).Diagnostics);
-        foreach (var (name, bytes) in changes)
-            Assert.Equal(committed ? bytes : originals[name], File.ReadAllBytes(Path.Combine(directory, name)));
-        Assert.False(File.Exists(marker));
-        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
-        Assert.Empty(Directory.GetFiles(directory, "*.before"));
-    }
-
     [Fact]
     public void CompletesConfigCommitAndDetectsSameTimestampEdits()
     {
@@ -212,29 +163,17 @@ public sealed class RuntimeStorageTests
             NexusPipeline.Core.Automation.AutomationKind.Generic, id, null, new(id, "fixture.exe"), [], [], [],
             new(1, 0, 0), new(NexusPipeline.Core.Automation.AutomationJudgementLanguage.Keywords, [], [], null));
         var nextScripts = RuntimeDocumentFile.Encode(new[] { NexusPipeline.Platform.Automation.AutomationConfigStore.ScriptDocument.From(script, null) });
-        var originalScripts = File.ReadAllBytes(scripts);
-        var originalRootsIdentity = PhysicalObjectIdentity.Read(roots);
-        var originalScriptsIdentity = PhysicalObjectIdentity.Read(scripts);
-        var publication = Guid.NewGuid();
-        File.Move(scripts, $"{scripts}.{publication:N}.before");
-        File.WriteAllBytes(roots, nextRoots);
-        File.WriteAllBytes(scripts + ".tmp", nextScripts);
-        var marker = Path.Combine(path, RuntimeConfigStore.PendingFile);
-        File.WriteAllBytes(marker, RuntimeDocumentFile.Encode(new
-        {
-            revision = publication,
-            ready = true,
-            targets = new[]
-            {
-                new { fileName = "roots.json", before = ConfigFingerprint.Hash(changed), after = ConfigFingerprint.Hash(nextRoots), identity = originalRootsIdentity },
-                new { fileName = "scripts.json", before = ConfigFingerprint.Hash(originalScripts), after = ConfigFingerprint.Hash(nextScripts), identity = originalScriptsIdentity }
-            }
-        }));
+        File.SetLastWriteTimeUtc(roots, time.AddSeconds(-30));
+        var externallyEdited = config.Read(true);
+        File.SetLastWriteTimeUtc(roots, time.AddSeconds(-5));
+        Assert.Equal(externallyEdited.Revision, config.Read(true).Revision);
+
+        _ = config.Save(externallyEdited.Revision,
+            new Dictionary<string, byte[]?> { ["roots.json"] = nextRoots, ["scripts.json"] = nextScripts }, false);
         using var reopened = new RuntimeConfigStore(instance, true, null);
         var recovered = reopened.Read(true);
         Assert.Empty(recovered.Diagnostics);
         Assert.Equal(nextScripts, File.ReadAllBytes(scripts));
-        Assert.False(File.Exists(marker));
         Assert.Throws<RuntimeConfigValidationException>(() => reopened.Save(recovered.Revision,
             new Dictionary<string, JsonElement> { ["roots.json"] = empty.RootElement }, false));
         _ = reopened.Save(recovered.Revision, new Dictionary<string, JsonElement>

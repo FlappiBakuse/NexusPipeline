@@ -1,10 +1,8 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
@@ -17,8 +15,6 @@ public sealed class SecretFieldService : ISecretFieldStore
     private readonly NexusStateDatabase _database;
     private readonly InstanceLease _instanceLease;
     private readonly ResourceLeaseManager _resources;
-    private readonly RecoveryIndex _index;
-    private readonly ContractReader _contracts;
     private readonly SecretFieldStore _store;
     private ControlBearerVerifier? _controlBearer;
 
@@ -28,7 +24,7 @@ public sealed class SecretFieldService : ISecretFieldStore
         instanceLease.VerifyHeld(instance);
         _store = new(instance, database, null);
         _instance = instance; _database = database; _instanceLease = instanceLease;
-        _resources = resources; _index = index; _contracts = contracts;
+        _resources = resources;
     }
 
     internal void RequireOwner(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources)
@@ -150,41 +146,7 @@ public sealed class SecretFieldService : ISecretFieldStore
             ? "secret_resource_conflict" : "secret_host_unavailable");
         using var credentialChange = key == SecretFieldKey.HostControlBearer(_instance.InstanceId)
             ? Volatile.Read(ref _controlBearer)?.BeginMutation() : null;
-        try
-        {
-            var result = await _store.ApplyReservedAsync(reservation, operationId, key, expectedRevision, disposition, value, cancellationToken).ConfigureAwait(false);
-            FinishOwnCleanup(operationId);
-            return result;
-        }
-        finally { PublishRecovery(); }
-    }
-
-    private void FinishOwnCleanup(Guid operationId)
-    {
-        var journals = new OperationRecoveryStore(_database).ReadActiveSnapshot().Journals
-            .Where(value => value.OperationId == operationId && value.Kind == JournalKind.FileCleanup).ToArray();
-        if (journals.Length > 1) throw new IOException("secret_cleanup_inventory_unrecognized");
-        foreach (var journal in journals)
-        {
-            var admission = _resources.TryAcquire(operationId, journal.ResourceKeys.Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).ToArray());
-            using var cleanup = admission.Lease;
-            if (cleanup is null) continue;
-            new OwnedCleanupExecutor(_instance, _contracts, _database, _index).Execute(journal.JournalId, _instanceLease, cleanup, null);
-        }
-    }
-
-    private void PublishRecovery()
-    {
-        try
-        {
-            _instanceLease.PublishExecution(() =>
-            {
-                var evidence = new OperationStateRecoveryEvidence(_instance, new(_instance, _contracts), _database);
-                new RecoveryCoordinator(new OperationRecoveryStore(_database), evidence, _index, null).VerifyAndPublish();
-            });
-        }
-        catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        { _index.BlockUnknown("secret_cleanup_reconciliation_required"); }
+        return await _store.ApplyReservedAsync(reservation, operationId, key, expectedRevision, disposition, value, cancellationToken).ConfigureAwait(false);
     }
 }
 

@@ -1,103 +1,69 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using System.Runtime.Versioning;
-using System.Text.Json;
 using NexusPipeline.Extensibility.State;
-using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Extensions;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Security;
 
-[SupportedOSPlatform("windows")]
+internal sealed record SecretDocumentMutation(Guid SubjectId, string Field, Guid OperationId, SecretDisposition Disposition,
+    SecretFieldReference Before, SecretFieldReference After, bool ResultReadable, string? ReplayProof);
+
+internal sealed record SecretDocumentReceipt(Guid InstanceId, Guid OperationId, string SubjectId, string ExtensionId,
+    string Name, long ExpectedRevision, BlobReference Content, ImmutableArray<SecretDocumentMutation> Secrets,
+    ProjectChoicePublication? ProjectChoice, string RequestDigest)
+{
+    internal OperationIdentity Identity => new(OperationId, SubjectId, RequestDigest, "extension.document.write");
+}
+
 internal static class SecretDocumentRows
 {
-    internal static DocumentCommit ReadCommit(SqliteConnection connection, SqliteTransaction transaction, SecretDocumentPublication document)
+    internal static SecretDocumentReceipt? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid operation)
     {
-        using var command = Command(connection, transaction, """
-            SELECT request_digest,receipt_json FROM main.operation_deduplication WHERE subject=$0 AND operation_id=$1;
-            """, document.SubjectId, document.OperationId.ToString("D"));
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetString(0) != document.RequestDigest || row.IsDBNull(1)) throw SecretDocumentFormat.Invalid();
-        var commit = JsonSerializer.Deserialize<DocumentCommit>(row.GetString(1), RuntimeDocumentFile.Json);
-        if (commit is null || commit.OperationId != document.OperationId || commit.IsNew) throw SecretDocumentFormat.Invalid();
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT receipt_json FROM main.secret_document_publications WHERE operation_id=$0;", operation.ToString("D"));
+        return command.ExecuteScalar() is string json ? Decode(json, operation) : null;
+    }
+
+    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, SecretDocumentReceipt receipt) =>
+        DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.secret_document_publications VALUES($0,$1);",
+            receipt.OperationId, JsonSerializer.Serialize(receipt, RuntimeDocumentFile.Json));
+
+    internal static DocumentCommit ReadCommit(SqliteConnection connection, SqliteTransaction? transaction, SecretDocumentReceipt receipt)
+    {
+        if (OperationRows.ReadExisting(connection, transaction, receipt.Identity)?.Status != "completed")
+            throw Invalid();
+        var commit = ExtensionDocumentRows.ReadCommit(connection, transaction, receipt.OperationId, receipt.ExtensionId, receipt.SubjectId);
+        if (commit is null || commit.Revision != receipt.ExpectedRevision + 1 || commit.Sha256 != receipt.Content.Sha256)
+            throw Invalid();
         return commit;
     }
 
-    internal static void RecordCommit(SqliteConnection connection, SqliteTransaction transaction, SecretDocumentPublication document, DocumentCommit commit)
-        => Execute(connection, transaction, """
-            INSERT INTO main.operation_deduplication(subject,operation_id,request_digest,receipt_json) VALUES($0,$1,$2,$3);
-            """, document.SubjectId, document.OperationId.ToString("D"), document.RequestDigest,
-            JsonSerializer.Serialize(commit with { IsNew = false }, RuntimeDocumentFile.Json));
-
-    internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid operation)
+    internal static SecretDocumentReceipt Decode(string json, Guid operation)
     {
-        using var command = Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM main.secret_document_publications WHERE operation_id=$0;", operation.ToString("D"));
-        using var row = command.ExecuteReader();
-        return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : null;
+        var receipt = JsonSerializer.Deserialize<SecretDocumentReceipt>(json, RuntimeDocumentFile.Json);
+        if (receipt is null || receipt.OperationId != operation || receipt.Content is null || receipt.Secrets.IsDefault ||
+            receipt.RequestDigest != Digest(receipt))
+            throw Invalid();
+        return receipt;
     }
 
-    internal static string Status(SqliteConnection connection, SqliteTransaction transaction, BoundSecretDocument source)
+    internal static string Digest(SecretDocumentReceipt receipt) => ExtensionDocumentRows.Digest(JsonSerializer.SerializeToUtf8Bytes(new
     {
-        var document = source.Document;
-        var existing = OperationRows.ReadExisting(connection, transaction, SecretDocumentFormat.Identity(document));
-        if (existing is null || existing.Status is not ("accepted" or "completed") || Find(connection, transaction, document.OperationId) != source.Reference)
-            throw SecretDocumentFormat.Invalid();
-        using var command = Command(connection, transaction,
-            "SELECT extension_id,document_name FROM main.secret_document_publications WHERE operation_id=$0;", document.OperationId.ToString("D"));
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetString(0) != document.ExtensionId || row.GetString(1) != document.Name) throw SecretDocumentFormat.Invalid();
-        return existing.Status;
-    }
+        receipt.InstanceId, receipt.SubjectId, receipt.ExtensionId, receipt.Name, receipt.ExpectedRevision, receipt.Content,
+        Secrets = receipt.Secrets.Select(change => new { change.SubjectId, change.Field, Revision = change.Before.Revision,
+            change.Disposition, change.ReplayProof }),
+        receipt.ProjectChoice
+    }, RuntimeDocumentFile.Json));
 
-    internal static bool Accept(SqliteConnection connection, SqliteTransaction transaction, BoundSecretDocument source,
-        Extensions.ExtensionAssetFiles files)
-    {
-        var document = source.Document;
-        var identity = SecretDocumentFormat.Identity(document);
-        var existing = OperationRows.ReadExisting(connection, transaction, identity);
-        if (existing is not null) { _ = Status(connection, transaction, source); return false; }
-        using (var pending = Command(connection, transaction, "SELECT 1 FROM main.secret_document_publications p " +
-            "JOIN main.operations o ON o.operation_id=p.operation_id WHERE p.extension_id=$0 AND p.document_name=$1 AND o.status='accepted' LIMIT 1;",
-            document.ExtensionId, document.Name))
-            if (pending.ExecuteScalar() is not null) throw new IOException("secret_document_publication_pending");
-        Before(connection, transaction, source, files);
-        if (!OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow).IsNew) throw SecretDocumentFormat.Invalid();
-        Execute(connection, transaction, "INSERT INTO main.secret_document_publications VALUES($0,$1,$2,$3,$4,$5);",
-            document.OperationId.ToString("D"), document.ExtensionId, document.Name, source.Reference.RelativePath, source.Reference.SizeBytes, source.Reference.Sha256);
-        foreach (var change in document.Secrets)
-            Execute(connection, transaction, "INSERT INTO main.secret_document_fields VALUES($0,$1,$2,$3);",
-                document.OperationId.ToString("D"), change.OperationId.ToString("D"), change.SubjectId.ToString("D"), change.Field);
-        return true;
-    }
+    internal static Guid Child(Guid parent, Guid subject, string field) =>
+        new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { kind = "secret.document.child", parent, subject, field })).AsSpan(0, 16));
 
-    internal static void Pending(SqliteConnection connection, SqliteTransaction transaction, BoundSecretDocument source,
-        Extensions.ExtensionAssetFiles files)
-    {
-        if (Status(connection, transaction, source) != "accepted") throw new IOException("secret_document_publication_not_pending");
-        Before(connection, transaction, source, files);
-    }
-
-    internal static void Before(SqliteConnection connection, SqliteTransaction transaction, BoundSecretDocument source,
-        Extensions.ExtensionAssetFiles files)
-    {
-        var document = source.Document;
-        if ((ExtensionDocumentRows.Read(connection, transaction, document.ExtensionId, document.Name, files)?.Revision ?? 0) != document.ExpectedRevision)
-            throw new InvalidOperationException("extension_document_revision_conflict");
-        foreach (var change in document.Secrets)
-            SecretFieldRows.RequireReference(connection, transaction, new(document.ExtensionId, change.SubjectId, change.Field), change.Before);
-    }
-
-    internal static SqliteCommand Command(SqliteConnection connection, SqliteTransaction? transaction, string sql, params object[] values)
-    {
-        var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = sql;
-        for (var index = 0; index < values.Length; index++) command.Parameters.AddWithValue("$" + index, values[index]);
-        return command;
-    }
-    internal static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params object[] values)
-    { using var command = Command(connection, transaction, sql, values); command.ExecuteNonQuery(); }
+    internal static IOException Invalid() => new("secret_document_receipt_unrecognized");
 }

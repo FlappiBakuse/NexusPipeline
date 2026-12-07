@@ -1,17 +1,20 @@
 using System.Runtime.Versioning;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Settings;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Settings;
 
-public enum StartupEffectBoundary { Saved, SnapshotPublished, Entered, NativeReturned, Completed }
-public interface IStartupEffectObserver { void Reached(StartupEffectBoundary boundary, Guid operationId); }
+internal sealed record StartupRegistrationChange(bool Enable, StartupRegistrationCommand Command, ProcessIdentity Creator);
 
 [SupportedOSPlatform("windows")]
 public sealed class StartupRegistrationCoordinator
@@ -22,73 +25,60 @@ public sealed class StartupRegistrationCoordinator
     private readonly RecoveryIndex _index;
     private readonly IStartupRegistrationEffects _effects;
     private readonly StartupRegistrationCommand _template;
-    private readonly IStartupEffectObserver? _observer;
     private int _registeredEnabled;
     private StartupEffectStatus? _pending;
 
     public StartupRegistrationCoordinator(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-        RecoveryIndex index, IStartupRegistrationEffects effects, StartupRegistrationCommand template, IStartupEffectObserver? observer)
+        RecoveryIndex index, IStartupRegistrationEffects effects, StartupRegistrationCommand template)
     {
         lease.VerifyHeld(instance);
         StartupRegistrationPolicy.Validate(template);
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot || template.Definition.InstanceId != instance.InstanceId)
+        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
+            template.Definition.InstanceId != instance.InstanceId)
             throw new IOException("startup_coordinator_instance_unbound");
-        _instance = instance; _database = database; _lease = lease; _index = index;
-        _effects = effects; _template = template; _observer = observer;
-        PublishHolds(database, index);
-        ReadState();
+        _instance = instance;
+        _database = database;
+        _lease = lease;
+        _index = index;
+        _effects = effects;
+        _template = template;
+        var state = Read(database);
+        _registeredEnabled = state.Current is null ? 0 : 1;
+        PublishPending(state.Pending?.Status);
     }
 
-    internal StartupIntentDraft Prepare(OperationIdentity operation, HostSettingsSnapshot before, HostSettingsChange change)
+    private sealed record PendingRegistration(StartupEffectStatus Status, StartupRegistrationCommand Command, ProcessIdentity Creator);
+
+    internal StartupRegistrationChange Prepare(OperationIdentity operation, HostSettingsSnapshot before, HostSettingsChange change)
     {
         _lease.VerifyHeld(_instance);
         _ = HostSettingsPolicy.Next(before, change.ExpectedRevision, change.Values);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-        var prior = StartupIntentRows.ReadCurrent(connection, null);
-        if (StartupIntentRows.ReadAll(connection, null, _instance.InstanceId, pendingOnly: true).Count != 0)
-            throw new HostSettingsException("settings_startup_recovery_required");
-        var current = prior is null ? null : StartupIntentCodec.DecodeCommand(prior);
-        var command = change.Values.AutoStart ? _template with { Definition = _template.Definition with
-            { RegistrationId = Guid.NewGuid(), CreatedAt = DateTimeOffset.UtcNow } } : current ?? _template;
-        var actual = _effects.Inspect(command.Definition);
-        if (actual.State == StartupRegistrationState.Foreign) throw new HostSettingsException("startup_registration_foreign");
-        if (change.Values.AutoStart)
-        {
-            if (current is not null) throw new HostSettingsException("startup_registration_requires_reconciliation");
-            _effects.ValidateOnly(command.Definition);
-        }
-        return new(new("nexus.startup.intent", 1, _instance.InstanceId, operation.OperationId, before.Revision,
-            change.Values.AutoStart, prior is null ? null : StartupIntentCodec.Hash(prior), command, ProcessIdentityReader.Read(Environment.ProcessId)));
+        var state = Read(_database);
+        if (state.Pending is not null) throw new HostSettingsException("settings_startup_recovery_required");
+        var command = state.Current ?? _template;
+        if (_effects.Inspect(command.Definition).State == StartupRegistrationState.Foreign)
+            throw new HostSettingsException("startup_registration_foreign");
+        if (change.Values.AutoStart) _effects.ValidateOnly(command.Definition);
+        return new(change.Values.AutoStart, command, ProcessIdentityReader.Read(Environment.ProcessId));
     }
 
-    internal void Saved(Guid operationId)
+    internal static bool HasPending(SqliteConnection connection, SqliteTransaction transaction)
     {
-        PublishHolds(_database, _index);
-        Volatile.Write(ref _pending, Read(_database, operationId).Status);
-        _observer?.Reached(StartupEffectBoundary.Saved, operationId);
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT pending_json IS NOT NULL FROM main.startup_registration_current WHERE singleton=1;");
+        return command.ExecuteScalar() is 1L;
     }
-    internal void SnapshotPublished(Guid operationId) => _observer?.Reached(StartupEffectBoundary.SnapshotPublished, operationId);
+
+    internal static void Stage(SqliteConnection connection, SqliteTransaction transaction,
+        StartupRegistrationChange change, StartupEffectStatus status) =>
+        DatabaseConnections.Execute(connection, transaction,
+            "UPDATE main.startup_registration_current SET pending_json=$0 WHERE singleton=1;",
+            RuntimeDocumentFile.Encode(new PendingRegistration(status, change.Command, change.Creator)));
 
     public bool ReadRegisteredEnabled()
     {
         _lease.VerifyHeld(_instance);
         return Volatile.Read(ref _registeredEnabled) != 0;
-    }
-
-    internal void RefreshRegistration()
-    {
-        _lease.VerifyHeld(_instance);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-        var current = StartupIntentRows.ReadCurrent(connection, null);
-        if (current is null)
-        {
-            Volatile.Write(ref _registeredEnabled, 0);
-            return;
-        }
-        var command = StartupIntentCodec.DecodeCommand(current);
-        var observed = _effects.Inspect(command.Definition);
-        if (observed.State == StartupRegistrationState.Foreign) throw new IOException("startup_registration_foreign");
-        Volatile.Write(ref _registeredEnabled, observed.State == StartupRegistrationState.Matches ? 1 : 0);
     }
 
     public StartupEffectStatus? ReadPendingStatus()
@@ -97,55 +87,47 @@ public sealed class StartupRegistrationCoordinator
         return Volatile.Read(ref _pending);
     }
 
-    private void ReadState()
-    {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-        _registeredEnabled = StartupIntentRows.ReadCurrent(connection, null) is null ? 0 : 1;
-        _pending = StartupIntentRows.ReadAll(connection, null, _instance.InstanceId, pendingOnly: true).SingleOrDefault()?.Status;
-    }
-
-    internal StartupEffectStatus Execute(Guid operationId, ResourceOperationLease resources)
+    internal void RefreshRegistration()
     {
         _lease.VerifyHeld(_instance);
-        if (!resources.IsActive || resources.OperationId != operationId || !new[] { "settings:host", "system:startup" }.All(key =>
-            resources.Claims.Any(claim => claim.ResourceKey == key && claim.Mode == ResourceClaimMode.Mutation)))
+        var current = Read(_database).Current;
+        var observed = current is null ? StartupRegistrationState.Missing : _effects.Inspect(current.Definition).State;
+        if (observed == StartupRegistrationState.Foreign) throw new IOException("startup_registration_foreign");
+        Volatile.Write(ref _registeredEnabled, observed == StartupRegistrationState.Matches ? 1 : 0);
+    }
+
+    internal StartupEffectStatus Apply(StartupEffectStatus status, ResourceOperationLease resources)
+    {
+        _lease.RequireReal();
+        if (!resources.IsActive || resources.OperationId != status.OperationId ||
+            !new[] { "settings:host", "system:startup" }.All(key =>
+                resources.Claims.Any(claim => claim.ResourceKey == key && claim.Mode == ResourceClaimMode.Mutation)))
             throw new IOException("startup_effect_resource_lease_required");
-        var intent = Read(_database, operationId);
-        if (intent.Status.State != StartupEffectState.Prepared || intent.Document.Creator != ProcessIdentityReader.Read(Environment.ProcessId))
+        var pending = Read(_database).Pending;
+        if (pending is null || pending.Status != status || pending.Creator != ProcessIdentityReader.Read(Environment.ProcessId))
             throw new IOException("startup_effect_creator_unbound");
-        Advance(_database, operationId, StartupEffectState.Prepared, StartupEffectState.Entered);
-        _observer?.Reached(StartupEffectBoundary.Entered, operationId);
+        PublishPending(status);
         try
         {
-            if (intent.Document.Enable) _effects.CreateIfMissing(intent.Document.Command);
-            else _effects.RemoveIfMatching(intent.Document.Command.Definition);
-            _observer?.Reached(StartupEffectBoundary.NativeReturned, operationId);
-            if (!Satisfied(_effects, intent.Document)) throw new IOException("startup_effect_outcome_unknown");
+            if (status.Enable) _effects.CreateIfMissing(pending.Command);
+            else _effects.RemoveIfMatching(pending.Command.Definition);
+            if (!Satisfied(_effects, pending)) return status;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
-            or System.Runtime.InteropServices.COMException or HostSettingsException)
-        {
-            Advance(_database, operationId, StartupEffectState.Entered, StartupEffectState.Quarantined);
-            PublishHolds(_database, _index);
-            var failed = Read(_database, operationId).Status;
-            Volatile.Write(ref _pending, failed);
-            return failed;
-        }
-        Advance(_database, operationId, StartupEffectState.Entered, StartupEffectState.Completed);
-        PublishHolds(_database, _index);
-        Volatile.Write(ref _registeredEnabled, intent.Document.Enable ? 1 : 0);
-        Volatile.Write(ref _pending, null);
-        _observer?.Reached(StartupEffectBoundary.Completed, operationId);
-        return Read(_database, operationId).Status;
+        catch (Exception error) when (IsEffectFailure(error)) { return status; }
+
+        Complete(_database, pending);
+        Volatile.Write(ref _registeredEnabled, status.Enable ? 1 : 0);
+        PublishPending(null);
+        return status with { State = StartupEffectState.Completed };
     }
 
     public static void VerifyReadOnly(NexusStateDatabase database)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        StartupIntentRows.Verify(connection, new(database.InstanceId, database.RuntimeRoot, default));
-        foreach (var intent in StartupIntentRows.ReadAll(connection, null, database.InstanceId, pendingOnly: true))
-            if (WriterStopEvidence.ObserveProcess(intent.Document.Creator) != WriterState.Stopped)
-                throw new IOException("startup_effect_creator_not_stopped");
+        HostSettingsRows.VerifyFrozenCurrent(connection);
+        var pending = Read(database).Pending;
+        if (pending is not null && WriterStopEvidence.ObserveProcess(pending.Creator) != WriterState.Stopped)
+            throw new IOException("startup_effect_creator_not_stopped");
     }
 
     public static void ReconcileStopped(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
@@ -155,46 +137,72 @@ public sealed class StartupRegistrationCoordinator
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
             throw new IOException("startup_reconciliation_instance_unbound");
         VerifyReadOnly(database);
-        StoredStartupIntent[] pending;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-            pending = StartupIntentRows.ReadAll(connection, null, instance.InstanceId, pendingOnly: true).ToArray();
-        foreach (var intent in pending)
+        var pending = Read(database).Pending;
+        if (pending is not null)
         {
-            var complete = false;
-            try { complete = intent.Status.State != StartupEffectState.Prepared && Satisfied(inspector, intent.Document); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
-                or System.Runtime.InteropServices.COMException or HostSettingsException) { }
-            var target = complete ? StartupEffectState.Completed : StartupEffectState.Quarantined;
-            if (target != intent.Status.State) Advance(database, intent.Status.OperationId, intent.Status.State, target);
+            var satisfied = false;
+            try { satisfied = Satisfied(inspector, pending); }
+            catch (Exception error) when (IsEffectFailure(error)) { }
+            if (satisfied) { Complete(database, pending); pending = null; }
         }
-        PublishHolds(database, index);
+        PublishHolds(index, pending?.Status);
     }
 
-    private static bool Satisfied(IStartupRegistrationInspector inspector, StartupIntentDocument document)
-    {
-        var actual = inspector.Inspect(document.Command.Definition);
-        return document.Enable ? actual.State == StartupRegistrationState.Matches : actual.State == StartupRegistrationState.Missing;
-    }
-
-    private static StoredStartupIntent Read(NexusStateDatabase database, Guid operationId)
+    private static (StartupRegistrationCommand? Current, PendingRegistration? Pending) Read(NexusStateDatabase database)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        return StartupIntentRows.Read(connection, null, operationId, database.InstanceId) ?? throw new IOException("startup_intent_missing");
+        using var command = DatabaseConnections.Command(connection, null,
+            "SELECT command_json,pending_json FROM main.startup_registration_current WHERE singleton=1;");
+        using var row = command.ExecuteReader();
+        if (!row.Read()) throw new IOException("startup_registration_current_missing");
+        var current = row.IsDBNull(0) ? null : Decode<StartupRegistrationCommand>((byte[])row[0]);
+        var pending = row.IsDBNull(1) ? null : Decode<PendingRegistration>((byte[])row[1]);
+        foreach (var registration in new[] { current, pending?.Command }.OfType<StartupRegistrationCommand>())
+        {
+            StartupRegistrationPolicy.Validate(registration);
+            if (registration.Definition.InstanceId != database.InstanceId)
+                throw new IOException("startup_registration_instance_unbound");
+        }
+        return (current, pending);
     }
 
-    private static void Advance(NexusStateDatabase database, Guid operationId, StartupEffectState before, StartupEffectState after) =>
+    private static T Decode<T>(byte[] bytes) where T : class
+    {
+        using var json = StrictJson.Parse(bytes);
+        return json.RootElement.Deserialize<T>(RuntimeDocumentFile.Json) ?? throw new IOException("startup_registration_invalid");
+    }
+
+    private static void Complete(NexusStateDatabase database, PendingRegistration pending) =>
         database.Write((connection, transaction) =>
         {
-            StartupIntentRows.Advance(connection, transaction, database.InstanceId, operationId, before, after);
-            return true;
-        }, false);
+            var saved = HostSettingsRows.ReadCurrent(connection, transaction);
+            if (saved.Revision != pending.Status.SettingsRevision || saved.Values.AutoStart != pending.Status.Enable)
+                throw new IOException("startup_registration_saved_settings_changed");
+            DatabaseConnections.Execute(connection, transaction,
+                "UPDATE main.startup_registration_current SET command_json=$0,pending_json=NULL WHERE singleton=1;",
+                pending.Status.Enable ? RuntimeDocumentFile.Encode(pending.Command) : DBNull.Value);
+            DatabaseConnections.Execute(connection, transaction,
+                "UPDATE main.operation_deduplication SET receipt_json=json_set(receipt_json,'$.startupEffect.state',json($0)) WHERE operation_id=$1;",
+                JsonSerializer.Serialize(StartupEffectState.Completed, RuntimeDocumentFile.Json),
+                pending.Status.OperationId.ToString("D"));
+            return DatabaseConnections.Execute(connection, transaction,
+                "UPDATE main.operations SET status='completed' WHERE operation_id=$0;", pending.Status.OperationId.ToString("D"));
+        }, durable: true);
 
-    private static void PublishHolds(NexusStateDatabase database, RecoveryIndex index)
+    private void PublishPending(StartupEffectStatus? status)
     {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var holds = StartupIntentRows.ReadAll(connection, null, database.InstanceId, pendingOnly: true)
-            .SelectMany(intent => new[] { "settings:host", "system:startup" }.Select(key =>
-                new RecoveryResourceHold(intent.Status.OperationId, key, "startup_effect_pending"))).ToArray();
-        index.UpdateResourceHolds(RecoveryHoldOwner.StartupRegistration, holds);
+        Volatile.Write(ref _pending, status);
+        PublishHolds(_index, status);
     }
+
+    private static void PublishHolds(RecoveryIndex index, StartupEffectStatus? status) =>
+        index.UpdateResourceHolds(RecoveryHoldOwner.StartupRegistration, status is null ? [] :
+            [new(status.OperationId, "settings:host", "startup_effect_pending"), new(status.OperationId, "system:startup", "startup_effect_pending")]);
+
+    private static bool Satisfied(IStartupRegistrationInspector inspector, PendingRegistration pending) =>
+        inspector.Inspect(pending.Command.Definition).State ==
+            (pending.Status.Enable ? StartupRegistrationState.Matches : StartupRegistrationState.Missing);
+
+    private static bool IsEffectFailure(Exception error) => error is IOException or UnauthorizedAccessException
+        or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException or HostSettingsException;
 }

@@ -105,9 +105,9 @@ public sealed class ProxySecretTests
         using var root = Root(fixture, out var owner);
         using var credential = fixture.Service.PrepareProxyCredential(root, owner);
         Execute(fixture, fault == "revision"
-            ? "UPDATE main.secret_fields SET revision=revision+1 WHERE owner_kind='host';"
-            : "UPDATE main.secret_fields SET secret_id=NULL WHERE owner_kind='extension'; " +
-                "UPDATE main.secret_fields SET secret_id=$id WHERE owner_kind='host';", alternate.SecretId?.ToString("D"));
+            ? "UPDATE main.secrets SET revision=revision+1 WHERE owner_kind='host';"
+            : "UPDATE main.secrets SET secret_id=NULL WHERE owner_kind='extension'; " +
+                "UPDATE main.secrets SET secret_id=$id WHERE owner_kind='host';", alternate.SecretId?.ToString("D"));
         var before = PersistentFingerprints(fixture);
         Assert.Equal("secret_revision_conflict", Assert.Throws<InvalidOperationException>(() => credential.Use(_ =>
             throw new Exception("stale_credential_callback_reached"))).Message);
@@ -124,7 +124,7 @@ public sealed class ProxySecretTests
         var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
         using var material = new SecretValue(Canary);
         var state = await fixture.Service.ApplyAsync(Guid.NewGuid(), host, 0, SecretDisposition.Set, material, default);
-        var payload = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var payload = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         if (missing) File.Delete(payload);
         else { var bytes = File.ReadAllBytes(payload); bytes[0] ^= 1; File.WriteAllBytes(payload, bytes); }
         using var root = Root(fixture, out var owner);
@@ -152,9 +152,9 @@ public sealed class ProxySecretTests
         var foreign = Guid.NewGuid().ToString("D");
         Execute(fixture, fault switch
         {
-            "foreign-instance" => "UPDATE main.secret_fields SET owner_id=$id,subject_id=$id WHERE owner_kind='host';",
-            "unknown-owner" => "PRAGMA ignore_check_constraints=ON; UPDATE main.secret_fields SET owner_kind='system' WHERE owner_kind='host';",
-            _ => "PRAGMA ignore_check_constraints=ON; UPDATE main.secret_fields SET field='arbitrary' WHERE owner_kind='host';"
+            "foreign-instance" => "UPDATE main.secrets SET owner_id=$id,subject_id=$id WHERE owner_kind='host';",
+            "unknown-owner" => "PRAGMA ignore_check_constraints=ON; UPDATE main.secrets SET owner_kind='system' WHERE owner_kind='host';",
+            _ => "PRAGMA ignore_check_constraints=ON; UPDATE main.secrets SET field='arbitrary' WHERE owner_kind='host';"
         }, foreign);
         var before = PersistentFingerprints(fixture);
         var diagnostics = Path.Combine(Path.GetDirectoryName(fixture.Instance.RuntimeRoot)!, "namespace-diagnostics");
@@ -206,10 +206,10 @@ public sealed class ProxySecretTests
         var host = SecretFieldKey.HostProxyPassword(fixture.Instance.InstanceId);
         using var material = new SecretValue(Canary);
         var state = await fixture.Service.ApplyAsync(Guid.NewGuid(), host, 0, SecretDisposition.Set, material, default);
-        var payload = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets/payloads")));
+        var payload = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"), "????????-????-????-????-????????????.dpapi"));
         var ciphertext = File.ReadAllBytes(payload);
         var operation = Guid.NewGuid();
-        Execute(fixture, "CREATE TRIGGER main.fail_host_publication BEFORE UPDATE ON secret_fields WHEN NEW.owner_kind='host' " +
+        Execute(fixture, "CREATE TRIGGER main.fail_host_publication BEFORE UPDATE ON secrets WHEN NEW.owner_kind='host' " +
             "BEGIN SELECT RAISE(ABORT,'fixture_host_field_rollback'); END;");
         await Assert.ThrowsAsync<SqliteException>(async () =>
             await fixture.Service.ApplyAsync(operation, host, 1, SecretDisposition.Clear, null, default));

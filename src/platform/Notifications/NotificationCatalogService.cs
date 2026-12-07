@@ -93,7 +93,7 @@ public sealed class NotificationCatalogService
         using var prepared = new NotificationCatalogPreparation(_instance, _database)
             .Freeze(operationId, subject, request, secrets, _observer);
         cancellationToken.ThrowIfCancellationRequested();
-        using var cleanup = new SecretRetirementCleanup(_instance, _database, _contracts, _resources,
+        using var cleanup = new NotificationRetirementCleanup(_instance, _database, _contracts, _resources,
             prepared.Publication.Document.Secrets.Where(change => change.Retirement?.Plan is not null)
                 .Select(change => change.Retirement!.Plan!));
         var acceptance = new NotificationCatalogAcceptance(_instance, _database);

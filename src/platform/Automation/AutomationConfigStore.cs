@@ -146,8 +146,7 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
     private RuntimeConfigSnapshot ReadDocuments()
     {
         var storage = config.Read(true);
-        var invalid = storage.Diagnostics.FirstOrDefault(item => item.FileName == RuntimeConfigStore.PendingFile ||
-            Files.Contains(item.FileName));
+        var invalid = storage.Diagnostics.FirstOrDefault(item => Files.Contains(item.FileName));
         if (invalid is not null) throw new AutomationConfigurationUnavailable($"automation_config_invalid:{invalid.FileName}:{invalid.Line}:{invalid.Code}");
         if (storage.Automation is null) throw new AutomationConfigurationUnavailable("automation_config_invalid");
         return storage;

@@ -143,7 +143,7 @@ public sealed class CompiledProjectTests
                 catalog.Contracts, provider.Roots, catalog.Resources, catalog.Index);
             var service = new ProjectCompilationService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources,
                 catalog.Contracts, provider.Roots, provider.Activator, protectedWorker ? new SecretDocumentService(catalog.Instance,
-                    catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, catalog.Contracts, null, null) : null);
+                    catalog.Database, catalog.Lease, catalog.Resources, catalog.Contracts, null, null) : null);
             if (mode is "context-mounted" or "context-unmounted")
             {
                 AssertSourcePreviewContext(service, project, mode == "context-mounted");

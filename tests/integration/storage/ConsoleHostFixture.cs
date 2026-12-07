@@ -18,9 +18,11 @@ internal sealed class ConsoleHostFixture : IDisposable
     internal StreamReader Output { get; }
     internal Task<string> Errors { get; }
     private readonly StreamReader _errors;
+    private readonly bool _separateGroup;
 
-    internal ConsoleHostFixture(string executable, string runtime, int port, Action<int>? beforeAdoption = null)
+    internal ConsoleHostFixture(string executable, string runtime, int port, Action<int>? beforeAdoption = null, bool separateGroup = false)
     {
+        _separateGroup = separateGroup;
         var handles = new[] { _input.ClientSafePipeHandle.DangerousGetHandle(), _output.ClientSafePipeHandle.DangerousGetHandle(),
             _error.ClientSafePipeHandle.DangerousGetHandle() };
         using var attributes = new ProcessHandleAttributes(handles, null);
@@ -32,8 +34,9 @@ internal sealed class ConsoleHostFixture : IDisposable
         };
         var command = new StringBuilder('"' + executable + "\" serve --runtime-root \"" + runtime + "\" --port " +
             port.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        // A separate hidden console makes a real interruption signal exclusive to this Host.
-        if (!JobNative.CreateProcessExtended(executable, command, IntPtr.Zero, IntPtr.Zero, true, 0x80010,
+        // Ctrl+Break can target the owned process group even when the console has other clients.
+        var flags = 0x80000u | (separateGroup ? 0x200u : 0x10u);
+        if (!JobNative.CreateProcessExtended(executable, command, IntPtr.Zero, IntPtr.Zero, true, flags,
             IntPtr.Zero, Path.GetDirectoryName(executable)!, ref startup, out var native))
             throw new Win32Exception(Marshal.GetLastPInvokeError());
         using var nativeProcess = new SafeKernelHandle(native.Process);
@@ -68,6 +71,16 @@ internal sealed class ConsoleHostFixture : IDisposable
             throw;
         }
     }
+
+    internal void InterruptGroup()
+    {
+        if (!_separateGroup || Process.HasExited) throw new InvalidOperationException("fixture_console_group_unavailable");
+        if (!GenerateConsoleCtrlEvent(1, (uint)Process.Id)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GenerateConsoleCtrlEvent(uint controlEvent, uint processGroupId);
 
     public void Dispose()
     {

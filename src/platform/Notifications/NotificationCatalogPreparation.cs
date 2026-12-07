@@ -18,7 +18,7 @@ internal sealed class PreparedNotificationPublication(NotificationPublicationSna
 {
     internal NotificationPublicationSnapshot Publication { get; } = publication;
     internal IReadOnlyDictionary<Guid, SecretPayloadLease> Payloads { get; } = payloads;
-    internal IEnumerable<SecretFieldRetirement> Retirements => held.OfType<SecretFieldRetirement>();
+    internal IEnumerable<NotificationCredentialRetirement> Retirements => held.OfType<NotificationCredentialRetirement>();
 
     internal void RequireReadablePayloads()
     {
@@ -64,7 +64,7 @@ internal sealed class NotificationCatalogPreparation(RuntimeInstance instance, N
             foreach (var item in original)
             {
                 SecretPayloadLease? payload = null;
-                SecretFieldRetirement? retirement = null;
+                NotificationCredentialRetirement? retirement = null;
                 var child = NotificationPublicationCodec.ChildOperation(operationId, item.Field);
                 if (item.Disposition == SecretDisposition.Set)
                 {
@@ -75,7 +75,7 @@ internal sealed class NotificationCatalogPreparation(RuntimeInstance instance, N
                 }
                 if (item.Disposition != SecretDisposition.Keep && item.Before.SecretId is { } oldId)
                 {
-                    retirement = SecretFieldRetirement.Prepare(instance, database, child, oldId);
+                    retirement = NotificationCredentialRetirement.Prepare(instance, database, child, oldId);
                     held.Add(retirement);
                 }
                 var next = SecretMutationPolicy.Apply(item.Before, item.Before.Revision, item.Disposition,
