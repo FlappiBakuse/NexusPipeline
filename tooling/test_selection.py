@@ -17,6 +17,7 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.InstalledActivationTests.MatchesMovedDirectoryIdentity': (),
     'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation': ('ManagedExtension',),
     'NexusPipeline.StorageTests.InstalledActivationTests.RejectsRevokedKeys': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.InstallerExchangeTests.RecoversOwnedEntries': (),
     'NexusPipeline.StorageTests.PayloadRecoveryTests.ReadsMovedNoEffectReceipt': (),
     'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation': ('NexusPipeline.Host',),
 }
