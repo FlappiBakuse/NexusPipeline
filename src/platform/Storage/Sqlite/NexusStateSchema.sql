@@ -529,39 +529,9 @@ CREATE TABLE startup_queue (
         OR (generation IS NOT NULL AND document_json IS NULL AND queue_id IS NOT NULL))
 ) STRICT;
 
-CREATE TABLE completion_candidates (
-    run_id TEXT PRIMARY KEY CHECK(length(run_id)=36),
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    attempt_id TEXT NOT NULL UNIQUE,
-    subject_id TEXT NOT NULL,
-    intent_json TEXT NOT NULL CHECK(length(intent_json) BETWEEN 1 AND 2097152),
-    total_plan_path TEXT NOT NULL,
-    total_plan_size INTEGER NOT NULL CHECK(total_plan_size BETWEEN 1 AND 2097152),
-    total_plan_sha256 TEXT NOT NULL CHECK(length(total_plan_sha256)=64),
-    owner_generation TEXT NOT NULL CHECK(length(owner_generation)=36),
-    FOREIGN KEY(attempt_id) REFERENCES attempt_receipts(attempt_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE completion_candidate_outcomes (
-    run_id TEXT PRIMARY KEY REFERENCES completion_candidates(run_id),
-    reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 80)) STRICT;
-
 CREATE TABLE completion_actions (
     operation_id TEXT PRIMARY KEY REFERENCES operations(operation_id),
-    subject_id TEXT NOT NULL,
-    request_digest TEXT NOT NULL CHECK(length(request_digest)=64),
-    frozen_json TEXT NOT NULL CHECK(length(frozen_json) BETWEEN 1 AND 2097152)) STRICT;
-
-CREATE TABLE completion_action_members (
-    operation_id TEXT NOT NULL REFERENCES completion_actions(operation_id),
-    run_id TEXT NOT NULL UNIQUE REFERENCES completion_candidates(run_id),
-    PRIMARY KEY(operation_id,run_id)) STRICT;
-
-CREATE TABLE completion_action_transitions (
-    operation_id TEXT NOT NULL REFERENCES completion_actions(operation_id),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 16),
-    snapshot_json TEXT NOT NULL CHECK(length(snapshot_json) BETWEEN 1 AND 2097152),
-    PRIMARY KEY(operation_id,ordinal)) STRICT;
+    snapshot_json TEXT NOT NULL CHECK(length(snapshot_json) BETWEEN 1 AND 2097152 AND json_valid(snapshot_json))) STRICT;
 
 CREATE TABLE plugin_work_runs (
     run_key TEXT PRIMARY KEY,

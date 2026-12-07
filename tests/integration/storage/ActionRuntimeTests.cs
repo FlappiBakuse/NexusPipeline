@@ -36,7 +36,7 @@ public sealed class ActionRuntimeTests
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, startup, fixture.Base.Service, TimeProvider.System);
         dispatch.Tick(default, canCommit: false, conflicts: null); Assert.Empty(startup.ReadWaiting(64));
         var countdown = await fixture.WaitFor(CompletionEffectPhase.Countdown);
-        await fixture.Completion.CancelAsync(countdown.OperationId, CompletionActionStore.HostSubject, default);
+        await fixture.Completion.CancelLocalAsync(countdown.OperationId, default);
         Assert.Equal(0, fixture.Power.Calls);
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
     }
@@ -48,9 +48,8 @@ public sealed class ActionRuntimeTests
         var (receipt, countdown) = await fixture.RunToCountdown();
         Assert.Equal(0, fixture.Power.Calls);
         Assert.Null(fixture.Base.Resources.TryAcquire(Guid.NewGuid(), [new("unrelated", ResourceClaimMode.Mutation)]).Lease);
-        await Assert.ThrowsAsync<IOException>(() => fixture.Completion.ExecuteAsync(new CopiedReservation(countdown), default));
         Assert.Equal(0, fixture.Power.Calls);
-        await fixture.Completion.CancelAsync(countdown.OperationId, CompletionActionStore.HostSubject, default);
+        await fixture.Completion.CancelLocalAsync(countdown.OperationId, default);
         await fixture.WaitFor(CompletionEffectPhase.Cancelled, countdown.OperationId);
         Assert.Equal(0, fixture.Power.Calls); Assert.Equal(0, fixture.Exit.Requests);
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
@@ -94,11 +93,5 @@ public sealed class ActionRuntimeTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (service.HasQueuedOrRunningPulse) await Task.Delay(10, deadline.Token);
-    }
-
-    private sealed class CopiedReservation(CompletionActionSnapshot snapshot) : IPreparedCompletionAction
-    {
-        public CompletionActionSnapshot Snapshot => snapshot;
-        public void Dispose() { }
     }
 }

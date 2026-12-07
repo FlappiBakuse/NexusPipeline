@@ -111,9 +111,9 @@ public sealed class AttemptScopeTests
         {
             if (completion)
             {
-                var intent = Assert.IsType<BoundCompletionIntent>(CompletionIntentSource.ReadSaved(source.Instance, source.Database, new(), finality, receipt));
+                var intent = Assert.IsType<CompletionAuthorizationSource>(CompletionIntentSource.ReadSaved(source.Instance, source.Database, new(), finality, receipt));
                 Assert.Equal(receipt.Facts.RunId, intent.Intent.RunId);
-                Assert.Equal(AttemptPlanCodec.Reference(graph.Plan.ExecutionPlan), intent.TotalPlan);
+                Assert.Equal(receipt.Facts.AttemptId, intent.Intent.AttemptId);
             }
             else Assert.True(finality.IsFinal(receipt));
         }

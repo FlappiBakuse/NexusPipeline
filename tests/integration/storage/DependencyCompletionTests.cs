@@ -32,7 +32,7 @@ public sealed class DependencyCompletionTests
         Assert.Null(CompletionIntentSource.ReadSaved(fixture.Source.Instance, fixture.Source.Database, new(), finality, receipt));
         fixture.Completion.OnCommitted(receipt);
         CompletionActionStartup.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
-        Assert.Equal(0, fixture.Base.Count("completion_candidates"));
+        Assert.Equal(0, fixture.Base.Count("completion_actions"));
         Assert.Null(fixture.Completion.PendingOperationId);
         Assert.Null(fixture.Completion.FailureCode);
         Assert.Equal(0, fixture.Power.Calls);
@@ -51,11 +51,11 @@ public sealed class DependencyCompletionTests
         var state = AttemptWriterState.Read(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Accepted.JournalId);
         Assert.Equal(skipPredecessor ? 1 : 0, state.Total.Selection.Count(item => item.Disposition == "skipped"));
         Assert.DoesNotContain(state.Total.Selection, item => item.ReasonCode == "execution_queue_dependency_not_successful");
-        Assert.Equal(1, fixture.Base.Count("completion_candidates"));
+        Assert.Equal(1, fixture.Base.Count("completion_actions"));
         Assert.NotNull(CompletionIntentSource.ReadSaved(fixture.Source.Instance, fixture.Source.Database, new(),
             new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()), receipt));
         fixture.Completion.OnCommitted(receipt);
-        Assert.Equal(1, fixture.Base.Count("completion_candidates"));
+        Assert.Equal(1, fixture.Base.Count("completion_actions"));
         CompletionActionStartup.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new());
         await fixture.Completion.CancelLocalAsync(countdown.OperationId, default);
         await fixture.WaitFor(CompletionEffectPhase.Cancelled, countdown.OperationId);

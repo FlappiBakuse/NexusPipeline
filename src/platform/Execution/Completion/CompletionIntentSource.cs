@@ -7,40 +7,38 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
 
-internal sealed record BoundCompletionIntent(FrozenCompletionIntent Intent, BlobReference TotalPlan, string SubjectId);
-
 internal sealed class CompletionIntentSource(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
     InstanceLease lease, ExecutionRunFinality finality)
 {
-    internal BoundCompletionIntent? Capture(AttemptReceipt receipt)
+    internal CompletionAuthorizationSource? Capture(AttemptReceipt receipt)
     {
         lease.VerifyHeld(instance);
         return ReadSaved(instance, database, contracts, finality, receipt);
     }
 
-    internal static BoundCompletionIntent? ReadSaved(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal static CompletionAuthorizationSource? ReadSaved(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         ExecutionRunFinality finality, AttemptReceipt receipt)
     {
-        if (new AttemptReceiptStore(database).Read(receipt.Facts.AttemptId) != receipt) throw CompletionActionCodec.Invalid();
+        if (receipt.Facts.Lifecycle != LifecycleOutcome.Completed || receipt.Facts.Recovery is not (RecoveryOutcome.NotRequired or RecoveryOutcome.Restored))
+            return null;
         var final = finality.ReadDecision(receipt);
         if (!final.IsFinal || final.DeclineReasonCode is not (null or "retry_budget_exhausted")) return null;
         var bound = AttemptPreparedBinding.Read(instance, contracts, database, receipt.JournalId, null);
         var journal = new OperationStateStore(instance, contracts).Read(receipt.JournalId);
-        if (AttemptResultCodec.Receipt(bound.Plan, journal, receipt.Facts) != receipt) throw CompletionActionCodec.Invalid();
-        var reference = AttemptPlanCodec.Reference(bound.Plan.ExecutionPlan);
+        if (AttemptResultCodec.Receipt(bound.Plan, journal, receipt.Facts) != receipt) throw Invalid();
         var plan = bound.Total;
-        if (plan.RunId != receipt.Facts.RunId.ToString("D")) throw CompletionActionCodec.Invalid();
+        if (plan.RunId != receipt.Facts.RunId.ToString("D")) throw Invalid();
         if (plan.CompletionAction == "none") return null;
-        if (plan.QueueId is not { } queueId) throw CompletionActionCodec.Invalid();
+        if (plan.QueueId is not { } queueId) throw Invalid();
         var queue = plan.SourceRevisions.SingleOrDefault(value => value.EntityKind == "queue" && value.EntityId == queueId)
-            ?? throw CompletionActionCodec.Invalid();
+            ?? throw Invalid();
         var action = plan.CompletionAction switch
         {
             "shutdown" => AutomationCompletionAction.Shutdown,
             "hibernate" => AutomationCompletionAction.Hibernate,
             "restart" => AutomationCompletionAction.Restart,
             "exitHost" => AutomationCompletionAction.Exit,
-            _ => throw CompletionActionCodec.Invalid()
+            _ => throw Invalid()
         };
         if (plan.Selection.Any(item => item.Disposition == "skipped" && item.ReasonCode == "execution_queue_dependency_not_successful") ||
             BindingSkipCodec.Read(journal.Root, plan).Any(item => item.ReasonCode == "execution_queue_dependency_not_successful")) return null;
@@ -52,14 +50,9 @@ internal sealed class CompletionIntentSource(RuntimeInstance instance, NexusStat
         command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$operation AND operation_kind='execution.start' AND status='completed' AND initial_journal_id=$journal;";
         command.Parameters.AddWithValue("$operation", receipt.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$journal", receipt.JournalId.ToString("D"));
-        var subject = command.ExecuteScalar() as string ?? throw CompletionActionCodec.Invalid();
-        return new(intent, reference, subject);
+        var subject = command.ExecuteScalar() as string ?? throw Invalid();
+        return new(intent, subject);
     }
 
-    internal void Require(BoundCompletionIntent expected)
-    {
-        var receipt = new AttemptReceiptStore(database).Read(expected.Intent.AttemptId) ?? throw CompletionActionCodec.Invalid();
-        var actual = Capture(receipt);
-        if (actual != expected) throw CompletionActionCodec.Invalid();
-    }
+    private static IOException Invalid() => new("completion_source_unbound");
 }

@@ -30,12 +30,13 @@ public sealed class ActionStartupTests
         Assert.Equal(CompletionEffectPhase.Unknown, fixture.Completion.Read(countdown.OperationId)!.Phase);
         await fixture.Completion.StopAsync(); fixture.Source.Lease.Dispose();
         using var nextLease = InstanceLease.Acquire(fixture.Source.Instance, new());
-        var nextIndex = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
+        var nextDatabase = nextLease.OpenState();
+        var nextIndex = new StartupJournalRecovery(fixture.Source.Instance, new(), nextDatabase,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(nextLease);
         var nextLifecycle = new HostLifecycle(nextIndex, TimeProvider.System);
         var power = new RecordingPowerCalls(); var exit = new RecordingHostExit();
-        var next = new CompletionActionService(fixture.Source.Instance, fixture.Source.Database, new(), nextLease,
-            nextLifecycle, new ResourceLeaseManager(nextLifecycle), nextIndex, new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()),
+        var next = new CompletionActionService(fixture.Source.Instance, nextDatabase, new(), nextLease,
+            nextLifecycle, new ResourceLeaseManager(nextLifecycle), nextIndex, new ExecutionRunFinality(fixture.Source.Instance, nextDatabase, new()),
             fixture.Approval, exit, power, TimeProvider.System);
         try
         {
@@ -63,9 +64,9 @@ public sealed class ActionStartupTests
     {
         await using var fixture = new CompletionActionFixture();
         var (_, countdown) = await fixture.RunToCountdown();
-        await fixture.Completion.CancelAsync(countdown.OperationId, CompletionActionStore.HostSubject, default);
+        await fixture.Completion.CancelLocalAsync(countdown.OperationId, default);
         await fixture.Completion.StopAsync();
-        fixture.Base.Execute("UPDATE main.completion_actions SET frozen_json='{\"future\":true}';");
+        fixture.Base.Execute("UPDATE main.completion_actions SET snapshot_json='{\"future\":true}';");
         var before = fixture.Source.Snapshot();
         Assert.Throws<JsonException>(() => CompletionActionStartup.VerifyReadOnly(fixture.Source.Instance, fixture.Source.Database, new()));
         var after = fixture.Source.Snapshot();

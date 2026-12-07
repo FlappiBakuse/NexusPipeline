@@ -2,72 +2,87 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Windows;
-using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Execution;
 
 [SupportedOSPlatform("windows")]
-public sealed class CompletionActionService : IAttemptTerminalObserver, ICompletionActionEffects
+public sealed class CompletionActionService : IAttemptTerminalObserver
 {
-    private readonly CompletionCandidateStore _candidates;
-    private readonly CompletionActionStore _store;
-    private readonly CompletionActionEffects _effects;
-    private readonly RecoveryIndex _recovery;
+    internal const string HostSubject = "host:completion";
+    private readonly NexusStateDatabase _database;
+    private readonly InstanceLease _lease;
     private readonly HostLifecycle _lifecycle;
     private readonly ResourceLeaseManager _resources;
-    private readonly ChangeSignal _availability = new();
+    private readonly RecoveryIndex _recovery;
     private readonly ICompletionLocalAuthorization _authorization;
-    private readonly Channel<byte> _pulse = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    private readonly CompletionIntentSource _source;
+    private readonly IHostCompletionExit _hostExit;
+    private readonly IWindowsCompletionCalls _native;
+    private readonly TimeProvider _clock;
+    private readonly Dictionary<Guid, CompletionAuthorizationSource> _pending = [];
+    private readonly HashSet<Guid> _handled;
+    private readonly ChangeSignal _recoveryChanged = new();
+    private readonly Channel<byte> _pulse = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
+        { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly CancellationTokenSource _stopping = new();
     private readonly object _gate = new();
-    private readonly Guid _failureOperation = Guid.NewGuid();
+    private HostCompletionDrain? _drain;
+    private CompletionActionSnapshot? _current;
     private CancellationTokenSource? _countdown;
-    private Guid? _countdownOperation;
     private Task _loop = Task.CompletedTask;
     private int _started;
-    private bool _processingPulse;
+    private bool _processing;
+
     public string? FailureCode { get; private set; }
-    internal bool HasQueuedOrRunningPulse => _pulse.Reader.TryPeek(out _) || Volatile.Read(ref _processingPulse);
+    public Guid? PendingOperationId { get { lock (_gate) return _drain?.OperationId; } }
+    internal bool HasQueuedOrRunningPulse => _pulse.Reader.TryPeek(out _) || Volatile.Read(ref _processing);
 
     public CompletionActionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality, ICompletionLocalAuthorization authorization,
-        IHostCompletionExit hostExit, TimeProvider? clock)
-        : this(instance, database, contracts, lease, lifecycle, resources, recovery, finality, authorization, hostExit, new WindowsCompletionCalls(), clock ?? TimeProvider.System) { }
+        HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality,
+        ICompletionLocalAuthorization authorization, IHostCompletionExit hostExit, TimeProvider? clock)
+        : this(instance, database, contracts, lease, lifecycle, resources, recovery, finality, authorization, hostExit,
+            new WindowsCompletionCalls(), clock ?? TimeProvider.System) { }
 
     internal CompletionActionService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality, ICompletionLocalAuthorization authorization,
-        IHostCompletionExit hostExit, IWindowsCompletionCalls native, TimeProvider clock)
+        HostLifecycle lifecycle, ResourceLeaseManager resources, RecoveryIndex recovery, ExecutionRunFinality finality,
+        ICompletionLocalAuthorization authorization, IHostCompletionExit hostExit, IWindowsCompletionCalls native, TimeProvider clock)
     {
         lease.VerifyHeld(instance);
-        if (!lifecycle.UsesRecoveryIndex(recovery) || !resources.UsesRecoveryIndex(recovery) || database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
-            throw CompletionActionCodec.Invalid();
-        var source = new CompletionIntentSource(instance, database, contracts, lease, finality);
-        CompletionActionStartup.Verify(instance, database, lease, source);
-        _lifecycle = lifecycle; _resources = resources; _recovery = recovery; _authorization = authorization;
-        _candidates = new(database, lease, source, Guid.NewGuid(), clock);
-        _store = new(database, lease, _candidates, source, authorization, clock, new(database, lease, resources, lifecycle, null));
-        _effects = new(_store, native, hostExit, clock);
-        CompletionActionStartup.ReconcileStoppedOwner(database, lease, recovery);
-        _candidates.RetirePriorCandidates();
+        if (!lifecycle.UsesRecoveryIndex(recovery) || !resources.UsesRecoveryIndex(recovery) ||
+            database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot)
+            throw new IOException("completion_instance_unbound");
+        _database = database; _lease = lease; _lifecycle = lifecycle; _resources = resources; _recovery = recovery;
+        _source = new(instance, database, contracts, lease, finality);
+        _authorization = authorization; _hostExit = hostExit; _native = native; _clock = clock;
+        _handled = CompletionActionStartup.Recover(database, lease, recovery);
     }
 
     public void OnCommitted(AttemptReceipt receipt)
     {
         if (_stopping.IsCancellationRequested || FailureCode is not null) return;
+        lock (_gate) if (_handled.Contains(receipt.Facts.RunId)) return;
         try
         {
             _authorization.ObserveTerminal(receipt);
-            if (receipt.Facts.Lifecycle != LifecycleOutcome.Completed) return;
-            if (_candidates.Accept(receipt) is null) return;
-            _store.BeginPending(); _pulse.Writer.TryWrite(0);
+            if (_source.Capture(receipt) is not { } source) return;
+            lock (_gate)
+            {
+                if (_stopping.IsCancellationRequested || !_handled.Add(source.Intent.RunId)) return;
+                _pending.Add(source.Intent.RunId, source);
+                BeginDrain();
+                _pulse.Writer.TryWrite(0);
+            }
         }
-        catch (Exception error) when (IsMetadataFailure(error))
+        catch (Exception error) when (IsStateFailure(error))
         { ReportFailure("completion_registration_failed"); }
     }
 
@@ -77,130 +92,221 @@ public sealed class CompletionActionService : IAttemptTerminalObserver, IComplet
         return _loop = LoopAsync();
     }
 
-    public CompletionActionSnapshot? Read(Guid operationId) => _store.Read(operationId, CompletionActionStore.HostSubject);
-    public Guid? PendingOperationId => _store.PendingOperationId;
+    public CompletionActionSnapshot? Read(Guid operationId)
+    {
+        lock (_gate)
+            return _current?.OperationId == operationId ? _current : CompletionActionStartup.Read(_database, operationId);
+    }
+
     public Task CancelLocalAsync(Guid operationId, CancellationToken cancellation)
-        => CancelAsync(operationId, CompletionActionStore.HostSubject, cancellation);
-
-    public Task ExecuteAsync(IPreparedCompletionAction action, CancellationToken cancellation)
-        => _effects.ExecuteAsync(action, cancellation);
-
-    public Task CancelAsync(Guid operationId, string subject, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
-        var cancelled = _store.Cancel(operationId, subject, false);
-        if (!cancelled && _store.Read(operationId, subject)?.Phase != CompletionEffectPhase.Cancelled)
-            throw new InvalidOperationException("completion_not_cancellable");
-        lock (_gate) if (_countdownOperation == operationId) _countdown?.Cancel();
+        lock (_gate)
+            if (!Cancel(operationId, force: false) && Read(operationId)?.Phase != CompletionEffectPhase.Cancelled)
+                throw new InvalidOperationException("completion_not_cancellable");
         return Task.CompletedTask;
     }
 
     public bool RevokeLocalAuthorization()
     {
         _authorization.Revoke();
-        var operation = _store.PendingOperationId;
-        var cancelled = operation is not null && _store.Cancel(operation.Value, CompletionActionStore.HostSubject, ownerDisposing: true);
-        lock (_gate) _countdown?.Cancel();
-        return cancelled;
+        lock (_gate) return _drain is not null && Cancel(_drain.OperationId, force: true);
     }
 
     public async Task StopAsync()
     {
         _stopping.Cancel();
-        lock (_gate) _countdown?.Cancel();
-        try { await _loop.ConfigureAwait(false); }
-        catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
-        if (_store.PendingOperationId is { } operation)
-            _store.Cancel(operation, CompletionActionStore.HostSubject, ownerDisposing: true);
+        await _loop.ConfigureAwait(false);
+        lock (_gate) if (_drain is not null) Cancel(_drain.OperationId, force: true);
     }
 
     private async Task LoopAsync()
     {
-        _recovery.Changed += Wake;
-        _lifecycle.PhaseChanged += Wake;
+        _recovery.Changed += OnRecoveryChanged;
         try
         {
             while (await _pulse.Reader.WaitToReadAsync(_stopping.Token).ConfigureAwait(false))
             {
-                Volatile.Write(ref _processingPulse, true);
-                await ProcessPulseAsync().ConfigureAwait(false);
-                Volatile.Write(ref _processingPulse, false);
+                Volatile.Write(ref _processing, true);
+                while (_pulse.Reader.TryRead(out _)) { }
+                await ProcessPendingAsync().ConfigureAwait(false);
+                Volatile.Write(ref _processing, false);
             }
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
-        catch (Exception error) when (IsMetadataFailure(error))
-        { ReportFailure("completion_reconciliation_required"); }
+        catch (Exception error) when (IsStateFailure(error)) { ReportFailure("completion_reconciliation_required"); }
         finally
         {
-            Volatile.Write(ref _processingPulse, false);
-            _recovery.Changed -= Wake;
-            _lifecycle.PhaseChanged -= Wake;
+            Volatile.Write(ref _processing, false);
+            _recovery.Changed -= OnRecoveryChanged;
         }
-
-        void Wake() => _availability.Pulse();
     }
 
-    private async Task ProcessPulseAsync()
+    private async Task ProcessPendingAsync()
     {
-        while (_pulse.Reader.TryRead(out _)) { }
         while (!_stopping.IsCancellationRequested && FailureCode is null)
         {
-            var availability = _availability.Observe();
             var released = _resources.ObserveRelease();
             var drained = _lifecycle.ObserveWorkRelease();
-            _store.BeginPending();
-            if (_store.PendingOperationId is not { } operation)
+            var recovery = _recoveryChanged.Observe();
+            var ready = TakeReady();
+            if (ready is not null)
             {
-                if (!_candidates.HasPending()) break;
-                await Task.WhenAny(released, availability).WaitAsync(_stopping.Token).ConfigureAwait(false);
+                await RunCountdownAsync(ready).ConfigureAwait(false);
                 continue;
             }
-            if (_store.HasEnteredOrFinished) break;
-            if (!_store.IsReadyToPrepare())
-            {
-                await Task.WhenAny(drained, availability).WaitAsync(_stopping.Token).ConfigureAwait(false);
-                continue;
-            }
-            var pending = _candidates.ReadPending();
-            using var countdown = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token);
-            lock (_gate) { _countdown = countdown; _countdownOperation = operation; }
-            CompletionAuthorizationContext? authorizationContext = null;
-            try
-            {
-                CompletionActionGroup group;
-                try { group = CompletionActionPolicy.Combine(pending.Select(item => item.Intent).ToArray()); }
-                catch (InvalidOperationException error) when (error.Message == "completion_action_conflict")
-                {
-                    using var rejected = _store.Prepare(operation, CompletionActionStore.HostSubject, pending.Select(item => item.Intent).ToArray());
-                    break;
-                }
-                var context = authorizationContext = CompletionActionStore.Context(group, pending);
-                if (!await _authorization.RequestApprovalAsync(context, countdown.Token).ConfigureAwait(false))
-                { _store.RejectUnapproved(operation); break; }
-                using var prepared = _store.Prepare(operation, CompletionActionStore.HostSubject, pending.Select(item => item.Intent).ToArray());
-                if (prepared is null) break;
-                await ExecuteAsync(prepared, countdown.Token).ConfigureAwait(false);
-                if (prepared.Snapshot.Phase == CompletionEffectPhase.Unknown) ReportFailure("completion_native_outcome_unknown");
-            }
-            catch (OperationCanceledException) when (countdown.IsCancellationRequested) { }
-            finally
-            {
-                if (authorizationContext is not null) _authorization.Forget(authorizationContext);
-                lock (_gate) { _countdown = null; _countdownOperation = null; }
-            }
-            break;
+            lock (_gate) if (_pending.Count == 0 || _current is { Phase: CompletionEffectPhase.Accepted or CompletionEffectPhase.Unknown }) return;
+            await Task.WhenAny(released, drained, recovery).WaitAsync(_stopping.Token).ConfigureAwait(false);
         }
+    }
+
+    private void BeginDrain()
+    {
+        if (_drain is not null || _pending.Count == 0) return;
+        if (_lifecycle.Phase != HostLifecyclePhase.Running) { _pending.Clear(); return; }
+        var operationId = Guid.NewGuid();
+        using var root = _resources.TryAcquire(operationId,
+            [new("scheduling:state", ResourceClaimMode.Mutation), new("automation:definitions", ResourceClaimMode.Reference),
+                new("settings:host", ResourceClaimMode.Reference)]).Lease;
+        if (root is null) return;
+        _ = new StartupQueueStore(_lease.Instance, _database, _lease, _resources, TimeProvider.System).CommitUnderRoot(root);
+        _drain = _lifecycle.BeginCompletionDrain(operationId, false, false);
+        if (_drain is not null) _current = null;
+        else _pending.Clear();
+    }
+
+    private Countdown? TakeReady()
+    {
+        lock (_gate)
+        {
+            BeginDrain();
+            if (_pending.Count == 0 || _drain is not { } drain || !drain.TryReserve()) return null;
+            var sources = _pending.Values.OrderBy(item => item.Intent.RunId).ToArray();
+            _pending.Clear();
+            if (sources.Any(item => item.Intent.Action != sources[0].Intent.Action))
+            {
+                drain.Dispose(); _drain = null;
+                return null;
+            }
+            var group = CompletionActionPolicy.Combine(sources.Select(item => item.Intent).ToArray());
+            var context = CompletionAuthorizationContext.Create(group, sources);
+            return new(drain, context, _countdown = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token));
+        }
+    }
+
+    private async Task RunCountdownAsync(Countdown countdown)
+    {
+        var (drain, context, cancellation) = countdown;
+        using var lifetime = cancellation;
+        try
+        {
+            if (!await _authorization.RequestApprovalAsync(context, cancellation.Token).ConfigureAwait(false)) return;
+            var wait = context.Frozen.Action == AutomationCompletionAction.Exit ? TimeSpan.Zero : TimeSpan.FromSeconds(60);
+            var started = _clock.GetTimestamp();
+            var now = _clock.GetUtcNow();
+            lock (_gate)
+            {
+                if (_drain != drain || cancellation.IsCancellationRequested) return;
+                var snapshot = new CompletionActionSnapshot(drain.OperationId, HostSubject, context.Frozen,
+                    CompletionEffectPhase.Countdown, now, now + wait, null);
+                CompletionActionStartup.Save(_database, _lease, snapshot, insert: true);
+                _current = snapshot;
+            }
+            var remaining = wait - _clock.GetElapsedTime(started);
+            while (remaining > TimeSpan.Zero)
+            {
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining,
+                    _clock, cancellation.Token).ConfigureAwait(false);
+                remaining = wait - _clock.GetElapsedTime(started);
+            }
+            await Task.Run(() => Invoke(countdown), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally
+        {
+            _authorization.Forget(context);
+            lock (_gate)
+            {
+                if (_drain == drain) Cancel(drain.OperationId, force: true);
+                if (_countdown == cancellation) _countdown = null;
+            }
+        }
+    }
+
+    private void Invoke(Countdown countdown)
+    {
+        var (drain, context, cancellation) = countdown;
+        var entered = false;
+        CompletionNativeResult result;
+        try
+        {
+            result = _authorization.UseApproved(context, () =>
+            {
+                lock (_gate)
+                {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    if (_drain != drain || _current?.Phase != CompletionEffectPhase.Countdown) throw new IOException("completion_countdown_unbound");
+                    if (!drain.TryEnterEffect()) throw new IOException("completion_recovery_changed");
+                    try { SavePhase(CompletionEffectPhase.Entered, null); }
+                    catch { drain.ReleaseFinishedEffect(); throw; }
+                    entered = true;
+                }
+                if (context.Frozen.Action != AutomationCompletionAction.Exit) return _native.Invoke(context.Frozen.Action);
+                _hostExit.RequestExit();
+                return new CompletionNativeResult(CompletionNativeDisposition.Accepted, "completion_host_exit_requested");
+            });
+        }
+        catch (UnauthorizedAccessException) when (!entered) { return; }
+        catch when (entered) { result = new(CompletionNativeDisposition.Unknown, "completion_native_outcome_unknown"); }
+
+        lock (_gate)
+        {
+            var phase = result.Disposition switch
+            {
+                CompletionNativeDisposition.Accepted => CompletionEffectPhase.Accepted,
+                CompletionNativeDisposition.Rejected => CompletionEffectPhase.Failed,
+                _ => CompletionEffectPhase.Unknown
+            };
+            SavePhase(phase, result.ReasonCode);
+            if (phase == CompletionEffectPhase.Unknown) ReportFailure("completion_native_outcome_unknown");
+            else if (phase == CompletionEffectPhase.Failed || context.Frozen.Action == AutomationCompletionAction.Hibernate)
+            { drain.ReleaseFinishedEffect(); _drain = null; }
+            else if (context.Frozen.Action is AutomationCompletionAction.Shutdown or AutomationCompletionAction.Restart)
+                _hostExit.RequestExit();
+        }
+    }
+
+    private bool Cancel(Guid operationId, bool force)
+    {
+        if (_drain?.OperationId != operationId || _current is { Phase: not CompletionEffectPhase.Countdown }) return false;
+        if (!force && (_current is not { } current || !CompletionActionPolicy.CanCancel(current.Frozen.Action))) return false;
+        if (_current is not null) SavePhase(CompletionEffectPhase.Cancelled, "completion_cancelled");
+        _drain.Dispose();
+        _drain = null;
+        _pending.Clear();
+        _countdown?.Cancel();
+        return true;
+    }
+
+    private void SavePhase(CompletionEffectPhase phase, string? reason)
+    {
+        var snapshot = _current! with { Phase = phase, ReasonCode = reason };
+        CompletionActionStartup.Save(_database, _lease, snapshot, insert: false);
+        _current = snapshot;
     }
 
     private void ReportFailure(string reason)
     {
+        var hold = new RecoveryResourceHold(PendingOperationId ?? Guid.NewGuid(), "completion:state", reason);
+        var holds = _recovery.Current.ResourceHolds.Where(item => item.Owner == RecoveryHoldOwner.CompletionActions)
+            .Where(item => item.OperationId != hold.OperationId).Append(hold).ToArray();
+        _recovery.UpdateResourceHolds(RecoveryHoldOwner.CompletionActions, holds);
         FailureCode = reason;
-        var hold = new RecoveryResourceHold(_store.PendingOperationId ?? _failureOperation, "completion:state", reason);
-        var existing = _recovery.Current.ResourceHolds.Where(item => item.Owner == RecoveryHoldOwner.CompletionActions)
-            .Where(item => item.OperationId != hold.OperationId || item.ResourceKey != hold.ResourceKey).Append(hold).ToArray();
-        _recovery.UpdateResourceHolds(RecoveryHoldOwner.CompletionActions, existing);
     }
 
-    private static bool IsMetadataFailure(Exception error) => error is IOException or InvalidOperationException or JsonException or
-        SqliteException or UnauthorizedAccessException or ArgumentException or FormatException or OverflowException or KeyNotFoundException;
+    private void OnRecoveryChanged() => _recoveryChanged.Pulse();
+    private static bool IsStateFailure(Exception error) => error is IOException or InvalidOperationException or JsonException or
+        SqliteException or UnauthorizedAccessException or ArgumentException;
+
+    private sealed record Countdown(HostCompletionDrain Drain, CompletionAuthorizationContext Context, CancellationTokenSource Cancellation);
 }
