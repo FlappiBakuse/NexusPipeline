@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from release_provenance import positive, require
+from release_candidate import positive, require
 
 API_VERSION = "2026-03-10"
 

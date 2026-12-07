@@ -1,7 +1,7 @@
 from copy import deepcopy
 import unittest
 
-from release_provenance import POLICIES, bind_producer, resolve_candidate, verify_source
+from release_candidate import POLICIES, bind_producer, resolve_candidate, verify_source
 
 
 class ReleaseProvenanceTests(unittest.TestCase):

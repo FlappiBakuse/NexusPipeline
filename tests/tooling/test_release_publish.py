@@ -6,7 +6,7 @@ import zipfile
 
 from ci_fixture import GitFixture
 from release_candidate import extract, inventory, member_path, parse
-from release_publish import publish_host
+from release_check import publish_host
 
 
 class ReleaseService:

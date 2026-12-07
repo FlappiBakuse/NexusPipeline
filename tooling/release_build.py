@@ -15,7 +15,7 @@ from ci_build import external, package_plugins
 from ci_plan import plugins, source_identity
 from release_check import create_host, producer
 from release_github import GitHub
-from release_provenance import require, sha, verify_source
+from release_candidate import require, sha, verify_source
 from version_guard import emit as emit_versions, inspect as inspect_versions
 
 
