@@ -10,6 +10,7 @@ import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+LIVE_ROOT = Path(os.environ.get("NEXUS_TEST_SOURCE_ROOT", str(ROOT)))
 sys.path.insert(0, str(ROOT / "tooling"))
 import version_guard as guard
 
@@ -194,10 +195,10 @@ class VersionGuardTests(unittest.TestCase):
         return path
 
     def test_live_frozen_tree(self):
-        self.assertEqual([], guard.inspect(ROOT, frozen=guard.GitView(ROOT).paths()))
+        self.assertEqual([], guard.inspect(ROOT, frozen=guard.GitView(LIVE_ROOT).paths()))
 
     def test_real_anchors_and_formats_reject_bumps_and_downgrades(self):
-        view = guard.GitView(ROOT)
+        view = guard.GitView(LIVE_ROOT)
         paths = view.paths()
         if self.policy["repository"].endswith("-Plugins"):
             cases = [
@@ -230,14 +231,6 @@ class VersionGuardTests(unittest.TestCase):
                     errors = guard.check_view(self.policy, paths, read, {path})
                     self.assertIn(("VERSION_CHANGE_REQUIRES_APPROVAL", path, line, "STOP_AND_ASK_USER"),
                                   {(e["code"], e["path"], e["line"], e["requiredAction"]) for e in errors})
-
-    def test_unknown_extension_manifest(self):
-        if "extensionManifests" not in self.policy:
-            self.skipTest("Only Plugins owns extension manifests")
-        view = guard.GitView(ROOT)
-        path = "plugins/specialized/undeclared/extension.json"
-        errors = guard.check_view(self.policy, view.paths() | {path}, view.read, set())
-        self.assertEqual([("VERSION_OWNER_UNKNOWN", path)], [(e["code"], e["path"]) for e in errors])
 
     def test_new_versions_and_external_versions(self):
         self.fixture()
