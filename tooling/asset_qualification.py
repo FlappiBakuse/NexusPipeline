@@ -12,7 +12,7 @@ import uuid
 from binary_inputs import hash_file
 from desktop_bundle import require_no_links
 from product_assembly import ordered_inventory, owned_inventory
-from initial_extensions import records, from_assembly
+from product_assembly import records, from_assembly
 from source_snapshot import write_json
 import update_recipe
 

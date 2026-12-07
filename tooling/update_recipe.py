@@ -5,7 +5,7 @@ import re
 
 from application_manifest import ASAR, ENTRY, HELPER, HOST, LAUNCHER, MANIFEST, canonical, kind
 from desktop_bundle import safe_name
-from initial_extensions import valid_name
+from product_assembly import valid_name
 
 
 RECIPE = 'package-info/recipe.json'
