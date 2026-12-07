@@ -1,6 +1,6 @@
-using NexusPipeline.Platform.Maintenance;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Storage.Sqlite;
@@ -18,15 +18,14 @@ public static class ConfigurationRecoveryHolds
             {
                 var projection = index.Current;
                 if (index.TryUpdateHolds(RecoveryHoldOwner.ConfigurationOperations, projection.Revision,
-                        Read(database, payloadRoots, projection))) return;
+                        Read(database, projection))) return;
             }
             throw new IOException("configuration_holds_publication_conflict");
         }
         catch { index.BlockUnknown("configuration_holds_reconciliation_required"); throw; }
     }
 
-    private static IReadOnlyList<RecoveryResourceHold> Read(NexusStateDatabase database, PayloadApplyRoots? payloadRoots,
-        RecoveryProjection projection)
+    private static IReadOnlyList<RecoveryResourceHold> Read(NexusStateDatabase database, RecoveryProjection projection)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
@@ -41,8 +40,7 @@ public static class ConfigurationRecoveryHolds
         }
         if (groups.Count > 4096) throw new IOException("configuration_hold_inventory_limit");
         var holds = new Dictionary<(Guid Owner, string Key), RecoveryResourceHold>();
-        var registered = new List<RegisteredJournal>();
-        var claimsByJournal = new Dictionary<Guid, Dictionary<string, ResourceClaimMode>>();
+        var registered = new Dictionary<Guid, (RegisteredJournal Journal, Dictionary<string, ResourceClaimMode> Claims)>();
         var scoped = projection.Isolations.Where(item => item.CanOrdinaryExit)
             .ToLookup(item => item.JournalId, item => item.ResourceKey);
         foreach (var group in groups)
@@ -54,8 +52,7 @@ public static class ConfigurationRecoveryHolds
             foreach (var journalId in journals)
             {
                 var (journal, claims) = OperationRecoveryStore.ReadWithClaimsInside(connection, transaction, journalId);
-                registered.Add(journal);
-                claimsByJournal[journalId] = claims;
+                registered.TryAdd(journalId, (journal, claims));
                 if ((run || claims.Count > 0) && claims.Count != journal.ResourceKeys.Count)
                     throw new IOException("configuration_hold_claims_unbound");
                 foreach (var resource in journal.ResourceKeys)
@@ -71,8 +68,11 @@ public static class ConfigurationRecoveryHolds
         }
         if (registered.Count > 0)
         {
-            var instance = new InstanceRoot(new()).OpenExisting(database.RuntimeRoot);
-            JournalClaimInventory.VerifyScope(instance, database, new(), registered.DistinctBy(item => item.JournalId), payloadRoots, claimsByJournal);
+            var contracts = new ContractReader();
+            var instance = new InstanceRoot(contracts).OpenExisting(database.RuntimeRoot);
+            using var reads = new HistoryReadScope(instance, database, contracts, false);
+            foreach (var (journal, claims) in registered.Values)
+                ConfigurationJournalBinding.RequireResourceClaims(instance, contracts, journal, claims);
         }
         return holds.Values.ToArray();
     }

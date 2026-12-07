@@ -65,18 +65,7 @@ internal static class JournalClaimInventory
                 if (actual.Count != 0) throw new IOException("journal_resource_claim_kind_invalid");
                 return;
             }
-            var plan = new ConfigurationPlanCodec(instance, new(instance, contracts)).ReadStructure(
-                RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest));
-            var controlled = plan.Editor is not null || plan.Kind == JournalKind.ConfigExchange && plan.RunState is not null && plan.EditPolicy is not null && !plan.PhysicalClaims.IsDefaultOrEmpty;
-            var expected = !controlled ? new Dictionary<string, ResourceClaimMode>(StringComparer.Ordinal) :
-                journal.ResourceKeys.ToDictionary(key => key, key => key is "automation:definitions" or "runtime:payloads" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation, StringComparer.Ordinal);
-            foreach (var claim in plan.PhysicalClaims)
-            {
-                if (!expected.ContainsKey(claim.ResourceKey)) throw new IOException("configuration_physical_claims_unregistered");
-                expected[claim.ResourceKey] = claim.Mode;
-            }
-            if (expected.Count != actual.Count || expected.Any(item => !actual.TryGetValue(item.Key, out var mode) || mode != item.Value))
-                throw new IOException("journal_resource_claims_unbound");
+            ConfigurationJournalBinding.RequireResourceClaims(instance, contracts, journal, actual);
         }
     }
 

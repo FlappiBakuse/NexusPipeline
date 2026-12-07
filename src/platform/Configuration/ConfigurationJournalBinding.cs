@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Core.Configuration;
+using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
@@ -27,6 +28,29 @@ internal static class ConfigurationJournalBinding
         => ReadCore(instance, physical, contracts, database, opened, verifyContent: false, verifyOutputContent: verifyOutputContent);
 
     internal static bool HasSealedOutput(JournalDocument physical) => HasSealedOutput(physical.Root.GetProperty("participants"));
+
+    internal static void RequireResourceClaims(RuntimeInstance instance, ContractReader contracts, RegisteredJournal journal,
+        IReadOnlyDictionary<string, ResourceClaimMode> actual)
+    {
+        if (journal.Kind is not (JournalKind.ConfigEdit or JournalKind.ConfigExchange))
+            throw new IOException("journal_resource_claim_kind_invalid");
+        var plan = new ConfigurationPlanCodec(instance, new(instance, contracts)).ReadStructure(
+            RuntimePayloadStore.PlanReference(instance, journal.PlanPath, journal.PlanDigest));
+        var controlled = plan.Editor is not null || plan.Kind == JournalKind.ConfigExchange &&
+            plan.RunState is not null && plan.EditPolicy is not null && !plan.PhysicalClaims.IsDefaultOrEmpty;
+        var expected = controlled
+            ? journal.ResourceKeys.ToDictionary(key => key,
+                key => key is "automation:definitions" or "runtime:payloads" ? ResourceClaimMode.Reference : ResourceClaimMode.Mutation,
+                StringComparer.Ordinal)
+            : new Dictionary<string, ResourceClaimMode>(StringComparer.Ordinal);
+        foreach (var claim in plan.PhysicalClaims)
+        {
+            if (!expected.ContainsKey(claim.ResourceKey)) throw new IOException("configuration_physical_claims_unregistered");
+            expected[claim.ResourceKey] = claim.Mode;
+        }
+        if (expected.Count != actual.Count || expected.Any(item => !actual.TryGetValue(item.Key, out var mode) || mode != item.Value))
+            throw new IOException("journal_resource_claims_unbound");
+    }
 
     private static BoundConfigurationJournal ReadCore(RuntimeInstance instance, JournalDocument physical, ContractReader contracts, NexusStateDatabase database,
         ConfigurationPlanCodec.OpenedPlan? opened, bool verifyContent, bool verifyOutputContent)
