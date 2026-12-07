@@ -35,7 +35,7 @@ class ContractFingerprintTests(unittest.TestCase):
             "sharedDocuments": ["shared.schema.json"], "sharedFragments": ["shared.schema.json#/$defs/publicPart",
                 "shared.schema.json#/properties/businessOutcome"]})
         self.write("contracts/web-roots.json", {"format": "nexus.web.schema-roots", "version": 1,
-            "types": ["example.schema.json"], "runtime": ["example.schema.json"]})
+            "types": ["example.schema.json"]})
         for name, kind in (("sdk-public-api.json", "dotnet"), ("sdk-frontend-api.json", "frontend")):
             self.write("contracts/" + name, {"format": "nexus.sdk." + kind + "-public-api", "version": 1,
                 "assembly": "fixture-shape-only", "declarations": ["initial-declaration"]})

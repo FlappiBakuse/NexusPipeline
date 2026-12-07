@@ -126,8 +126,7 @@ def load_schemas(root):
             for path in sorted((root / "contracts/schemas").glob("*.schema.json"))}
 
 
-def protocol_outputs(schemas, selected, plugin_roots):
-    public = ProtocolGenerator(selected, plugin_roots)
+def protocol_outputs(schemas, public):
     outputs = public.generate(namespace=SDK_NAMESPACE, excluded=frozenset())
     internal = ProtocolGenerator(schemas, root_documents=None)
     outputs.update(internal.generate(HOST_NAMESPACE, set(public.definitions)))
@@ -166,8 +165,9 @@ def expected_outputs(root, shapes_only):
     schemas = load_schemas(root)
     exports = load_exports(root, schemas)
     selected = public_schemas(schemas, exports)
-    outputs = protocol_outputs(schemas, selected, exports["pluginRoots"])
-    outputs.update(web_outputs(root, schemas, ProtocolGenerator, SDK_NAMESPACE))
+    public = ProtocolGenerator(selected, exports["pluginRoots"])
+    outputs = protocol_outputs(schemas, public)
+    outputs.update(web_outputs(root, schemas, ProtocolGenerator, SDK_NAMESPACE, public.typescript))
     outputs.update(ui_outputs(root))
     if shapes_only:
         return outputs

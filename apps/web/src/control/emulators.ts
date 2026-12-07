@@ -1,30 +1,26 @@
-import { emulatorIdentification } from './automation';
-import { arrayValue, boundedInteger, enumValue, integerValue, objectValue, stringValue, type ControlClient } from './client';
+import type { ControlClient } from './client';
 import type { ControlEmulatorDiscover, EmulatorCatalogGroup, EmulatorCatalogIdentification } from './wire.generated';
 
 export type EmulatorVendor = EmulatorCatalogGroup['vendor'];
 export const emulatorVendors = ['mumu', 'ldplayer', 'bluestacks', 'adb'] as const;
 export type EmulatorStatus = 'online' | 'stopped' | 'unknown';
 
+type DiscoveredInstance = { vendor: EmulatorVendor; displayName: string; identification: EmulatorCatalogIdentification;
+  status: EmulatorStatus; port?: number | null };
+type Discovery = { catalogRevision: number; vendors: { vendor: EmulatorVendor; instances: DiscoveredInstance[];
+  diagnostics: { code: string }[] }[] };
+
 function discoveredEmulators(value: unknown, expected: number) {
-  const row = objectValue(value);
-  if (integerValue(row.catalogRevision) !== expected) throw new TypeError('emulator_discovery_unbound');
-  return arrayValue(row.vendors, value => {
-    const group = objectValue(value);
-    const vendor = enumValue(group.vendor, emulatorVendors);
-    const instances = arrayValue(group.instances, value => {
-      const instance = objectValue(value);
+  const { catalogRevision, vendors } = value as Discovery;
+  if (catalogRevision !== expected) throw new TypeError('emulator_discovery_unbound');
+  return vendors.map(({ vendor, instances, diagnostics }) => ({
+    vendor,
+    instances: instances.map(instance => {
       if (instance.vendor !== vendor) throw new TypeError('emulator_discovery_unbound');
-      return {
-        displayName: stringValue(instance.displayName),
-        identification: emulatorIdentification(instance.identification),
-        status: enumValue(instance.status, ['online', 'stopped', 'unknown'] as const),
-        port: instance.port == null ? undefined : boundedInteger(instance.port, 1, 65535)
-      };
-    });
-    const diagnostics = arrayValue(group.diagnostics, value => stringValue(objectValue(value).code));
-    return { vendor, instances, diagnostics };
-  });
+      return { ...instance, port: instance.port ?? undefined };
+    }),
+    diagnostics: diagnostics.map(({ code }) => code)
+  }));
 }
 
 export function discoverEmulators(client: ControlClient, revision: number, signal: AbortSignal) {

@@ -15,13 +15,5 @@
     "control-script-source.schema.json",
     "script-source.schema.json",
     "control-project-command.schema.json"
-  ],
-  "runtime": [
-    "automation-binding-policy.schema.json#/$defs/overrides",
-    "automation-bundle.schema.json",
-    "automation-relations.schema.json#/$defs/queue",
-    "automation-relations.schema.json#/$defs/user",
-    "automation-script.schema.json#/$defs/script",
-    "control-emulator-discover.schema.json"
   ]
 }

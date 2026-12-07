@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { pluginIndex, matchesPlugin, comparePlugins } from '../../apps/web/src/pages/plugin-catalog';
-import { extensionMetadata, metadataText, taskTitle } from '../../apps/web/src/control/extension-metadata';
+import { metadataText, taskTitle, type ExtensionMetadata } from '../../apps/web/src/control/extension-metadata';
 import { createLocalPlugins } from '../../apps/web/src/pages/local-plugins';
 import { ControlFailure } from '../../apps/web/src/control/client';
 import type { AppStore } from '../../apps/web/src/app/store';
@@ -9,10 +9,10 @@ export async function run(): Promise<string[]> {
   const fallback = pluginIndex(row);
   assert(matchesPlugin(fallback, 'jie tu gong ju'));
   assert(!matchesPlugin(fallback, 'j-q-l'));
-  const localized = extensionMetadata({ defaultLocale: 'zh-CN', displayName: '绝区零', gameName: '绝区零', summary: '任务',
+  const localized: ExtensionMetadata = { defaultLocale: 'zh-CN', displayName: '绝区零', gameName: '绝区零', summary: '任务',
     author: 'Example Author', tags: ['automation'], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z',
     locales: { 'zh-CN': { displayName: '绝区零', gameName: '绝区零', summary: '任务' },
-      'en-US': { displayName: 'Zenless Zone Zero', gameName: 'Zenless', summary: 'Tasks' } } })!;
+      'en-US': { displayName: 'Zenless Zone Zero', gameName: 'Zenless', summary: 'Tasks' } } };
   const sample = { extensionId: 'zzz', name: '绝区零', summary: '', kind: 'data-specialized', metadata: localized };
   const index = pluginIndex(sample), cases = ['search uses the row name when metadata is missing'];
   for (const query of ['绝区零', 'juequling', 'JQL', 'jue qu ling', 'jue-qu-ling', 'ZENLESS', 'ＺＥＮＬＥＳＳ', 'Example Author', 'automation']) {

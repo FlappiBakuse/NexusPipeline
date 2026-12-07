@@ -1,6 +1,5 @@
-import { arrayValue, integerValue, objectValue, stringValue } from './client';
 import type { ExtensionManifest } from './wire.generated';
-import { extensionMetadata, diagnosticLocales, type ExtensionMetadata } from './extension-metadata';
+import { type ExtensionMetadata } from './extension-metadata';
 
 export interface ExtensionState {
   extensionId: string;
@@ -50,30 +49,6 @@ export interface ExtensionDetails {
   metadata?: ExtensionMetadata;
   diagnosticLocales: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
-function booleanValue(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw new TypeError('extension_boolean_invalid');
-  return value;
-}
-function kind(value: unknown): ExtensionManifest['kind'] {
-  if (value !== 'managed-code' && value !== 'data-specialized') throw new TypeError('extension_kind_invalid');
-  return value;
-}
-export function extensionState(value: unknown): ExtensionState {
-  const row = objectValue(value);
-  return {
-    extensionId: stringValue(row.extensionId),
-    installedRevision: integerValue(row.installedRevision),
-    isInstalled: booleanValue(row.isInstalled),
-    desiredEnabled: booleanValue(row.desiredEnabled),
-    activationId: row.activationId == null ? null : stringValue(row.activationId),
-    unavailableReason: row.unavailableReason == null ? null : stringValue(row.unavailableReason),
-    ...(row.packageVersion == null ? {} : { packageVersion: stringValue(row.packageVersion) }),
-    ...(row.kind == null ? {} : { kind: kind(row.kind) }),
-    ...(row.artifactName == null ? {} : { artifactName: stringValue(row.artifactName) }),
-    ...(row.isUnofficial == null ? {} : { isUnofficial: booleanValue(row.isUnofficial) }),
-    capabilities: arrayValue(row.capabilities, stringValue), metadata: extensionMetadata(row.metadata)
-  };
-}
 export type ExtensionDirectory = { hasReleaseTrust: boolean; items: ExtensionState[] };
 
 export interface LocalExtensionCandidate {
@@ -100,96 +75,22 @@ export interface LocalExtensionSnapshot {
 }
 
 export function localExtensionSnapshot(value: unknown): LocalExtensionSnapshot {
-  const row = objectValue(value);
-  const items = arrayValue(row.items, (value): LocalExtensionCandidate => {
-    const item = objectValue(value);
-    const candidateId = stringValue(item.candidateId), discoveryId = stringValue(item.discoveryId);
-    const state = item.state;
-    if (!/^[a-f0-9]{64}$/i.test(candidateId) || !/^[a-f0-9]{64}$/i.test(discoveryId) ||
-      (state !== 'pendingApproval' && state !== 'pendingUpdate' && state !== 'awaitingVerification' && state !== 'unavailable'))
-      throw new TypeError('extension_local_candidate_invalid');
-    return {
-      candidateId, discoveryId, state, extensionId: stringValue(item.extensionId), name: stringValue(item.name),
-      summary: stringValue(item.summary), kind: kind(item.kind), packageVersion: stringValue(item.packageVersion),
-      ...(item.gameName == null ? {} : { gameName: stringValue(item.gameName) }),
-      minHostVersion: stringValue(item.minHostVersion), relativePath: stringValue(item.relativePath),
-      capabilities: arrayValue(item.capabilities, stringValue), reason: item.reason == null ? null : stringValue(item.reason)
-    };
-  });
-  if (items.length > 256 || new Set(items.map(item => item.candidateId)).size !== items.length)
-    throw new TypeError('extension_local_snapshot_invalid');
-  const notice = row.notice == null ? null : objectValue(row.notice);
-  const directoryRevision = integerValue(row.directoryRevision);
-  if (directoryRevision < 0) throw new TypeError('extension_local_snapshot_invalid');
-  return { items, scanning: booleanValue(row.scanning), directoryRevision, notice: notice && {
-    batchId: stringValue(notice.batchId), removed: arrayValue(notice.removed, stringValue),
-    waiting: arrayValue(notice.waiting, stringValue), installed: arrayValue(notice.installed, stringValue)
-  } };
+  const snapshot = value as LocalExtensionSnapshot;
+  return { ...snapshot, notice: snapshot.notice ?? null };
 }
 
-export function extensionList(value: unknown): ExtensionDirectory {
-  const row = objectValue(value);
-  const items = arrayValue(row.items, extensionState);
-  if (items.length > 256 || new Set(items.map((item) => item.extensionId)).size !== items.length)
-    throw new TypeError('extension_list_invalid');
-  return { hasReleaseTrust: booleanValue(row.hasReleaseTrust), items };
-}
-export function extensionCatalog(value: unknown): ExtensionCatalog | null {
-  if (value == null) return null;
-  const row = objectValue(value),
-    identity = objectValue(row.identity);
-  if (!['stable', 'develop'].includes(String(identity.channel)))
-    throw new TypeError('extension_channel_invalid');
-  return {
-    identity: {
-      channel: identity.channel as CatalogIdentity['channel'],
-      generationId: stringValue(identity.generationId),
-      sequence: integerValue(identity.sequence),
-      sha256: stringValue(identity.sha256)
-    },
-    publishedAt: stringValue(row.publishedAt),
-    entries: arrayValue(row.entries, (item) => {
-      const entry = objectValue(item);
-      return {
-        extensionId: stringValue(entry.extensionId),
-        artifactName: stringValue(entry.artifactName),
-        packageVersion: stringValue(entry.packageVersion),
-        kind: kind(entry.kind),
-        minHostVersion: stringValue(entry.minHostVersion),
-        sdkVersion: stringValue(entry.sdkVersion),
-        artifactUrl: stringValue(entry.artifactUrl),
-        artifactBytes: integerValue(entry.artifactBytes),
-        artifactSha256: stringValue(entry.artifactSha256),
-        manifestSha256: stringValue(entry.manifestSha256), metadata: extensionMetadata(entry.metadata)
-      };
-    })
-  };
-}
+export const extensionList = (value: unknown): ExtensionDirectory => value as ExtensionDirectory;
+export const extensionState = (value: unknown): ExtensionState => value as ExtensionState;
+export const extensionCatalog = (value: unknown): ExtensionCatalog | null => value == null ? null : value as ExtensionCatalog;
+
 export function extensionDetails(value: unknown, id: string): ExtensionDetails {
-  const row = objectValue(value),
-    manifest = objectValue(row.manifest),
-    documents = objectValue(row.documents);
-  if (
-    row.extensionId !== id ||
-    manifest.extensionId !== id ||
-    manifest.format !== 'nexus.extension.manifest' ||
-    manifest.version !== 1
-  )
+  const details = value as ExtensionDetails;
+  if (details.extensionId !== id || details.manifest.extensionId !== id)
     throw new TypeError('extension_details_unbound');
-  for (const field of ['displayName', 'artifactName', 'minHostVersion', 'packageVersion'])
-    stringValue(manifest[field]);
-  kind(manifest.kind);
-  return {
-    extensionId: id,
-    packageVersion: stringValue(row.packageVersion),
-    manifest: manifest as unknown as ExtensionManifest,
-    metadata: extensionMetadata(manifest.metadata),
-    diagnosticLocales: diagnosticLocales(row.diagnosticLocales),
-    documents: Object.fromEntries(Object.entries(documents).map(([name, text]) => [name, stringValue(text)])),
-    ...(row.installedRevision == null ? {} : { installedRevision: integerValue(row.installedRevision) }),
-    ...(row.artifactSha256 == null ? {} : { artifactSha256: stringValue(row.artifactSha256) })
-  };
+  return { ...details, metadata: details.manifest.metadata as ExtensionMetadata | undefined,
+    diagnosticLocales: details.diagnosticLocales ?? {} };
 }
+
 export function releaseDocument(
   details: ExtensionDetails | undefined,
   prefix: 'README' | 'CHANGELOG',

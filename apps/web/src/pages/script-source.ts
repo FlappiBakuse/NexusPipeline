@@ -1,7 +1,6 @@
 import type { AutomationStore } from '../app/store';
 import type { AutomationBundle, ScriptSource, ScriptSourceCandidate, ControlProjectCommand } from '../control/wire.generated';
 import { objectValue } from '../control/client';
-import { schemaAt, matchesSchema } from '../control/schema';
 import { createIdentity } from '../control/identity';
 import { argumentText, scriptPaths, scriptPathKey } from './script-paths';
 import type { AutomationAction } from './automation-editor';
@@ -10,13 +9,11 @@ type Script = AutomationBundle['scripts'][number];
 export const scriptSourceKey = (id: string): string => 'script-source/' + id;
 
 export function readSource(value: unknown, operationId: string, extensionId: string, root: string, revision: number): ScriptSource {
-  const result = objectValue(value), discovery = objectValue(result.discovery);
-  if (result.rootPath !== root || result.installedRevision !== revision ||
-      discovery.operationId !== operationId || discovery.extensionId !== extensionId || discovery.direction !== 'response' ||
-      !Array.isArray(discovery.candidates) || !Array.isArray(discovery.diagnostics) ||
-      !matchesSchema(discovery, schemaAt('script-source.schema.json', ''), 0))
+  const { discovery, rootPath, installedRevision } = value as { discovery: ScriptSource; rootPath: string; installedRevision: number };
+  if (rootPath !== root || installedRevision !== revision ||
+      discovery?.operationId !== operationId || discovery.extensionId !== extensionId || discovery.direction !== 'response')
     throw new TypeError('script_source_response_invalid');
-  return discovery as unknown as ScriptSource;
+  return discovery;
 }
 
 export function selectSource(store: AutomationStore, script: Script, row: ScriptSourceCandidate): Script {

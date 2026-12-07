@@ -5,7 +5,6 @@ import { ControlClient } from '../../apps/web/src/control/client';
 import type { InterfaceCategory } from '../../apps/web/src/control/interface';
 import { useSettingsView, useSettingsCategories } from '../../apps/web/src/pages/settings-view';
 import SettingsPage from '../../apps/web/src/pages/SettingsPage.vue';
-import { initialValue, schemaAt } from '../../apps/web/src/control/schema';
 import type { ControlHostSettingsValues } from '../../apps/web/src/control/wire.generated';
 import theme from '../../apps/web/src/styles/theme.css?inline';
 import uiTheme from '../../apps/web/src/ui/theme.css?inline';
@@ -81,7 +80,7 @@ export async function settingsCategoryContract(fixture: HTMLElement, check: (val
 async function wallpaperCardFrame(fixture: HTMLElement, check: (value: unknown, name: string) => void) {
   const store = createStore(new ControlClient(location.origin, globalThis.fetch.bind(globalThis)));
   store.state.capabilities = { instanceId: 'wallpaper-fixture', hostVersion: '0.18.0', capabilities: [] };
-  const values = initialValue(schemaAt('control-host-settings.schema.json#/properties/values', '')) as ControlHostSettingsValues;
+  const values = defaultHostSettings();
   store.state.settings = { saved: { revision: 1, values }, effective: values, restartReasons: [] };
   store.state.interface = { revision: 1, operationId: '', values: { theme: 'dark', locale: 'zh-CN',
     dashboardCards: [], pinnedSettings: [], collapsedSettings: [] } };
@@ -112,4 +111,43 @@ async function wallpaperCardFrame(fixture: HTMLElement, check: (value: unknown, 
     app.unmount(); mount.remove(); styles.remove(); store.dispose();
     if (previous === undefined) delete document.body.dataset.theme; else document.body.dataset.theme = previous;
   }
+}
+
+function defaultHostSettings(): ControlHostSettingsValues {
+  return {
+    autoStart: false,
+    desktop: {
+      mode: 'desktop',
+      minimizeToTray: false,
+      openOnStartup: false
+    },
+    service: {
+      webPort: 0,
+      allowRemoteAccess: false,
+      mcpEnabled: false,
+      mcpWriteEnabled: false,
+      mcpPort: 1024
+    },
+    historyRetentionDays: 1,
+    logLevel: 'debug',
+    locale: 'zhCn',
+    proxy: {
+      mode: 'none',
+      url: null,
+      userName: ''
+    },
+    updates: {
+      checkEnabled: false,
+      autoApplyEnabled: false,
+      pluginAutoUpdateEnabled: false,
+      channel: 'stable',
+      sourceUrl: null,
+      pluginSource: 'stable'
+    },
+    extensions: [],
+    automaticRetry: {
+      enabled: false,
+      backoffSeconds: 0
+    }
+  };
 }

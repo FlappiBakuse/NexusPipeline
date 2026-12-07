@@ -2,7 +2,7 @@ import { createApp, h, nextTick, ref } from 'vue';
 import type { UiElement } from '@nexuspipeline/extension-sdk';
 import { createStore } from '../../apps/web/src/app/store';
 import { ControlClient } from '../../apps/web/src/control/client';
-import { initialValue, schemaAt } from '../../apps/web/src/control/schema';
+import { newScriptDraft } from '../../apps/web/src/control/draft-defaults';
 import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
 import { scriptPaths } from '../../apps/web/src/pages/script-paths';
 import ScriptFields from '../../apps/web/src/pages/ScriptFields.vue';
@@ -20,7 +20,7 @@ export async function formReviewContract(): Promise<string[]> {
     return await new Promise<Response>(resolve => pending.push({ path: body.rootPath, resolve, signal: init?.signal ?? undefined }));
   }));
   store.state.capabilities = { instanceId: 'root-fixture', hostVersion: '0.18.0', capabilities: ['automation.read'] };
-  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as AutomationBundle['scripts'][number]);
+  const script = ref(newScriptDraft() as AutomationBundle['scripts'][number]);
   script.value.id = crypto.randomUUID(); script.value.kind = 'generic';
   const paths = scriptPaths(store, script.value);
   paths.root = ''; paths.executable = ''; paths.arguments = ''; paths.configuration = ''; paths.logs = '';

@@ -2,7 +2,6 @@
 import { onBeforeUnmount, ref } from 'vue';
 import type { AutomationStore } from '../app/store';
 import type { AutomationBundle } from '../control/wire.generated';
-import { automationBundle } from '../control/automation';
 import { BlobDownloads } from '../control/media-pool';
 import { t } from '../app/locale';
 
@@ -38,7 +37,7 @@ async function exportScript(): Promise<void> {
     const manifest = parts.get('bundle');
     if (!(manifest instanceof File) || parts.get('complete') !== '1') throw new Error('导出文件不完整。');
     const bundle: unknown = JSON.parse(await manifest.text());
-    const checked = automationBundle(bundle);
+    const checked = bundle as AutomationBundle;
     if (checked.exportKind !== 'scriptTemplate' || checked.scripts.length !== 1 || checked.scripts[0]?.id !== scriptId ||
         [...parts.keys()].length !== checked.attachments.length + 2)
       throw new Error('导出结果与脚本不匹配。');

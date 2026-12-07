@@ -18,7 +18,7 @@ class WebSchemaTests(unittest.TestCase):
         (self.root / "contracts").mkdir()
         (self.root / "contracts/web-roots.json").write_text(json.dumps({
             "format": "nexus.web.schema-roots", "version": 1,
-            "types": ["screen.schema.json"], "runtime": ["shared.schema.json#/$defs/choice"]}), encoding="utf-8")
+            "types": ["screen.schema.json"]}), encoding="utf-8")
         self.schemas = {
             "screen.schema.json": {"type": "object", "properties": {
                 "name": {"type": "string"}, "shared": {"$ref": "shared.schema.json#/$defs/item"}}},
@@ -52,7 +52,6 @@ class WebSchemaTests(unittest.TestCase):
         before = self.outputs()
         self.schemas["shared.schema.json"]["$defs"]["choice"]["enum"].append("three")
         after = self.outputs()
-        self.assertNotEqual(before["apps/web/src/control/schemas.generated.ts"], after["apps/web/src/control/schemas.generated.ts"])
         self.assertNotEqual(before["apps/web/src/control/wire.generated.ts"], after["apps/web/src/control/wire.generated.ts"])
 
     def test_rejects_missing(self):

@@ -2,7 +2,7 @@ import { createApp, h, nextTick, ref } from 'vue';
 import { createStore } from '../../apps/web/src/app/store';
 import { t } from '../../apps/web/src/app/locale';
 import { ControlClient } from '../../apps/web/src/control/client';
-import { initialValue, schemaAt } from '../../apps/web/src/control/schema';
+import { newScriptDraft } from '../../apps/web/src/control/draft-defaults';
 import ScriptSourceFields from '../../apps/web/src/pages/ScriptSourceFields.vue';
 import { scriptPaths } from '../../apps/web/src/pages/script-paths';
 import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
@@ -39,7 +39,7 @@ export async function scriptSourceContract(): Promise<string[]> {
     store.state.capabilities = { instanceId: 'source-fixture', hostVersion: '0.18.0',
       capabilities: mode === 'readonly' ? ['configuration.read', 'extensions.read']
         : ['configuration.read', 'extensions.read', 'automation.declare'] };
-    const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as Script);
+    const script = ref(newScriptDraft() as Script);
     script.value.id = crypto.randomUUID(); script.value.extensionId = 'maaend'; script.value.kind = 'specialized';
     const paths = scriptPaths(store, script.value); paths.root = 'D:/source-fixture'; paths.executable = '';
     const mount = document.createElement('div'); document.body.append(mount);
@@ -98,7 +98,7 @@ export async function scriptSourceContract(): Promise<string[]> {
     const store = createStore(client);
     store.state.capabilities = { instanceId: 'source-fixture', hostVersion: '0.18.0',
       capabilities: ['configuration.read', 'extensions.read', 'automation.declare'] };
-    const script = ref({ ...initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as Script,
+    const script = ref({ ...newScriptDraft() as Script,
       id: crypto.randomUUID(), extensionId: 'maaend', kind: 'specialized' } as Script);
     const paths = scriptPaths(store, script.value);
     paths.root = 'D:/source-fixture'; paths.executable = '';

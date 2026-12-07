@@ -7,15 +7,9 @@ export interface EventSnapshot {
   state: Record<string, unknown>;
 }
 export function eventSnapshot(value: unknown, expectedInstance?: string): EventSnapshot {
-  const row = objectValue(value);
-  const instanceId = stringValue(row.instanceId);
-  if (expectedInstance && instanceId !== expectedInstance) throw new Error('event_instance_changed');
-  return {
-    instanceId,
-    streamId: stringValue(row.streamId),
-    sequence: integerValue(row.sequence),
-    state: objectValue(row.state)
-  };
+  const snapshot = value as EventSnapshot;
+  if (expectedInstance && snapshot.instanceId !== expectedInstance) throw new Error('event_instance_changed');
+  return snapshot;
 }
 export class EventFeed {
   private owner: AbortController | undefined;

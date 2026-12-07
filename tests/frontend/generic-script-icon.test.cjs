@@ -54,7 +54,7 @@ function fixture(context, { kind = 'scripts', respond = icon, dimensions = [48, 
   };
   const loaded = new Map();
   const globals = {
-    AbortController, AbortSignal, Blob, Headers, URL: class extends URL {
+    AbortController, AbortSignal, Blob, Headers, Map, URL: class extends URL {
       static createObjectURL(blob) { assert.equal(blob.type, 'image/png'); return 'blob:script-' + urls.push(blob); }
       static revokeObjectURL(url) { revoked.push(url); }
     },
@@ -91,7 +91,7 @@ function fixture(context, { kind = 'scripts', respond = icon, dimensions = [48, 
   const queue = { id: 'queue', name: '队列', scriptIds: [id], completionAction: 'none' };
   const snapshot = { catalogRevision: 1, revisions: [{ kind: 'script', id, revision: 1 }],
     roots: [{ id: 'root', path: 'D:/Scripts/First' }],
-    bundle: { scripts: [script], queues: [queue], schedules: [], bindings: [] } };
+    bundle: { scripts: [script], queues: [queue], users: [], schedules: [], bindings: [] } };
   const access = { instanceId: 'first', capabilities: ['automation.read'] };
   const state = vue.reactive({ page: kind, automation: snapshot, capabilities: access });
   const store = { client, state, can: () => true, report: error => errors.push(error) };

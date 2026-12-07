@@ -1,10 +1,18 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
 
-test('tray drafts retain ordinary form state for the original instance and exclude protected values', async () => {
-  const { saveTrayDraft, restoreTrayDraft } = await import('../../apps/web/src/app/tray-drafts.ts');
-  const { EditorDraftStore } = await import('../../apps/web/src/app/editor-drafts.ts');
+test('tray drafts retain ordinary form state for the original instance and exclude protected values', () => {
+  const ts = require(process.env.NEXUS_FRONTEND_TYPESCRIPT);
+  const filename = path.resolve(__dirname, '../../apps/web/src/app/editor-drafts.ts');
+  const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const exports = {};
+  new Function('exports', compiled)(exports);
+  const { saveTrayDraft, restoreTrayDraft, EditorDraftStore } = exports;
   const instance = '10000000-0000-4000-8000-000000000000';
   const id = '20000000-0000-4000-8000-000000000000';
   const editor = 'automation/' + instance + '/users/users/' + id;

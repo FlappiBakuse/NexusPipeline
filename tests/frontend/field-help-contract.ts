@@ -6,7 +6,7 @@ import ScriptFields from '../../apps/web/src/pages/ScriptFields.vue';
 import NotificationSecretInput from '../../apps/web/src/pages/NotificationSecretInput.vue';
 import { createStore } from '../../apps/web/src/app/store';
 import { ControlClient } from '../../apps/web/src/control/client';
-import { initialValue, schemaAt } from '../../apps/web/src/control/schema';
+import { newScriptDraft } from '../../apps/web/src/control/draft-defaults';
 import { locale, t } from '../../apps/web/src/app/locale';
 import type { AutomationBundle } from '../../apps/web/src/control/wire.generated';
 
@@ -15,7 +15,7 @@ const helpText = '-1 表示不限制；正整数达到当天成功次数上限�
 
 export async function fieldHelpContract(fixture: HTMLElement, check: Check) {
   const store = createStore(new ControlClient(location.origin, async () => { throw Error('Unexpected help request'); }));
-  const script = ref(initialValue(schemaAt('automation-script.schema.json#/$defs/script', '')) as AutomationBundle['scripts'][number]);
+  const script = ref(newScriptDraft() as AutomationBundle['scripts'][number]);
   script.value.id = crypto.randomUUID();
   script.value.limits = { maximumAttempts: 3, stallTimeoutSeconds: 300, totalTimeoutSeconds: 7200 };
   store.state.capabilities = { instanceId: 'field-help', hostVersion: '0.18.0', capabilities: [] };

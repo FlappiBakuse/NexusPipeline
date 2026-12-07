@@ -1,7 +1,7 @@
 import { createIdentity } from '../control/identity';
 import { computed, ref, type Ref } from 'vue';
 import type { AutomationStore } from '../app/store';
-import { initialValue, schemaAt } from '../control/schema';
+import { newScriptDraft, newUserDraft, newQueueDraft } from '../control/draft-defaults';
 import type {
   AutomationBundle,
   ControlAutomationChange,
@@ -155,12 +155,8 @@ export class AutomationEditor {
 
   edit(row?: unknown, extensionId?: string): void {
     if (!this.catalog.value || this.session.saving || !this.current()) return;
-    const schema = schemaAt(
-      this.activeKind.value === 'scripts'
-        ? 'automation-script.schema.json#/$defs/script'
-        : 'automation-relations.schema.json#/$defs/' + this.activeKind.value.slice(0, -1), ''
-    );
-    const value = (row ? copyDraft(row) : initialValue(schema)) as AutomationDraft;
+    const newDraft = { scripts: newScriptDraft, users: newUserDraft, queues: newQueueDraft };
+    const value = (row ? copyDraft(row) : newDraft[this.activeKind.value]()) as AutomationDraft;
     if (!row) {
       const slot = this.activeKind.value === 'scripts' ? 'scripts/' + (extensionId || '') : this.activeKind.value;
       const slots = this.session.newDrafts ??= {};

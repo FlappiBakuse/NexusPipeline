@@ -50,16 +50,6 @@
       ]
     },
     {
-      "path": "apps/web/src/control/schemas.generated.ts",
-      "generator": "tooling/contract_codegen.py",
-      "verifyCommand": [
-        "python",
-        "-B",
-        "tooling/contract_codegen.py",
-        "--check"
-      ]
-    },
-    {
       "path": "apps/web/package-lock.json",
       "generator": "npm",
       "verifyCommand": [

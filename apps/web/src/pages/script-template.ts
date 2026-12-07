@@ -6,13 +6,22 @@ import type {
   ControlAutomationImport
 } from '../control/wire.generated';
 import { ControlFailure, objectValue } from '../control/client';
-import { matchesSchema, schemaAt } from '../control/schema';
 import { argumentText, type ScriptPaths } from './script-paths';
-import { automationBundle } from '../control/automation';
 import { copyDraft } from '../app/editor-drafts';
 
 type Script = AutomationBundle['scripts'][number];
 export const templateKey = (id: string): string => 'script-template/' + id;
+
+function scriptPathsReadable(script: Script): boolean {
+  const path = (value: Script['executable'] | undefined) =>
+    !!value && typeof value.rootId === 'string' && typeof value.relative === 'string';
+  return typeof script.name === 'string' && typeof script.rootId === 'string' && path(script.executable) &&
+    !!script.limits && !!script.judgement && Array.isArray(script.judgement.successKeywords) &&
+    Array.isArray(script.judgement.failureKeywords) && Array.isArray(script.adapterResources) &&
+    Array.isArray(script.arguments) && script.arguments.every(value => typeof value === 'string') &&
+    Array.isArray(script.configurationPaths) && script.configurationPaths.every(path) &&
+    Array.isArray(script.logPaths) && script.logPaths.every(path);
+}
 
 export async function loadTemplate(
   store: AutomationStore,
@@ -30,20 +39,14 @@ export async function loadTemplate(
   } catch {
     throw new Error('导入文件无法解析。');
   }
-  if (!matchesSchema(data, schemaAt('automation-bundle.schema.json', ''), 0))
-    throw new Error('请选择新版通用脚本模板。');
-  const bundle = automationBundle(data);
-  if (
-    bundle.exportKind !== 'scriptTemplate' ||
-    bundle.scripts.length !== 1 ||
-    bundle.scripts[0]?.kind !== 'generic' ||
-    bundle.users.length ||
-    bundle.bindings.length ||
-    bundle.queues.length ||
-    bundle.schedules.length
-  )
-    throw new Error('请选择新版通用脚本模板。');
-  const script = copyDraft(bundle.scripts[0]);
+  const bundle = data as AutomationBundle | null;
+  const source = bundle?.scripts?.[0];
+  if (bundle?.format !== 'nexus.automation.bundle' || bundle.version !== 1 || bundle.exportKind !== 'scriptTemplate' ||
+      !Array.isArray(bundle.scripts) || bundle.scripts.length !== 1 || source?.kind !== 'generic' ||
+      ![bundle.users, bundle.bindings, bundle.queues, bundle.schedules].every(rows => Array.isArray(rows) && !rows.length) ||
+      !Array.isArray(bundle.roots) || !Array.isArray(bundle.attachments) || !scriptPathsReadable(source))
+    throw new Error('????????????');
+  const script = copyDraft(source);
   const roots = store.state.automation?.roots || [];
   const absolute = (path: Script['executable'] | undefined): string => {
     if (!path) return '';

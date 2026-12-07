@@ -7,7 +7,7 @@ import type { AutomationStore } from '../app/store';
 import type { AutomationDraft } from '../control/automation';
 import type { AutomationBundle } from '../control/wire.generated';
 import { AutomationEditor, type EntityKind, type AutomationSession } from './automation-editor';
-import { initialValue, schemaAt } from '../control/schema';
+import { newBindingOverrides } from '../control/draft-defaults';
 import { createIdentity } from '../control/identity';
 import { invalidFieldMessage, validateForm } from '../components/form-validation';
 import BindingDetail from './BindingDetail.vue';
@@ -63,7 +63,7 @@ const presentation: ComputedRef<ReturnType<typeof draftPresentation>> = computed
   props.store.state.capabilities?.instanceId || '', activeKind.value, selected.value).child('host-form'),
   existing.value, (): boolean => props.model.edited || presentation.value.state.changed || !!props.session.pending));
 type BindingOverrides = NonNullable<AutomationBundle['users'][number]['bindingOverrides']>;
-const defaultBindingOverrides = initialValue(schemaAt('automation-binding-policy.schema.json#/$defs/overrides', '')) as BindingOverrides;
+const defaultBindingOverrides = newBindingOverrides() as BindingOverrides;
 const bindingOverrides = computed(() => (draft.value as AutomationBundle['users'][number]).bindingOverrides || defaultBindingOverrides);
 const scriptUnavailable = computed(() => props.model.unavailable);
 const specializedTitle = computed(() => props.scriptType && activeKind.value === 'scripts' ?

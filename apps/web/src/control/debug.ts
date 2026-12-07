@@ -1,4 +1,4 @@
-import { ControlFailure, booleanValue, enumValue, integerValue, objectValue, stringValue, type ControlClient } from './client';
+import { ControlFailure, type ControlClient } from './client';
 
 export const debugProfiles = ['off', 'empty', 'light', 'heavy'] as const;
 export const debugScenes = ['mid', 'retry', 'finish'] as const;
@@ -32,43 +32,7 @@ export type DebugState = { debugEnabled: false } | EnabledDebugState;
 export type DebugRestart = { instanceId: string; processId: number; profile: DebugProfile };
 
 const path = '/control/v1/debug';
-function count(value: unknown): number {
-  const result = integerValue(value);
-  if (result < 0) throw new TypeError('debug_count_invalid');
-  return result;
-}
-
-function debugBackup(value: unknown): DebugBackup {
-  const row = objectValue(value);
-  const createdAt = stringValue(row.createdAt);
-  if (!Number.isFinite(Date.parse(createdAt))) throw new TypeError('debug_backup_date_invalid');
-  return { createdAt, accountCount: count(row.accountCount), scriptCount: count(row.scriptCount),
-    bindingCount: count(row.bindingCount), historyCount: count(row.historyCount) };
-}
-
-function debugRunning(value: unknown): DebugRunning {
-  const row = objectValue(value);
-  if (booleanValue(row.enabled)) {
-    const runId = stringValue(row.runId);
-    if (!runId) throw new TypeError('debug_run_id_invalid');
-    return { enabled: true, scene: enumValue(row.scene, debugScenes), runId };
-  }
-  if (row.scene !== null || row.runId !== null) throw new TypeError('debug_running_state_invalid');
-  return { enabled: false, scene: null, runId: null };
-}
-
-export function debugState(value: unknown): DebugState {
-  const row = objectValue(value);
-  if (!booleanValue(row.debugEnabled)) return { debugEnabled: false };
-  const scale = row.historyScale;
-  if (scale !== 600 && scale !== 2000) throw new TypeError('debug_history_scale_invalid');
-  const hasRealBackup = booleanValue(row.hasRealBackup);
-  const backupSummary = row.backupSummary === null ? null : debugBackup(row.backupSummary);
-  if (hasRealBackup !== !!backupSummary) throw new TypeError('debug_backup_state_invalid');
-  return { debugEnabled: true, activeProfile: enumValue(row.activeProfile, debugProfiles), historyScale: scale,
-    seedMode: enumValue(row.seedMode, debugSeedModes), seed: count(row.seed), hasRealBackup, backupSummary,
-    runningSimulation: debugRunning(row.runningSimulation) };
-}
+export const debugState = (value: unknown): DebugState => value as DebugState;
 
 export function isDebugVisible(remote: boolean, state: DebugState | null | undefined): boolean {
   return !remote && state?.debugEnabled === true;
@@ -86,8 +50,8 @@ export function readDebugState(client: Pick<ControlClient, 'read'>, signal: Abor
 export function writeDebugProfile(client: ControlClient, expected: DebugRestart, selection: DebugProfileSelection,
   regenerate: boolean, signal: AbortSignal, observe: () => Promise<void>): Promise<void> {
   return client.restartWith(path + '/profile', { ...selection, regenerate }, value => {
-    const row = objectValue(value);
-    if (!stringValue(row.operationId) || row.instanceId !== expected.instanceId || row.targetProfile !== expected.profile)
+    const row = value as { operationId: string; instanceId: string; targetProfile: DebugProfile };
+    if (!row.operationId || row.instanceId !== expected.instanceId || row.targetProfile !== expected.profile)
       throw new TypeError('debug_profile_receipt_invalid');
     return row;
   }, signal, observe);
@@ -95,17 +59,15 @@ export function writeDebugProfile(client: ControlClient, expected: DebugRestart,
 
 export function writeDebugRunning(client: ControlClient, enabled: boolean, scene: DebugScene, signal: AbortSignal) {
   return client.write(path + '/running', { enabled, scene }, value => {
-    const row = objectValue(value), runningSimulation = debugRunning(row.runningSimulation);
+    const row = value as { runningSimulation: DebugRunning; executionRevision: number };
+    const { runningSimulation } = row;
     if (runningSimulation.enabled !== enabled || enabled && runningSimulation.scene !== scene)
       throw new TypeError('debug_running_receipt_invalid');
-    return { runningSimulation, executionRevision: count(row.executionRevision) };
+    return row;
   }, undefined, signal, 200);
 }
 
-function restartIdentity(value: unknown) {
-  const row = objectValue(value);
-  return { instanceId: stringValue(row.instanceId), processId: count(row.processId) };
-}
+const restartIdentity = (value: unknown) => value as Pick<DebugRestart, 'instanceId' | 'processId'>;
 
 function pause(interval: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
