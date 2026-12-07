@@ -7,6 +7,23 @@ PYTHON_GROUPS = {'tooling', 'host-boundary'}
 DATA_CLASSES = {'DateFilterTests', 'RecordStoreTests', 'RecordSummaryTests', 'RecordTimingTests'}
 DATA_ASSEMBLY = 'NexusPipeline.StorageDataTests'
 METHOD_FIXTURES = {
+    'NexusPipeline.StorageTests.BundledStartupTests.InstallsSignedDefaultOnFirstBoot': ('NexusPipeline.Host',),
+    'NexusPipeline.StorageTests.BundledStartupTests.RefreshesDevelopBundle': ('NexusPipeline.Host',),
+    'NexusPipeline.StorageTests.ActivationFailureTests.RecoversBackupOnStartup': (),
+    'NexusPipeline.StorageTests.ActivationFailureTests.RestoresFailedUpgrade': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.CatalogStoreTests.RejectsUncompletedAcceptance': (),
+    'NexusPipeline.StorageTests.ExtensionImageTests.CommitsReferences': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.ExtensionImageTests.RollsBackCapacity': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.ExtensionSchemaTests.PreservesUnknownDocuments': (),
+    'NexusPipeline.StorageTests.InstalledActivationTests.ReadsCommittedInstallationsAfterRestart': ('ManagedExtension',),
+    'NexusPipeline.StorageTests.OfflineRemovalTests.RemovesWithoutNetwork': (),
+    'NexusPipeline.StorageTests.PackageServiceTests.RequiresReleaseTrust': (),
+    'NexusPipeline.StorageTests.PackageServiceTests.RequiresSignedEntry': (),
+    'NexusPipeline.StorageTests.PackageServiceTests.UsesHostInventory': (),
+    'NexusPipeline.StorageTests.RuntimeLifecycleTests.StartsEmptyInventory': (),
+    'NexusPipeline.StorageTests.UpgradeRemoveTests.PreservesUpgradePreference': (),
+    'NexusPipeline.StorageTests.UpgradeRemoveTests.RefreshesDevelopVersions': (),
+    'NexusPipeline.StorageTests.UpgradeRemoveTests.RejectsStableReplacement': (),
     'NexusPipeline.StorageTests.CatalogStoreTests.SeparatesChannelFloors': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.FreezesTrustInputs': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
@@ -14,11 +31,7 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.CatalogTrustTests.SignsForConfiguredHost': (),
     'NexusPipeline.StorageTests.FeedStoreTests.RevertsFeedFailure': (),
     'NexusPipeline.StorageTests.FeedStoreTests.SeparatesWatermarkDomains': (),
-    'NexusPipeline.StorageTests.InstalledActivationTests.MatchesMovedDirectoryIdentity': (),
-    'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation': ('ManagedExtension',),
-    'NexusPipeline.StorageTests.InstalledActivationTests.RejectsRevokedKeys': ('ManagedExtension',),
     'NexusPipeline.StorageTests.InstallerExchangeTests.RecoversOwnedEntries': (),
-    'NexusPipeline.StorageTests.PayloadRecoveryTests.ReadsMovedNoEffectReceipt': (),
     'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation': ('NexusPipeline.Host',),
 }
 
