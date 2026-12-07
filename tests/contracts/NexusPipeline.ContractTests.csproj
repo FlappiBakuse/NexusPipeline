@@ -9,7 +9,6 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <ProjectReference Include="../../src/platform/NexusPipeline.Platform.csproj" />
-    <Compile Include="../../tooling/boundaries/PublicSdkSurface.cs" Link="SdkMetadata/PublicSdkSurface.cs" />
     <EmbeddedResource Include="Fixtures/*.json" LogicalName="Examples.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

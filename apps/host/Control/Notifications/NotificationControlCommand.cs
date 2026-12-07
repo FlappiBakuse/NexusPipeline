@@ -1,7 +1,9 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
+using static NexusPipeline.Platform.Serialization.ControlRequestJson;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Secrets;
 using NexusPipeline.Host.Control.Http;
@@ -11,12 +13,6 @@ namespace NexusPipeline.Host.Control.Notifications;
 
 internal sealed class NotificationControlCommand : IDisposable
 {
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, PropertyNameCaseInsensitive = false,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
-    };
     internal string Action { get; private init; } = "";
     internal Guid OperationId { get; private init; }
     internal long CatalogRevision { get; private init; }
@@ -36,46 +32,56 @@ internal sealed class NotificationControlCommand : IDisposable
 
     private static NotificationControlCommand ReadCore(JsonElement root)
     {
-        var action = Required(root, "action").GetString() ?? throw Invalid();
-        string[] specific = action switch
+        var body = ControlRequestJson.Read(root, Default.NotificationCommandBody);
+        Envelope(body.Format, body.Version, "notification-command");
+        Require(!root.EnumerateObject().Any(member => member.Value.ValueKind == JsonValueKind.Null) &&
+            IsUuid(body.OperationId) && ControlRequestJson.Revision(body.ExpectedCatalogRevision));
+        var hasSecrets = root.TryGetProperty("secrets", out var secrets);
+        var task = body.TaskId is not null && IsUuid(body.TaskId) && body.ExpectedTaskRevision is >= 0 and <= MaximumRevision;
+        var noTask = body.TaskId is null && body.ExpectedTaskRevision is null;
+        Require(body.Action switch
         {
-            "save" => new[] { "taskId", "expectedTaskRevision", "input", "secrets" },
-            "delete" or "test" => ["taskId", "expectedTaskRevision"],
-            "reorder" => ["order"], "limit" => ["maximum"],
-            _ => throw Invalid()
-        };
-        ControlRequestBody.RequireMembers(root, ["format", "version", "action", "operationId",
-            "expectedCatalogRevision", .. specific]);
-        if (Required(root, "format").GetString() != "nexus.control.notification-command" ||
-            Required(root, "version").GetInt32() != 1) throw Invalid();
+            "save" => task && body.Input is not null && body.Order is null && body.Maximum is null,
+            "delete" or "test" => task && body.Input is null && body.Order is null && body.Maximum is null && !hasSecrets,
+            "reorder" => noTask && body.Input is null && body.Order is not null && body.Maximum is null && !hasSecrets &&
+                ControlRequestValidation.ValidIds(body.Order, 0, 99),
+            "limit" => noTask && body.Input is null && body.Order is null && body.Maximum is >= 1 and <= 99 && !hasSecrets,
+            _ => false
+        });
         var result = new NotificationControlCommand
         {
-            Action = action, OperationId = ControlRequestBody.Uuid(Required(root, "operationId")),
-            CatalogRevision = Revision(Required(root, "expectedCatalogRevision")),
-            TaskId = specific.Contains("taskId") ? ControlRequestBody.Uuid(Required(root, "taskId")) : Guid.Empty,
-            TaskRevision = specific.Contains("expectedTaskRevision") ? Revision(Required(root, "expectedTaskRevision")) : 0,
-            Input = action == "save" ? InputValue(Required(root, "input")) : null,
-            Order = action == "reorder" ? OrderValue(Required(root, "order")) : [],
-            Maximum = action == "limit" ? Required(root, "maximum").GetInt32() : 0
+            Action = body.Action, OperationId = ControlRequestBody.Uuid(body.OperationId),
+            CatalogRevision = body.ExpectedCatalogRevision,
+            TaskId = body.TaskId is null ? Guid.Empty : ControlRequestBody.Uuid(body.TaskId),
+            TaskRevision = body.ExpectedTaskRevision ?? 0,
+            Input = body.Input is null ? null : InputValue(body.Input),
+            Order = body.Order?.Select(ControlRequestBody.Uuid).ToArray() ?? [],
+            Maximum = body.Maximum ?? 0
         };
         try
         {
-            if (action == "save" && root.TryGetProperty("secrets", out var edits)) result.ReadSecrets(edits);
+            if (hasSecrets) result.ReadSecrets(secrets);
             return result;
         }
         catch { result.Dispose(); throw; }
     }
 
-    private static NotificationTaskInput InputValue(JsonElement input)
+    private static NotificationTaskInput InputValue(ControlNotificationCommandInput value)
     {
-        ControlRequestBody.RequireMembers(input, "name", "remark", "kind", "isEnabled", "configuration");
-        foreach (var field in new[] { "name", "remark", "kind", "isEnabled", "configuration" }) _ = Required(input, field);
-        var config = Required(input, "configuration");
-        string[] fields = ["screenshotEnabled", "timeoutSeconds", "webhookKind", "webhookTemplate", "feishuAppId",
-            "slackChannelId", "smtpHost", "smtpPort", "smtpSecurity", "smtpUser", "smtpFrom", "smtpTo", "smtpSubjectPrefix"];
-        ControlRequestBody.RequireMembers(config, fields);
-        foreach (var field in fields) _ = Required(config, field);
-        return input.Deserialize<NotificationTaskInput>(Json) ?? throw Invalid();
+        var config = value.Configuration;
+        Require(Text(value.Name, 1, 64) && Text(value.Remark, 0, 512) && value.Kind is "smtp" or "webhook");
+        Require(config.TimeoutSeconds is >= 1 and <= 300 && config.SmtpPort is >= 1 and <= 65535 &&
+            config.WebhookKind is "feishu" or "wecom" or "slack" or "discord" or "generic" &&
+            config.SmtpSecurity is "auto" or "ssl" or "startTls" or "none");
+        Require(Text(config.WebhookTemplate, 0, 65536) && Text(config.FeishuAppId, 0, 1024) &&
+            Text(config.SlackChannelId, 0, 1024) && Text(config.SmtpHost, 0, 1024) &&
+            Text(config.SmtpUser, 0, 1024) && Text(config.SmtpFrom, 0, 1024) &&
+            Text(config.SmtpTo, 0, 4096) && Text(config.SmtpSubjectPrefix, 0, 1024));
+        return new(value.Name, value.Remark, Enum.Parse<NotificationTaskKind>(value.Kind, true), value.IsEnabled,
+            new(config.ScreenshotEnabled, (int)config.TimeoutSeconds, Enum.Parse<NotificationWebhookKind>(config.WebhookKind, true),
+                config.WebhookTemplate, config.FeishuAppId, config.SlackChannelId, config.SmtpHost, (int)config.SmtpPort,
+                Enum.Parse<NotificationSmtpSecurity>(config.SmtpSecurity, true), config.SmtpUser, config.SmtpFrom,
+                config.SmtpTo, config.SmtpSubjectPrefix));
     }
 
     private void ReadSecrets(JsonElement values)
@@ -117,11 +123,6 @@ internal sealed class NotificationControlCommand : IDisposable
         }
     }
 
-    private static Guid[] OrderValue(JsonElement value)
-    {
-        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 99) throw Invalid();
-        return value.EnumerateArray().Select(ControlRequestBody.Uuid).ToArray();
-    }
     private static long Revision(JsonElement value) =>
         value.TryGetInt64(out var revision) && revision is >= 0 and <= NotificationTaskPolicy.MaximumRevision ? revision : throw Invalid();
     private static JsonElement Required(JsonElement value, string name) =>

@@ -14,9 +14,21 @@ using NexusPipeline.Platform.Configuration;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class NativeConfigurationControl(ControlAuthentication authority, NativeEditorService service,
-    BindingEditorService bindings, ConfigurationEditController edits, ContractReader contracts)
+internal sealed class NativeConfigurationControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly NativeEditorService service;
+    private readonly BindingEditorService bindings;
+    private readonly ConfigurationEditController edits;
+
+    internal NativeConfigurationControl(ControlAuthentication authority, NativeEditorService service,
+    BindingEditorService bindings, ConfigurationEditController edits, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.service = service;
+        this.bindings = bindings;
+        this.edits = edits;
+    }
     private readonly MemoryCache _receipts = new(new MemoryCacheOptions { SizeLimit = 256 });
 
     internal void Map(WebApplication app)
@@ -31,16 +43,11 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
         app.MapPost("/control/v1/configuration/editor/begin", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-native-editor.schema.json");
-            var root = body.Root;
-            var selection = new GenericEditorSelection(ControlRequestBody.Uuid(root.GetProperty("sessionId")),
-                ControlRequestBody.Uuid(root.GetProperty("bindingId")), root.GetProperty("expectedBindingRevision").GetInt64(),
-                root.GetProperty("expectedScriptRevision").GetInt64(), ControlRequestBody.Uuid(root.GetProperty("editorRootId")),
-                root.GetProperty("expectedEditorRootRevision").GetInt64(), root.GetProperty("editorRelativePath").GetString()!,
-                root.GetProperty("arguments").EnumerateArray().Select(item => item.GetString()!).ToImmutableArray(),
-                root.GetProperty("resources").EnumerateArray().Select(item => new GenericEditorResource(
-                    item.GetProperty("resourceId").GetString()!, item.GetProperty("expectedRevision").GetInt64())).ToImmutableArray());
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlNativeEditor)).Validate();
+            var selection = new GenericEditorSelection(ControlRequestBody.Uuid(body.SessionId), ControlRequestBody.Uuid(body.BindingId),
+                body.ExpectedBindingRevision, body.ExpectedScriptRevision, ControlRequestBody.Uuid(body.EditorRootId),
+                body.ExpectedEditorRootRevision, body.EditorRelativePath, body.Arguments.ToImmutableArray(),
+                body.Resources.Select(item => new GenericEditorResource(item.ResourceId, item.ExpectedRevision)).ToImmutableArray());
             request.Require(ControlCapability.NativeConfigurationOpen);
             return Results.Json(Public(await service.BeginAsync(request.SubjectId, selection, DateTimeOffset.UtcNow)), NotificationUseCases.Json);
         });
@@ -87,9 +94,9 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             if (action is not ("save" or "cancel")) throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, ControlCapability.NativeConfigurationOpen); Query(context);
             using var body = await ControlRequestBody.ReadAsync(context, 4096);
-            body.RequireSchema(contracts, "control-native-editor-finish.schema.json");
-            var operation = ControlRequestBody.Uuid(body.Root.GetProperty("operationId"));
-            var revision = body.Root.GetProperty("expectedSessionRevision").GetInt64();
+            var finish = ControlRequestJson.Read(body.Root, ControlRequestJson.Default.NativeEditorFinishBody).Validate();
+            var operation = ControlRequestBody.Uuid(finish.OperationId);
+            var revision = finish.ExpectedSessionRevision;
             var id = ControlQueryValues.Id(sessionId);
             request.Require(ControlCapability.NativeConfigurationOpen);
             if (action == "cancel")
@@ -126,7 +133,7 @@ internal sealed class NativeConfigurationControl(ControlAuthentication authority
             var revision = Revision(original, "expectedSessionRevision");
             if (action == "save") ControlRequestBody.RequireMembers(original, "operationId", "expectedSessionRevision", "candidateId");
             if (action == "resume") ControlRequestBody.RequireMembers(original, "nextSessionId", "expectedSessionRevision");
-            if (action == "cancel") contracts.RequireParsedSchema(original, "control-native-editor-finish.schema.json");
+            if (action == "cancel") ControlRequestJson.Read(original, ControlRequestJson.Default.NativeEditorFinishBody).Validate();
             if (Identity(original, action == "resume" ? "nextSessionId" : "operationId") != id || id == session)
                 throw new OperationConflictException();
             result = ReadReceipt(request, action, id, session, original) ?? ReadFinish(request.SubjectId, action, id, session, revision,

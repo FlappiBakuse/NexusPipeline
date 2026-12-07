@@ -44,11 +44,9 @@ internal sealed class ExtensionUseCases(IExtensionPackages packages, NexusPipeli
             ?? throw new ControlRequestException(400, "extension_request_invalid");
         return packages.ApplyAsync(ControlRequestBody.Uuid(body.GetProperty("operationId")), request.SubjectId, command, CancellationToken.None);
     }
-    internal Task<ExtensionRuntimeState> ReconcileAsync(AuthenticatedControlRequest request, JsonElement body)
+    internal Task<ExtensionRuntimeState> ReconcileAsync(AuthenticatedControlRequest request, ExtensionRuntimeSelection selection)
     {
         request.Require(ControlCapability.ExtensionsWrite);
-        var selection = body.Deserialize<ExtensionRuntimeSelection>(Json)
-            ?? throw new ControlRequestException(400, "extension_request_invalid");
         return runtime.ReconcileAsync(selection, hostStopping);
     }
 }

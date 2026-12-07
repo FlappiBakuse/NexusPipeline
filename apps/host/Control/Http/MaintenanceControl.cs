@@ -5,13 +5,21 @@ using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Maintenance;
 using System.Runtime.Versioning;
-using System.Text.Json;
+using NexusPipeline.Platform.Serialization.Protocol;
 
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpdateService updates, ContractReader contracts)
+internal sealed class HostUpdateControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly HostUpdateService updates;
+
+    internal HostUpdateControl(ControlAuthentication authority, HostUpdateService updates, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.updates = updates;
+    }
     internal void Map(WebApplication app)
     {
         app.MapGet("/control/v1/maintenance/feed/{channel}", (HttpContext context, string channel) =>
@@ -34,25 +42,22 @@ internal sealed class HostUpdateControl(ControlAuthentication authority, HostUpd
         {
             var request = authority.Require(context, ControlCapability.MaintenanceWrite); Query(context);
             HostMaintenanceController.RequireProductUpdates();
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-maintenance-prepare.schema.json");
-            return Results.Json(await updates.PrepareAsync(Parse(body.Root, request.SubjectId), context.RequestAborted, null),
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlMaintenancePrepare)).Validate();
+            return Results.Json(await updates.PrepareAsync(Parse(body, request.SubjectId), context.RequestAborted, null),
                 NotificationUseCases.Json, statusCode: 202);
         });
     }
 
-    private static HostUpdateRequest Parse(JsonElement value, string subject)
-    {
-        var feed = value.GetProperty("feed"); var window = value.GetProperty("window");
-        return new(ControlRequestBody.Uuid(value.GetProperty("operationId")), subject,
-            new(Channel(feed.GetProperty("channel").GetString()!), feed.GetProperty("sequence").GetInt64(), feed.GetProperty("sha256").GetString()!),
-            value.GetProperty("hostVersion").GetString()!, value.GetProperty("timing").GetString() switch
-            { "now" => HostUpdateTiming.Now, "nextStartup" => HostUpdateTiming.NextStartup, "whenIdle" => HostUpdateTiming.WhenIdle, _ => throw Invalid() },
-            new(window.GetProperty("mode").GetString() switch
+    private static HostUpdateRequest Parse(ControlMaintenancePrepare value, string subject) =>
+        new(ControlRequestBody.Uuid(value.OperationId), subject,
+            new(Channel(value.Feed.Channel), value.Feed.Sequence, value.Feed.Sha256),
+            value.HostVersion, value.Timing switch
+            { "now" => HostUpdateTiming.Now, "nextStartup" => HostUpdateTiming.NextStartup,
+                "whenIdle" => HostUpdateTiming.WhenIdle, _ => throw Invalid() },
+            new(value.Window.Mode switch
             { "desktop" => UpdateWindowMode.Desktop, "browser" => UpdateWindowMode.Browser,
                 "headless" => UpdateWindowMode.Headless, _ => throw Invalid() },
-                window.GetProperty("visible").GetBoolean(), window.GetProperty("route").GetString()!));
-    }
+                value.Window.Visible, value.Window.Route));
 
     private static HostUpdateChannel Channel(string value) => value switch
     { "stable" => HostUpdateChannel.Stable, "prerelease" => HostUpdateChannel.Prerelease, _ => throw Invalid() };

@@ -15,9 +15,23 @@ using NexusPipeline.Platform.Configuration;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ProjectFrontendControl(Guid instanceId, ControlAuthentication authority, ExtensionFrontendControl frontends,
-    ProjectUseCases projects, ContractReader contracts, BindingDrafts drafts)
+internal sealed class ProjectFrontendControl
 {
+    private readonly Guid instanceId;
+    private readonly ControlAuthentication authority;
+    private readonly ExtensionFrontendControl frontends;
+    private readonly ProjectUseCases projects;
+    private readonly BindingDrafts drafts;
+
+    internal ProjectFrontendControl(Guid instanceId, ControlAuthentication authority, ExtensionFrontendControl frontends,
+    ProjectUseCases projects, ContractReader contracts, BindingDrafts drafts)
+    {
+        this.instanceId = instanceId;
+        this.authority = authority;
+        this.frontends = frontends;
+        this.projects = projects;
+        this.drafts = drafts;
+    }
     internal void Map(WebApplication app)
     {
         app.MapPost("/control/v1/extensions/{extensionId}/frontend/{activationId}/project/{action}",
@@ -32,7 +46,7 @@ internal sealed class ProjectFrontendControl(Guid instanceId, ControlAuthenticat
             var frontend = frontends.Current(extensionId, activationId);
             new ControlQueryValues(context.Request.Query).Validate(256);
             using var body = await ControlRequestBody.ReadAsync(context, 131072);
-            body.RequireSchema(contracts, "control-project-surface.schema.json");
+            ControlRequestJson.Read(body.Root, ControlRequestJson.Default.ControlProjectSurface).Validate();
             var surface = body.Root.GetProperty("context");
             if (ControlRequestBody.Uuid(surface.GetProperty("instanceId")) != instanceId)
                 throw new UnauthorizedAccessException("project_frontend_instance_unbound");

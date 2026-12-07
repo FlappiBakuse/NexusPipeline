@@ -10,9 +10,19 @@ using System.Text.Json;
 namespace NexusPipeline.Host.Control.Configuration;
 
 [SupportedOSPlatform("windows")]
-internal sealed class ProjectUseCases(ProjectCompilationService compilation, ProjectPreviewService previews, ContractReader contracts,
-    ScriptProjectService? scripts)
+internal sealed class ProjectUseCases
 {
+    private readonly ProjectCompilationService compilation;
+    private readonly ProjectPreviewService previews;
+    private readonly ScriptProjectService? scripts;
+
+    internal ProjectUseCases(ProjectCompilationService compilation, ProjectPreviewService previews, ContractReader contracts,
+    ScriptProjectService? scripts)
+    {
+        this.compilation = compilation;
+        this.previews = previews;
+        this.scripts = scripts;
+    }
     internal readonly struct Command
     {
         private Command(string action, JsonElement body, bool validated) { Action = action; Body = body; IsValidated = validated; }
@@ -22,15 +32,16 @@ internal sealed class ProjectUseCases(ProjectCompilationService compilation, Pro
 
         internal static Command Borrow(string action, JsonElement body) => new(action, body, false);
 
-        internal static Command Read(ContractReader contracts, string action, JsonElement body)
+        internal static Command Read(string action, JsonElement body)
         {
-            contracts.RequireParsedSchema(body, "control-project-command.schema.json");
-            if (body.GetProperty("action").GetString() != action) throw new ControlRequestException(400, "project_action_mismatch");
+            var command = ControlRequestJson.Read(body, ControlRequestJson.Default.ProjectCommandBody);
+            command.Validate(body);
+            if (command.Action != action) throw new ControlRequestException(400, "project_action_mismatch");
             return new(action, body, true);
         }
     }
 
-    internal Command Validate(string action, JsonElement body) => Command.Read(contracts, action, body);
+    internal Command Validate(string action, JsonElement body) => Command.Read(action, body);
 
     internal async ValueTask<object> ExecuteAsync(AuthenticatedControlRequest request, Command command, CancellationToken cancellation,
         Action? requireOwner, string? previewSubject, CancellationToken ownerLifetime,

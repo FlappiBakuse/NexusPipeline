@@ -8,8 +8,16 @@ using NexusPipeline.Platform.Serialization;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AutomationExchangeControl(ControlAuthentication authority, ExchangeUseCases exchange, ContractReader contracts)
+internal sealed class AutomationExchangeControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly ExchangeUseCases exchange;
+
+    internal AutomationExchangeControl(ControlAuthentication authority, ExchangeUseCases exchange, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.exchange = exchange;
+    }
     internal void Map(WebApplication app)
     {
         app.MapGet("/control/v1/automation/import/result/{operationId}", (HttpContext context, string operationId) =>
@@ -24,10 +32,9 @@ internal sealed class AutomationExchangeControl(ControlAuthentication authority,
             if (action is not ("preview" or "apply")) throw new ControlRequestException(404, "control_not_found");
             var request = authority.Require(context, ControlCapability.AutomationExchange);
             Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-automation-import.schema.json");
-            if (body.Root.GetProperty("action").GetString() != action) throw new ControlRequestException(400, "request_action_invalid");
-            var result = exchange.Import(request, action, body.Root);
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.AutomationImportBody)).Validate();
+            if (body.Action != action) throw new ControlRequestException(400, "request_action_invalid");
+            var result = exchange.Import(request, action, body);
             return action == "apply" ? Results.Json(result, NotificationUseCases.Json, statusCode: 202)
                 : Results.Json(result, NotificationUseCases.Json);
         });

@@ -2,19 +2,27 @@ using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Settings;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Host.Control.Settings;
+using System.Collections.Immutable;
 using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Platform.Settings;
 using System.Runtime.Versioning;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Host.Control.Http
 {
     [SupportedOSPlatform("windows")]
-    internal sealed class HostSettingsControl(ControlAuthentication authority, SettingsUseCases settings, ContractReader contracts)
+    internal sealed class HostSettingsControl
     {
+        private readonly ControlAuthentication authority;
+        private readonly SettingsUseCases settings;
+
+        internal HostSettingsControl(ControlAuthentication authority, SettingsUseCases settings, ContractReader contracts)
+        {
+            this.authority = authority;
+            this.settings = settings;
+        }
         internal void Map(WebApplication app)
         {
             app.MapGet("/control/v1/settings", (HttpContext context) =>
@@ -29,9 +37,8 @@ namespace NexusPipeline.Host.Control.Http
             app.MapPost("/control/v1/settings", async (HttpContext context) =>
             {
                 var request = authority.Require(context, ControlCapability.SettingsWrite); NoQuery(context);
-                using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-                body.RequireSchema(contracts, "control-host-settings.schema.json");
-                var saved = await settings.SaveAsync(request, body.Root, context.RequestAborted);
+                var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlHostSettings)).Validate();
+                var saved = await settings.SaveAsync(request, body, context.RequestAborted);
                 app.Logger.LogInformation("Host settings saved");
                 return Results.Json(saved, NotificationUseCases.Json);
             });
@@ -41,8 +48,16 @@ namespace NexusPipeline.Host.Control.Http
     }
 
     [SupportedOSPlatform("windows")]
-    internal sealed class InterfaceControl(ControlAuthentication authority, InterfacePreferences preferences, ContractReader contracts)
+    internal sealed class InterfaceControl
     {
+        private readonly ControlAuthentication authority;
+        private readonly InterfacePreferences preferences;
+
+        internal InterfaceControl(ControlAuthentication authority, InterfacePreferences preferences, ContractReader contracts)
+        {
+            this.authority = authority;
+            this.preferences = preferences;
+        }
         internal void Map(WebApplication app)
         {
             app.MapGet("/control/v1/settings/interface", (HttpContext context) =>
@@ -53,21 +68,17 @@ namespace NexusPipeline.Host.Control.Http
             app.MapPost("/control/v1/settings/interface/change", async (HttpContext context) =>
             {
                 var request = authority.Require(context, ControlCapability.SettingsWrite); NoQuery(context);
-                using var body = await ControlRequestBody.ReadAsync(context, 16384);
-                body.RequireSchema(contracts, "control-interface-change.schema.json");
-                var root = body.Root; var values = root.GetProperty("values");
-                var operation = ControlRequestBody.Uuid(root.GetProperty("operationId"));
+                var body = (await ControlRequestBody.ReadAsync(context, 16384, ControlRequestJson.Default.ControlInterfaceChange)).Validate();
+                var values = body.Values;
+                var operation = ControlRequestBody.Uuid(body.OperationId);
                 try
                 {
-                    var saved = preferences.Save(operation, request.SubjectId, root.GetProperty("expectedRevision").GetInt64(),
-                        new(values.GetProperty("theme").GetString()!,
-                            Strings("dashboardCards"), Strings("pinnedSettings"), Strings("collapsedSettings"),
-                            values.GetProperty("locale").GetString()!,
-                            values.TryGetProperty("dashboardAvailableCards", out _) ? Strings("dashboardAvailableCards") : null));
+                    var saved = preferences.Save(operation, request.SubjectId, body.ExpectedRevision,
+                        new(values.Theme, values.DashboardCards.ToArray(), values.PinnedSettings.ToArray(),
+                            values.CollapsedSettings.ToArray(), values.Locale, values.DashboardAvailableCards?.ToArray()));
                     return Results.Json(saved, NotificationUseCases.Json);
                 }
                 catch (InterfaceConflictException) { return ControlErrors.Result(409, "interface_revision_conflict", operation); }
-                string[] Strings(string name) => values.GetProperty(name).EnumerateArray().Select(value => value.GetString()!).ToArray();
             });
         }
         private static void NoQuery(HttpContext context)
@@ -75,8 +86,16 @@ namespace NexusPipeline.Host.Control.Http
     }
 
     [SupportedOSPlatform("windows")]
-    internal sealed class ServiceSettingsControl(ControlAuthentication authority, HostSettingsService service, ContractReader contracts)
+    internal sealed class ServiceSettingsControl
     {
+        private readonly ControlAuthentication authority;
+        private readonly HostSettingsService service;
+
+        internal ServiceSettingsControl(ControlAuthentication authority, HostSettingsService service, ContractReader contracts)
+        {
+            this.authority = authority;
+            this.service = service;
+        }
         internal void Map(WebApplication app)
         {
             app.MapGet("/control/v1/settings/service", (HttpContext context) =>
@@ -88,15 +107,12 @@ namespace NexusPipeline.Host.Control.Http
             app.MapPost("/control/v1/settings/service", async (HttpContext context) =>
             {
                 var request = authority.Require(context, ControlCapability.SettingsWrite); NoQuery(context);
-                using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-                body.RequireSchema(contracts, "control-service-settings.schema.json");
-                var root = body.Root;
-                var operation = ControlRequestBody.Uuid(root.GetProperty("operationId"));
-                var revision = root.GetProperty("expectedRevision").GetInt64();
-                var item = root.GetProperty("service");
-                var candidate = new ServicePreferences(item.GetProperty("webPort").GetInt32(),
-                    item.GetProperty("allowRemoteAccess").GetBoolean(), item.GetProperty("mcpEnabled").GetBoolean(),
-                    item.GetProperty("mcpWriteEnabled").GetBoolean(), item.GetProperty("mcpPort").GetInt32());
+                var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlServiceSettings)).Validate();
+                var operation = ControlRequestBody.Uuid(body.OperationId);
+                var revision = body.ExpectedRevision;
+                var item = body.Service;
+                var candidate = new ServicePreferences((int)item.WebPort, item.AllowRemoteAccess, item.McpEnabled,
+                    item.McpWriteEnabled, (int)item.McpPort);
                 request.Require(ControlCapability.SettingsWrite);
                 var saved = service.SaveService(operation, request.SubjectId, revision, candidate, DateTimeOffset.UtcNow);
                 return Results.Json(new { saved.OperationId, saved.IsNew, saved = new
@@ -116,24 +132,31 @@ namespace NexusPipeline.Host.Control.Settings
     [SupportedOSPlatform("windows")]
     internal sealed class SettingsUseCases(HostSettingsService settings)
     {
-        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-        {
-            PropertyNameCaseInsensitive = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, false) }
-        };
         internal SettingsRuntimeSnapshot Read(AuthenticatedControlRequest request, bool refreshStartup)
         {
             request.Require(ControlCapability.SettingsRead);
             return refreshStartup ? settings.RefreshStartupRegistration() : settings.Read();
         }
-        internal Task<SettingsSaveResult> SaveAsync(AuthenticatedControlRequest request, JsonElement root, CancellationToken cancellation)
+        internal Task<SettingsSaveResult> SaveAsync(AuthenticatedControlRequest request, ControlHostSettings body, CancellationToken cancellation)
         {
             request.Require(ControlCapability.SettingsWrite);
-            var operationId = ControlRequestBody.Uuid(root.GetProperty("operationId"));
-            var values = root.GetProperty("values").Deserialize<HostSettings>(Json)
-                ?? throw new ControlRequestException(400, "settings_invalid");
+            var operationId = ControlRequestBody.Uuid(body.OperationId);
+            var value = body.Values;
+            var service = value.Service;
+            var values = new HostSettings(value.AutoStart,
+                new(Enum.Parse<DesktopMode>(value.Desktop.Mode, true), value.Desktop.MinimizeToTray, value.Desktop.OpenOnStartup),
+                new((int)service.WebPort, service.AllowRemoteAccess, service.McpEnabled, service.McpWriteEnabled, (int)service.McpPort),
+                (int)value.HistoryRetentionDays, Enum.Parse<HostLogLevel>(value.LogLevel, true), Enum.Parse<HostLocale>(value.Locale, true),
+                new(Enum.Parse<ProxyMode>(value.Proxy.Mode, true), value.Proxy.Url, value.Proxy.UserName),
+                new(value.Updates.CheckEnabled, value.Updates.AutoApplyEnabled, value.Updates.PluginAutoUpdateEnabled,
+                    Enum.Parse<UpdateChannel>(value.Updates.Channel, true), value.Updates.SourceUrl,
+                    Enum.Parse<PluginSourceChannel>(value.Updates.PluginSource, true)),
+                value.Extensions.Select(item => new ExtensionPreference(item.ExtensionId, item.Enabled)).ToImmutableArray())
+            {
+                AutomaticRetry = new(value.AutomaticRetry.Enabled, (int)value.AutomaticRetry.BackoffSeconds)
+            };
             HostSettingsPolicy.Validate(values);
-            var change = new HostSettingsChange(root.GetProperty("expectedRevision").GetInt64(), values);
+            var change = new HostSettingsChange(body.ExpectedRevision, values);
             request.Require(ControlCapability.SettingsWrite);
             return settings.SaveAsync(HostSettingsStore.Identity(operationId, request.SubjectId, change), change, DateTimeOffset.UtcNow,
                 () => request.Require(ControlCapability.SettingsWrite), cancellation);

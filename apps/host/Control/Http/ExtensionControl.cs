@@ -32,8 +32,16 @@ internal sealed class ExtensionDetailsControl(ControlAuthentication authority, E
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class ExtensionControl(ControlAuthentication authority, ExtensionUseCases extensions, ContractReader contracts)
+internal sealed class ExtensionControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly ExtensionUseCases extensions;
+
+    internal ExtensionControl(ControlAuthentication authority, ExtensionUseCases extensions, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.extensions = extensions;
+    }
     internal void Map(WebApplication app)
     {
         app.MapGet("/control/v1/extensions", async (HttpContext context) =>
@@ -82,15 +90,15 @@ internal sealed class ExtensionControl(ControlAuthentication authority, Extensio
         {
             var request = authority.Require(context, ControlCapability.ExtensionsWrite); Query(context);
             using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-extension-apply.schema.json");
+            ControlRequestJson.Read(body.Root, ControlRequestJson.Default.ControlExtensionApply).Validate();
             return Results.Json(await extensions.ApplyAsync(request, body.Root), NotificationUseCases.Json, statusCode: 202);
         });
         app.MapPost("/control/v1/extensions/reconcile", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ExtensionsWrite); Query(context);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-extension-reconcile.schema.json");
-            return Results.Json(await extensions.ReconcileAsync(request, body.Root), NotificationUseCases.Json);
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlExtensionReconcile)).Validate();
+            return Results.Json(await extensions.ReconcileAsync(request, new(body.ExtensionId, body.ExpectedInstalledRevision,
+                body.ExpectedSettingsRevision)), NotificationUseCases.Json);
         });
     }
     private static ExtensionStoreChannel Channel(string value) => value switch

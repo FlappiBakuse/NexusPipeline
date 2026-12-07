@@ -7,14 +7,23 @@ using NexusPipeline.Host.Control.Http;
 using NexusPipeline.Host.Control.Notifications;
 using NexusPipeline.Platform.Emulation;
 using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Serialization.Protocol;
 
 namespace NexusPipeline.Host.Control.Mcp;
 
 [SupportedOSPlatform("windows")]
-internal sealed class McpAutomationTools(AutomationUseCases automation, EmulatorTargetService? emulators,
-    ContractReader? contracts, SourceUseCases? sources)
+internal sealed class McpAutomationTools
 {
+    private readonly AutomationUseCases automation;
+    private readonly EmulatorTargetService? emulators;
+    private readonly SourceUseCases? sources;
+
+    internal McpAutomationTools(AutomationUseCases automation, EmulatorTargetService? emulators,
+    ContractReader? contracts, SourceUseCases? sources)
+    {
+        this.automation = automation;
+        this.emulators = emulators;
+        this.sources = sources;
+    }
     internal IReadOnlyList<McpToolDescription> List(AuthenticatedControlRequest request) =>
         Array.AsReadOnly(new[] { "automation_list", "scheduling_list" }.Concat(emulators is null ? [] : new[] { "emulator_discover" })
             .Concat(sources is null ? [] : new[] { "script_discover" }).Where(name =>
@@ -37,9 +46,9 @@ internal sealed class McpAutomationTools(AutomationUseCases automation, Emulator
     internal async Task<object> DiscoverAsync(AuthenticatedControlRequest request, JsonElement parameters)
     {
         request.Require(ControlCapability.AutomationRead);
-        if (emulators is null || contracts is null || !parameters.TryGetProperty("arguments", out var arguments))
+        if (emulators is null || !parameters.TryGetProperty("arguments", out var arguments))
             throw new McpProtocolException(-32602, "tool_arguments_invalid");
-        var command = contracts.ReadParsed<ControlEmulatorDiscover>(arguments, "control-emulator-discover.schema.json");
+        var command = ControlRequestJson.Read(arguments, ControlRequestJson.Default.ControlEmulatorDiscover).Validate();
         var result = await emulators.DiscoverAsync(command.ExpectedCatalogRevision,
             command.RootIds?.Select(Guid.Parse).ToArray() ?? [], () => request.Require(ControlCapability.AutomationRead), CancellationToken.None);
         return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(result, NotificationUseCases.Json) } }, structuredContent = result, isError = false };

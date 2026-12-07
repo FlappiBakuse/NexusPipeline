@@ -1,3 +1,4 @@
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
@@ -174,18 +175,8 @@ internal sealed class McpControl(ControlAuthentication authority, McpControlTool
 
     private IResult Initialize(HttpContext context, AuthenticatedControlRequest request, JsonElement value, JsonElement id)
     {
-        ControlRequestBody.RequireMembers(value, "protocolVersion", "capabilities", "clientInfo");
-        if (!value.TryGetProperty("protocolVersion", out var version) || version.ValueKind != JsonValueKind.String ||
-            version.GetString() is not { Length: > 0 and <= 32 } ||
-            !value.TryGetProperty("capabilities", out var capabilities) || capabilities.ValueKind != JsonValueKind.Object ||
-            !value.TryGetProperty("clientInfo", out var client) || client.ValueKind != JsonValueKind.Object)
-            throw new McpProtocolException(-32602, "initialization_invalid");
-        ControlRequestBody.RequireMembers(client, "name", "title", "version", "websiteUrl", "icons");
-        if (!client.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
-            name.GetString() is not { Length: > 0 and <= 128 } ||
-            !client.TryGetProperty("version", out var clientVersion) || clientVersion.ValueKind != JsonValueKind.String ||
-            clientVersion.GetString() is not { Length: > 0 and <= 64 })
-            throw new McpProtocolException(-32602, "initialization_invalid");
+        try { ControlRequestJson.Read(value, ControlRequestJson.Default.McpInitialization).Validate(); }
+        catch (JsonException) { throw new McpProtocolException(-32602, "initialization_invalid"); }
         context.Response.Headers["Mcp-Session-Id"] = _sessions.Initialize(request.SubjectId);
         return Reply(id, new { protocolVersion = Version, capabilities = new { tools = new { listChanged = false } },
             serverInfo = new { name = "NexusPipeline", version = "0.18.0" } });
@@ -268,9 +259,8 @@ internal sealed class McpOperationTools(IOperationQueries operations, IReadOnlyS
         }
         request.Require(ControlCapability.OperationsRead);
         if (!parameters.TryGetProperty("arguments", out var args)) throw new McpProtocolException(-32602, "tool_arguments_invalid");
-        ControlRequestBody.RequireMembers(args, "operationId");
-        if (!args.TryGetProperty("operationId", out var idValue)) throw new McpProtocolException(-32602, "tool_arguments_invalid");
-        var id = ControlRequestBody.Uuid(idValue);
+        var command = ControlRequestJson.Read(args, ControlRequestJson.Default.McpOperationRead);
+        var id = ControlRequestBody.Uuid(command.OperationId);
         var value = operations.Read(id, request.SubjectId);
         return Result(new { found = value is not null, operation = value });
     }

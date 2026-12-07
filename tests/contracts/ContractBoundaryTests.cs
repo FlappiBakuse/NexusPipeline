@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using NexusPipeline.Core.Execution;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Serialization;
 using Xunit;
@@ -9,6 +10,46 @@ namespace NexusPipeline.ContractTests;
 public sealed class ContractBoundaryTests
 {
     private static readonly ContractReader Reader = new();
+
+    [Theory]
+    [InlineData("\"kind\":\"script\",\"scriptId\":\"1b30ed84-9c99-4a6a-b485-6ab019117381\"", true)]
+    [InlineData("\"kind\":\"script\"", false)]
+    [InlineData("\"kind\":\"script\",\"scriptId\":null", false)]
+    [InlineData("\"kind\":\"script\",\"scriptId\":\"1b30ed84-9c99-4a6a-b485-6ab019117381\",\"queueId\":null", false)]
+    [InlineData("\"kind\":\"queue\",\"kind\":\"script\",\"scriptId\":\"1b30ed84-9c99-4a6a-b485-6ab019117381\"", false)]
+    [InlineData("\"kind\":\"script\",\"scriptId\":\"1b30ed84-9c99-4a6a-b485-6ab019117381\",\"unexpected\":false", false)]
+    public void ValidatesGeneratedExecutionSelection(string target, bool valid)
+    {
+        var bytes = Encoding.UTF8.GetBytes("{\"format\":\"nexus.control.execution-selection\",\"version\":1," +
+            "\"expectedCatalogRevision\":2,\"expectedSettingsRevision\":3,\"target\":{" + target + "}}");
+        ExecutionSelectionRequest Read() => ControlRequestJson.Read(bytes, ControlRequestJson.Default.ExecutionSelectionBody).Validate();
+        if (!valid) Assert.Throws<JsonException>(Read);
+        else
+        {
+            var result = Read();
+            Assert.IsType<ScriptTarget>(result.Target);
+            Assert.Equal(2, result.ExpectedCatalogRevision);
+            Assert.Equal(3, result.ExpectedSettingsRevision);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1023, 0)]
+    [InlineData(1024, 1)]
+    [InlineData(65536, 0)]
+    public void ValidatesGeneratedServicePorts(int port, int valid)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            format = "nexus.control.service-settings", version = 1, operationId = Guid.NewGuid(),
+            expectedRevision = 0,
+            service = new { webPort = port, allowRemoteAccess = false, mcpEnabled = true, mcpWriteEnabled = false, mcpPort = 58732 }
+        });
+        var request = ControlRequestJson.Read(bytes, ControlRequestJson.Default.ControlServiceSettings);
+        if (valid == 0) Assert.Throws<JsonException>(() => request.Validate());
+        else Assert.Equal(port, request.Validate().Service.WebPort);
+    }
 
     [Fact]
     public void ReadsSourceValues()

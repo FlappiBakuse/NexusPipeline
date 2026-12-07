@@ -6,8 +6,16 @@ using NexusPipeline.Platform.Serialization;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class NotificationControl(ControlAuthentication authority, NotificationUseCases useCases, ContractReader contracts)
+internal sealed class NotificationControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly NotificationUseCases useCases;
+
+    internal NotificationControl(ControlAuthentication authority, NotificationUseCases useCases, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.useCases = useCases;
+    }
     internal void Map(WebApplication app)
     {
         app.MapGet("/control/v1/notifications", (HttpContext context) =>
@@ -43,7 +51,6 @@ internal sealed class NotificationControl(ControlAuthentication authority, Notif
             NoQuery(context);
             var request = authority.Require(context, NotificationUseCases.Capability(action));
             using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-notification-command.schema.json");
             using var command = NotificationControlCommand.Read(body.Root);
             if (command.Action != action) throw new ControlRequestException(400, "notification_action_mismatch");
             var result = await useCases.ExecuteAsync(request, command);

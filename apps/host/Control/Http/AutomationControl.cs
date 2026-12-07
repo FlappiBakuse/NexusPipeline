@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Host.Control.Automation;
@@ -11,9 +13,21 @@ using System.Text.Json;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AutomationControl(ControlAuthentication authority, AutomationUseCases useCases, AutomationControlCodec codec,
-    AccountSummaries summaries, BindingDrafts? drafts)
+internal sealed class AutomationControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly AutomationUseCases useCases;
+    private readonly AccountSummaries summaries;
+    private readonly BindingDrafts? drafts;
+
+    internal AutomationControl(ControlAuthentication authority, AutomationUseCases useCases, AutomationControlCodec codec,
+    AccountSummaries summaries, BindingDrafts? drafts)
+    {
+        this.authority = authority;
+        this.useCases = useCases;
+        this.summaries = summaries;
+        this.drafts = drafts;
+    }
     internal void Map(WebApplication app)
     {
         app.MapGet("/control/v1/automation/scripts/{id:guid}/icon", (HttpContext context, Guid id) =>
@@ -59,31 +73,33 @@ internal sealed class AutomationControl(ControlAuthentication authority, Automat
         {
             var request = authority.Require(context, ControlCapability.AutomationWrite);
             var query = new ControlQueryValues(context.Request.Query); query.Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            var command = codec.ReadParsed(body.Root);
-            return Change(request, command, null);
+            var body = await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlAutomationChange);
+            return Change(request, body.Decode(), null);
         });
         app.MapPost("/control/v1/automation/reorder", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationWrite);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            return Results.Json(useCases.Reorder(request, codec.ReadReorder(body.Root)), NotificationUseCases.Json);
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlAutomationReorder)).Validate();
+            var kind = Enum.Parse<AutomationDefinitionKind>(body.Kind, ignoreCase: true);
+            var ordered = new AutomationReorder(body.ExpectedCatalogRevision, kind,
+                body.Ids.Select(ControlRequestBody.Uuid).ToImmutableArray())
+            {
+                GroupId = body.GroupId is { } group ? ControlRequestBody.Uuid(group) : null
+            };
+            return Results.Json(useCases.Reorder(request, new(ControlRequestBody.Uuid(body.OperationId), ordered)), NotificationUseCases.Json);
         });
         app.MapPost("/control/v1/automation/change-drafts", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.AutomationWrite);
             request.Require(ControlCapability.ConfigurationEdit);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            ControlRequestBody.RequireMembers(body.Root, "change", "candidates");
-            if (!body.Root.TryGetProperty("change", out var change) || change.ValueKind != JsonValueKind.Object ||
-                !body.Root.TryGetProperty("candidates", out var values) || values.ValueKind != JsonValueKind.Array ||
-                values.GetArrayLength() is < 1 or > 32)
+            var body = await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.AutomationDraftChangeBody);
+            if (body.Candidates.Count is < 1 or > 32)
                 throw new ControlRequestException(400, "configuration_draft_selection_invalid");
-            var ids = values.EnumerateArray().Select(value => ControlRequestBody.Uuid(value)).ToArray();
+            var ids = body.Candidates.Select(ControlRequestBody.Uuid).ToArray();
             if (drafts is null) throw new ControlRequestException(503, "configuration_draft_unavailable");
-            return Change(request, codec.ReadParsed(change), ids);
+            return Change(request, body.Change.Decode(), ids);
         });
     }
     private IResult Change(AuthenticatedControlRequest request, AutomationControlChange command, IReadOnlyList<Guid>? ids)
@@ -103,15 +119,15 @@ internal sealed class ScriptSourceControl(ControlAuthentication authority, Sourc
         {
             var request = authority.Require(context, ControlCapability.AutomationRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            return Results.Json(sources.InspectRoot(request, body.Root, context.RequestAborted), NotificationUseCases.Json);
+            var body = await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ScriptRootBody);
+            return Results.Json(sources.InspectRoot(request, body, context.RequestAborted), NotificationUseCases.Json);
         });
         app.MapPost("/control/v1/automation/scripts/discover", async (HttpContext context) =>
         {
             var request = authority.Require(context, ControlCapability.ConfigurationRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            var result = await sources.DiscoverAsync(request, body.Root, context.RequestAborted);
+            var body = await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlScriptSource);
+            var result = await sources.DiscoverAsync(request, body, context.RequestAborted);
             return Results.Json(result, NotificationUseCases.Json);
         });
     }

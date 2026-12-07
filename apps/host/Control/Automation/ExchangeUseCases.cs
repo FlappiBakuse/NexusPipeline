@@ -15,17 +15,25 @@ internal sealed class ExchangeUseCases(AutomationDefinitionService definitions, 
     internal object Import(AuthenticatedControlRequest request, string action, JsonElement root)
     {
         request.Require(ControlCapability.AutomationExchange);
-        var operation = ControlRequestBody.Uuid(root.GetProperty("operationId"));
-        var revision = root.GetProperty("expectedRevision").GetInt64();
-        var roots = root.GetProperty("roots").EnumerateArray().ToDictionary(
-            value => ControlRequestBody.Uuid(value.GetProperty("id")), value => value.GetProperty("path").GetString()!);
-        var input = Encoding.UTF8.GetBytes(root.GetProperty("bundle").GetRawText());
-        var files = root.GetProperty("attachments").EnumerateArray().ToDictionary(
-            value => ControlRequestBody.Uuid(value.GetProperty("id")), value => value.GetProperty("path").GetString()!);
+        static AutomationImportPathBody[] Paths(JsonElement paths) => paths.EnumerateArray().Select(item => new AutomationImportPathBody(
+            item.GetProperty("id").GetString()!, item.GetProperty("path").GetString()!)).ToArray();
+        return Import(request, action, new AutomationImportBody("nexus.control.automation-import", 1, action, root.GetProperty("operationId").GetString()!,
+            root.GetProperty("expectedRevision").GetInt64(), root.TryGetProperty("previewDigest", out var digest) ? digest.GetString()! : "",
+            root.GetProperty("bundle"), Paths(root.GetProperty("roots")), Paths(root.GetProperty("attachments"))));
+    }
+
+    internal object Import(AuthenticatedControlRequest request, string action, AutomationImportBody body)
+    {
+        request.Require(ControlCapability.AutomationExchange);
+        var operation = ControlRequestBody.Uuid(body.OperationId);
+        var revision = body.ExpectedRevision;
+        var roots = body.Roots.ToDictionary(value => ControlRequestBody.Uuid(value.Id), value => value.Path);
+        var input = Encoding.UTF8.GetBytes(body.Bundle.GetRawText());
+        var files = body.Attachments.ToDictionary(value => ControlRequestBody.Uuid(value.Id), value => value.Path);
         if (request.Origin != ControlOrigin.Local && files.Count != 0) throw new UnauthorizedAccessException();
         if (action == "apply")
         {
-            var replay = imports.ReadAccepted(operation, request.SubjectId, input, roots, revision, root.GetProperty("previewDigest").GetString()!);
+            var replay = imports.ReadAccepted(operation, request.SubjectId, input, roots, revision, body.PreviewDigest);
             if (replay is not null) return replay;
         }
         var parsed = codec.Decode(input, roots, revision);
@@ -33,7 +41,7 @@ internal sealed class ExchangeUseCases(AutomationDefinitionService definitions, 
         request.Require(ControlCapability.AutomationExchange);
         if (action == "apply")
             return imports.Apply(operation, request.SubjectId, input, roots, revision,
-                root.GetProperty("previewDigest").GetString()!, files, CancellationToken.None);
+                body.PreviewDigest, files, CancellationToken.None);
         var preview = imports.Preview(operation, input, roots, revision);
         return new { preview.OperationId, preview.InputDigest, preview.PreviewDigest, preview.ExpectedRevision,
             requestDigest = imports.PreviewRequestDigest(preview, request.SubjectId, roots), preview.CanApply, preview.Paths, preview.Problems };

@@ -11,8 +11,16 @@ using System.Runtime.Versioning;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class RecordControl(ControlAuthentication authority, RecordUseCases useCases, ContractReader contracts)
+internal sealed class RecordControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly RecordUseCases useCases;
+
+    internal RecordControl(ControlAuthentication authority, RecordUseCases useCases, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.useCases = useCases;
+    }
     private const string Attempt = "/control/v1/records/{runId}/attempts/{attemptId}";
     internal void Map(WebApplication app)
     {
@@ -104,14 +112,9 @@ internal sealed class RecordControl(ControlAuthentication authority, RecordUseCa
     private async Task<IResult> RetireAsync(HttpContext context, string runId, string kind)
     {
         var request = authority.Require(context, ControlCapability.RecordsRetire); _ = Query(context);
-        using var body = await ControlRequestBody.ReadAsync(context, 4096);
-        body.RequireSchema(contracts, "control-record-retirement.schema.json");
-        var root = body.Root;
-        if (root.GetProperty("version").GetInt32() != 1)
-            throw new ControlRequestException(400, "record_retirement_request_invalid");
-        var operation = ControlRequestBody.Uuid(root.GetProperty("operationId"));
-        var after = root.GetProperty("afterSha256").GetString() ?? throw new ControlRequestException(400, "query_invalid");
-        var result = useCases.Retire(request, operation, ControlQueryValues.Id(runId), kind, after, root.GetProperty("limit").GetInt32());
+        var body = (await ControlRequestBody.ReadAsync(context, 4096, ControlRequestJson.Default.RecordRetirementBody)).Validate();
+        var result = useCases.Retire(request, ControlRequestBody.Uuid(body.OperationId), ControlQueryValues.Id(runId), kind,
+            body.AfterSha256, (int)body.Limit);
         return Results.Json(result, NotificationUseCases.Json, statusCode: result is null ? 200 : 202);
     }
 

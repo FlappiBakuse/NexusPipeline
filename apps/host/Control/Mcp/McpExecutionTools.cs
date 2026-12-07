@@ -10,8 +10,14 @@ using NexusPipeline.Platform.Serialization;
 namespace NexusPipeline.Host.Control.Mcp;
 
 [SupportedOSPlatform("windows")]
-internal sealed class McpExecutionTools(ExecutionUseCases execution, ContractReader contracts)
+internal sealed class McpExecutionTools
 {
+    private readonly ExecutionUseCases execution;
+
+    internal McpExecutionTools(ExecutionUseCases execution, ContractReader contracts)
+    {
+        this.execution = execution;
+    }
     internal static readonly string[] Names = ["execution_preview", "execution_start", "execution_cancel"];
     internal IReadOnlyList<McpToolDescription> List(AuthenticatedControlRequest request) =>
         Array.AsReadOnly(Names.Where(name => request.Visible().Any(value => value.Id == Capability(name))).Select(name =>
@@ -32,18 +38,17 @@ internal sealed class McpExecutionTools(ExecutionUseCases execution, ContractRea
         if (name == "execution_cancel")
         {
             RequireArguments(arguments, "operationId", "startOperationId", "cancellation");
-            var cancellation = arguments.GetProperty("cancellation");
-            contracts.RequireParsedSchema(cancellation, "control-execution-cancellation.schema.json");
+            var cancellation = ControlRequestJson.Read(arguments.GetProperty("cancellation"),
+                ControlRequestJson.Default.ControlExecutionCancellation).Validate();
             result = execution.Cancel(request, ControlRequestBody.Uuid(arguments.GetProperty("operationId")),
                 ControlRequestBody.Uuid(arguments.GetProperty("startOperationId")),
-                ControlRequestBody.Uuid(cancellation.GetProperty("runId")), ControlRequestBody.Uuid(cancellation.GetProperty("attemptId")));
+                ControlRequestBody.Uuid(cancellation.RunId), ControlRequestBody.Uuid(cancellation.AttemptId));
         }
         else
         {
             RequireArguments(arguments, name == "execution_start" ? ["operationId", "selection"] : ["selection"]);
-            var selection = arguments.GetProperty("selection");
-            contracts.RequireParsedSchema(selection, "control-execution-selection.schema.json");
-            var selected = ExecutionControlCommand.Selection(selection);
+            var selected = ControlRequestJson.Read(arguments.GetProperty("selection"),
+                ControlRequestJson.Default.ExecutionSelectionBody).Validate();
             result = name == "execution_preview" ? execution.Preview(request, selected) :
                 execution.Start(request, ControlRequestBody.Uuid(arguments.GetProperty("operationId")), selected);
         }

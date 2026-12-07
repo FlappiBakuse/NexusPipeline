@@ -14,7 +14,7 @@ internal static class McpToolSchemas
         { type = "object", properties = new { }, additionalProperties = false });
     internal static JsonElement Notification(string action)
     {
-        using var input = typeof(ContractReader).Assembly.GetManifestResourceStream("Contracts.control-notification-command.schema.json")
+        using var input = typeof(ControlRequestJson).Assembly.GetManifestResourceStream("Contracts.control-notification-command.schema.json")
             ?? throw new IOException("control_notification_contract_missing");
         var schema = JsonNode.Parse(input)?.AsObject() ?? throw new IOException("control_notification_contract_invalid");
         schema.Remove("$id");
@@ -28,7 +28,7 @@ internal static class McpToolSchemas
     internal static JsonElement ScriptSource()
     {
         var schema = JsonNode.Parse(Execution("control-script-source.schema.json").GetRawText())!;
-        using var input = typeof(ContractReader).Assembly.GetManifestResourceStream("Contracts.common.schema.json")
+        using var input = typeof(ControlRequestJson).Assembly.GetManifestResourceStream("Contracts.common.schema.json")
             ?? throw new IOException("control_common_contract_missing");
         schema["properties"]!["extensionId"] = JsonNode.Parse(input)!["$defs"]!["extensionId"]!.DeepClone();
         return JsonSerializer.SerializeToElement(schema);
@@ -36,11 +36,11 @@ internal static class McpToolSchemas
     internal static JsonElement ConfigurationImport() => Execution("control-configuration-import.schema.json");
     internal static JsonElement Project(string action)
     {
-        using var input = typeof(ContractReader).Assembly.GetManifestResourceStream("Contracts.control-project-command.schema.json")
+        using var input = typeof(ControlRequestJson).Assembly.GetManifestResourceStream("Contracts.control-project-command.schema.json")
             ?? throw new IOException("control_project_contract_missing");
         var schema = JsonNode.Parse(input)!.AsObject(); schema.Remove("$id");
         schema["properties"]!["action"] = new JsonObject { ["const"] = action };
-        using var common = typeof(ContractReader).Assembly.GetManifestResourceStream("Contracts.common.schema.json")
+        using var common = typeof(ControlRequestJson).Assembly.GetManifestResourceStream("Contracts.common.schema.json")
             ?? throw new IOException("control_common_contract_missing");
         var definitions = JsonNode.Parse(common)!["$defs"]!.AsObject();
         foreach (var property in schema["properties"]!.AsObject().ToArray())
@@ -52,7 +52,7 @@ internal static class McpToolSchemas
     internal static JsonElement ExecutionCancellation() => Execution("control-execution-cancellation.schema.json");
     private static JsonElement Execution(string name)
     {
-        using var input = typeof(ContractReader).Assembly.GetManifestResourceStream("Contracts." + name)
+        using var input = typeof(ControlRequestJson).Assembly.GetManifestResourceStream("Contracts." + name)
             ?? throw new IOException("control_execution_contract_missing");
         var schema = JsonNode.Parse(input)?.AsObject() ?? throw new IOException("control_execution_contract_invalid");
         schema.Remove("$id"); InlineUuid(schema, 0);

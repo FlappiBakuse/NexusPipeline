@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
-using System.Text.Json;
+using NexusPipeline.Platform.Serialization.Protocol;
 using NexusPipeline.Core.Control;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Host.Control.Http;
@@ -11,11 +11,11 @@ namespace NexusPipeline.Host.Control.Configuration;
 [SupportedOSPlatform("windows")]
 internal sealed class AdapterUseCases(ITaskAdapterPort adapters)
 {
-    internal async Task<object> ExecuteAsync(AuthenticatedControlRequest request, string action, JsonElement body, CancellationToken readCancellation)
+    internal async Task<object> ExecuteAsync(AuthenticatedControlRequest request, string action, ControlAdapterCommand body, CancellationToken readCancellation)
     {
         void Current() => request.Require(action is "previewRepair" or "applyRepair" ? ControlCapability.ConfigurationRepair : ControlCapability.ConfigurationRead);
         Current();
-        var selection = Selection(body.GetProperty("selection"));
+        var selection = Selection(body.Selection);
         switch (action)
         {
             case "discover":
@@ -29,11 +29,11 @@ internal sealed class AdapterUseCases(ITaskAdapterPort adapters)
             }
             case "previewRepair":
                 return await adapters.PreviewRepairAsync(request.SubjectId, selection,
-                    body.GetProperty("candidateIndex").GetInt32(), body.GetProperty("proposalDigest").GetString()!, readCancellation, Current);
+                    (int)body.CandidateIndex!.Value, body.ProposalDigest!, readCancellation, Current);
             case "applyRepair":
             {
                 var saved = await adapters.ApplyRepairAsync(request.SubjectId, selection,
-                    body.GetProperty("candidateIndex").GetInt32(), body.GetProperty("proposalDigest").GetString()!,
+                    (int)body.CandidateIndex!.Value, body.ProposalDigest!,
                     DateTimeOffset.UtcNow, CancellationToken.None, Current);
                 return new { saved.OperationId, saved.Saved.Address.BindingId, saved.Saved.Address.ResourceId,
                     saved.Saved.Revision, saved.HasChanges, saved.IsNew };
@@ -42,13 +42,9 @@ internal sealed class AdapterUseCases(ITaskAdapterPort adapters)
         }
     }
 
-    private static AdapterSelection Selection(JsonElement value) => new(
-        ControlRequestBody.Uuid(value.GetProperty("operationId")), ControlRequestBody.Uuid(value.GetProperty("bindingId")),
-        value.GetProperty("expectedBindingRevision").GetInt64(), value.GetProperty("extensionId").GetString()!,
-        value.GetProperty("expectedInstalledRevision").GetInt64(), value.GetProperty("resources").EnumerateArray().Select(item =>
-            new AdapterResourceSelection(item.GetProperty("resourceId").GetString()!, item.GetProperty("expectedRevision").GetInt64(),
-                item.GetProperty("relativePath").GetString()!)).ToImmutableArray(),
-        // The adapter command schema validates each configuration intent by reference.
-        value.TryGetProperty("configurationIntents", out var intents) ? intents.EnumerateArray()
-            .Select(ConfigurationPatchReader.DecodeValidated).ToImmutableArray() : []);
+    private static AdapterSelection Selection(ControlAdapterCommandSelection value) => new(
+        ControlRequestBody.Uuid(value.OperationId), ControlRequestBody.Uuid(value.BindingId),
+        value.ExpectedBindingRevision, value.ExtensionId, value.ExpectedInstalledRevision,
+        value.Resources.Select(item => new AdapterResourceSelection(item.ResourceId, item.ExpectedRevision, item.RelativePath)).ToImmutableArray(),
+        value.ConfigurationIntents?.Select(ConfigurationPatchReader.Decode).ToImmutableArray() ?? []);
 }

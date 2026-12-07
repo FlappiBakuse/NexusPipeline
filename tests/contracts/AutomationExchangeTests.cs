@@ -51,7 +51,7 @@ public sealed class AutomationExchangeTests
         Assert.Equal(original, bytes);
     }
 
-    [Theory(DisplayName = "Target Exchanges Reject Mixed Shapes Missing Discriminants And Unresolved Target Roots")]
+    [Theory(DisplayName = "Target Exchanges Reject Mixed Shapes Missing Discriminants And Unresolved References")]
     [InlineData("pc", "mixed")]
     [InlineData("pc", "missing")]
     [InlineData("pc", "dangling")]
@@ -64,42 +64,56 @@ public sealed class AutomationExchangeTests
         var path = document["scripts"]![0]!["executable"]!;
         var pc = new JsonObject { ["launchExecutable"] = path.DeepClone(), ["readyExecutable"] = path.DeepClone(),
             ["arguments"] = new JsonArray(), ["readinessMode"] = "visibleWindow" };
-        var android = new JsonObject { ["driver"] = "genericAdb", ["tool"] = path.DeepClone(),
-            ["endpoint"] = "127.0.0.1:5555", ["package"] = "test.game", ["startArguments"] = new JsonArray() };
-        var target = new JsonObject { ["kind"] = kind, ["launchByHost"] = true, ["waitSeconds"] = 30, ["forceCloseAtEnd"] = false };
+        var android = Android(document);
+        var target = new JsonObject { ["kind"] = kind, ["launchByHost"] = true, ["forceCloseAtEnd"] = false };
+        if (kind == "pc") target["waitSeconds"] = 30;
         target[kind] = kind == "pc" ? pc : android;
         document["scripts"]![0]!["target"] = target;
         var reader = new AutomationBundleReader(new());
         _ = reader.Read(JsonSerializer.SerializeToUtf8Bytes(document));
         if (damage == "mixed") target[kind == "pc" ? "android" : "pc"] = kind == "pc" ? android : pc;
         if (damage == "missing") target.Remove("kind");
-        if (damage == "dangling") target[kind]![kind == "pc" ? "readyExecutable" : "tool"]!["rootId"] = Guid.NewGuid().ToString("D");
+        if (damage == "dangling")
+        {
+            if (kind == "pc") pc["readyExecutable"]!["rootId"] = Guid.NewGuid().ToString("D");
+            else android["emulatorInstanceId"] = Guid.NewGuid().ToString("D");
+        }
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document);
         var original = bytes.ToArray();
         Assert.Throws<JsonException>(() => reader.Read(bytes));
         Assert.Equal(original, bytes);
     }
 
-    [Fact(DisplayName = "An Emulator Binding Requires Both Provider Identities While Plain ADB Remains Valid")]
-    public void RequiresExplicitEmulatorProvider()
+    [Fact(DisplayName = "An Android Target Uses The Registered Emulator Instance Identity")]
+    public void RequiresRegisteredEmulatorIdentity()
     {
         var document = JsonNode.Parse(Template)!;
         var script = document["scripts"]![0]!;
-        var path = script["executable"]!;
-        var android = new JsonObject { ["driver"] = "genericAdb", ["tool"] = path.DeepClone(),
-            ["endpoint"] = "127.0.0.1:5555", ["package"] = "test.game", ["startArguments"] = new JsonArray() };
-        script["target"] = new JsonObject { ["kind"] = "android", ["launchByHost"] = true, ["waitSeconds"] = 30,
+        var android = Android(document);
+        var instance = android["emulatorInstanceId"]!.GetValue<string>();
+        script["target"] = new JsonObject { ["kind"] = "android", ["launchByHost"] = true,
             ["forceCloseAtEnd"] = false, ["android"] = android };
         var reader = new AutomationBundleReader(new());
-        _ = reader.Read(JsonSerializer.SerializeToUtf8Bytes(document));
-        var selection = new JsonObject { ["vendor"] = "ldplayer", ["rootId"] = path["rootId"]!.DeepClone(),
-            ["targetId"] = new string('a', 64), ["generation"] = new string('b', 64) };
-        android["emulator"] = selection;
+        Assert.Equal(instance, reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)).Scripts.Single().Target!.Android!.EmulatorInstanceId);
+        android.Remove("emulatorInstanceId");
         Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)));
-        selection["extensionId"] = "emulator-support";
+        android["emulatorInstanceId"] = instance;
+        android["endpoint"] = "127.0.0.1:5555";
         Assert.Throws<JsonException>(() => reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)));
-        selection["providerId"] = "vendors";
-        Assert.Equal("vendors", reader.Read(JsonSerializer.SerializeToUtf8Bytes(document)).Scripts.Single().Target!.Android!.Emulator!.ProviderId);
+    }
+
+    private static JsonObject Android(JsonNode document)
+    {
+        var group = Guid.NewGuid().ToString("D");
+        var instance = Guid.NewGuid().ToString("D");
+        document["emulatorGroups"] = new JsonArray(new JsonObject
+            { ["id"] = group, ["vendor"] = "adb", ["displayName"] = "ADB", ["remark"] = "", ["order"] = 0 });
+        document["emulatorInstances"] = new JsonArray(new JsonObject
+        {
+            ["id"] = instance, ["groupId"] = group, ["displayName"] = "Fixture", ["remark"] = "", ["order"] = 0,
+            ["identification"] = new JsonObject { ["endpoint"] = "127.0.0.1:5555" }
+        });
+        return new() { ["emulatorInstanceId"] = instance, ["waitSeconds"] = 30, ["package"] = "test.game" };
     }
 
     [Theory(DisplayName = "Old Import And Recovery Documents Are Refused Without Migration")]

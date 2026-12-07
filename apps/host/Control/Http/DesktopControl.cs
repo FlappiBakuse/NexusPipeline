@@ -58,7 +58,6 @@ internal sealed class DesktopControl : IAsyncDisposable
 {
     private readonly NativeClientBinding _binding;
     private readonly DesktopSession _session;
-    private readonly ContractReader _contracts;
     private readonly DesktopResponseSigner _signer;
     private readonly bool _ownsSigner;
     private readonly object _maintenanceGate = new();
@@ -81,7 +80,6 @@ internal sealed class DesktopControl : IAsyncDisposable
     {
         _binding = binding;
         _session = new(instanceId, Guid.NewGuid());
-        _contracts = contracts;
         _lifecycle = lifecycle;
         _exit = exit;
         _presence = presence;
@@ -250,9 +248,8 @@ internal sealed class DesktopControl : IAsyncDisposable
         if (length == buffer.Length) return Results.StatusCode(413);
         try
         {
-            using var document = _contracts.Read(buffer.AsMemory(0, length), "desktop-channel.schema.json");
-            var message = document.RootElement;
-            var action = message.GetProperty("type").GetString() switch
+            var message = ControlRequestJson.Read(buffer.AsSpan(0, length), ControlRequestJson.Default.DesktopChannel).Validate();
+            var action = message.Type switch
             {
                 "file.select" => DesktopAction.SelectFile,
                 "folder.select" => DesktopAction.SelectFolder,
@@ -262,11 +259,9 @@ internal sealed class DesktopControl : IAsyncDisposable
             };
             if (action is null) return Results.StatusCode(403);
             if (action != DesktopAction.RequestClose && _lifecycle.Phase != HostLifecyclePhase.Running) return Results.StatusCode(409);
-            var identity = new DesktopSessionIdentity(message.GetProperty("instanceId").GetGuid(),
-                message.GetProperty("clientId").GetGuid(), message.GetProperty("sessionId").GetGuid());
-            var correlationId = message.GetProperty("correlationId").GetGuid();
-            var url = message.TryGetProperty("url", out var value) ? value.GetString() : null;
-            var authorization = _session.Authorize(new(identity, correlationId, action.Value, url));
+            var identity = new DesktopSessionIdentity(Guid.Parse(message.InstanceId), Guid.Parse(message.ClientId), Guid.Parse(message.SessionId));
+            var correlationId = Guid.Parse(message.CorrelationId);
+            var authorization = _session.Authorize(new(identity, correlationId, action.Value, message.Url));
             if (!authorization.IsApproved) return Results.StatusCode(409);
             if (action == DesktopAction.RequestClose) return await PermitCloseAsync(context, identity, correlationId);
             return Signed(new

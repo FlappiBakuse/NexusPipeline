@@ -10,8 +10,16 @@ using NexusPipeline.Platform.Extensions;
 namespace NexusPipeline.Host.Control.Http;
 
 [SupportedOSPlatform("windows")]
-internal sealed class AdapterControl(ControlAuthentication authority, AdapterUseCases adapters, ContractReader contracts)
+internal sealed class AdapterControl
 {
+    private readonly ControlAuthentication authority;
+    private readonly AdapterUseCases adapters;
+
+    internal AdapterControl(ControlAuthentication authority, AdapterUseCases adapters, ContractReader contracts)
+    {
+        this.authority = authority;
+        this.adapters = adapters;
+    }
     internal void Map(WebApplication app)
     {
         app.MapPost("/control/v1/adapters/{action}", async (HttpContext context, string action) =>
@@ -21,11 +29,10 @@ internal sealed class AdapterControl(ControlAuthentication authority, AdapterUse
             var request = authority.Require(context, action is "previewRepair" or "applyRepair" ?
                 ControlCapability.ConfigurationRepair : ControlCapability.ConfigurationRead);
             new ControlQueryValues(context.Request.Query).Validate(256);
-            using var body = await ControlRequestBody.ReadAsync(context, 2097152);
-            body.RequireSchema(contracts, "control-adapter-command.schema.json");
-            if (body.Root.GetProperty("action").GetString() != action)
+            var body = (await ControlRequestBody.ReadAsync(context, 2097152, ControlRequestJson.Default.ControlAdapterCommand)).Validate();
+            if (body.Action != action)
                 throw new ControlRequestException(400, "adapter_action_mismatch");
-            var result = await adapters.ExecuteAsync(request, action, body.Root,
+            var result = await adapters.ExecuteAsync(request, action, body,
                 action == "applyRepair" ? CancellationToken.None : context.RequestAborted);
             return Results.Json(result, NotificationUseCases.Json);
         });
