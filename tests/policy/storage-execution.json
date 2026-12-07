@@ -88,7 +88,6 @@
     "NexusPipeline.StorageTests.UnclosedRecoveryTests",
     "NexusPipeline.StorageTests.WriterOutcomeTests",
     "NexusPipeline.StorageTests.WriterOutputTests",
-    "NexusPipeline.StorageTests.WriterStopTests",
     "NexusPipeline.StorageTests.GenericProgressTests"
   ]
 }

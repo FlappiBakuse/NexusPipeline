@@ -5,6 +5,10 @@ namespace NexusPipeline.Platform.Execution;
 
 internal static class TargetCleanupFacts
 {
+    internal static bool Match(TargetCleanupFact first, TargetCleanupFact second) =>
+        first.Outcome == second.Outcome && first.ReasonCode == second.ReasonCode && first.Verification == second.Verification &&
+        first.ConfirmationCommands.SequenceEqual(second.ConfirmationCommands);
+
     internal static ExecutionTargetCleanup Read(AttemptWriterState state, string stepId) =>
         Read(state.Total, state.Latest.Root, state.Attempt.ExecutionPlan.Sha256, stepId);
 

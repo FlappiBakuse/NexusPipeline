@@ -125,13 +125,12 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusState
                 !StringComparer.OrdinalIgnoreCase.Equals(target.Installation.RootPath, root.Path) || target.Installation.Adb is null)
                 throw new IOException("emulator_selection_changed");
             current();
-            var blobs = new RuntimePayloadStore(instance, contracts); var manifest = installed.PersistManifest(blobs);
+            var blobs = new RuntimePayloadStore(instance, contracts);
+            var manifest = blobs.PersistContent(installed.ManifestBytes, default);
             var identity = PhysicalObjectIdentity.Read(directory);
             var extensionLock = new ExecutionPlanExtensionLocksItem { ExtensionId = installed.Installed.ExtensionId, PackageVersion = installed.Installed.Package.PackageVersion,
                 SdkVersion = installed.SdkVersion, ContractFingerprint = installed.ContractFingerprint,
                 ManifestSha256 = manifest.Sha256, PackageSha256 = installed.Installed.Package.ArchiveSha256 };
-            var observations = inventory.ReadEvidence().SelectMany(value => new[] { blobs.PersistContent(value.StandardOutput, default),
-                blobs.PersistContent(value.StandardError, default) }).Distinct().ToArray();
             var adb = ExecutionHookImages.Capture(target.Installation.Adb.Path, true, null);
             var attached = BlueStacksDesktopAttachment.Read(target);
             var transport = attached is null ? null : _blueStacksAdb.Reserve(adb, instance.InstanceId);
@@ -140,7 +139,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusState
                 new() { VolumeSerial = identity.VolumeSerial, FileId = identity.FileId },
                 ExecutionHookImages.Capture(target.Installation.Control.Path, true, null), adb, target.Endpoint,
                 new() { RelativePath = manifest.RelativePath, SizeBytes = manifest.SizeBytes, Sha256 = manifest.Sha256 }, extensionLock,
-                installed.Activation.ToString("D"), installed.Installed.Revision, observations)
+                installed.Activation.ToString("D"), installed.Installed.Revision)
                 { ProviderId = owner.ProviderId,
                     Launch = description.Launch is { } launch ? EmulatorTargetProof.Command(launch, target) : null,
                     Quit = description.Quit is { } quit ? EmulatorTargetProof.Command(quit, target) : null,
@@ -168,7 +167,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusState
     internal void RequireCurrent(EmulatorTargetFrozen target, AutomationScript script)
     {
         lease.VerifyHeld(instance); _installed.RequireAndroid(script);
-        using var installed = _installed.Open(target.ExtensionId, "emulator.provide");
+        var installed = _installed.Open(target.ExtensionId, "emulator.provide");
         if (installed.Installed.Revision != target.InstalledRevision || installed.Installed.Package.ArchiveSha256 != target.PackageSha256 ||
             installed.Activation.ToString("D") != target.ActivationId) throw new IOException("emulator_activation_changed");
         EmulatorTargetProof.RequireCurrent(target);
@@ -321,7 +320,7 @@ internal sealed class EmulatorTargetService(RuntimeInstance instance, NexusState
         Func<IEmulatorProvider, EmulatorInventoryScope, EmulatorDiscoveryResult, Action, EmulatorInstalledSource, ValueTask<T>> callback,
         CancellationToken cancellation, (string ExtensionId, string ProviderId) selected, string? vendor)
     {
-        using var installed = _installed.Open(selected.ExtensionId, "emulator.provide");
+        var installed = _installed.Open(selected.ExtensionId, "emulator.provide");
         return await activator.Emulators.UseAsync(selected.ExtensionId, selected.ProviderId, async (provider, active) =>
         {
             void Current() { authorize(); lease.VerifyHeld(instance); active(); _installed.Require(installed); }

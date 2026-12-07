@@ -87,6 +87,50 @@ public sealed class WorkerJobTests
         Assert.False(File.Exists(ready));
     }
 
+    [Theory]
+    [InlineData("exit")]
+    [InlineData("cancel")]
+    [InlineData("timeout")]
+    public async Task DrainsGrandchildAfterRootExit(string ending)
+    {
+        var directory = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!;
+        var fixture = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
+        var marker = Path.Combine(directory, "job-family-" + Guid.NewGuid().ToString("N"));
+        using var job = new OwnedWorkerJob(kernelIdentityOnly: true);
+        var root = job.Start(fixture, ["process-output", "family-root", marker], directory,
+            Guid.NewGuid(), Guid.NewGuid(), _ => { }, null);
+        Assert.Equal(0, await job.AwaitRootAsync(root, TimeSpan.FromSeconds(10), default));
+        await AwaitFileAsync(marker);
+        var originalLength = new FileInfo(marker).Length;
+        using var activityDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (new FileInfo(marker).Length <= originalLength) await Task.Delay(10, activityDeadline.Token);
+        Assert.Equal(3u, job.GetAccounting().TotalProcesses);
+        Assert.NotEmpty(job.ActiveProcessIds());
+
+        if (ending == "exit")
+        {
+            var empty = job.AwaitEmptyFamilyAsync(activityDeadline.Token);
+            Assert.False(empty.IsCompleted);
+            File.WriteAllText(marker + ".release", "exit");
+            await empty;
+        }
+        else
+        {
+            using var cancellation = new CancellationTokenSource();
+            var empty = job.AwaitEmptyFamilyAsync(cancellation.Token);
+            if (ending == "cancel") cancellation.Cancel();
+            else cancellation.CancelAfter(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => empty);
+            Assert.True(await job.StopAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Equal(0u, job.GetAccounting().ActiveProcesses);
+        Assert.Empty(job.ActiveProcessIds());
+        var stoppedLength = new FileInfo(marker).Length;
+        await Task.Delay(100);
+        Assert.Equal(stoppedLength, new FileInfo(marker).Length);
+    }
+
     private static async Task AwaitFileAsync(string path)
     {
         var elapsed = Stopwatch.StartNew();

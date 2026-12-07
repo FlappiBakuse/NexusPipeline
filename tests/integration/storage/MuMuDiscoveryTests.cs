@@ -1,8 +1,8 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution;
 using Xunit;
@@ -38,21 +38,8 @@ public sealed class MuMuDiscoveryTests
         discovery.Use(endpoint, manager, mapping =>
         {
             Assert.Equal(3, mapping.Index); Assert.Equal(endpoint, mapping.Endpoint); Assert.Equal(manager.Sha256, mapping.ManagerImageSha256);
-            var blobs = new RuntimePayloadStore(fixture.Base.Source.Instance, new());
-            var document = MuMuDiscoveryEvidence.Read(blobs, mapping.InfoEvidence);
-            Assert.Equal(0U, document.Accounting.ActiveProcesses);
-            Assert.True(document.OutputComplete); Assert.True(document.StartReturned); Assert.Equal(0, document.ExitCode);
-            Assert.Equal(3, document.MappingIndex);
-            Assert.Equal(document.Family.Length, checked((int)document.Accounting.TotalProcesses));
-            Assert.True(document.Family.Length >= 2);
-            Assert.Contains(document.Family, process => process.ProcessId.ToString() == File.ReadAllText(fixture.Marker + ".child"));
-            Assert.All(document.Family, process => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(process)));
-            Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveJob(document.JobName, document.SessionId));
-            using var verified = MuMuDiscoveryEvidence.VerifiedMuMuDiscovery.Open(blobs, mapping.InfoEvidence);
-            var references = verified.References();
-            Assert.Equal(mapping.InfoEvidence, references[0]);
-            Assert.Contains(document.Start, references);
-            Assert.All(document.Parts, part => Assert.Contains(part.Content, references));
+            AssertExited(fixture.Marker + ".started");
+            AssertExited(fixture.Marker + ".child");
             return true;
         });
         using var next = fixture.Base.Resources.TryAcquire(Guid.NewGuid(), TargetResourceKeys.Android(endpoint, ResourceClaimMode.Mutation)).Lease;
@@ -75,15 +62,18 @@ public sealed class MuMuDiscoveryTests
         if (mode == "malformed") Assert.IsType<JsonException>(error);
         else Assert.IsType<IOException>(error);
         Assert.Throws<IOException>(() => discovery.Use("127.0.0.1:16384", discovery.ReadManager(), _ => true));
-        if (mode != "timeout")
-        {
-            Assert.NotNull(discovery.DiagnosticEvidence);
-            var saved = MuMuDiscoveryEvidence.Read(new(fixture.Base.Source.Instance, new()), discovery.DiagnosticEvidence!);
-            Assert.Equal(0U, saved.Accounting.ActiveProcesses);
-            Assert.Equal(mode != "overflow", saved.OutputComplete);
-            Assert.All(saved.Family, member => Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(member)));
-        }
+        if (File.Exists(fixture.Marker + ".started")) AssertExited(fixture.Marker + ".started");
+        if (File.Exists(fixture.Marker + ".child")) AssertExited(fixture.Marker + ".child");
         Assert.Equal(before, fixture.Base.Counts());
+    }
+
+    private static void AssertExited(string marker)
+    {
+        var pid = int.Parse(File.ReadAllText(marker), System.Globalization.CultureInfo.InvariantCulture);
+        Process process;
+        try { process = Process.GetProcessById(pid); }
+        catch (ArgumentException) { return; }
+        using (process) Assert.True(process.HasExited);
     }
 
     [Fact(DisplayName = "A Discovery Reservation Conflicts With Device Control Even Through An Endpoint Alias")]

@@ -11,36 +11,8 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Emulation;
 
-internal sealed class EmulatorInstalledSource(ExtensionInstalledMetadata installed, ExtensionManifest manifest,
-    byte[] bytes, Guid activation, TreeReadLease held) : IDisposable
-{
-    private volatile bool _disposed;
-    internal ExtensionInstalledMetadata Installed { get; } = installed;
-    internal Guid Activation { get; } = activation;
-    internal string SdkVersion { get; } = manifest.SdkVersion;
-    internal string ContractFingerprint { get; } = manifest.ContractFingerprint;
-
-    internal void RequireHeld() => ObjectDisposedException.ThrowIf(_disposed, this);
-
-    internal void RequireNamespace()
-    {
-        RequireHeld();
-        held.RequireNamespace(default);
-    }
-
-    internal BlobReference PersistManifest(RuntimePayloadStore blobs)
-    {
-        RequireHeld();
-        return blobs.PersistContent(bytes, default);
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        held.Dispose();
-    }
-}
+internal sealed record EmulatorInstalledSource(ExtensionInstalledMetadata Installed, string SdkVersion,
+    string ContractFingerprint, byte[] ManifestBytes, Guid Activation);
 
 [SupportedOSPlatform("windows")]
 internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
@@ -50,18 +22,16 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
     {
         var active = ReadActivation(id);
         var installed = ReadInstallation(id);
-        var held = TreeReadLease.Acquire(installed.TargetPath, installed.ParentIdentity, installed.Tree);
-        try
-        {
-            var bytes = File.ReadAllBytes(Path.Combine(installed.TargetPath, "manifest.json"));
-            if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
-                throw new IOException("emulator_manifest_changed");
-            var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(bytes, id);
-            if (!manifest.Capabilities.Contains(capability, StringComparer.Ordinal) || !activator.IsPublished(id, active))
-                throw new IOException("emulator_capability_unavailable");
-            return new(installed.Metadata, manifest, bytes, active, held);
-        }
-        catch { held.Dispose(); throw; }
+        using var stream = File.OpenRead(PathGuard.Resolve(installed.TargetPath, "manifest.json"));
+        if (stream.Length is < 1 or > StrictJson.MaximumBytes) throw new IOException("emulator_manifest_changed");
+        var bytes = new byte[checked((int)stream.Length)];
+        stream.ReadExactly(bytes);
+        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != installed.Metadata.Package.ManifestSha256)
+            throw new IOException("emulator_manifest_changed");
+        var manifest = new ExtensionManifestAdmission(contracts).ReadCurrent(bytes, id);
+        if (!manifest.Capabilities.Contains(capability, StringComparer.Ordinal) || !activator.IsPublished(id, active))
+            throw new IOException("emulator_capability_unavailable");
+        return new(installed.Metadata, manifest.SdkVersion, manifest.ContractFingerprint, bytes, active);
     }
 
     private Guid ReadActivation(string id)
@@ -89,18 +59,12 @@ internal sealed class EmulatorInstalledReader(RuntimeInstance instance, NexusSta
     internal void RequireAndroid(AutomationScript script)
     {
         if (script.Kind == AutomationKind.Generic) return;
-        using var installed = Open(script.ExtensionId ?? throw new IOException("emulator_android_unsupported"), "target.android");
+        _ = Open(script.ExtensionId ?? throw new IOException("emulator_android_unsupported"), "target.android");
     }
 
     internal void Require(EmulatorInstalledSource source)
     {
-        source.RequireHeld();
-        var id = source.Installed.ExtensionId;
-        var active = ReadActivation(id);
-        var installed = ReadInstallation(id);
-        if (!activator.IsPublished(id, active)) throw new IOException("emulator_capability_unavailable");
-        if (installed.Metadata != source.Installed || active != source.Activation)
+        if (!activator.IsPublished(source.Installed.ExtensionId, source.Activation))
             throw new IOException("emulator_activation_changed");
-        source.RequireNamespace();
     }
 }

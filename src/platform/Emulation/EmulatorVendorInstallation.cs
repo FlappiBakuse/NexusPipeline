@@ -28,7 +28,7 @@ internal static class EmulatorVendorInstallation
         _ => null
     };
 
-    internal static bool OwnsControl(string vendor, string root, string control, EmulatorSourceLease source,
+    internal static bool OwnsControl(string vendor, string root, string control, EmulatorInventoryFiles source,
         BlueStacksDesktopInstallation? desktop)
     {
         if (vendor == MuMuVendor)
@@ -46,13 +46,13 @@ internal static class EmulatorVendorInstallation
             Signed(control, source, BlueStacks);
     }
 
-    internal static bool OwnsAdb(string vendor, string root, string path, EmulatorSourceLease source) =>
+    internal static bool OwnsAdb(string vendor, string root, string path, EmulatorInventoryFiles source) =>
         SamePath(path, AdbPath(vendor, root)) &&
         (vendor == BlueStacksDesktopInstallation.Vendor ? Signed(path, source, BlueStacks) : Signed(path, source, "Google LLC"));
 
     private static bool SamePath(string path, string? expected) => StringComparer.OrdinalIgnoreCase.Equals(path, expected);
 
-    private static bool Signed(string path, EmulatorSourceLease source, string publisher)
+    private static bool Signed(string path, EmulatorInventoryFiles source, string publisher)
     {
         // Product holds the image handles until the inventory scope closes.
         if (source.Product(path) is null) return false;

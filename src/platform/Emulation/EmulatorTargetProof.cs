@@ -14,7 +14,7 @@ internal sealed record EmulatorSourceProof(string Format, int Version, EmulatorT
     string InstallationId, string InstanceIdentity, string? ControlName, int? Index, string Directory,
     ExecutionValuesPhysicalIdentity Physical, ExecutionValuesInterpreterImage Control, ExecutionValuesInterpreterImage Adb,
     string Endpoint, ExecutionValuesPlanReference Manifest, ExecutionPlanExtensionLocksItem Lock,
-    string ActivationId, long InstalledRevision, IReadOnlyList<BlobReference> Observations)
+    string ActivationId, long InstalledRevision)
 {
     public string? ProviderId { get; init; }
     public EmulatorTargetCommand? Launch { get; init; }
@@ -34,9 +34,9 @@ internal static class EmulatorTargetProof
 
     internal static string Vendor(string vendor) => vendor.ToLowerInvariant();
 
-    internal static string Generation(EmulatorTarget target, PhysicalObjectIdentity physical) => EmulatorSourceLease.Hash(
+    internal static string Generation(EmulatorTarget target, PhysicalObjectIdentity physical) => EmulatorInventoryFiles.Hash(
         Vendor(target.Installation.Vendor) + "\n" + target.Installation.Id + "\n" + target.Instance.Identity + "\n" +
-        target.Instance.Index + "\n" + target.Instance.ControlName + "\n" + EmulatorSourceLease.Identity(physical));
+        target.Instance.Index + "\n" + target.Instance.ControlName + "\n" + EmulatorInventoryFiles.Identity(physical));
 
     internal static EmulatorTargetCommand Command(EmulatorCommand command, EmulatorTarget target)
     {
@@ -63,7 +63,7 @@ internal static class EmulatorTargetProof
         var proof = Read(frozen, android, blobs);
         if (current) { if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(); RequireCurrent(frozen); }
         var reference = new BlobReference(frozen.SourceEvidence.RelativePath, frozen.SourceEvidence.SizeBytes, frozen.SourceEvidence.Sha256);
-        return proof.Observations.Prepend(new(proof.Manifest.RelativePath, proof.Manifest.SizeBytes, proof.Manifest.Sha256)).Prepend(reference).ToArray();
+        return [reference, new(proof.Manifest.RelativePath, proof.Manifest.SizeBytes, proof.Manifest.Sha256)];
     }
 
     internal static EmulatorSourceProof Read(EmulatorTargetFrozen frozen, ExecutionTargetAndroid android, RuntimePayloadStore blobs)
@@ -83,8 +83,8 @@ internal static class EmulatorTargetProof
             !Same(frozen.Control, proof.Control) || !SameCommand(frozen.Launch, proof.Launch) ||
             !SameCommand(frozen.Quit, proof.Quit) || frozen.AdbServerPort != proof.AdbTransport?.Port) throw Invalid(null);
         RequireControlMode(proof);
-        if (proof.Selection.Generation != EmulatorSourceLease.Hash(proof.Selection.Vendor + "\n" + proof.InstallationId + "\n" + proof.InstanceIdentity + "\n" +
-            proof.Index + "\n" + proof.ControlName + "\n" + EmulatorSourceLease.Identity(new(proof.Physical.VolumeSerial, proof.Physical.FileId)))) throw Invalid(null);
+        if (proof.Selection.Generation != EmulatorInventoryFiles.Hash(proof.Selection.Vendor + "\n" + proof.InstallationId + "\n" + proof.InstanceIdentity + "\n" +
+            proof.Index + "\n" + proof.ControlName + "\n" + EmulatorInventoryFiles.Identity(new(proof.Physical.VolumeSerial, proof.Physical.FileId)))) throw Invalid(null);
         return proof;
     }
 
@@ -98,8 +98,9 @@ internal static class EmulatorTargetProof
     }
 
     internal static bool Same(ExecutionValuesInterpreterImage first, ExecutionValuesInterpreterImage second) =>
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Compare independently captured evidence values, including nested collections.
-        JsonElement.DeepEquals(JsonSerializer.SerializeToElement(first), JsonSerializer.SerializeToElement(second));
+        first.Path == second.Path && first.SizeBytes == second.SizeBytes && first.Sha256 == second.Sha256 &&
+        first.Identity == second.Identity && first.ParentIdentity == second.ParentIdentity &&
+        first.RuntimeFiles.SequenceEqual(second.RuntimeFiles);
     internal static bool SameCommand(EmulatorTargetCommand? first, EmulatorTargetCommand? second) =>
         first is null ? second is null : second is not null && first.Detached == second.Detached && first.Arguments.SequenceEqual(second.Arguments);
 

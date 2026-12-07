@@ -186,7 +186,12 @@ internal sealed record AndroidStartupCommand(AndroidCommandRegistration Registra
 internal sealed record AndroidStartupDocument(string Format, int Version, AndroidControlBinding Binding,
     TargetExecutionOutcome Outcome, string ReasonCode, ImmutableArray<AndroidStartupCommand> Commands);
 internal sealed record AndroidStartupIntent(string Format, int Version, AndroidControlBinding Binding,
-    TargetExecutionOutcome Outcome, string ReasonCode, ImmutableArray<TargetCommandFact> Commands, BlobReference Artifact);
+    TargetExecutionOutcome Outcome, string ReasonCode, ImmutableArray<TargetCommandFact> Commands, BlobReference Artifact)
+{
+    internal bool Matches(AndroidStartupIntent other) =>
+        Format == other.Format && Version == other.Version && Binding == other.Binding && Outcome == other.Outcome &&
+        ReasonCode == other.ReasonCode && Artifact == other.Artifact && Commands.SequenceEqual(other.Commands);
+}
 
 internal static class AndroidStartupCodec
 {
@@ -273,7 +278,12 @@ internal sealed record AndroidCollectedCommand(ExecutionTargetBinding Binding, B
 internal sealed record AndroidCollectedDocument(string Format, int Version, AndroidControlBinding Binding,
     ImmutableArray<AndroidCollectedCommand> Commands, BlobReference Startup, TargetCleanupFact Cleanup);
 internal sealed record AndroidCollectedIntent(string Format, int Version, AndroidControlBinding Binding,
-    BlobReference Artifact, ImmutableArray<TargetCommandFact> Commands, TargetCleanupFact Cleanup);
+    BlobReference Artifact, ImmutableArray<TargetCommandFact> Commands, TargetCleanupFact Cleanup)
+{
+    internal bool Matches(AndroidCollectedIntent other) =>
+        Format == other.Format && Version == other.Version && Binding == other.Binding && Artifact == other.Artifact &&
+        Commands.SequenceEqual(other.Commands) && TargetCleanupFacts.Match(Cleanup, other.Cleanup);
+}
 
 internal static class AndroidCollectedCodec
 {
@@ -320,10 +330,7 @@ internal static class AndroidCollectedCodec
             .Where(item => item.Binding.StepId == intent.Binding.StepId).ToArray();
         var startup = AndroidStartupCodec.Read(journal, total, totalSha256).Single(item => item.Binding == intent.Binding);
         if (document.Format != Format || document.Version != 1 || document.Binding != intent.Binding || document.Commands.IsDefault ||
-            document.Startup != startup.Artifact || document.Cleanup is null ||
-            // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Bind archived cleanup facts to the independently recorded Android collection intent.
-            !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(document.Cleanup, StepResultCodec.Options),
-                JsonSerializer.SerializeToElement(intent.Cleanup, StepResultCodec.Options)) ||
+            document.Startup != startup.Artifact || document.Cleanup is null || !TargetCleanupFacts.Match(document.Cleanup, intent.Cleanup) ||
             document.Commands.Length != registrations.Length || !document.Commands.Select(item => item.Binding).SequenceEqual(registrations.Select(item => item.Binding)))
             throw Invalid();
         var references = new List<BlobReference> { intent.Artifact, document.Startup }; long bytes = 0;

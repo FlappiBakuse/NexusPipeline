@@ -114,7 +114,8 @@ internal static class Program
         if (command.SequenceEqual(new[] { "shell", "am", "force-stop", device.Package })) return "stop";
         if (command.SequenceEqual(new[] { "shell", "reboot", "-p" })) return "shutdown";
         if (command.SequenceEqual(new[] { "shell", "echo", "ok" })) return "offline";
-        if (command.SequenceEqual(new[] { "shell", "am", "start", "-n", device.Package + "/.Main" })) return "start";
+        if (command.SequenceEqual(new[] { "shell", "am", "start", "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER", "-p", device.Package })) return "start";
         if (DeviceInputFixture.Action(command) is { } input) return input;
         throw new IOException("fixture_generic_argv_changed");
     }

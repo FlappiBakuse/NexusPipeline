@@ -91,5 +91,7 @@ def select_tests(root, group, methods):
         projects = list(PROJECTS[group])
         if DATA_ASSEMBLY in assemblies:
             projects.append(DATA_ASSEMBLY)
+        if group == 'windows':
+            projects.extend(('NexusPipeline.Core', 'NexusPipeline.Extensibility'))
     return {'methods': chosen, 'projects': sorted(set(projects)), 'assemblies': assemblies, 'python': False,
             'fixtureProjects': fixtures}

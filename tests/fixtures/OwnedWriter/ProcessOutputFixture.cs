@@ -42,6 +42,26 @@ internal static class ProcessOutputFixture
             return 0;
         }
         if (args is not [var mode, var marker]) return 2;
+        if (mode is "family-root" or "family-child")
+        {
+            var next = mode == "family-root" ? "family-child" : "family-writer";
+            using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                ArgumentList = { "process-output", next, marker },
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            return child is null ? 3 : 0;
+        }
+        if (mode == "family-writer")
+        {
+            while (!File.Exists(marker + ".release"))
+            {
+                await File.AppendAllTextAsync(marker, "write\n");
+                await Task.Delay(25);
+            }
+            return 0;
+        }
         var previouslyInvoked = File.Exists(marker);
         File.WriteAllText(marker, Environment.ProcessId.ToString(), new UTF8Encoding(false));
         using var output = Console.OpenStandardOutput();

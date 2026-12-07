@@ -30,11 +30,11 @@ internal sealed record BlueStacksDesktopInstallation(string InstallRoot, string 
         { return null; }
     }
 
-    internal bool Owns(string player, EmulatorSourceLease source) =>
+    internal bool Owns(string player, EmulatorInventoryFiles source) =>
         string.Equals(player, Path.Combine(InstallRoot, "HD-Player.exe"), StringComparison.OrdinalIgnoreCase) &&
         source.Product(player) is { ProductName: "BlueStacks Desktop", ProductMajorPart: 16 };
 
-    internal EmulatorConfig[] Guests(EmulatorSourceLease source)
+    internal EmulatorConfig[] Guests(EmulatorInventoryFiles source)
     {
         var indexPath = Path.Combine(EngineRoot, "Manager", "BstkGlobal.xml");
         if (!Directory.Exists(GuestRoot) || !File.Exists(indexPath)) return [];

@@ -107,7 +107,7 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
         }
     }
 
-    [Theory(DisplayName = "Actual Explicit Device Commands Run Before Main And Complete Before Post And Original Configuration Restore")]
+    [Theory(DisplayName = "Explicit ADB Commands Run Before Main And Preserve The Unmanaged Device On Cleanup")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task OrdersDeviceCommands(bool hooks)
@@ -119,10 +119,12 @@ public sealed class AndroidRuntimeTests(ITestOutputHelper output)
             Assert.Equal(LifecycleOutcome.Completed, receipt.Facts.Lifecycle);
             Assert.Equal(BusinessOutcome.Succeeded, receipt.Facts.Business);
             var state = fixture.State; var result = fixture.Collected();
-            Assert.Equal(TargetCleanupOutcome.Completed, result.Cleanup.Outcome);
-            Assert.Equal(TargetCleanupVerification.DeviceOffline, result.Cleanup.Verification);
+            Assert.Equal(TargetCleanupOutcome.NotRequired, result.Cleanup.Outcome);
+            Assert.Equal(TargetCleanupVerification.None, result.Cleanup.Verification);
             var reader = new AndroidControlEvidence(fixture.Source.Instance, fixture.Source.Database, new(), null);
             var registered = AndroidControlCodec.Read(state.Latest.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
+            Assert.Contains(registered, command => command.Action == ExecutionAndroidAction.StartApplication);
+            Assert.DoesNotContain(registered, command => command.Action == ExecutionAndroidAction.Shutdown);
             Assert.Equal(registered.Length, result.Commands.Length);
             Assert.All(registered, command =>
             {

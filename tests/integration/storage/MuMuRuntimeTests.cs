@@ -92,7 +92,6 @@ public sealed class MuMuRuntimeTests
             Assert.Null(saved.Root); Assert.Empty(saved.Commands); Assert.Null(saved.Result.Png); Assert.Null(saved.Result.Image);
             Assert.Equal(0u, saved.Result.HelperStopped!.TotalProcesses); Assert.Empty(saved.Result.HelperStopped.AllFamily);
             Assert.NotNull(saved.Parent); fixture.VerifyOriginal();
-            new ImageCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
             var image = Assert.Single(new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Unavailable, image.Outcome); Assert.Null(image.Width); Assert.Null(image.Height);

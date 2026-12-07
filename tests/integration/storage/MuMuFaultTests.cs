@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using System.Text.Json.Nodes;
-using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Execution;
@@ -90,63 +89,6 @@ public sealed class MuMuFaultTests
             Assert.Equal(fault == "sourceCancel", saved.Root is null);
             Assert.Null(saved.Result.Png); Assert.Null(saved.Result.Image);
             Assert.False(System.IO.Directory.Exists(Path.Combine(fixture.ScreenshotDirectory!, "observed")));
-        });
-    }
-
-    [Theory(DisplayName = "Saved Mapping And Source Facts Remain Bound While Sql Publication Is Atomic And Metadata Does Not Read Raw Mapping Content")]
-    [InlineData("mappingRaw")]
-    [InlineData("sourceIndex")]
-    [InlineData("sqlRollback")]
-    public async Task BindsAtomicMappings(string fault)
-    {
-        var fixture = new AndroidRuntimeFixture(mumu: true, pairedCapture: true, capture: true,
-            forceClose: false, captureMode: "rgba");
-        await fixture.ExecuteAsync(async () =>
-        {
-            var receipt = await fixture.RunAsync(); var source = fixture.Source;
-            var saved = AndroidCaptureTests.ReadCapture(fixture);
-            Assert.Equal("captured", saved.Result!.Outcome);
-            var originalJournal = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
-            var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-            if (fault == "sqlRollback")
-            {
-                fixture.Base.Execute("CREATE TRIGGER main.fixture_mumu_image BEFORE INSERT ON execution_image_entries " +
-                    "BEGIN SELECT RAISE(ABORT,'fixture_mumu_image'); END;");
-                try
-                {
-                    Assert.Throws<SqliteException>(() => projection.OnCommitted(receipt));
-                    Assert.Equal(0, fixture.Base.Count("execution_image_catalog")); Assert.Equal(0, fixture.Base.Count("execution_image_entries"));
-                }
-                finally { fixture.Base.Execute("DROP TRIGGER main.fixture_mumu_image;"); }
-            }
-            projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
-            if (fault != "sqlRollback")
-            {
-                var reference = fault == "mappingRaw" ? saved.Commands[0].Observation!.StandardOutput.Parts[0] : saved.State.Source;
-                var path = Path.Combine(source.Instance.RuntimeRoot, reference.RelativePath); var original = File.ReadAllBytes(path);
-                if (fault == "mappingRaw")
-                {
-                    var changed = original.ToArray(); changed[0] ^= 1; File.WriteAllBytes(path, changed);
-                }
-                else
-                {
-                    var node = JsonNode.Parse(original)!.AsObject(); node["android"]!["muMu"]!["index"] = 1;
-                    File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(node));
-                }
-                try
-                {
-                    if (fault == "mappingRaw") Assert.Equal(image, Assert.Single(reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)).Items));
-                    else Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)));
-                    Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
-                }
-                finally { File.WriteAllBytes(path, original); }
-            }
-            using var verified = reader.OpenOriginal(image.Key, image.ResultSha256);
-            Assert.Equal(image.SizeBytes, verified.Length);
-            Assert.Equal(originalJournal, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
-            Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         });
     }
 

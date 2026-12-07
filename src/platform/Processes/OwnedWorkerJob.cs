@@ -13,12 +13,6 @@ public sealed record OwnedWorkerIdentity(int ProcessId, DateTime CreatedAtUtc, s
     string ImageSha256, string UserSid, bool IsElevated, Guid InstanceId, Guid AttemptId);
 
 public sealed record WorkerJobAccounting(double CpuSeconds, uint TotalProcesses, uint ActiveProcesses);
-public sealed record JobStopObservation(string FailureCode, uint InitialTotalProcesses, uint FinalTotalProcesses,
-    uint ActiveProcesses, bool InventoryComplete, bool HandlesSignaled);
-internal interface IJobStopObserver
-{
-    void InventoryCaptured(IReadOnlyList<int> processIds);
-}
 
 [SupportedOSPlatform("windows")]
 public sealed class OwnedWorkerJob : IDisposable
@@ -33,10 +27,8 @@ public sealed class OwnedWorkerJob : IDisposable
     private bool _isDisposed;
     private ProcessStartObserver? _observer;
     private Action<int, long>? _reserveObservedIdentity;
-    private readonly IJobStopObserver? _stopObserver;
     private readonly bool _kernelIdentityOnly;
     public string Name { get; } = "Local\\NexusWorker-" + Guid.NewGuid().ToString("N");
-    public JobStopObservation? LastStopObservation { get; private set; }
 
     public OwnedWorkerJob() : this(kernelIdentityOnly: false) { }
 
@@ -63,8 +55,6 @@ public sealed class OwnedWorkerJob : IDisposable
         }
         _targetLifetime = new(this, _job);
     }
-
-    internal OwnedWorkerJob(IJobStopObserver stopObserver) : this() => _stopObserver = stopObserver;
 
     public ProcessStartObserver ObserveProcessStarts(Action<int> observe)
     {
@@ -172,6 +162,7 @@ public sealed class OwnedWorkerJob : IDisposable
         var commandLine = WindowsCommandLine.Build(image, arguments, syntax);
         if (commandLine.Length >= 32767)
             throw new ArgumentException("Worker command line is too long");
+        _observer ??= new ProcessStartObserver(_job, null);
         var startup = new JobNative.StartupInfo { Size = (uint)Marshal.SizeOf<JobNative.StartupInfo>() };
         // Windows PowerShell's CLR bootstrap rejects an extended image spelling even for a short path.
         var nativeImage = image.Length < 260 ? image : PhysicalPathPolicy.NativePath(image);
@@ -352,10 +343,9 @@ public sealed class OwnedWorkerJob : IDisposable
 
     internal WorkerJobAccounting RequireStoppedFamily()
     {
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (_observer is null || !_observer.Drain(TimeSpan.FromSeconds(5)) || _observer.Failures.Length != 0)
-            throw new IOException("worker_stopped_family_observation_incomplete");
-        return StoppedJobFamily.Require(_job, RetainedProcessHandles());
+        var accounting = GetAccounting();
+        if (accounting.ActiveProcesses != 0) throw new IOException("worker_stopped_family_unverified");
+        return accounting;
     }
 
     internal async Task AwaitEmptyFamilyAsync(CancellationToken cancellation)
@@ -364,8 +354,13 @@ public sealed class OwnedWorkerJob : IDisposable
         {
             cancellation.ThrowIfCancellationRequested();
             var changed = _observer?.FamilyChanged.Observe();
-            if (GetAccounting().ActiveProcesses == 0) return;
-            using var members = new JobProcessDrain(_job, ActiveProcessIds(), RetainedProcessHandles());
+            var active = GetAccounting().ActiveProcesses != 0;
+            using var members = new JobProcessDrain(_job, active ? ActiveProcessIds() : [], active ? [] : RetainedProcessHandles());
+            if (!active)
+            {
+                await members.WaitForExitOrChangeAsync(null, cancellation).ConfigureAwait(false);
+                return;
+            }
             // Process handles also wake the wait if the kernel drops an advisory Job notification.
             if (!await members.WaitForExitOrChangeAsync(changed, cancellation).ConfigureAwait(false) &&
                 GetAccounting().ActiveProcesses != 0)
@@ -383,42 +378,20 @@ public sealed class OwnedWorkerJob : IDisposable
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1))
             throw new ArgumentOutOfRangeException(nameof(timeout));
-        LastStopObservation = null;
-        uint creationCount;
-        JobProcessDrain captured;
-        try
+        using var members = new JobProcessDrain(_job, ActiveProcessIds(), RetainedProcessHandles());
+        if ((!members.AllSignaled || GetAccounting().ActiveProcesses != 0) && !JobNative.TerminateJobObject(_job, 1))
         {
-            creationCount = GetAccounting().TotalProcesses;
-            var activeIds = ActiveProcessIds();
-            _stopObserver?.InventoryCaptured(activeIds);
-            captured = new JobProcessDrain(_job, activeIds, RetainedProcessHandles());
+            var error = NativeFailure();
+            if (GetAccounting().ActiveProcesses != 0) throw error;
         }
-        catch (Exception error) when (error is IOException or Win32Exception)
-        {
-            if (!JobNative.TerminateJobObject(_job, 1)) throw new AggregateException(error, NativeFailure());
-            throw;
-        }
-        using var drain = captured;
-        if (!JobNative.TerminateJobObject(_job, 1))
-            throw NativeFailure();
         using var deadline = new CancellationTokenSource(timeout);
         try
         {
-            await drain.WaitForExitOrChangeAsync(null, deadline.Token).ConfigureAwait(false);
-            var accounting = GetAccounting();
-            if (accounting.TotalProcesses != creationCount || !drain.IsComplete)
-            {
-                LastStopObservation = new(accounting.TotalProcesses != creationCount ? "membership_changed" : "inventory_incomplete",
-                    creationCount, accounting.TotalProcesses, accounting.ActiveProcesses, drain.IsComplete, drain.AllSignaled);
-                return false;
-            }
-            if (accounting.ActiveProcesses == 0 && ActiveProcessIds().Count == 0 && drain.AllSignaled)
-                return true;
+            await AwaitEmptyFamilyAsync(deadline.Token).ConfigureAwait(false);
+            await members.WaitForExitOrChangeAsync(null, deadline.Token).ConfigureAwait(false);
+            return true;
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
-        var final = GetAccounting();
-        LastStopObservation = new("deadline", creationCount, final.TotalProcesses, final.ActiveProcesses, drain.IsComplete, drain.AllSignaled);
-        return false;
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return false; }
     }
 
     public void Dispose()

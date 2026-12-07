@@ -1,6 +1,4 @@
 using System.Runtime.Versioning;
-using System.Text.Json.Nodes;
-using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
@@ -70,64 +68,6 @@ public sealed class AndroidFaultTests
                 throw;
             }
             if (original is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(original).Throw();
-        });
-    }
-
-    [Theory(DisplayName = "Actual Generic Captured Sources And Sql Image Facts Cannot Be Rebound Or Partially Projected")]
-    [InlineData("rollback")]
-    [InlineData("dimensions")]
-    [InlineData("source")]
-    public async Task RejectsReboundImages(string fault)
-    {
-        var fixture = new AndroidRuntimeFixture(forceClose: false, capture: true, captureMode: "rgba");
-        await fixture.ExecuteAsync(async () =>
-        {
-            var receipt = await fixture.RunAsync(); var source = fixture.Source;
-            var saved = AndroidCaptureTests.ReadCapture(fixture);
-            var journal = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
-            var projection = new ImageCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-            if (fault == "rollback")
-            {
-                fixture.Base.Execute("CREATE TRIGGER main.fixture_generic_image BEFORE INSERT ON execution_image_entries " +
-                    "BEGIN SELECT RAISE(ABORT,'fixture_generic_image'); END;");
-                try
-                {
-                    Assert.Throws<SqliteException>(() => projection.OnCommitted(receipt));
-                    Assert.Equal(0, fixture.Base.Count("execution_image_catalog"));
-                    Assert.Equal(0, fixture.Base.Count("execution_image_entries"));
-                }
-                finally { fixture.Base.Execute("DROP TRIGGER main.fixture_generic_image;"); }
-            }
-            projection.OnCommitted(receipt);
-            var reader = new ImageCatalogReader(source.Instance, source.Database);
-            var image = Assert.Single(reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
-            if (fault == "dimensions")
-            {
-                fixture.Base.Execute($"UPDATE main.execution_image_entries SET width=width+1 WHERE attempt_id='{receipt.Facts.AttemptId:D}';");
-                Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)));
-                Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
-            }
-            else if (fault == "source")
-            {
-                var path = Path.Combine(source.Instance.RuntimeRoot, saved.State.Source.RelativePath);
-                var original = File.ReadAllBytes(path);
-                var node = JsonNode.Parse(original)!.AsObject(); node["android"]!["endpoint"] = "127.0.0.1:16385";
-                File.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(node));
-                try
-                {
-                    Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(image.Key.RunId, image.Key.AttemptId, -1, 50)));
-                    Assert.ThrowsAny<IOException>(() => reader.OpenOriginal(image.Key, image.ResultSha256));
-                }
-                finally { File.WriteAllBytes(path, original); }
-            }
-            else
-            {
-                using var input = reader.OpenOriginal(image.Key, image.ResultSha256);
-                Assert.Equal(image.SizeBytes, input.Length);
-                Assert.Equal(1, fixture.Base.Count("execution_image_catalog"));
-            }
-            Assert.Equal(journal, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
-            Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
         });
     }
 

@@ -11,7 +11,7 @@ public sealed class ProcessStartObserver : IDisposable
     private readonly SafeKernelHandle _job;
     private readonly SafeKernelHandle _port;
     private readonly Thread _thread;
-    private readonly Action<int, SafeKernelHandle> _observe;
+    private readonly Action<int, SafeKernelHandle>? _observe;
     private readonly ConcurrentQueue<string> _failures = new();
     private readonly ManualResetEventSlim _drained = new();
     private readonly object _fence = new();
@@ -19,7 +19,7 @@ public sealed class ProcessStartObserver : IDisposable
     private volatile bool _stopping;
     private int _disposed;
 
-    internal ProcessStartObserver(SafeKernelHandle job, Action<int, SafeKernelHandle> observe)
+    internal ProcessStartObserver(SafeKernelHandle job, Action<int, SafeKernelHandle>? observe)
     {
         _job = job;
         _observe = observe;
@@ -74,7 +74,7 @@ public sealed class ProcessStartObserver : IDisposable
             if (key != new UIntPtr(1)) continue;
             if (message == uint.MaxValue) { _drained.Set(); continue; }
             if (message is 4 or 7 or 8) { FamilyChanged.Pulse(); continue; }
-            if (message != 6) continue;
+            if (message != 6 || _observe is null) continue;
             try
             {
                 var pid = checked((int)value);

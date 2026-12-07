@@ -39,6 +39,16 @@ internal sealed class TargetCommandOutput : IOutputByteSink
 
     internal bool IsComplete { get { lock (_gate) return !_failed && _stdout && _stderr; } }
 
+    internal byte[] Read(ProcessOutputSource source)
+    {
+        lock (_gate)
+        {
+            using var combined = new MemoryStream();
+            foreach (var part in _parts.Where(part => part.Source == source)) combined.Write(part.Bytes);
+            return combined.ToArray();
+        }
+    }
+
     internal ImmutableArray<TargetCommandPart> Persist(RuntimePayloadStore blobs)
     {
         lock (_gate)
@@ -46,9 +56,7 @@ internal sealed class TargetCommandOutput : IOutputByteSink
             var result = ImmutableArray.CreateBuilder<TargetCommandPart>();
             foreach (var source in Enum.GetValues<ProcessOutputSource>())
             {
-                using var combined = new MemoryStream();
-                foreach (var part in _parts.Where(part => part.Source == source)) combined.Write(part.Bytes);
-                var bytes = combined.ToArray();
+                var bytes = Read(source);
                 for (var offset = 0; offset < bytes.Length; offset += 1048576)
                     result.Add(new(source, blobs.PersistContent(bytes.AsMemory(offset, Math.Min(1048576, bytes.Length - offset)), CancellationToken.None)));
             }

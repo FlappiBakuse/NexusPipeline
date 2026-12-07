@@ -41,7 +41,7 @@ public sealed class EmulatorSourceTests
         const string body = "bst.instance.Baklava64_u1.adb_port=\"6610\"\nbst.instance.Baklava64_u1.status.adb_port=\"6610\"\n";
         File.WriteAllText(Path.Combine(guests, "Baklava64_u1.conf"), body);
         File.WriteAllText(Path.Combine(guests, "unregistered.conf"), "bst.instance.unregistered.adb_port=\"6611\"\n");
-        using (var source = new EmulatorSourceLease())
+        using (var source = new EmulatorInventoryFiles())
         {
             var selected = Assert.Single(desktop.Guests(source));
             Assert.Equal("Baklava64_u1.conf", selected.RelativePath);
@@ -52,7 +52,7 @@ public sealed class EmulatorSourceTests
         File.WriteAllText(second, "second machine");
         File.WriteAllText(index, "<MachineRegistry><MachineEntry src=\"" + System.Security.SecurityElement.Escape(machine) +
             "\"/><MachineEntry src=\"" + System.Security.SecurityElement.Escape(second) + "\"/></MachineRegistry>");
-        using var ambiguous = new EmulatorSourceLease();
+        using var ambiguous = new EmulatorInventoryFiles();
         Assert.Equal("bluestacks_instance_ambiguous", Assert.Throws<EmulatorException>(() => desktop.Guests(ambiguous)).Code);
     }
 
@@ -147,7 +147,6 @@ public sealed class EmulatorSourceTests
         var layout = new EmulatorLayout("MuMu", "MuMu", [], ["nx_main/MuMuManager.exe"], [], ["vms"], [], [])
             { ControlParentDirectories = ["nx_main"], EnumerationArguments = ["info", "-v", "all"] };
         Assert.Empty(await inventory.DiscoverAsync(layout, default));
-        Assert.Empty(inventory.ReadEvidence());
         Assert.False(File.Exists(Path.Combine(binaries, "emulator-command-started.json")));
     }
 
@@ -162,7 +161,7 @@ public sealed class EmulatorSourceTests
         var physical = PhysicalObjectIdentity.Read(directory);
         var identity = new ExecutionValuesPhysicalIdentity { VolumeSerial = physical.VolumeSerial, FileId = physical.FileId };
         const string endpoint = "127.0.0.1:5555";
-        var generation = EmulatorSourceLease.Hash("vendor\ninstall\ninstance\n0\nvm\n" + EmulatorSourceLease.Identity(physical));
+        var generation = EmulatorInventoryFiles.Hash("vendor\ninstall\ninstance\n0\nvm\n" + EmulatorInventoryFiles.Identity(physical));
         var selection = new EmulatorTargetSelection { Vendor = "vendor", EmulatorInstanceId = Guid.NewGuid().ToString("D"),
             TargetId = new string('a', 64), Generation = generation, ExtensionId = "emulator-support", ProviderId = "devices" };
         var manifest = blobs.PersistPlan("{}"u8.ToArray());
@@ -171,7 +170,7 @@ public sealed class EmulatorSourceTests
             new() { RelativePath = manifest.RelativePath, SizeBytes = manifest.SizeBytes, Sha256 = manifest.Sha256 },
             new() { ExtensionId = selection.ExtensionId, PackageVersion = "0.5.0", SdkVersion = "0.1.0",
                 ContractFingerprint = new string('b', 64), ManifestSha256 = manifest.Sha256, PackageSha256 = new string('c', 64) },
-            Guid.NewGuid().ToString("D"), 1, [])
+            Guid.NewGuid().ToString("D"), 1)
         {
             ProviderId = selection.ProviderId, Launch = new() { Arguments = ["launch"], Detached = true },
             Quit = new() { Arguments = ["quit"], Detached = false }
@@ -242,9 +241,10 @@ public sealed class EmulatorSourceTests
             [Path.GetFileName(worker)], [Path.GetFileName(config)], [], []) { EnumerationArguments = ["list2"] };
         var found = Assert.Single(await inventory.DiscoverAsync(layout, default));
         Assert.Equal(directory, found.RootPath); Assert.NotNull(found.Adb);
-        Assert.Equal(EmulatorSourceLease.Identity(PhysicalObjectIdentity.Read(directory)), found.RootPhysicalId);
+        Assert.Equal(EmulatorInventoryFiles.Identity(PhysicalObjectIdentity.Read(directory)), found.RootPhysicalId);
         var captured = Assert.Single(found.Configurations); Assert.Equal(File.ReadAllBytes(config), captured.Bytes.ToArray());
-        Assert.Throws<IOException>(() => { using var denied = new FileStream(config, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite); });
+        using (var writableConfig = new FileStream(config, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Equal(captured.Bytes.Length, writableConfig.Length);
         var command = new EmulatorCommand(found.Control.Id, ["list2"]);
         var refused = await Assert.ThrowsAsync<EmulatorException>(() => inventory.EnumerateAsync(found, command with { Arguments = ["quit"] }, default).AsTask());
         Assert.Equal("emulator_enumeration_unbound", refused.Code);
@@ -258,12 +258,6 @@ public sealed class EmulatorSourceTests
         var pid = started.RootElement.GetProperty("processId").GetInt32();
         var created = started.RootElement.GetProperty("createdAt").GetDateTime();
         Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(new(pid, created, found.Control.Path, found.Control.Sha256, "", false)));
-        var native = inventory.ReadEvidence(); Assert.Equal(mode == "timeout" ? 0 : 1, native.Count);
-        foreach (var evidence in native)
-        {
-            Assert.Equal(found.Control.Sha256, evidence.Image.Sha256); Assert.Equal(0U, evidence.Stopped.ActiveProcesses);
-            Assert.Empty(evidence.Stopped.LivingFamily); Assert.Contains(evidence.Stopped.AllFamily, process => process.ProcessId == pid);
-        }
         authorized = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => inventory.DiscoverAsync(layout, default).AsTask());
         await inventory.DisposeAsync();

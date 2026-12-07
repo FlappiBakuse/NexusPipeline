@@ -1,5 +1,4 @@
 using Microsoft.Data.Sqlite;
-using System.Text.Json;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Serialization;
@@ -34,7 +33,9 @@ internal static class AndroidControlProjection
             var current = AndroidControlCodec.Read(next.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
             var finished = AndroidCollectedCodec.Read(next.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
             var started = AndroidStartupCodec.Read(next.Root, state.Total, state.Attempt.ExecutionPlan.Sha256);
-            if (!current.Take(prior.Length).SequenceEqual(prior) || !SamePrefix(finished, oldCollections) || !SamePrefix(started, oldStartups))
+            if (!current.Take(prior.Length).SequenceEqual(prior) || finished.Length < oldCollections.Length || started.Length < oldStartups.Length ||
+                !finished.Take(oldCollections.Length).Zip(oldCollections).All(pair => pair.First.Matches(pair.Second)) ||
+                !started.Take(oldStartups.Length).Zip(oldStartups).All(pair => pair.First.Matches(pair.Second)))
                 throw Invalid();
             foreach (var item in current.Skip(prior.Length))
                 registrations.Add(new(next.Revision, item, reader.Request(state, item)));
@@ -104,12 +105,6 @@ internal static class AndroidControlProjection
                 .Any(item => item.Binding.StepId == writer.StepId && AndroidControlAdmission.IsCleanup(item.Purpose))) throw Invalid();
         PcStageProjection.RequireConfigurationInstalledInside(connection, transaction, state, writer.StepId);
     }
-
-    private static bool SamePrefix<T>(IReadOnlyList<T> current, IReadOnlyList<T> prior) => current.Count >= prior.Count &&
-        // lint-allow: PERF_NO_ROUNDTRIP_DEEP_EQUALS - Enforce append-only Android evidence by comparing prior and current entries by value.
-        current.Take(prior.Count).Zip(prior).All(pair => JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(pair.First, StepResultCodec.Options),
-            JsonSerializer.SerializeToElement(pair.Second, StepResultCodec.Options)));
 
     private static IOException Invalid() => new("execution_android_command_projection_unbound");
 }

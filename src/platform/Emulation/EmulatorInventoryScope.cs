@@ -11,9 +11,6 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Emulation;
 
-internal sealed record EmulatorCommandEvidence(string ActionId, string InstallationId, ExecutionValuesInterpreterImage Image,
-    string[] Arguments, int? ExitCode, bool Natural, OwnedTargetInventory Stopped, byte[] StandardOutput, byte[] StandardError);
-
 [SupportedOSPlatform("windows")]
 internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposable
 {
@@ -23,9 +20,8 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     private readonly Action _authorize;
     private readonly string[] _roots;
     private readonly BlueStacksDesktopInstallation? _desktop;
-    private readonly EmulatorSourceLease _source = new();
+    private readonly EmulatorInventoryFiles _source = new();
     private readonly Dictionary<string, (EmulatorInstallation Value, ExecutionValuesInterpreterImage Control)> _installations = [];
-    private readonly List<EmulatorCommandEvidence> _evidence = [];
     private readonly Dictionary<string, EmulatorLayout> _layouts = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _disposeGate = new();
@@ -44,8 +40,6 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     {
         _instance = instance; _lease = lease; _resource = resource; _roots = roots; _authorize = authorize; _timeout = timeout; _desktop = desktop; _vendor = vendor;
         _installationCandidates = installationCandidates; _verifyFixture = verifyFixture;
-        try { foreach (var root in roots) _source.HoldRoot(root); }
-        catch { _source.Dispose(); resource.Dispose(); throw; }
     }
 
     internal static EmulatorInventoryScope Prepare(RuntimeInstance instance, InstanceLease lease, ResourceLeaseManager resources,
@@ -88,9 +82,9 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
                           (_installationCandidates.Contains(installRoot) &&
                            EmulatorVendorInstallation.OwnsControl(layout.Vendor, installRoot, path, _source, _desktop)))) continue;
                     var desktop = layout.Vendor.Equals(BlueStacksDesktopInstallation.Vendor, StringComparison.OrdinalIgnoreCase);
-                    var physical = _source.HoldRoot(installRoot);
-                    var id = "install:" + EmulatorSourceLease.Hash(layout.Vendor + "\n" + physical + "\n" +
-                        EmulatorSourceLease.Identity(PhysicalObjectIdentity.Read(path)));
+                    var physical = EmulatorInventoryFiles.Identity(PhysicalObjectIdentity.Read(installRoot));
+                    var id = "install:" + EmulatorInventoryFiles.Hash(layout.Vendor + "\n" + physical + "\n" +
+                        EmulatorInventoryFiles.Identity(PhysicalObjectIdentity.Read(path)));
                     if (!_installations.TryGetValue(id, out var captured))
                         captured = CaptureInstallation(id, layout, path, installRoot, physical, desktop);
                     found[id] = Copy(captured.Value);
@@ -134,7 +128,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         try
         {
             RequireCurrent();
-            if (!_installations.TryGetValue(installation.Id, out var captured) || !Same(installation, captured.Value) || command.Detached ||
+            if (!_installations.TryGetValue(installation.Id, out var captured) || command.Detached ||
                 command.ToolId != captured.Value.Control.Id || (readMuMuInstance
                     ? captured.Value.Vendor != EmulatorVendorInstallation.MuMuVendor
                     : _layouts[installation.Id].EnumerationArguments.Count == 0 ||
@@ -147,10 +141,13 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
             try
             {
                 var result = await OwnedCaptureCommand.RunAsync(captured.Control, command.Arguments.ToArray(), _instance.InstanceId,
-                    _resource.OperationId, 1024 * 1024, 2 * 1024 * 1024, 5000, (_, _) => RequireCurrent(), deadline.Token).ConfigureAwait(false);
-                RequireCurrent(); _evidence.Add(new(action, installation.Id, captured.Control, command.Arguments.ToArray(), result.ExitCode,
-                    result.Natural, result.Stopped, result.StandardOutput, result.StandardError));
-                int? codePage = installation.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase) &&
+                    _resource.OperationId, 1024 * 1024, 2 * 1024 * 1024, 5000, (_, identity) =>
+                    {
+                        RequireCurrent();
+                        if (identity.ImageSha256 != captured.Control.Sha256) throw new IOException("emulator_control_changed");
+                    }, deadline.Token).ConfigureAwait(false);
+                RequireCurrent();
+                int? codePage = captured.Value.Vendor.Equals("LdPlayer", StringComparison.OrdinalIgnoreCase) &&
                     command.Arguments.SequenceEqual(["list2"], StringComparer.Ordinal) &&
                     Path.GetFileName(captured.Value.Control.Path).Equals("ldconsole.exe", StringComparison.OrdinalIgnoreCase) ? 936 : null;
                 return new(result.Natural ? "completed" : "incomplete", result.ExitCode,
@@ -161,26 +158,19 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
         finally { _gate.Release(); }
     }
 
-    internal IReadOnlyList<EmulatorCommandEvidence> ReadEvidence()
-    {
-        if (!_gate.Wait(0)) throw new IOException("emulator_inventory_operation_pending");
-        try { RequireCurrent(); return _evidence.ToArray(); }
-        finally { _gate.Release(); }
-    }
-
     internal string InstanceDirectory(EmulatorTarget target, EmulatorTargetDescription description)
     {
         RequireCurrent();
-        if (!_installations.TryGetValue(target.Installation.Id, out var captured) || !Same(target.Installation, captured.Value))
+        if (!_installations.TryGetValue(target.Installation.Id, out var captured))
             throw new EmulatorException("emulator_installation_unbound");
         var candidates = new List<string>();
         if (description.Locations.Count > 32) throw new EmulatorException("emulator_instance_location_limit");
         foreach (var location in description.Locations)
         {
-            var root = target.Installation.RootPath;
+            var root = captured.Value.RootPath;
             if (location.ConfigurationId is { } id)
             {
-                var config = target.Installation.Configurations.SingleOrDefault(value => value.Id == id && target.Instance.ConfigIds.Contains(id))
+                var config = captured.Value.Configurations.SingleOrDefault(value => value.Id == id && target.Instance.ConfigIds.Contains(id))
                     ?? throw new EmulatorException("emulator_config_unbound");
                 root = Path.GetDirectoryName(_source.ConfigPath(config))!;
             }
@@ -204,7 +194,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
             else if (Directory.Exists(path))
             {
                 var files = layout.InstanceConfigurationPath is { } configPath ? InstanceConfigs(path, configPath) :
-                    _source.ConfigFiles(path, layout.ConfigurationExtensions);
+                    EmulatorInventoryFiles.ConfigFiles(path, layout.ConfigurationExtensions);
                 foreach (var file in files) configs.TryAdd(file,
                     _source.Config(file, relative.TrimEnd('/') + "/" + Path.GetRelativePath(path, file).Replace('\\', '/')));
             }
@@ -242,11 +232,6 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
             layout.ControlParentDirectories.Count > 16 || layout.ControlParentDirectories.Any(value => value.Length is < 1 or > 64 ||
                 value.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_')))) throw new EmulatorException("emulator_layout_invalid");
     }
-    private static bool Same(EmulatorInstallation value, EmulatorInstallation expected) => value.Id == expected.Id && value.Vendor == expected.Vendor &&
-        value.RootPath == expected.RootPath && value.RootPhysicalId == expected.RootPhysicalId && value.Control == expected.Control && value.Adb == expected.Adb &&
-        value.Configurations.Count == expected.Configurations.Count && value.Configurations.Zip(expected.Configurations).All(pair =>
-            pair.First.Id == pair.Second.Id && pair.First.PhysicalId == pair.Second.PhysicalId && pair.First.RelativePath == pair.Second.RelativePath &&
-            pair.First.Sha256 == pair.Second.Sha256 && pair.First.Revision == pair.Second.Revision && pair.First.Bytes.Span.SequenceEqual(pair.Second.Bytes.Span));
     private static EmulatorInstallation Copy(EmulatorInstallation value) => value with
         { Configurations = value.Configurations.Select(config => config with { Bytes = config.Bytes.ToArray() }).ToArray() };
     internal static string Decode(byte[] bytes, int? codePage)
@@ -266,7 +251,7 @@ internal sealed class EmulatorInventoryScope : IEmulatorInventory, IAsyncDisposa
     private void RequireCurrent()
     {
         if (Volatile.Read(ref _closing) != 0) throw new ObjectDisposedException(nameof(EmulatorInventoryScope));
-        _stopping.Token.ThrowIfCancellationRequested(); _lease.VerifyHeld(_instance); _authorize(); _source.RequireCurrent();
+        _stopping.Token.ThrowIfCancellationRequested(); _lease.VerifyHeld(_instance); _authorize();
     }
     public ValueTask DisposeAsync()
     {

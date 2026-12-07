@@ -1,4 +1,5 @@
 using NexusPipeline.Core.Automation;
+using System.Text.Json;
 using NexusPipeline.Extensibility.Protocol;
 using WireTarget = NexusPipeline.Platform.Serialization.Protocol.ExecutionTarget;
 using NexusPipeline.Platform.Storage;
@@ -131,16 +132,13 @@ internal static class ExecutionTargetInputs
             if (android.Driver != "mumu") throw Invalid();
             var mapping = android.Mapping ?? throw Invalid();
             var reference = new BlobReference(mapping.InfoEvidence.RelativePath, mapping.InfoEvidence.SizeBytes, mapping.InfoEvidence.Sha256);
-            using var verified = MuMuDiscoveryEvidence.VerifiedMuMuDiscovery.Open(blobs, reference);
-            if (verified.InstanceId.ToString("D") != plan.InstanceId || !verified.BindsMapping(android.Endpoint, android.Tool, mapping.Index) ||
+            using var input = blobs.OpenVerified(reference);
+            var discovered = JsonSerializer.Deserialize<MuMuEndpointMapping>(input, RuntimeDocumentFile.Json);
+            if (discovered is null || discovered.InstanceId.ToString("D") != plan.InstanceId || discovered.Endpoint != android.Endpoint ||
+                discovered.Index != mapping.Index || discovered.ManagerImageSha256 != mapping.ManagerImageSha256 ||
                 mapping.ManagerImageSha256 != android.Tool.Sha256 ||
                 mapping.EndpointPort != new Uri("http://" + android.Endpoint).Port) throw Invalid();
-            if (verifyContent)
-            {
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                verified.RequireOutputMapping();
-            }
-            result.AddRange(verified.References());
+            result.Add(reference);
         }
         return result.Distinct().ToArray();
     }
