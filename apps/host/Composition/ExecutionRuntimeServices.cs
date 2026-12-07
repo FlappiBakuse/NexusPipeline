@@ -43,7 +43,7 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
 
     internal ExecutionRuntimeServices(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
         ResourceLeaseManager resources, HostLifecycle lifecycle, RecoveryIndex recovery, ExecutionProviderRegistry providers, SecretFieldService secrets,
-        NativeClientBinding? nativeBinding, NotificationStartupState? notifications,
+        NativeClientBinding? nativeBinding,
         Func<bool>? automationAllowed, Func<bool>? notificationsAllowed)
     {
         using var paths = DirectoryAttributeScope.Hold(instance);
@@ -55,8 +55,8 @@ internal sealed class ExecutionRuntimeServices : IAsyncDisposable
         Admission = new(instance, database, contracts, lease, resources, recovery, inbox, new(5, 5, 30),
             judgementRuntime: new(PhysicalPathPolicy.RuntimeProcessPath(),
                 JudgementRuntimeDiscovery.FindPython()) { SingleFileCaptureHost = ExecutionCaptureInputs.IsSingleFileHost() }, providers: providers, observer: null, payloadRoots: null);
-        Notifications = new(instance, database, contracts, lease, resources, recovery, secrets) { AutomaticAllowed = notificationsAllowed };
-        try { if (!_simulation) Notifications.InitializeStartup(notifications); }
+        Notifications = new(instance, database, contracts, lease, resources, secrets) { AutomaticAllowed = notificationsAllowed };
+        try { if (!_simulation) Notifications.InitializeStartup(); }
         catch { Notifications.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
         var finality = new ExecutionRunFinality(instance, database, contracts);
         try { Authorization = new(instance, database, contracts, lease, finality, nativeBinding); }

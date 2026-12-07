@@ -163,8 +163,8 @@ public sealed class LocalCompletionAuthorization : ICompletionLocalAuthorization
         FrozenStartSource original, CompletionAuthorizationSource source)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT occurrence_id,0 FROM main.scheduled_occurrences WHERE start_operation_id=$id " +
-            "UNION ALL SELECT occurrence_id,1 FROM main.startup_queue_occurrences WHERE start_operation_id=$id;";
+        command.CommandText = "SELECT occurrence_id,0 FROM main.schedule_state WHERE start_operation_id=$id " +
+            "UNION ALL SELECT occurrence_id,1 FROM main.startup_queue WHERE start_operation_id=$id;";
         command.Parameters.AddWithValue("$id", original.Identity.OperationId.ToString("D"));
         Guid occurrence; int kind;
         using (var row = command.ExecuteReader())

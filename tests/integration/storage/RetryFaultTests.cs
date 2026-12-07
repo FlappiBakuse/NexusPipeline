@@ -94,11 +94,11 @@ public sealed class RetryFaultTests
 
     [Theory(DisplayName = "A Real Terminal Transaction Failure Cannot Publish Only A Receipt Or Only A Retry And Blocks Any Automatic Successor")]
     [InlineData("attempt_receipts")]
-    [InlineData("execution_retry_intents")]
+    [InlineData("pending_retries")]
     public async Task RequiresAtomicTerminal(string table)
     {
         await using var fixture = await Create("retry-interrupted");
-        Assert.Contains(table, new[] { "attempt_receipts", "execution_retry_intents" });
+        Assert.Contains(table, new[] { "attempt_receipts", "pending_retries" });
         var triggerName = NexusPipeline.Platform.Storage.Sqlite.DatabaseTables.Name(table).Split('.')[0] + ".fail_retry_terminal";
         fixture.Base.Execute("CREATE TRIGGER " + triggerName + " BEFORE INSERT ON " + table +
             " BEGIN SELECT RAISE(ABORT,'retry_terminal_fixture_fault'); END;");
@@ -114,7 +114,7 @@ public sealed class RetryFaultTests
             },
             error => Assert.StartsWith("execution_isolation_failed", Assert.IsType<AggregateException>(error).Message, StringComparison.Ordinal));
         Assert.Equal(0, fixture.Base.Count("attempt_receipts"));
-        Assert.Equal(0, fixture.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Base.Count("pending_retries"));
         Assert.Equal(0, fixture.Base.Inbox.PendingCount);
         Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
         Assert.False(fixture.Base.Index.Current.IsReady);
@@ -137,7 +137,7 @@ public sealed class RetryFaultTests
         Assert.Equal("execution_runtime_reconciliation_required", blocked.Message);
         Assert.Equal(physical.Export(), new OperationStateStore(fixture.Source.Instance, new()).Read(fixture.Accepted.JournalId).Export());
         Assert.Equal(0, fixture.Base.Count("attempt_receipts"));
-        Assert.Equal(0, fixture.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Base.Count("pending_retries"));
         Assert.Equal(1, fixture.Consumer.PendingReconciliationCount);
         Assert.False(fixture.Base.Index.Current.IsReady);
     }

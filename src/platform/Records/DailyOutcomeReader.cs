@@ -26,13 +26,13 @@ internal sealed class DailyOutcomeReader(NexusStateDatabase database, TimeProvid
         """;
 
     internal const string NotificationsSql = """
-        SELECT d.key,n.task_id,SUM(n.state='Sent'),SUM(n.state='Failed')
+        SELECT d.key,n.task_id,SUM(n.status='Succeeded'),SUM(n.status='Failed')
         FROM json_each($days) d
         CROSS JOIN main.notification_deliveries n INDEXED BY notification_deliveries_terminal_summary
           ON n.updated_at>=json_extract(d.value,'$.lo') AND n.updated_at<json_extract(d.value,'$.hi')
-        WHERE n.state IN ('Sent','Failed')
+        WHERE n.status IN ('Succeeded','Failed')
           AND n.task_id IN (SELECT value FROM json_each($ids))
-          AND NOT EXISTS (SELECT 1 FROM main.notification_saved_tests t WHERE t.delivery_operation_id=n.operation_id)
+          AND NOT EXISTS (SELECT 1 FROM main.notification_test_results t WHERE t.delivery_id=n.operation_id)
         GROUP BY d.key,n.task_id;
         """;
 

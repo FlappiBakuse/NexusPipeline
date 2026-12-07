@@ -129,7 +129,7 @@ internal static class ApplicationHost
         progress?.Advance(StartupStage.PreparingServices);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { ContentRootPath = payloadRoots.HostPayloadRoot });
         await using var services = new ExecutionRuntimeServices(instance, runtime.Database, contracts, instanceLease, resources,
-            lifecycle, runtime.Recovery, providers, secretService, nativeBinding, runtime.Notifications,
+            lifecycle, runtime.Recovery, providers, secretService, nativeBinding,
             storageAdmission.AllowsAutomation, storageAdmission.AllowsNotifications);
         var extensionSecrets = new SecretAccessPolicy(instance, runtime.Database, instanceLease, resources);
         var desktopPresence = new NexusPipeline.Core.Desktop.DesktopPresence();
@@ -290,7 +290,7 @@ internal static class ApplicationHost
         new LocalTokenControl(controlAuthority, controlTokens, instance.InstanceId).Map(app);
         new HostSecretsControl(controlAuthority, secretService, instance.InstanceId).Map(app);
         var notificationCatalog = new NexusPipeline.Platform.Notifications.NotificationCatalogService(instance, runtime.Database,
-            instanceLease, resources, runtime.Recovery, contracts, null);
+            instanceLease, resources, null);
         var notificationUseCases = new NexusPipeline.Host.Control.Notifications.NotificationUseCases(instance.InstanceId,
             notificationCatalog, services.Notifications, secretService);
         new NotificationControl(controlAuthority, notificationUseCases, contracts).Map(app);

@@ -106,13 +106,12 @@ public sealed class RunRetentionService(RuntimeInstance instance, NexusStateData
                     LEFT JOIN attempt_receipts a ON a.operation_id=s.operation_id
                     LEFT JOIN operation_journals j ON j.journal_id=s.journal_id
                     WHERE s.run_id=$0 AND (a.attempt_id IS NULL OR j.phase IS NOT 'committed' OR a.recovery_outcome NOT IN (0,2)))
-                OR EXISTS(SELECT 1 FROM execution_retry_intents i
-                    LEFT JOIN execution_retry_outcomes o ON o.retry_operation_id=i.operation_id
-                    WHERE i.run_id=$0 AND o.operation_id IS NULL
+                OR EXISTS(SELECT 1 FROM pending_retries i
+                    WHERE i.run_id=$0 AND i.outcome_operation_id IS NULL
                     AND NOT EXISTS(SELECT 1 FROM attempt_receipts a WHERE a.operation_id=i.next_operation_id));
             """, runId.ToString("D"));
         if ((long)command.ExecuteScalar()! != 0) throw new IOException("record_retirement_run_pending");
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM notification_receipt_sources s JOIN notification_receipt_progress p USING(operation_id) WHERE s.run_id=$0 AND p.next_ordinal!=p.route_count) OR EXISTS(SELECT 1 FROM notification_receipt_sources s JOIN notification_deliveries d ON d.source_operation_id=s.operation_id WHERE s.run_id=$0 AND d.state IN ('Pending','Sending','Unknown'));";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE run_id=$0 AND status IN ('Pending','Sending','Unknown'));";
         if ((long)command.ExecuteScalar()! != 0) throw new IOException("record_retirement_notification_pending");
     }
 }

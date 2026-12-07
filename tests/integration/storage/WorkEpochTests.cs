@@ -60,14 +60,11 @@ public sealed class WorkEpochTests
             Assert.True(saved.RootElement.GetProperty("submitDenied").GetBoolean());
             Assert.Equal("Confirmed", saved.RootElement.GetProperty("after").GetString());
             await Completed(repeat);
-            WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new(), true, null);
             using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_claims;"; Assert.Equal(3L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"; Assert.Equal(2L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_epochs;"; Assert.Equal(3L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_epoch_results;"; Assert.Equal(3L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='confirmed';"; Assert.Equal(3L, command.ExecuteScalar());
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE kind='effect';"; Assert.Equal(3L, command.ExecuteScalar());
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status IN ('submitted','confirmed') AND parent_key IS NOT NULL;"; Assert.Equal(2L, command.ExecuteScalar());
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status='confirmed';"; Assert.Equal(3L, command.ExecuteScalar());
         }
         finally { await schedules.StopAsync(); await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
 
@@ -94,7 +91,7 @@ public sealed class WorkEpochTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); ManualWorkInventory.Visit(catalog.Instance, catalog.Database, new(), states.Add);
+                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
                 var state = states.Single(value => value.Source.Document.OperationId == operation);
                 if (state.Result is not null) { Assert.Equal("returned", state.Result.Completion); return; }
                 await Task.Delay(20, timeout.Token);

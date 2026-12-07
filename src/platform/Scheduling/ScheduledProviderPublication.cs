@@ -72,19 +72,10 @@ internal sealed class ScheduledProviderPublication(RuntimeInstance instance, Nex
         });
     }
 
-    internal bool ReconcilePriorOwners()
-    {
-        Require();
-        var pending = new List<ScheduledProviderState>();
-        ScheduledProviderInventory.Visit(instance, database, contracts, state =>
-        { if (state.Result is null) pending.Add(state); });
-        return Reconcile(pending);
-    }
-
     internal bool ReconcilePendingOwners()
     {
         Require();
-        return Reconcile(ScheduledProviderInventory.ReadPending(instance, database, contracts));
+        return Reconcile(PluginWorkRuns.PendingScheduled(instance, database, contracts));
     }
 
     private bool Reconcile(IReadOnlyList<ScheduledProviderState> pending)

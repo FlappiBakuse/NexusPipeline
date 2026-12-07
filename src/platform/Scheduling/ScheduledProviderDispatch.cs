@@ -234,7 +234,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         _lease.VerifyHeld(_instance);
         if (submission.ExtensionId != scope.Activation.ExtensionId) throw new UnauthorizedAccessException("scheduled_invocation_not_active");
         var work = RequireActual(submission.Invocation, submission.ExtensionId, actualScope: scope, providerId: null);
-        return new(work.Source.Reference, work.Source.Document.Invocation, work.Activity, work.Budget, _resources,
+        return new(work.Source.Document.Invocation, work.Activity, _resources,
             AcceptedProviderInvocation.Claims(work.Entry.ExtensionId), "schedule_admission_blocked",
             (connection, transaction) => RequireSubmissionInside(work, scope, connection, transaction));
     }
@@ -385,14 +385,11 @@ internal sealed class PreparedScheduledCallback(ScheduledProviderDispatch owner,
     }
 }
 
-internal sealed class WorkNotificationOrigin(BlobReference reference, FrozenScheduledInvocation invocation,
-    AcceptedExecutionRun activity, ExecutionTimeBudget budget, ResourceLeaseManager resources, ImmutableArray<ResourceClaim> claims,
+internal sealed class WorkNotificationOrigin(FrozenScheduledInvocation invocation,
+    AcceptedExecutionRun activity, ResourceLeaseManager resources, ImmutableArray<ResourceClaim> claims,
     string admissionFailure, Action<SqliteConnection, SqliteTransaction> requireCurrent)
 {
-    internal BlobReference Reference => reference;
     internal Guid OperationId => invocation.OccurrenceId;
-    internal AcceptedExecutionRun Activity => activity;
-    internal long ReadConsumedMilliseconds() => budget.Read().ConsumedMilliseconds;
 
     internal T Use<T>(Func<T> action)
     {

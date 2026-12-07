@@ -12,13 +12,13 @@ namespace NexusPipeline.Platform.Notifications;
 [SupportedOSPlatform("windows")]
 internal static class NotificationSmtpTransport
 {
-    internal static async Task<NotificationTransportResult> SendAsync(NotificationDeliverySnapshot snapshot,
+    internal static async Task<NotificationTransportResult> SendAsync(NotificationDeliveryPayload payload,
         NotificationTaskDefinition task, NotificationSecretMaterial material, NotificationAttachment? attachment, CancellationToken cancellation,
         Func<SmtpClient>? createClient, Action? enteringTransport)
     {
         var configuration = task.Configuration;
         if (!NotificationReadiness.Configured(task, material.Has)) return new(NotificationTransportOutcome.Rejected, null);
-        using var message = Build(snapshot, configuration, attachment);
+        using var message = Build(payload, configuration, attachment);
         using var secure = new SecureString();
         material.Use(NotificationSecretField.SmtpPassword, value => { foreach (var character in value) secure.AppendChar(character); });
         secure.MakeReadOnly();
@@ -38,7 +38,7 @@ internal static class NotificationSmtpTransport
             return new(NotificationTransportOutcome.Delivered, null);
         }
         catch (SmtpCommandException error) when ((int)error.StatusCode is >= 400 and <= 599)
-        { return new(NotificationTransportOutcome.Rejected, (int)error.StatusCode); }
+        { return new(NotificationTransportOutcome.Rejected, (int)error.StatusCode, Retryable: (int)error.StatusCode < 500); }
         catch (MailKit.Security.AuthenticationException) { return new(NotificationTransportOutcome.Rejected, null); }
         catch (Exception error) when (error is IOException or OperationCanceledException or MailKit.ProtocolException or
             MailKit.ServiceNotAuthenticatedException or MailKit.ServiceNotConnectedException or System.Net.Sockets.SocketException)
@@ -61,7 +61,7 @@ internal static class NotificationSmtpTransport
         _ => throw new IOException("notification_smtp_security_invalid")
     };
 
-    private static MimeMessage Build(NotificationDeliverySnapshot snapshot, NotificationChannelConfiguration configuration,
+    private static MimeMessage Build(NotificationDeliveryPayload payload, NotificationChannelConfiguration configuration,
         NotificationAttachment? attachment)
     {
         var result = new MimeMessage();
@@ -72,8 +72,8 @@ internal static class NotificationSmtpTransport
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (addresses.Length == 0) throw new IOException("notification_smtp_recipients_missing");
             foreach (var address in addresses) result.To.Add(MailboxAddress.Parse(address));
-            result.Subject = configuration.SmtpSubjectPrefix + " " + snapshot.Document.Title;
-            var text = new TextPart("plain") { Text = snapshot.Document.Body };
+            result.Subject = configuration.SmtpSubjectPrefix + " " + payload.Title;
+            var text = new TextPart("plain") { Text = payload.Body };
             if (attachment is null) result.Body = text;
             else
             {

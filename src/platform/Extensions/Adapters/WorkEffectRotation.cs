@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 internal sealed record WorkEffectBinding(WorkEffectClaim Claim, IInstalledWork Work, SecretFieldKey Key, Guid SecretId, long SecretRevision,
     Extensibility.Scheduling.WorkEffectState State, long Epoch, bool IsPersisted);
-internal sealed record PreparedEffectRotation(SecretFieldKey Key, Guid BeforeId, long BeforeRevision, string Family, IReadOnlyList<Guid> Claims);
+internal sealed record PreparedEffectRotation(SecretFieldKey Key, Guid BeforeId, long BeforeRevision, string Family);
 internal sealed record CompletedEffectRotation(PreparedEffectRotation Before, Guid AfterId, long AfterRevision);
 
 [SupportedOSPlatform("windows")]
@@ -35,7 +35,7 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDat
             if (!CredentialIdentity.Matches(family, Family(work, group.Key, edit.Value)) || group.Any(binding => binding.Claim.Key.Family != family))
                 throw new UnauthorizedAccessException("work_effect_rotation_identity_changed");
             cancellation.ThrowIfCancellationRequested(); work.RequireCurrent();
-            result.Add(new(group.Key, id, current.Revision, family, group.Select(binding => binding.Claim.Id).Distinct().ToArray()));
+            result.Add(new(group.Key, id, current.Revision, family));
         }
         return result;
     }
@@ -67,24 +67,8 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDat
             if (!CredentialIdentity.Matches(item.Family, Family(work, item.Key, material))) throw WorkEffectRows.Invalid();
             results.Add(new(item, afterId, current.Revision));
         }
-        database.Write((connection, transaction) =>
-        {
-            work.RequireCurrent(); cancellation.ThrowIfCancellationRequested();
-            foreach (var result in results)
-                foreach (var claim in result.Before.Claims)
-                {
-                    using var command = connection.CreateCommand(); command.Transaction = transaction;
-                    command.CommandText = "INSERT INTO main.work_effect_rotations VALUES($claim,$op,$source,$run,$attempt,$before,$revision,$after,$next);";
-                    command.Parameters.AddWithValue("$claim", claim.ToString("D")); command.Parameters.AddWithValue("$op", operationId.ToString("D"));
-                    command.Parameters.AddWithValue("$source", work.OperationId.ToString("D"));
-                    command.Parameters.AddWithValue("$run", work.FrozenInvocation.RunId.ToString("D"));
-                    command.Parameters.AddWithValue("$attempt", work.FrozenInvocation.AttemptId.ToString("D"));
-                    command.Parameters.AddWithValue("$before", result.Before.BeforeId.ToString("D")); command.Parameters.AddWithValue("$revision", result.Before.BeforeRevision);
-                    command.Parameters.AddWithValue("$after", result.AfterId.ToString("D")); command.Parameters.AddWithValue("$next", result.AfterRevision);
-                    command.ExecuteNonQuery();
-                }
-            return true;
-        }, false);
+        work.RequireCurrent();
+        cancellation.ThrowIfCancellationRequested();
         return results;
     }
 

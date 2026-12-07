@@ -147,7 +147,7 @@ public sealed class AutomationReorderTests
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
         var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
-        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new(), null);
+        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, null);
         const string subject = "local:automation-notification-fixture";
         var deleted = Guid.NewGuid(); var active = Guid.NewGuid();
         var draft = new NotificationTaskInput("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default);

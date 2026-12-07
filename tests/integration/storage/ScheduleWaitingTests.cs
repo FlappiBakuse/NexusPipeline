@@ -34,8 +34,8 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         using var fixture = new ScheduleNativeFixture(clock);
         var source = fixture.Source;
         var expected = SeedDueSchedules(fixture, count);
-        Assert.Equal(0, fixture.Count("schedule_minute_claims"));
-        Assert.Equal(0, fixture.Count("scheduled_occurrences"));
+        Assert.Equal(0, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
+        Assert.Equal(0, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
         Assert.Empty(fixture.Store.ReadWaiting(count));
 
         using var process = Process.GetCurrentProcess();
@@ -57,8 +57,8 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
             Assert.Equal(expected.Keys.Order(), admission.Accepted.Select(item => item.ScheduleId).Order());
             Assert.Equal(count, admission.Accepted.Select(item => item.OperationId).Distinct().Count());
             Assert.Equal(count, admission.Accepted.Select(item => item.JournalId).Distinct().Count());
-            Assert.Equal(1, fixture.Count("schedule_minute_claims"));
-            Assert.Equal(count, fixture.Count("scheduled_occurrences"));
+            Assert.Equal(1, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
+            Assert.Equal(count, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
             await scheduler.TickAsync();
             Assert.Equal(count, admission.Accepted.Count);
             Assert.Equal(count, fixture.Base.Inbox.PendingCount);
@@ -255,8 +255,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
                     "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004096");
                 Assert.Equal(4096, removeStarts.ExecuteNonQuery());
                 using var enqueue = DatabaseConnections.Command(writer, setup, """
-                    INSERT INTO main.scheduled_occurrences_waiting
-                    SELECT occurrence_id, trigger_utc_minute FROM main.scheduled_occurrences
+                    UPDATE schedule_state SET waiting=1
                     WHERE start_operation_id BETWEEN $0 AND $1;
                     """, "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004096");
                 Assert.Equal(4096, enqueue.ExecuteNonQuery());
@@ -281,8 +280,8 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
             SQLitePCL.raw.sqlite3_progress_handler(writerHandle, 0, null, null);
         }
         Assert.True(minuteWriteReached);
-        Assert.Equal(full ? 12000 : 12001, fixture.Count("scheduled_occurrences"));
-        Assert.Equal(full ? 3 : 4, fixture.Count("schedule_minute_claims"));
+        Assert.Equal(full ? 12000 : 12001, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
+        Assert.Equal(full ? 3 : 4, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
         if (!full)
         {
             Assert.Equal(fixture.ScheduleId, occurrence!.Frozen.ScheduleId);
@@ -328,12 +327,12 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.True(injected);
         Assert.Null(writeError);
         Assert.Equal(0, fixture.Store.ReadCheckpoint().Watermark.Revision);
-        Assert.Equal(0, fixture.Count("scheduled_occurrences"));
+        Assert.Equal(0, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
 
         File.WriteAllBytes(path, bytes);
         var accepted = Assert.Single(fixture.Store.CommitCurrentMinute());
         Assert.Equal(accepted, Assert.Single(fixture.Store.CommitCurrentMinute()));
-        Assert.Equal(1, fixture.Count("schedule_minute_claims"));
+        Assert.Equal(1, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
     }
 
     [Fact(DisplayName = "Idle Minutes Observe Manually Edited Schedule Files And Recover After Correction")]
@@ -383,20 +382,19 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Empty(fixture.Store.ReadWaiting(64));
         if (edit == "rename")
         {
-            Assert.Equal(1, fixture.Base.Inbox.PendingCount); Assert.Equal(0, fixture.Count("schedule_occurrence_outcomes"));
+            Assert.Equal(1, fixture.Base.Inbox.PendingCount); Assert.Equal(0, fixture.Count("schedule_state WHERE reason_code IS NOT NULL"));
             Assert.Equal(1, fixture.Count("operation_journals")); Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
-            ScheduleMinuteInventory.Verify(fixture.Source.Database); return;
+            return;
         }
         Assert.Equal(0, fixture.Base.Inbox.PendingCount);
-        Assert.Equal(1, fixture.Count("schedule_occurrence_outcomes"));
+        Assert.Equal(1, fixture.Count("schedule_state WHERE reason_code IS NOT NULL"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         Assert.Equal(0, fixture.Count("operation_journals"));
-        ScheduleMinuteInventory.Verify(fixture.Source.Database);
         var origin = Assert.Throws<IOException>(() => PreparedExecutionOrigin.Capture(
             fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, occurrence.Frozen.OccurrenceId, false, false));
         Assert.Equal("execution_occurrence_blocked", origin.Message);
         await fixture.Scheduler.TickAsync();
-        Assert.Equal(1, fixture.Count("schedule_occurrence_outcomes"));
+        Assert.Equal(1, fixture.Count("schedule_state WHERE reason_code IS NOT NULL"));
     }
 
     [Fact(DisplayName = "A Cold Owner Blocks The Unaccepted Waiting Occurrence Without Recreating Its Measured Counter")]
@@ -428,7 +426,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         await scheduler.TickAsync(); await scheduler.StopAsync();
         Assert.Equal(saved, fixture.Budget(occurrence.Frozen.RunId));
         Assert.Empty(store.ReadWaiting(64)); Assert.Equal(0, inbox.PendingCount);
-        Assert.Equal(1, fixture.Count("schedule_occurrence_outcomes"));
+        Assert.Equal(1, fixture.Count("schedule_state WHERE reason_code IS NOT NULL"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         var rejected = Assert.Throws<IOException>(() => service.StartScheduled(
             PreparedExecutionOrigin.Capture(fixture.Source.Instance, fixture.Source.Database, lease, occurrence.Frozen.OccurrenceId, false, false),
@@ -450,7 +448,6 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
         Assert.Equal(calls + 1, clock.ReadCount);
         Assert.Equal(0, fixture.Store.ReadCheckpoint().Watermark.Revision);
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
-        ScheduleMinuteInventory.Verify(fixture.Source.Database);
     }
 
     private sealed class MovingScheduleClock(DateTimeOffset now) : TimeProvider

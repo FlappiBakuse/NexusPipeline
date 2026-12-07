@@ -54,9 +54,8 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
             command.ExecuteNonQuery();
         }
         Dispatch = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, Clock);
-        Notifications = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, Base.Index,
-            new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()));
-        Notifications.InitializeStartup(null);
+        Notifications = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()));
+        Notifications.InitializeStartup();
         Tick = new(new ScheduleOccurrenceStore(source.Instance, source.Database, source.Lease, Base.Resources, Clock),
             new ScheduledExecutionAdmission(source.Instance, source.Database, source.Lease, Base.Service, Clock),
             Clock, lifecycle: Base.Lifecycle, providers: Dispatch, startup: null, runDays: null, automaticAllowed: null, database: null, recovery: null, config: null);
@@ -65,7 +64,7 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
     internal async Task SaveNotification(Uri address)
     {
         var source = Base.Source;
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new(), null);
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Base.Resources, null);
         using var url = new SecretValue(address.AbsoluteUri);
         _ = await catalog.SaveAsync(Guid.NewGuid(), "local:scheduled-native", 0, NotificationTask, 0,
             new("scheduled task", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
@@ -99,7 +98,7 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
     internal IReadOnlyList<ScheduledProviderState> States()
     {
         var result = new List<ScheduledProviderState>();
-        ScheduledProviderInventory.Visit(Base.Source.Instance, Base.Source.Database, new(), result.Add); return result;
+        PluginWorkRuns.VisitScheduled(Base.Source.Instance, Base.Source.Database, new(), result.Add); return result;
     }
     internal async Task PumpUntilResult()
     {

@@ -52,12 +52,11 @@ public sealed class PersistentScheduleService
         lease.VerifyHeld(instance);
         if (!resources.UsesRecoveryIndex(recovery) || !lifecycle.UsesRecoveryIndex(recovery) ||
             database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw StartupQueueRows.Invalid();
-        StartupQueueInventory.Verify(instance, database);
         _instance = instance; _database = database; _lease = lease; _resources = resources; _lifecycle = lifecycle;
         _recovery = recovery; _execution = execution; _clock = clock ?? TimeProvider.System;
         _contracts = contracts ?? new();
         _automaticAllowed = automaticAllowed;
-        var (manualStore, pendingManual) = ManualWorkStore.OpenWithStartupAudit(instance, database, lease, resources, _contracts, _clock);
+        var (manualStore, pendingManual) = ManualWorkStore.Open(instance, database, lease, resources, _contracts, _clock);
         var providerPublication = new ScheduledProviderPublication(instance, database, _contracts, lease, resources, _clock);
         if (!providerPublication.ReconcilePendingOwners())
         {

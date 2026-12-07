@@ -26,7 +26,6 @@ internal sealed class ManualWorkStore
         ContractReader contracts, TimeProvider clock)
         : this(instance, database, lease, resources, contracts, clock, new(instance, contracts))
     {
-        ManualWorkInventory.Visit(instance, database, contracts, _ => { });
     }
 
     private ManualWorkStore(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ResourceLeaseManager resources,
@@ -38,14 +37,12 @@ internal sealed class ManualWorkStore
         _codec = codec;
     }
 
-    internal static (ManualWorkStore Store, IReadOnlyList<ManualWorkState> Pending) OpenWithStartupAudit(
+    internal static (ManualWorkStore Store, IReadOnlyList<ManualWorkState> Pending) Open(
         RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
         ResourceLeaseManager resources, ContractReader contracts, TimeProvider clock)
     {
         var store = new ManualWorkStore(instance, database, lease, resources, contracts, clock, new(instance, contracts));
-        var pending = new List<ManualWorkState>();
-        WorkEffectInventory.Verify(instance, database, contracts, pendingManual: pending, rotations: true);
-        return (store, pending);
+        return (store, PluginWorkRuns.PendingManual(instance, database, contracts));
     }
 
     internal ManualWorkState? Lookup(Guid operationId, string caller, string extensionId, string providerId, Guid taskId, long revision)
@@ -171,8 +168,7 @@ internal sealed class ManualWorkStore
     internal bool ReconcilePriorOwners()
     {
         _lease.VerifyHeld(_instance);
-        var pending = new List<ManualWorkState>();
-        ManualWorkInventory.Visit(_instance, _database, _contracts, state => { if (state.Result is null) pending.Add(state); });
+        var pending = PluginWorkRuns.PendingManual(_instance, _database, _contracts);
         return Reconcile(pending);
     }
 

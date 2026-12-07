@@ -57,7 +57,7 @@ internal sealed class HistoryReadServer : IAsyncDisposable
         WebApplication? app = null;
         try
         {
-            var database = NexusStateDatabase.CreateFresh(instance, null);
+            var database = NexusStateDatabase.CreateFresh(instance, lease);
             var index = new RecoveryIndex();
             var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
             HistoryReadSeed.Populate(new(database));

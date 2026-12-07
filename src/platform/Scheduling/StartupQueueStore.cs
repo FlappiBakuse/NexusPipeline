@@ -3,14 +3,12 @@ using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Runtime.Versioning;
-using System.Text;
 using System.Text.Json;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
@@ -64,10 +62,10 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateData
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT c.occurrence_id FROM main.startup_queue_occurrences c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id LEFT JOIN main.startup_queue_outcomes b ON b.occurrence_id=c.occurrence_id WHERE c.generation=$generation AND o.operation_id IS NULL AND b.occurrence_id IS NULL ORDER BY c.queue_id LIMIT $limit;";
+        command.CommandText = "SELECT c.occurrence_id FROM main.startup_queue c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id WHERE c.generation=$generation AND o.operation_id IS NULL AND c.reason_code IS NULL ORDER BY c.queue_id LIMIT $limit;";
         command.Parameters.AddWithValue("$generation", lease.StartupGeneration.ToString("D")); command.Parameters.AddWithValue("$limit", limit);
         var ids = new List<Guid>();
-        using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(StartupQueueRows.ParseId(reader.GetString(0)));
+        using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(Guid.Parse(reader.GetString(0)));
         if (ids.Count == 0) return [];
         var batch = StartupQueueRows.ReadBatch(connection, transaction, lease.StartupGeneration, instance.InstanceId) ?? throw StartupQueueRows.Invalid();
         return ids.Select(id => StartupQueueRows.Read(connection, transaction, id, instance.InstanceId, batch)).ToArray();
@@ -87,7 +85,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateData
                 if (StartupQueueRows.Encode(actual.Batch) != StartupQueueRows.Encode(expected.Batch) || actual.Occurrence != expected.Occurrence)
                     throw StartupQueueRows.Invalid();
                 using var command = connection.CreateCommand(); command.Transaction = transaction;
-                command.CommandText = "INSERT INTO main.startup_queue_outcomes(occurrence_id,reason_code) SELECT $id,$reason WHERE NOT EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$start) ON CONFLICT(occurrence_id) DO NOTHING;";
+                command.CommandText = "UPDATE startup_queue SET reason_code=$reason WHERE occurrence_id=$id AND reason_code IS NULL AND NOT EXISTS(SELECT 1 FROM operations WHERE operation_id=$start);";
                 command.Parameters.AddWithValue("$id", actual.Occurrence.OccurrenceId.ToString("D"));
                 command.Parameters.AddWithValue("$reason", reason); command.Parameters.AddWithValue("$start", actual.Occurrence.StartOperationId.ToString("D"));
                 command.ExecuteNonQuery();
@@ -103,7 +101,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateData
         lease.PublishExecution(() => database.Write((connection, transaction) =>
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "INSERT INTO main.startup_queue_outcomes(occurrence_id,reason_code) SELECT c.occurrence_id,'startup_owner_restarted' FROM main.startup_queue_occurrences c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id WHERE c.generation<>$generation AND o.operation_id IS NULL ON CONFLICT(occurrence_id) DO NOTHING;";
+            command.CommandText = "UPDATE startup_queue SET reason_code='startup_owner_restarted' WHERE generation<>$generation AND reason_code IS NULL AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.operation_id=startup_queue.start_operation_id);";
             command.Parameters.AddWithValue("$generation", lease.StartupGeneration.ToString("D")); command.ExecuteNonQuery(); return true;
         }, false));
     }
@@ -113,7 +111,7 @@ internal sealed class StartupQueueStore(RuntimeInstance instance, NexusStateData
         RequireInstance();
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT NOT EXISTS(SELECT 1 FROM main.startup_queue_batches WHERE generation=$generation) OR EXISTS(SELECT 1 FROM main.startup_queue_occurrences c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id LEFT JOIN main.startup_queue_outcomes b ON b.occurrence_id=c.occurrence_id WHERE c.generation=$generation AND o.operation_id IS NULL AND b.occurrence_id IS NULL);";
+        command.CommandText = "SELECT NOT EXISTS(SELECT 1 FROM main.startup_queue WHERE occurrence_id=$generation AND generation IS NULL) OR EXISTS(SELECT 1 FROM main.startup_queue c LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id WHERE c.generation=$generation AND o.operation_id IS NULL AND c.reason_code IS NULL);";
         command.Parameters.AddWithValue("$generation", lease.StartupGeneration.ToString("D"));
         return (long)command.ExecuteScalar()! != 0;
     }
@@ -131,105 +129,51 @@ internal sealed record SavedStartupQueue(StartupQueueBatch Batch, StartupQueueOc
 {
     internal const string Subject = "host:scheduler";
 }
-internal sealed record StartupQueueDocument(string Format, int Version, StartupQueueBatch Batch);
-
 internal static class StartupQueueRows
 {
-    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
-    {
-        PropertyNameCaseInsensitive = false, RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
-        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
-    };
-
-    internal static string Encode(StartupQueueBatch batch) => Encoding.UTF8.GetString(BoundedJson.Serialize(
-        new StartupQueueDocument("nexus.schedule.startup", 1, batch), Options));
-    internal static OperationIdentity Identity(StartupQueueBatch batch) => new(batch.Generation, SavedStartupQueue.Subject,
-        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Encode(batch)))), "schedule.startup");
+    internal static string Encode(StartupQueueBatch batch) => JsonSerializer.Serialize(batch, RuntimeDocumentFile.Json);
 
     internal static StartupQueueBatch? ReadBatch(SqliteConnection connection, SqliteTransaction transaction, Guid generation, Guid instance)
     {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT operation_id,document_json FROM main.startup_queue_batches WHERE generation=$id;";
-        command.Parameters.AddWithValue("$id", generation.ToString("D"));
-        string operation, json;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read()) return null;
-            operation = reader.GetString(0); json = reader.GetString(1);
-        }
-        using var document = StrictJson.Parse(Encoding.UTF8.GetBytes(json));
-        var saved = document.RootElement.Deserialize<StartupQueueDocument>(Options) ?? throw Invalid();
-        if (saved.Format != "nexus.schedule.startup" || saved.Version != 1) throw Invalid();
-        var batch = saved.Batch;
-        if (batch.InstanceId != instance || batch.Generation != generation || batch.CreatedAtUtc.Offset != TimeSpan.Zero ||
-            batch.CreatedAtUtc <= DateTimeOffset.UnixEpoch || batch.Occurrences.IsDefault || batch.Occurrences.Length > 4096 ||
-            Encode(batch) != json || operation != generation.ToString("D") ||
-            batch.Occurrences.Select(item => item.QueueId).Distinct().Count() != batch.Occurrences.Length ||
-            !batch.Occurrences.Select(item => item.QueueId).SequenceEqual(batch.Occurrences.Select(item => item.QueueId).Order())) throw Invalid();
-        foreach (var item in batch.Occurrences)
-            if (item.QueueId == Guid.Empty || item.QueueRevision is < 1 or > 9007199254740991 || item.CatalogRevision is < 1 or > 9007199254740991 ||
-                item.SettingsRevision is < 0 or > 9007199254740991 || item != StartupQueuePolicy.CreateOccurrence(
-                    instance, generation, item.QueueId, item.QueueRevision, item.CatalogRevision, item.SettingsRevision)) throw Invalid();
-        if (OperationRows.ReadExisting(connection, transaction, Identity(batch))?.Status != "completed") throw Invalid();
-        command.CommandText = "SELECT occurrence_id,queue_id,run_id,start_operation_id FROM main.startup_queue_occurrences WHERE generation=$id ORDER BY queue_id;";
-        var actual = new List<string>();
-        using (var reader = command.ExecuteReader())
-            while (reader.Read()) actual.Add(string.Join("/", Enumerable.Range(0, 4).Select(reader.GetString)));
-        var expected = batch.Occurrences.OrderBy(item => item.QueueId.ToString("D"), StringComparer.Ordinal)
-            .Select(item => $"{item.OccurrenceId:D}/{item.QueueId:D}/{item.RunId:D}/{item.StartOperationId:D}");
-        if (!actual.SequenceEqual(expected, StringComparer.Ordinal)) throw Invalid();
-        return batch;
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT document_json FROM startup_queue WHERE occurrence_id=$0 AND generation IS NULL;", generation.ToString("D"));
+        if (command.ExecuteScalar() is not string json) return null;
+        var saved = JsonSerializer.Deserialize<StartupQueueBatch>(json, RuntimeDocumentFile.Json) ?? throw Invalid();
+        if (saved.InstanceId != instance || saved.Generation != generation) throw Invalid();
+        return saved;
     }
 
     internal static SavedStartupQueue Read(SqliteConnection connection, SqliteTransaction transaction, Guid occurrence, Guid instance,
-        StartupQueueBatch? verifiedBatch)
+        StartupQueueBatch? batch)
     {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT c.generation,b.reason_code FROM main.startup_queue_occurrences c LEFT JOIN main.startup_queue_outcomes b ON b.occurrence_id=c.occurrence_id WHERE c.occurrence_id=$id;";
-        command.Parameters.AddWithValue("$id", occurrence.ToString("D"));
-        Guid generation; string? reason;
-        using (var reader = command.ExecuteReader())
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT generation,reason_code,run_id,start_operation_id FROM startup_queue WHERE occurrence_id=$0 AND generation IS NOT NULL;", occurrence.ToString("D"));
+        Guid generation, run, start;
+        string? reason;
+        using (var row = command.ExecuteReader())
         {
-            if (!reader.Read()) throw Invalid();
-            generation = ParseId(reader.GetString(0)); reason = reader.IsDBNull(1) ? null : reader.GetString(1);
+            if (!row.Read()) throw Invalid();
+            generation = Guid.Parse(row.GetString(0));
+            reason = row.IsDBNull(1) ? null : row.GetString(1);
+            run = Guid.Parse(row.GetString(2));
+            start = Guid.Parse(row.GetString(3));
         }
-        if (reason is not null) RequireReason(reason);
-        var batch = verifiedBatch ?? ReadBatch(connection, transaction, generation, instance) ?? throw Invalid();
-        if (batch.InstanceId != instance || batch.Generation != generation) throw Invalid();
+        batch ??= ReadBatch(connection, transaction, generation, instance) ?? throw Invalid();
         var item = batch.Occurrences.SingleOrDefault(item => item.OccurrenceId == occurrence) ?? throw Invalid();
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_id=$start);";
-        command.Parameters.AddWithValue("$start", item.StartOperationId.ToString("D"));
-        if ((long)command.ExecuteScalar()! != 0)
-        {
-            if (reason is not null) throw Invalid();
-            var source = StartSourceRows.Read(connection, transaction, item.StartOperationId);
-            if (source.RunId != item.RunId || source.RetrySourceOperationId is not null || source.AttemptOrdinal != 1 ||
-                source.Identity.SubjectId != SavedStartupQueue.Subject || source.Request != new ExecutionSelectionRequest(
-                    new QueueTarget(item.QueueId), item.CatalogRevision, item.SettingsRevision)) throw Invalid();
-        }
+        if (batch.Generation != generation || batch.InstanceId != instance || run != item.RunId || start != item.StartOperationId) throw Invalid();
+        if (reason is not null) RequireReason(reason);
         return new(batch, item, reason);
     }
 
     internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, StartupQueueBatch batch)
     {
-        var identity = Identity(batch);
-        _ = OperationRows.Accept(connection, transaction, identity, batch.CreatedAtUtc);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.startup_queue_batches VALUES($generation,$operation,$json);";
-        command.Parameters.AddWithValue("$generation", batch.Generation.ToString("D"));
-        command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D")); command.Parameters.AddWithValue("$json", Encode(batch));
-        command.ExecuteNonQuery();
+        DatabaseConnections.Execute(connection, transaction, "INSERT INTO startup_queue(occurrence_id,document_json) VALUES($0,$1);",
+            batch.Generation, Encode(batch));
         foreach (var item in batch.Occurrences)
-        {
-            command.Parameters.Clear(); command.CommandText = "INSERT INTO main.startup_queue_occurrences VALUES($id,$generation,$queue,$run,$start);";
-            command.Parameters.AddWithValue("$id", item.OccurrenceId.ToString("D")); command.Parameters.AddWithValue("$generation", batch.Generation.ToString("D"));
-            command.Parameters.AddWithValue("$queue", item.QueueId.ToString("D")); command.Parameters.AddWithValue("$run", item.RunId.ToString("D"));
-            command.Parameters.AddWithValue("$start", item.StartOperationId.ToString("D")); command.ExecuteNonQuery();
-        }
-        command.Parameters.Clear();
-        command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$id AND operation_kind='schedule.startup' AND status='accepted';";
-        command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D"));
-        if (command.ExecuteNonQuery() != 1) throw Invalid();
+            DatabaseConnections.Execute(connection, transaction, """
+                INSERT INTO startup_queue(occurrence_id,generation,queue_id,run_id,start_operation_id)
+                VALUES($0,$1,$2,$3,$4);
+                """, item.OccurrenceId, batch.Generation, item.QueueId, item.RunId, item.StartOperationId);
     }
 
     internal static void RequireReason(string reason)
@@ -238,42 +182,7 @@ internal static class StartupQueueRows
             "schedule_settings_changed" or "schedule_inputs_unavailable" or "schedule_budget_continuity_unknown")) throw Invalid();
     }
 
-    internal static Guid ParseId(string text) => Guid.TryParseExact(text, "D", out var value) && value != Guid.Empty && value.ToString("D") == text
-        ? value : throw Invalid();
     internal static IOException Invalid() => new("startup_queue_metadata_unbound");
-}
-
-internal static class StartupQueueInventory
-{
-    internal static void Verify(RuntimeInstance instance, NexusStateDatabase database)
-    {
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw StartupQueueRows.Invalid();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        var after = "";
-        while (true)
-        {
-            command.Parameters.Clear(); command.CommandText = "SELECT generation FROM main.startup_queue_batches WHERE generation>$after ORDER BY generation LIMIT 128;";
-            command.Parameters.AddWithValue("$after", after); var page = new List<string>();
-            using (var reader = command.ExecuteReader()) while (reader.Read()) page.Add(reader.GetString(0));
-            if (page.Count == 0) break;
-            foreach (var id in page)
-            {
-                var batch = StartupQueueRows.ReadBatch(connection, transaction, StartupQueueRows.ParseId(id), instance.InstanceId) ?? throw StartupQueueRows.Invalid();
-                foreach (var occurrence in batch.Occurrences)
-                    _ = StartupQueueRows.Read(connection, transaction, occurrence.OccurrenceId, instance.InstanceId, batch);
-            }
-            after = page[^1];
-        }
-        command.Parameters.Clear();
-        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.startup_queue_batches b ON b.operation_id=o.operation_id WHERE o.operation_kind='schedule.startup' AND b.operation_id IS NULL LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw StartupQueueRows.Invalid();
-        command.CommandText = "SELECT 1 FROM main.startup_queue_outcomes o LEFT JOIN main.startup_queue_occurrences c ON c.occurrence_id=o.occurrence_id WHERE c.occurrence_id IS NULL OR o.reason_code NOT IN ('startup_owner_restarted','schedule_definition_changed','schedule_definition_deleted','schedule_settings_changed','schedule_inputs_unavailable','schedule_budget_continuity_unknown') LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw StartupQueueRows.Invalid();
-        command.CommandText = "SELECT 1 FROM main.startup_queue_occurrences c LEFT JOIN main.startup_queue_batches b ON b.generation=c.generation WHERE b.generation IS NULL LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw StartupQueueRows.Invalid();
-    }
 }
 
 [SupportedOSPlatform("windows")]

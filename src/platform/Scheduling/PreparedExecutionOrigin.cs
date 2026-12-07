@@ -74,27 +74,23 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         using var transaction = DatabaseConnections.BeginRead(connection);
         var saved = ScheduleMinuteRows.ReadOccurrence(connection, transaction, occurrenceId, instance.InstanceId);
         if (!allowBlocked && saved.Phase == ScheduleOccurrencePhase.Blocked) throw new IOException("execution_occurrence_blocked");
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT first_operation_id FROM main.scheduled_occurrences WHERE occurrence_id=$id;";
-        command.Parameters.AddWithValue("$id", occurrenceId.ToString("D"));
-        var source = command.ExecuteScalar() as string ?? throw Invalid();
-        var document = ScheduleMinuteRows.ReadMinute(connection, transaction, Guid.ParseExact(source, "D"), instance.InstanceId) ?? throw Invalid();
         if (revalidate)
         {
             var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
             var queue = ScheduledSourcePolicy.RequireCurrent(saved.Frozen, catalog);
             return new(instance, database, lease, saved, SettingsRevision(connection, transaction), catalog.Revision, queue.Revision, true);
         }
-        return new(instance, database, lease, saved, document.SettingsRevision, default, default, false);
+        return new(instance, database, lease, saved, ScheduleMinuteRows.SettingsRevision(connection, transaction, occurrenceId), default, default, false);
     }
 
     internal static void RegisterWaitingUnderRoot(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-        ResourceLeaseManager resources, ResourceOperationLease root, ScheduleMinuteRows.PendingMinute pending, Guid occurrenceId)
+        ResourceLeaseManager resources, ResourceOperationLease root, SqliteConnection connection, SqliteTransaction transaction, Guid occurrenceId)
     {
         RequireOwner(instance, database, lease);
-        // Waiting phase and absence of a start operation were verified in the live registration snapshot.
-        var saved = pending.RequireWaiting(database, occurrenceId);
-        using var origin = new PreparedExecutionOrigin(instance, database, lease, saved, pending.SettingsRevision, default, default, false);
+        var saved = ScheduleMinuteRows.ReadOccurrence(connection, transaction, occurrenceId, instance.InstanceId);
+        if (saved.Phase != ScheduleOccurrencePhase.WaitingForAdmission) throw Invalid();
+        var settings = ScheduleMinuteRows.SettingsRevision(connection, transaction, occurrenceId);
+        using var origin = new PreparedExecutionOrigin(instance, database, lease, saved, settings, default, default, false);
         origin.RequireRequest(origin.Request);
         origin.RegisterQueued(resources, root);
     }
@@ -250,7 +246,7 @@ internal sealed class PreparedExecutionOrigin : IDisposable
         PreparedExecutionOrigin? origin)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT occurrence_id,0 FROM main.scheduled_occurrences WHERE start_operation_id=$id UNION ALL SELECT occurrence_id,1 FROM main.startup_queue_occurrences WHERE start_operation_id=$id;";
+        command.CommandText = "SELECT occurrence_id,0 FROM main.schedule_state WHERE start_operation_id=$id UNION ALL SELECT occurrence_id,1 FROM main.startup_queue WHERE start_operation_id=$id;";
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) { if (origin is not null) throw Invalid(); return; }

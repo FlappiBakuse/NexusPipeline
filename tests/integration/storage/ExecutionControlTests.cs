@@ -87,7 +87,7 @@ public sealed class ExecutionControlTests
             }
             else Assert.Equal("execution_retry_source_unbound", Assert.Throws<IOException>(Cancel).Message);
             Assert.Equal(counts, fixture.Base.Counts());
-            Assert.Equal(0, fixture.Base.Count("execution_retry_outcomes"));
+            Assert.Equal(0, fixture.Base.Count("pending_retries WHERE outcome_operation_id IS NOT NULL"));
             Assert.False(new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()).IsFinal(receipt));
             Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
         }

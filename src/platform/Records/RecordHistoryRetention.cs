@@ -77,8 +77,7 @@ public sealed class RecordHistoryRetention
         using (var command = connection.CreateCommand())
         {
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_kind='execution.start' AND status='accepted') " +
-                "OR EXISTS(SELECT 1 FROM main.notification_deliveries WHERE state IN ('Pending','Sending')) " +
-                "OR EXISTS(SELECT 1 FROM main.notification_receipt_progress WHERE next_ordinal<route_count);";
+                "OR EXISTS(SELECT 1 FROM main.notification_deliveries WHERE status IN ('Pending','Sending'));";
             if ((long)command.ExecuteScalar()! != 0) return;
         }
         var saved = new HostSettingsStore(_database).Read();

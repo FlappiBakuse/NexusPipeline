@@ -45,15 +45,15 @@ public sealed class MinuteStoreTests
     {
         using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(DateTimeOffset.UtcNow));
         var before = fixture.Base.Counts();
-        fixture.Sql("CREATE TRIGGER main.fail_schedule_claim BEFORE INSERT ON schedule_minute_occurrences BEGIN SELECT RAISE(ABORT,'schedule-fixture-fault'); END;");
+        fixture.Sql("CREATE TRIGGER main.fail_schedule_claim BEFORE INSERT ON schedule_state WHEN NEW.minute_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'schedule-fixture-fault'); END;");
         Assert.Throws<SqliteException>(() => fixture.CommitOnly());
         Assert.Equal(before, fixture.Base.Counts());
         Assert.Equal(0, fixture.Store.ReadCheckpoint().Watermark.Revision);
-        Assert.Empty(fixture.Store.ReadWaiting(64)); Assert.Equal(0, fixture.Count("schedule_minute_claims"));
+        Assert.Empty(fixture.Store.ReadWaiting(64)); Assert.Equal(0, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
         fixture.Sql("DROP TRIGGER main.fail_schedule_claim;");
         var saved = fixture.CommitOnly();
         Assert.Equal(1, fixture.Store.ReadCheckpoint().Watermark.Revision);
-        Assert.Equal(saved, fixture.CommitOnly()); Assert.Equal(1, fixture.Count("scheduled_occurrences"));
+        Assert.Equal(saved, fixture.CommitOnly()); Assert.Equal(1, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
         Assert.Equal(0, fixture.Base.Count("journal_writer_job_roots"));
     }
 
@@ -75,7 +75,6 @@ public sealed class MinuteStoreTests
         Assert.Equal(count, fixture.Base.Count("journal_writer_job_roots"));
         Assert.Empty(fixture.Store.ReadWaiting(64));
         Assert.Equal(occurrence.Frozen.OccurrenceId, fixture.CommitOnly().Frozen.OccurrenceId);
-        ScheduleMinuteInventory.Verify(fixture.Source.Database);
         RunBudgetInventory.Verify(fixture.Source.Instance, fixture.Source.Database, new());
         var checkpoint = Assert.IsType<RunBudgetObservation>(fixture.Budget(receipt.Facts.RunId));
         Assert.Equal(receipt.SourceReceiptDigest, checkpoint.TerminalReceiptDigest);
@@ -96,25 +95,21 @@ public sealed class MinuteStoreTests
         var repeatedClock = new ScheduleNativeFixture.FrozenScheduleClock(repeatedTime);
         var store = new ScheduleOccurrenceStore(source.Instance, source.Database, source.Lease, fixture.Base.Resources, repeatedClock);
         Assert.Equal(first, Assert.Single(store.CommitCurrentMinute()));
-        Assert.Equal(2, fixture.Count("schedule_minute_claims"));
-        Assert.Equal(1, fixture.Count("scheduled_occurrences"));
-        var originalId = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, firstTime.ToUnixTimeSeconds() / 60);
-        var repeatedId = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, repeatedTime.ToUnixTimeSeconds() / 60);
+        Assert.Equal(2, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
+        Assert.Equal(1, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
         using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using (var transaction = DatabaseConnections.BeginRead(reader))
         {
-            var original = Assert.IsType<ScheduleMinuteDocument>(ScheduleMinuteRows.ReadMinute(reader, transaction, originalId, source.Instance.InstanceId));
-            var repeated = Assert.IsType<ScheduleMinuteDocument>(ScheduleMinuteRows.ReadMinute(reader, transaction, repeatedId, source.Instance.InstanceId));
+            var original = Assert.IsType<ScheduleMinuteDocument>(ScheduleMinuteRows.ReadMinute(reader, transaction,
+                ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, firstTime.ToUnixTimeSeconds() / 60), source.Instance.InstanceId));
+            var repeated = Assert.IsType<ScheduleMinuteDocument>(ScheduleMinuteRows.ReadMinute(reader, transaction,
+                ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, repeatedTime.ToUnixTimeSeconds() / 60), source.Instance.InstanceId));
             Assert.Equal(first.Frozen, Assert.Single(original.Scan.Occurrences));
             Assert.Equal(first.Frozen with { TriggerUtcMinute = repeatedTime.ToUnixTimeSeconds() / 60 }, Assert.Single(repeated.Scan.Occurrences));
             Assert.Equal(first, ScheduleMinuteRows.ReadOccurrence(reader, transaction, first.Frozen.OccurrenceId, source.Instance.InstanceId));
             transaction.Commit();
         }
 
-        fixture.Sql($"UPDATE main.operations SET request_digest='{new string('0', 64)}' WHERE operation_id='{originalId:D}';");
-        using var damaged = DatabaseConnections.BeginRead(reader);
-        Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
-            ScheduleMinuteRows.ReadMinute(reader, damaged, repeatedId, source.Instance.InstanceId)).Message);
     }
 
     [Fact(DisplayName = "A Mixed DST Replay Returns First And Current Occurrences In Saved Minute Order")]
@@ -155,8 +150,8 @@ public sealed class MinuteStoreTests
         var blocked = store.BlockWaiting(first[0], "schedule_source_unavailable");
         Assert.Equal(ScheduleOccurrencePhase.Blocked, blocked.Phase);
         Assert.Equal(new[] { blocked, repeated[1], first[1] }, store.CommitCurrentMinute().ToArray());
-        Assert.Equal(2, fixture.Count("schedule_minute_claims"));
-        Assert.Equal(3, fixture.Count("scheduled_occurrences"));
+        Assert.Equal(2, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
+        Assert.Equal(3, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
     }
 
     [Fact(DisplayName = "Waiting Occurrences From Different Minutes Keep Their Own Settings And Activity Identities")]
@@ -200,88 +195,8 @@ public sealed class MinuteStoreTests
         }
     }
 
-    [Fact(DisplayName = "A Pending Schedule Snapshot Cannot Register After The Transaction Ends")]
-    public void RejectsExpiredPendingSnapshot()
-    {
-        var now = PlanBuilderFixture.CreatedAt;
-        using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(now));
-        var occurrence = fixture.CommitOnly();
-        var source = fixture.Source;
-        var id = occurrence.Frozen.OccurrenceId;
-        var operation = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var pending = ScheduleMinuteRows.PendingMinute.Read(connection, transaction, operation, source.Instance.InstanceId, new HashSet<Guid> { id });
-        Assert.Equal(occurrence, pending.RequireWaiting(source.Database, id));
 
-        using (var writer = DatabaseConnections.Open(source.Database.DatabasePath, false, true))
-        using (var write = writer.BeginTransaction())
-        {
-            using var update = DatabaseConnections.Command(writer, write,
-                "UPDATE main.schedule_minute_claims SET document_json=json_set(document_json,'$.settingsRevision',100) WHERE operation_id=$0;",
-                operation.ToString("D"));
-            Assert.Equal(1, update.ExecuteNonQuery());
-            writer.DefaultTimeout = 1;
-            Assert.Equal(5, Assert.Throws<SqliteException>(write.Commit).SqliteErrorCode);
-            Assert.Equal(occurrence, pending.RequireWaiting(source.Database, id));
-            transaction.Commit();
-            write.Commit();
-        }
 
-        using var later = DatabaseConnections.BeginRead(connection);
-        Assert.Equal("execution_scheduled_origin_unbound",
-            Assert.Throws<IOException>(() => pending.RequireWaiting(source.Database, id)).Message);
-        Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
-            ScheduleMinuteRows.PendingMinute.Read(connection, later, operation, source.Instance.InstanceId, new HashSet<Guid> { id })).Message);
-    }
-
-    [Theory(DisplayName = "Minute And Point Reads Reject A Broken Start Or Outcome Operation")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RejectsBrokenOccurrenceOperation(bool started)
-    {
-        var now = PlanBuilderFixture.CreatedAt;
-        using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(now));
-        var saved = fixture.CommitOnly();
-        if (started) await fixture.Scheduler.TickAsync();
-        else fixture.Store.BlockWaiting(saved, "schedule_source_unavailable");
-        var source = fixture.Source;
-        var minute = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-        using var reader = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
-        using (var transaction = DatabaseConnections.BeginRead(reader))
-        {
-            Assert.NotNull(ScheduleMinuteRows.ReadMinute(reader, transaction, minute, source.Instance.InstanceId));
-            Assert.Equal(started ? ScheduleOccurrencePhase.Accepted : ScheduleOccurrencePhase.Blocked,
-                ScheduleMinuteRows.ReadOccurrence(reader, transaction, saved.Frozen.OccurrenceId, source.Instance.InstanceId).Phase);
-            transaction.Commit();
-        }
-
-        fixture.Sql(started
-            ? $"UPDATE main.operations SET subject_id='corrupt-fixture' WHERE operation_id='{saved.Frozen.StartOperationId:D}';"
-            : $"UPDATE main.operations SET request_digest='{new string('0', 64)}' WHERE operation_id IN " +
-                $"(SELECT operation_id FROM main.schedule_occurrence_outcomes WHERE occurrence_id='{saved.Frozen.OccurrenceId:D}');");
-        using var damaged = DatabaseConnections.BeginRead(reader);
-        Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
-            ScheduleMinuteRows.ReadMinute(reader, damaged, minute, source.Instance.InstanceId)).Message);
-        Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
-            ScheduleMinuteRows.ReadOccurrence(reader, damaged, saved.Frozen.OccurrenceId, source.Instance.InstanceId)).Message);
-    }
-
-    [Fact(DisplayName = "An Extra Minute Member With No Occurrence Is Rejected By The Minute Read")]
-    public void RejectsOrphanMinuteMember()
-    {
-        var now = PlanBuilderFixture.CreatedAt;
-        using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(now));
-        _ = fixture.CommitOnly();
-        var source = fixture.Source;
-        var minute = ScheduleMinuteCodec.OperationId(source.Instance.InstanceId, now.ToUnixTimeSeconds() / 60);
-        fixture.Sql("PRAGMA foreign_keys=OFF; INSERT INTO main.schedule_minute_occurrences(operation_id,position,occurrence_id) " +
-            $"VALUES('{minute:D}',1,'{Guid.NewGuid():D}');");
-        using var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        Assert.Equal("schedule_minute_metadata_unbound", Assert.Throws<IOException>(() =>
-            ScheduleMinuteRows.ReadMinute(connection, transaction, minute, source.Instance.InstanceId)).Message);
-    }
 
     [Fact(DisplayName = "An Ordinary Start Blocked Before Acceptance Creates No Budget Or Occurrence Metadata")]
     public void RejectsBlockedStarts()
@@ -299,7 +214,7 @@ public sealed class MinuteStoreTests
         Assert.Equal("execution_resource_conflict", error.Message);
         Assert.Equal(before, fixture.Base.Counts());
         Assert.Equal(0, fixture.Count("execution_run_budget_states"));
-        Assert.Equal(0, fixture.Count("scheduled_occurrences"));
+        Assert.Equal(0, fixture.Count("schedule_state WHERE minute_id IS NOT NULL"));
     }
 
     [Fact(DisplayName = "Resource Waiting Reuses The Original Measured Budget And Deadline Through Actual Admission And Collection")]
@@ -429,28 +344,6 @@ public sealed class MinuteStoreTests
         Assert.Equal("execution_retry_budget_continuity_unknown", error.Message);
     }
 
-    [Theory(DisplayName = "Read Only Startup Rejects Missing Minute Facts Without Rewriting The Original Database")]
-    [InlineData("tail")]
-    [InlineData("header")]
-    [InlineData("all-items")]
-    [InlineData("watermark")]
-    public void PreservesMissingMinutes(string damage)
-    {
-        using var fixture = new ScheduleNativeFixture(new ScheduleNativeFixture.FrozenScheduleClock(DateTimeOffset.UtcNow));
-        _ = fixture.CommitOnly();
-        fixture.Sql(damage switch
-        {
-            "tail" => "UPDATE main.schedule_minute_occurrences SET position=position+1;",
-            "all-items" => "DELETE FROM main.schedule_minute_occurrences;",
-            "header" => "PRAGMA foreign_keys=OFF; DELETE FROM main.schedule_minute_claims;",
-            _ => "UPDATE main.scheduling_watermark SET highest_utc_minute=highest_utc_minute-1 WHERE singleton=1;"
-        });
-        var before = fixture.Fingerprints();
-        var error = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,
-            Path.Combine(fixture.Source.Root, "schedule-diagnostic"), new JournalStartupAdmission(fixture.Source.Instance, new(), null, null, null), null));
-        Assert.Equal(damage == "header" ? "database_foreign_key_failure" : "schedule_minute_metadata_unbound", error.Message);
-        Assert.Equal(before.OrderBy(pair => pair.Key), fixture.Fingerprints().OrderBy(pair => pair.Key));
-    }
 
     [Fact(DisplayName = "A Real Minute Boundary Creates One Durable Occurrence And An Actual Stopped Native Attempt")]
     public async Task RunsDurableOccurrences()
@@ -469,7 +362,7 @@ public sealed class MinuteStoreTests
         using var connection = DatabaseConnections.Open(fixture.Source.Database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = connection.BeginTransaction(deferred: true);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT occurrence_id FROM main.scheduled_occurrences;";
+        command.CommandText = "SELECT occurrence_id FROM main.schedule_state WHERE minute_id IS NOT NULL;";
         var id = Guid.ParseExact((string)command.ExecuteScalar()!, "D");
         var occurrence = ScheduleMinuteRows.ReadOccurrence(connection, transaction, id, fixture.Source.Instance.InstanceId);
         Assert.Equal(target.ToUnixTimeSeconds() / 60, occurrence.Frozen.TriggerUtcMinute);

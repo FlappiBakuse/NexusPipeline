@@ -38,7 +38,7 @@ public sealed class CheckInLogin
         Assert.Empty(fixture.Installed.Activator.ReadPublishedScopes());
         Assert.Empty(fixture.Logins.Poll(fixture.Native!));
         Assert.Equal(0, fixture.Http.Roles); Assert.Equal(0, fixture.Http.Submissions);
-        Assert.Equal(0, fixture.Execution.Count("manual_work_runs"));
+        Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
         inputs.VerifyUnchanged();
 
         async Task<BrowserLoginOffer> AwaitOffer(bool expectedCancelled)
@@ -65,7 +65,7 @@ public sealed class CheckInLogin
         Assert.False(Directory.Exists(installation.Target));
         var installed = new ExtensionInstalledEvidence(fixture.Catalog.Instance, fixture.Catalog.Database, new(), installation.Roots);
         Assert.Null(installed.ReadCurrent("game-checkin"));
-        Assert.Equal(0, fixture.Execution.Count("manual_work_runs"));
+        Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
         Assert.Equal(0, fixture.Http.Roles); Assert.Equal(0, fixture.Http.Submissions);
         inputs.VerifyUnchanged();
     }

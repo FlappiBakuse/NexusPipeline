@@ -44,7 +44,7 @@ public sealed class DefinitionStoreTests
         var authority = new AuthenticatedControlRequest(ControlOrigin.Local, "override-fixture", null, () => new(false, false));
         var rawTasks = ImmutableArray.Create(Guid.NewGuid(), Guid.NewGuid());
         var overrideTasks = ImmutableArray.Create(Guid.NewGuid(), rawTasks[0]);
-        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new(), null);
+        var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, null);
         foreach (var (id, index) in rawTasks.Append(overrideTasks[0]).Select((id, index) => (id, index)))
             _ = await notifications.SaveAsync(Guid.NewGuid(), "override-fixture", index, id, 0,
                 new("Override task " + index, "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), [], default);

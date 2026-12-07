@@ -15,6 +15,7 @@
     "NexusPipeline.StorageTests.LocalAuthorizationTests",
     "NexusPipeline.StorageTests.MaaEditorTests",
     "NexusPipeline.StorageTests.MinuteStoreTests",
+    "NexusPipeline.StorageTests.PhaseThreeRuntimeTests",
     "NexusPipeline.StorageTests.ProviderInterruptionTests",
     "NexusPipeline.StorageTests.QueueOccurrenceTests",
     "NexusPipeline.StorageTests.QueueRuntimeTests",

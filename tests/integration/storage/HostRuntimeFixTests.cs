@@ -25,7 +25,7 @@ public sealed class HostRuntimeFixTests
         await using var host = await ControlHttpFixture.StartAsync(async (instance, database, contracts, lease, index, resources) =>
         {
             path = Path.Combine(new RuntimeLayout(instance).Config, NotificationConfigDocument.FileName);
-            var service = new NotificationCatalogService(instance, database, lease, resources, index, contracts, null);
+            var service = new NotificationCatalogService(instance, database, lease, resources, null);
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, id, 0, input, [], default);
         });
         var opened = await ReadCatalog();

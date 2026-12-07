@@ -297,8 +297,7 @@ internal static class UpdateWindowHost
     }
 }
 
-internal sealed record ReadyRuntime(NexusStateDatabase Database, RecoveryIndex Recovery,
-    Platform.Notifications.NotificationStartupState? Notifications);
+internal sealed record ReadyRuntime(NexusStateDatabase Database, RecoveryIndex Recovery);
 
 internal static class RuntimeReadiness
 {
@@ -316,7 +315,7 @@ internal static class RuntimeReadiness
         if (!lease.IsSimulation)
             Platform.Settings.StartupRegistrationCoordinator.ReconcileStopped(instance, database, lease, index,
                 new Platform.Windows.StartupRegistrationEffects());
-        return new(database, index, null);
+        return new(database, index);
     }
 }
 

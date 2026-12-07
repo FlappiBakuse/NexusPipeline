@@ -178,7 +178,7 @@ class HostBoundaryTests(unittest.TestCase):
         self.assertEqual(200, self.request(identity["address"], "/control/v1/capabilities", identity["address"])[0])
         self.assertEqual(before, self.files(runtime))
         with contextlib.closing(sqlite3.connect((runtime / "state/nexus.db").as_uri() + "?mode=ro", uri=True)) as database:
-            self.assertEqual(0, database.execute("SELECT count(*) FROM schedule_minute_claims;").fetchone()[0])
+            self.assertEqual(0, database.execute("SELECT count(*) FROM schedule_state;").fetchone()[0])
         process.terminate()
         process.wait(timeout=15)
         verified = database_snapshot(runtime)

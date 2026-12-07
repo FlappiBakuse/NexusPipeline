@@ -24,7 +24,7 @@ public sealed class AndroidNotificationTests
         await fixture.ExecuteAsync(async () =>
         {
             var source = fixture.Source; var task = Guid.NewGuid();
-            var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new(), null);
+            var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, null);
             using var url = new SecretValue(new Uri(sink.Address, "hook").AbsoluteUri);
             await catalog.SaveAsync(Guid.NewGuid(), "local:generic-image", 0, task, 0,
                 new("actual generic image", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
@@ -39,25 +39,11 @@ public sealed class AndroidNotificationTests
             _ = fixture.Service.Start(Guid.NewGuid(), AndroidRuntimeFixture.Subject,
                 source.Request(new BindingTarget(source.BindingA)), DateTimeOffset.UtcNow);
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
-            var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
-            new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
-            new ExecutionNotificationRegistration(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
-            BlobReference sourceReference;
-            using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
-            using (var transaction = connection.BeginTransaction(deferred: true))
-            {
-                sourceReference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
-                transaction.Commit();
-            }
-            Assert.Equal(1, new NotificationDeliveryService(source.Instance, source.Database, new(), source.Lease).MaterializePending(64));
-            await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
-                new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
-                NotificationWebhookEndpoints.LocalSink(sink.Address), null);
-            var delivery = Assert.Single(sender.ReadQueuedForSource(sourceReference, default, 4));
-            var saved = new NotificationDeliveryCodec(source.Instance).Read(delivery);
-            using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
-            Assert.NotNull(root);
-            Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root!, fixture.Base.Resources, delivery, default, null));
+            await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
+                fixture.Base.Resources, new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
+                NotificationWebhookEndpoints.LocalSink(sink.Address), TimeProvider.System);
+            runtime.OnCommitted(receipt);
+            Assert.True((await runtime.RunPassAsync(default)).Progress);
             var request = Assert.Single(sink.Requests);
             using var packet = JsonDocument.Parse(request.Prefix);
             Assert.Equal(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(fixture.Directory, "fixture-screenshot.png"))),

@@ -113,7 +113,7 @@ internal sealed class ExecutionAdmissionPort : IExecutionAdmissionPort
         if (_retryOrigin is null) return false;
         using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.scheduled_occurrences WHERE run_id=$run UNION ALL SELECT 1 FROM main.startup_queue_occurrences WHERE run_id=$run);";
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.schedule_state WHERE run_id=$run UNION ALL SELECT 1 FROM main.startup_queue WHERE run_id=$run);";
         command.Parameters.AddWithValue("$run", _retryOrigin.Intent.Frozen.RunId.ToString("D"));
         return (long)command.ExecuteScalar()! == 1;
     }

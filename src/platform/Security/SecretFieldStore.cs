@@ -102,6 +102,9 @@ public sealed class SecretFieldStore : ISecretFieldStore
         return _files.Read(id, key);
     }
 
+    internal SecretValue ReadNotificationSnapshot(Guid task, NotificationSecretField field, Guid id) =>
+        _files.Read(id, SecretFieldKey.NotificationTask(_instance.InstanceId, task, field));
+
     internal SecretValue ReadProjectInput(SecretFieldKey key, SecretFieldReference expected)
     {
         RequireInstanceKey(key); key.RequireExtensionOwner(key.ExtensionId!);
@@ -347,8 +350,6 @@ public sealed class SecretFieldStore : ISecretFieldStore
             if (kind == FieldOwnerKind.NotificationTask)
             {
                 if (rows.GetString(1) != database.InstanceId.ToString("D")) throw new IOException("secret_notification_instance_unbound");
-                NotificationCatalogRows.RequireFieldProvenance(connection, null, database.InstanceId, subject, rows.GetString(3),
-                    new(rows.GetInt64(4), rows.IsDBNull(5) ? null : Guid.ParseExact(rows.GetString(5), "D")), 9007199254740991L);
             }
             if (kind == FieldOwnerKind.Host && (rows.GetString(1) != subject.ToString("D") || subject != database.InstanceId))
                 throw new IOException("secret_host_instance_unbound");

@@ -25,6 +25,7 @@ internal sealed record NotificationConfigDocument(long Revision, int MaximumTask
 {
     internal const string FileName = "notifications.json";
     internal static NotificationConfigDocument Empty { get; } = new(0, 10, [], [], []);
+    public Guid? PublicationId { get; init; }
 
     internal static NotificationConfigDocument Decode(JsonElement value)
     {
@@ -96,25 +97,24 @@ internal sealed record NotificationConfigDocument(long Revision, int MaximumTask
             throw new NotificationTaskException("notification_revision_conflict");
     }
 
-    internal static NotificationConfigDocument PrepareInside(RuntimeInstance instance, SqliteConnection connection, SqliteTransaction transaction,
-        Guid operationId, NotificationTaskCatalog before, NotificationTaskCatalog after, Guid? taskId, ImmutableArray<NotificationSecretChange> changes)
+    internal NotificationConfigDocument PrepareInside(RuntimeInstance instance, SqliteConnection connection, SqliteTransaction transaction,
+        Guid operationId, NotificationTaskCatalog after)
     {
         var store = DatabaseConfiguration.Open(connection, transaction);
         var snapshot = store.Read(true);
         var current = NotificationConfigVersion.Read(connection, transaction, FromSnapshot(snapshot));
-        current.RequireCatalog(before);
-        foreach (var change in changes) current.RequireSecret(taskId!.Value, change.Field, change.Before.SecretId);
-        var channels = current.Tasks.ToDictionary(task => task.Id, task => task.ChannelId);
+        current.RequireCatalog(Catalog());
+        var channels = Tasks.ToDictionary(task => task.Id, task => task.ChannelId);
         var tasks = after.Tasks.Select(task => new NotificationConfigTask(task.Id, task.Revision, task.Name, task.Remark,
             task.Kind, task.IsEnabled, channels.GetValueOrDefault(task.Id, task.Id))).ToImmutableArray();
         var next = new NotificationConfigDocument(after.Revision, after.MaximumTasks, tasks,
             after.Tasks.Zip(tasks).Select(item => new NotificationConfigChannel(item.Second.ChannelId, item.First.Configuration,
                 SecretFieldRows.ReadNotificationFields(connection, transaction, instance.InstanceId, item.First.Id)
                     .Where(field => field.Value.SecretId is not null).ToDictionary(field => NotificationSecretFields.Name(field.Key),
-                        field => field.Value.SecretId!.Value))).ToImmutableArray(), current.Routes);
+                        field => field.Value.SecretId!.Value))).ToImmutableArray(), current.Routes) { PublicationId = operationId };
         store.PrepareInside(connection, transaction, snapshot.Revision,
             new(StringComparer.Ordinal) { [FileName] = RuntimeDocumentFile.Encode(next) },
-            static () => new NotificationTaskException("notification_revision_conflict"), notificationOperationId: operationId);
+            static () => new NotificationTaskException("notification_revision_conflict"));
         return next;
     }
 
@@ -140,13 +140,15 @@ internal sealed record NotificationConfigVersion(long Revision, string Fingerpri
     internal static NotificationConfigDocument Read(SqliteConnection connection, SqliteTransaction? transaction,
         NotificationConfigDocument document)
     {
-        using var command = DatabaseConnections.Command(connection, transaction, """
-            SELECT json_extract(receipt_json,'$.configVersion') FROM main.notification_config_publication
-            JOIN main.operation_deduplication ON operation_id=publication_id WHERE singleton=1;
-            """);
         var current = Describe(document);
-        var saved = command.ExecuteScalar() is string value
-            ? JsonSerializer.Deserialize<NotificationConfigVersion>(value, RuntimeDocumentFile.Json) : null;
+        NotificationConfigVersion? saved = null;
+        if (document.PublicationId is { } publication)
+        {
+            using var command = DatabaseConnections.Command(connection, transaction,
+                "SELECT json_extract(receipt_json,'$.version') FROM operation_deduplication WHERE operation_id=$0;", publication.ToString("D"));
+            if (command.ExecuteScalar() is string value)
+                saved = JsonSerializer.Deserialize<NotificationConfigVersion>(value, RuntimeDocumentFile.Json);
+        }
         if (saved?.Revision == current.Revision && saved.Fingerprint == current.Fingerprint ||
             saved is null && document.Revision == 0 && document.MaximumTasks == 10 && document.Tasks.IsEmpty)
             return document;

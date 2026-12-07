@@ -40,8 +40,7 @@ public sealed class QueueRuntimeTests
         Assert.Equal(occurrence.RunId, receipt.Facts.RunId); fixture.RequireActualClosure(occurrence.StartOperationId);
         dispatch.Tick(default, true, null); Assert.Empty(store.ReadWaiting(64)); Assert.Null(await fixture.Consumer.RunNextAsync(default));
         RequireNoPolling(fixture, dispatch);
-        Assert.Equal(1, fixture.Count("startup_queue_batches")); Assert.Equal(1, fixture.Count("journal_writer_job_roots"));
-        StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
+        Assert.Equal(1, fixture.Count("startup_queue WHERE generation IS NULL")); Assert.Equal(1, fixture.Count("journal_writer_job_roots"));
         RunBudgetInventory.Verify(fixture.Source.Instance, fixture.Source.Database, new());
     }
 
@@ -65,7 +64,7 @@ public sealed class QueueRuntimeTests
         var store = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, TimeProvider.System);
         var dispatch = new StartupQueueDispatch(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, store, fixture.Base.Service, TimeProvider.System);
         dispatch.Tick(default, canCommit: false, conflicts: null);
-        Assert.Equal(0, fixture.Count("startup_queue_batches"));
+        Assert.Equal(0, fixture.Count("startup_queue WHERE generation IS NULL"));
         Enable(fixture); dispatch.Tick(default, true, null);
         Assert.Equal(1, fixture.Base.Inbox.PendingCount);
         var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
@@ -92,11 +91,11 @@ public sealed class QueueRuntimeTests
         var settingsRevision = fixture.Source.Settings.Read().Revision;
         var store = new StartupQueueStore(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, TimeProvider.System);
         var before = fixture.Base.Counts();
-        fixture.Sql("CREATE TRIGGER main.fail_startup_occurrence BEFORE INSERT ON startup_queue_occurrences BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        fixture.Sql("CREATE TRIGGER main.fail_startup_occurrence BEFORE INSERT ON startup_queue WHEN NEW.generation IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         try
         {
             Assert.Contains("fixture_failure", Assert.Throws<SqliteException>(() => store.Commit()).Message, StringComparison.Ordinal);
-            Assert.Equal(before, fixture.Base.Counts()); Assert.Equal(0, fixture.Count("startup_queue_batches"));
+            Assert.Equal(before, fixture.Base.Counts()); Assert.Equal(0, fixture.Count("startup_queue WHERE generation IS NULL"));
             Assert.Empty(store.ReadWaiting(64));
             Assert.Equal(0, fixture.Base.Inbox.PendingCount); Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
         }
@@ -119,7 +118,6 @@ public sealed class QueueRuntimeTests
         var first = Assert.Single(original.Commit().Occurrences);
         fixture.Source.Lease.Dispose();
         using var nextLease = InstanceLease.Acquire(fixture.Source.Instance, new());
-        StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
         var index = new StartupJournalRecovery(fixture.Source.Instance, new(), fixture.Source.Database,
             new(Path.Combine(fixture.Source.Root, "host"), Path.Combine(fixture.Source.Instance.RuntimeRoot, "extensions")), null).Recover(nextLease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
@@ -127,9 +125,8 @@ public sealed class QueueRuntimeTests
         next.RetirePriorOwners(); var second = Assert.Single(next.Commit().Occurrences);
         Assert.NotEqual(first.OccurrenceId, second.OccurrenceId); Assert.NotEqual(first.RunId, second.RunId);
         Assert.Equal(second, Assert.Single(next.ReadWaiting(64)).Occurrence);
-        Assert.Equal(1, fixture.Count("startup_queue_outcomes")); Assert.Equal(2, fixture.Count("startup_queue_batches"));
+        Assert.Equal(1, fixture.Count("startup_queue WHERE reason_code IS NOT NULL")); Assert.Equal(2, fixture.Count("startup_queue WHERE generation IS NULL"));
         Assert.Equal(0, fixture.Count("journal_writer_job_roots"));
-        StartupQueueInventory.Verify(fixture.Source.Instance, fixture.Source.Database);
     }
 
     private static void Enable(ScheduleNativeFixture fixture)

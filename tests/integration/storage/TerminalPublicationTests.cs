@@ -37,7 +37,7 @@ public sealed class TerminalPublicationTests
             var changes = new AutomationChanges(catalog.Revision, [], [], [], [], [queue], [], []);
             var identity = AutomationDefinitionStore.Identity(Guid.NewGuid(), "terminal-publication", changes);
             var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease,
-                fixture.Base.Resources, fixture.Base.Index, null);
+                fixture.Base.Resources, null);
             Assert.True(service.Change(identity, changes, DateTimeOffset.UtcNow).IsNew);
             Assert.False(service.Change(identity, changes, DateTimeOffset.UtcNow).IsNew);
             Assert.Equal(queue.Name, source.Definitions.Read().Queues.Single().Name);
@@ -50,7 +50,7 @@ public sealed class TerminalPublicationTests
             var catalog = fixture.Source.Definitions.Read();
             var change = new AutomationChanges(catalog.Revision, [], [], [], [], [catalog.Queues.Single() with { Name = "Still running" }], [], []);
             var service = new AutomationDefinitionService(fixture.Source.Instance, new(), fixture.Source.Database,
-                fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, null);
+                fixture.Source.Lease, fixture.Base.Resources, null);
             var identity = AutomationDefinitionStore.Identity(Guid.NewGuid(), "terminal-publication", change);
             try
             {

@@ -31,8 +31,6 @@ if (args is ["extension-installation-recovery", .. var installationRecoveryArgs]
 if (args is ["capture-window-fixture", .. var windowCaptureArgs]) return WindowCaptureFixture.Run(windowCaptureArgs);
 if (args is ["--window-capture-worker"]) return await PreviewCaptureGate.RunAsync();
 if (args is ["notification-scheduled-recovery", .. var notificationScheduledArgs]) return await ScheduledCrashFixture.RunAsync(notificationScheduledArgs);
-if (args is ["notification-sender-recovery", .. var notificationSenderArgs]) return await SenderCrashFixture.RunAsync(notificationSenderArgs);
-if (args is ["notification-publication-recovery", .. var notificationPublicationArgs]) return PublicationCrashFixture.Run(notificationPublicationArgs);
 if (args is ["execution-retry-hook", .. var executionRetryHookArgs]) return await RetryHookFixture.RunAsync(executionRetryHookArgs);
 if (args is ["execution-provider-recovery", .. var providerRecoveryArgs]) return await ProviderCrashFixture.RunAsync(providerRecoveryArgs);
 if (args is ["provider-fixture-worker", .. var providerArgs]) return await ExecutionProviderFixture.RunAsync(providerArgs);

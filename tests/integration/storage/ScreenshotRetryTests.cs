@@ -92,7 +92,7 @@ public sealed class ScreenshotRetryTests
             Assert.Equal(1, receipts[0].Facts.Ordinal);
             using var connection = DatabaseConnections.Open(database!.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT reason_code FROM main.execution_retry_outcomes";
+            command.CommandText = "SELECT reason_code FROM pending_retries WHERE outcome_operation_id IS NOT NULL";
             Assert.Equal("retry_budget_unknown", command.ExecuteScalar());
             command.CommandText = "SELECT count(*) FROM main.attempt_receipts";
             Assert.Equal(1L, command.ExecuteScalar());

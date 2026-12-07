@@ -24,7 +24,6 @@
     "NexusPipeline.StorageTests.MaaBrowserTests",
     "NexusPipeline.StorageTests.ManualNotificationTests",
     "NexusPipeline.StorageTests.ManualRecoveryTests",
-    "NexusPipeline.StorageTests.ManualStoreTests",
     "NexusPipeline.StorageTests.NativeBridgeTests",
     "NexusPipeline.StorageTests.NativePortTests",
     "NexusPipeline.StorageTests.NotificationPortTests",

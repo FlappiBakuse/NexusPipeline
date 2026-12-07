@@ -39,7 +39,7 @@ internal static class HistoryReadBenchmark
                 var bytes = await response.Content.ReadAsByteArrayAsync();
                 samples.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 sizes.Add(bytes.Length);
-                response.EnsureSuccessStatusCode();
+                Assert.True(response.IsSuccessStatusCode, $"{name}: {(int)response.StatusCode} {System.Text.Encoding.UTF8.GetString(bytes)}");
                 using var document = JsonDocument.Parse(bytes);
                 check(document.RootElement);
             }

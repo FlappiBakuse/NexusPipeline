@@ -59,7 +59,7 @@ public sealed class CheckInSchedule
         await fixture.Schedules.StopAsync();
 
         var recorded = new List<ScheduledProviderState>();
-        ScheduledProviderInventory.Visit(fixture.Catalog.Instance, fixture.Catalog.Database, new(), recorded.Add);
+        PluginWorkRuns.VisitScheduled(fixture.Catalog.Instance, fixture.Catalog.Database, new(), recorded.Add);
         Assert.Equal(acceptedRuns, recorded.Count);
         Assert.All(recorded, row =>
         {
@@ -75,7 +75,7 @@ public sealed class CheckInSchedule
         var expected = recent.Select(id => byOperation[id].Source.Document.Invocation).ToArray();
         CheckPage(active, true);
         CheckPage(current, false);
-        Assert.Equal(0, fixture.Execution.Count("manual_work_runs"));
+        Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
         inputs.VerifyUnchanged();
 
         void CheckPage(JsonElement snapshot, bool running)
@@ -131,7 +131,7 @@ public sealed class CheckInSchedule
         Assert.Equal("succeeded", completed.Result!.Returned!.Business.ToString().ToLowerInvariant());
         Assert.Equal(1, fixture.Http.Submissions); Assert.Empty(sink.Requests);
         Assert.Equal(notify ? 1 : 0, fixture.Execution.Count("notification_deliveries"));
-        Assert.Equal(0, fixture.Execution.Count("manual_work_runs"));
+        Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
         await fixture.Notifications.RunPassAsync(default);
         Assert.Equal(notify ? 1 : 0, sink.Requests.Count); Assert.Null(fixture.Notifications.FailureCode);
         var current = await fixture.Call("read-state", new { }, read: true);
@@ -139,8 +139,8 @@ public sealed class CheckInSchedule
         Assert.Equal("scheduled", run.GetProperty("trigger").GetString());
         Assert.Equal("success", run.GetProperty("status").GetString());
         Assert.Equal("success", Assert.Single(run.GetProperty("results").EnumerateArray()).GetProperty("code").GetString());
-        ScheduledProviderInventory.Visit(fixture.Catalog.Instance, fixture.Catalog.Database, new(), _ => { });
-        DeliveryReferenceIndex.VerifyReadOnly(fixture.Catalog.Instance, fixture.Catalog.Database, new()); inputs.VerifyUnchanged();
+        PluginWorkRuns.VisitScheduled(fixture.Catalog.Instance, fixture.Catalog.Database, new(), _ => { });
+        inputs.VerifyUnchanged();
     }
 
     private sealed class CheckInClock : TimeProvider

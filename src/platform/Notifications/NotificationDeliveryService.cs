@@ -1,131 +1,115 @@
-using System.Runtime.Versioning;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Sqlite;
-using NexusPipeline.Platform.Execution;
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using NexusPipeline.Core.Notifications;
+using NexusPipeline.Core.Records;
+using NexusPipeline.Core.Secrets;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Notifications;
 
-[SupportedOSPlatform("windows")]
-public sealed class NotificationDeliveryService
+internal enum NotificationDeliveryState { Pending, Sending, Succeeded, Failed, Unknown }
+internal sealed record NotificationDeliveryPayload(NotificationTaskDefinition Task, string Title, string Body,
+    Dictionary<NotificationSecretField, Guid> Secrets, RecordAsset? Attachment);
+internal sealed record NotificationDelivery(Guid Id, int Attempts, NotificationDeliveryPayload Payload);
+
+internal sealed class NotificationDeliveryService(NexusStateDatabase database)
 {
-    internal const string PendingRoutesSql = "SELECT s.relative_path,s.size_bytes,s.sha256,p.next_ordinal,p.route_count " +
-        "FROM main.notification_receipt_progress p INDEXED BY ix_notification_receipt_pending " +
-        "JOIN main.notification_receipt_sources s ON s.operation_id=p.operation_id " +
-        "WHERE p.next_ordinal<p.route_count ORDER BY p.operation_id LIMIT $0;";
-    private readonly RuntimeInstance _instance;
-    private readonly NexusStateDatabase _database;
-    private readonly ContractReader _contracts;
-    private readonly InstanceLease _lease;
+    private const int MaxAttempts = 4;
 
-    public NotificationDeliveryService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease)
+    internal void Enqueue(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid source,
+        Guid? run, NotificationConfigDocument config, NotificationTaskDefinition task, string title, string body,
+        RecordAsset? attachment, DateTimeOffset now)
     {
-        lease.VerifyHeld(instance);
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
-            throw NotificationReceiptCodec.Invalid();
-        _instance = instance; _database = database; _contracts = contracts; _lease = lease;
-    }
-
-    public int MaterializePending(int maximumRoutes)
-    {
-        using var reads = new NotificationAttemptReads(_instance, _database, _contracts, _lease);
-        return MaterializePending(maximumRoutes, reads);
-    }
-
-    internal int MaterializePending(int maximumRoutes, NotificationAttemptReads reads)
-    {
-        _lease.VerifyHeld(_instance);
-        if (maximumRoutes is < 1 or > 200) throw new ArgumentOutOfRangeException(nameof(maximumRoutes));
-        using var paths = DirectoryAttributeScope.Hold(_instance);
-        using var identity = InstanceReadScope.Hold(_instance, _lease);
-        var pending = new List<(BlobReference Source, int Ordinal)>();
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var command = NotificationDeliveryRows.Command(connection, null,
-            PendingRoutesSql, maximumRoutes))
-        using (var rows = command.ExecuteReader())
-            while (rows.Read() && pending.Count < maximumRoutes)
-            {
-                var next = rows.GetInt32(3); var count = rows.GetInt32(4);
-                if (next < 0 || next >= count || count > 4096) throw NotificationReceiptCodec.Invalid();
-                var source = new BlobReference(rows.GetString(0), rows.GetInt64(1), rows.GetString(2));
-                for (var ordinal = next; ordinal < count && pending.Count < maximumRoutes; ordinal++)
-                    pending.Add((source, ordinal));
-            }
-        foreach (var item in pending)
+        var references = SecretFieldRows.ReadNotificationFields(connection, transaction, database.InstanceId, task.Id);
+        var secrets = new Dictionary<NotificationSecretField, Guid>();
+        foreach (var (field, reference) in references)
         {
-            reads.HoldReceipt(item.Source);
-            Materialize(item.Source, item.Ordinal);
+            config.RequireSecret(task.Id, field, reference.SecretId);
+            if (reference.SecretId is { } secret) secrets.Add(field, secret);
         }
-        return pending.Count;
+        var payload = new NotificationDeliveryPayload(task, title, body, secrets, task.Configuration.ScreenshotEnabled ? attachment : null);
+        DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO notification_deliveries(operation_id,source_operation_id,run_id,task_id,status,payload_json,next_attempt_at,updated_at)
+            VALUES($0,$1,$2,$3,'Pending',$4,$5,$6);
+            """, id, source, run, task.Id, JsonSerializer.Serialize(payload, RuntimeDocumentFile.Json), now.UtcTicks, Timestamp(now));
     }
 
-    public RunDeliveryStatus ReadPendingForRun(Guid runId)
+    internal void RecoverInterrupted(DateTimeOffset now)
     {
-        if (runId == Guid.Empty) throw new ArgumentException("notification_run_invalid", nameof(runId));
-        using var paths = DirectoryAttributeScope.Hold(_instance);
-        using var identity = InstanceReadScope.Hold(_instance, _lease);
-        using var reads = new NotificationAttemptReads(_instance, _database, _contracts, _lease);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        BlobReference reference;
-        using (var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM main.notification_receipt_sources WHERE run_id=$0;", runId.ToString("D")))
-        using (var row = command.ExecuteReader())
-        {
-            if (!row.Read()) return new(false, false, 0, 0, 0, 0, 0, 0);
-            reference = new(row.GetString(0), row.GetInt64(1), row.GetString(2));
-        }
-        reads.HoldReceipt(reference, connection, transaction);
-        var source = new NotificationReceiptCodec(_instance, _database, _contracts).ReadContext(reference, connection, transaction);
-        var evidence = new NotificationDeliveryEvidence(_instance, _database, _contracts);
-        var counts = new int[Enum.GetValues<NotificationDeliveryState>().Length];
-        var expanded = true;
-        for (var ordinal = 0; ordinal < source.Routes.Length; ordinal++)
-        {
-            var saved = ReceiptRouteRows.Find(connection, transaction, source.Snapshot.Document.OperationId, ordinal);
-            if (saved is null) { expanded = false; continue; }
-            var route = new ReceiptRouteCodec(_instance, _database, _contracts).Read(saved, source, connection, transaction);
-            foreach (var target in route.Targets)
-            {
-                if (target.Delivery is null) { counts[(int)NotificationDeliveryState.Skipped]++; continue; }
-                // The route and its targets were already verified in this transaction.
-                _ = evidence.ReadMetadata(target.Delivery, connection, transaction, out var transition, source.Catalog);
-                counts[(int)transition.State]++;
-            }
-        }
-        transaction.Commit();
-        return new(true, expanded, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]);
+        using (var connection = database.Open())
+        using (var pending = DatabaseConnections.Command(connection, null, "SELECT 1 FROM notification_deliveries WHERE status='Sending' LIMIT 1;"))
+            if (pending.ExecuteScalar() is null) return;
+        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, """
+            UPDATE notification_deliveries SET status='Unknown',next_attempt_at=NULL,updated_at=$0,last_error='notification_send_interrupted'
+            WHERE status='Sending';
+            """, Timestamp(now)), durable: true);
     }
 
-    public bool IsSettledForRun(Guid runId) => ReadPendingForRun(runId).IsSettled;
-
-    private void Materialize(BlobReference reference, int ordinal)
+    internal (Guid Id, DateTimeOffset Due)? Next()
     {
-        _lease.VerifyHeld(_instance);
-        ReceiptReadContext source;
-        using (var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-        {
-            source = new NotificationReceiptCodec(_instance, _database, _contracts).ReadContext(reference, connection, transaction);
-            transaction.Commit();
-        }
-        var codec = new ReceiptRouteCodec(_instance, _database, _contracts);
-        var prepared = codec.Prepare(source, ordinal);
-        _lease.PublishExecution(() =>
-        {
-            _database.Write((connection, transaction) =>
-            {
-                ReceiptRouteRows.PublishInside(connection, transaction, source.Snapshot, prepared.Document,
-                    prepared.Reference, prepared.Deliveries, DateTimeOffset.UtcNow, _lease.StartupGeneration);
-                return true;
-            }, false);
-        });
+        using var connection = database.Open();
+        using var command = DatabaseConnections.Command(connection, null, """
+            SELECT operation_id,next_attempt_at FROM notification_deliveries
+            WHERE status='Pending' ORDER BY next_attempt_at,operation_id LIMIT 1;
+            """);
+        using var row = command.ExecuteReader();
+        return row.Read() ? (Guid.Parse(row.GetString(0)), new(row.GetInt64(1), TimeSpan.Zero)) : null;
     }
-}
 
-public sealed record RunDeliveryStatus(bool IsRegistered, bool IsExpanded,
-    int Queued, int Sending, int Succeeded, int Failed, int Unknown, int Skipped)
-{
-    public bool IsSettled => IsRegistered && IsExpanded && Queued == 0 && Sending == 0 && Unknown == 0;
+    internal NotificationDelivery? Claim(Guid id, DateTimeOffset now) =>
+        database.Write((connection, transaction) =>
+        {
+            using var command = DatabaseConnections.Command(connection, transaction, """
+                UPDATE notification_deliveries SET status='Sending',updated_at=$0,attempts=attempts+1
+                WHERE operation_id=$1 AND status='Pending' AND next_attempt_at<=$2
+                RETURNING attempts,payload_json;
+                """, Timestamp(now), id.ToString("D"), now.UtcTicks);
+            using var row = command.ExecuteReader();
+            return row.Read() ? new NotificationDelivery(id, row.GetInt32(0),
+                JsonSerializer.Deserialize<NotificationDeliveryPayload>(row.GetString(1), RuntimeDocumentFile.Json) ??
+                    throw new IOException("notification_payload_missing")) : null;
+        }, durable: true);
+
+    internal void Finish(NotificationDelivery delivery, NotificationTransportResult outcome, DateTimeOffset now)
+    {
+        var retry = outcome.Retryable && delivery.Attempts < MaxAttempts;
+        var status = retry ? NotificationDeliveryState.Pending : outcome.Outcome switch
+        {
+            NotificationTransportOutcome.Delivered => NotificationDeliveryState.Succeeded,
+            NotificationTransportOutcome.Rejected => NotificationDeliveryState.Failed,
+            _ => NotificationDeliveryState.Unknown
+        };
+        var due = retry ? now.AddSeconds(15 * (1 << (delivery.Attempts - 1))).UtcTicks : (long?)null;
+        var error = status switch
+        {
+            NotificationDeliveryState.Succeeded => null,
+            NotificationDeliveryState.Unknown => "notification_send_unknown",
+            _ => "notification_send_rejected"
+        };
+        database.Write((connection, transaction) => DatabaseConnections.Execute(connection, transaction, """
+            UPDATE notification_deliveries SET status=$0,updated_at=$1,next_attempt_at=$2,last_error=$3,protocol_status=$4
+            WHERE operation_id=$5 AND status='Sending';
+            """, status.ToString(), Timestamp(now), due, error, outcome.StatusCode, delivery.Id), durable: true);
+    }
+
+    internal NotificationTestResult? ReadTest(Guid id, string subject)
+    {
+        using var connection = database.Open();
+        using var command = DatabaseConnections.Command(connection, null, """
+            SELECT d.task_id,d.status,d.protocol_status
+            FROM notification_test_results t JOIN notification_deliveries d ON d.operation_id=t.delivery_id
+            WHERE t.operation_id=$0 AND t.subject_id=$1;
+            """, id.ToString("D"), subject);
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return null;
+        var status = row.GetString(1);
+        return new(id, Guid.Parse(row.GetString(0)), status == "Pending" ? "queued" : status.ToLowerInvariant(),
+            row.IsDBNull(2) ? null : row.GetInt32(2));
+    }
+
+    private static string Timestamp(DateTimeOffset value) => value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 }

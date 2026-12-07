@@ -43,7 +43,7 @@ public sealed class WorkEffectTests
             ManualWorkState? state = null;
             while (state?.Result is null)
             {
-                var states = new List<ManualWorkState>(); ManualWorkInventory.Visit(catalog.Instance, catalog.Database, new(), states.Add);
+                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
                 state = states.Single(value => value.Source.Document.OperationId == operation);
                 if (state.Result is null) await Task.Delay(20, timeout.Token);
             }
@@ -54,11 +54,9 @@ public sealed class WorkEffectTests
             Assert.True(report.RootElement.GetProperty("confirmedSubmitDenied").GetBoolean());
             foreach (var field in fields)
                 Assert.Equal(field == "credential" ? 2 : 1, (await secrets.GetStateAsync(new("fixture-plugin", taskId, field), default)).Revision);
-            WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new(), true, null);
             new SecretDocumentInventory(catalog.Instance, catalog.Database, new()).Verify();
             using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
-            using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM main.work_effect_rotations;";
-            Assert.Equal(2L, command.ExecuteScalar());
+            using var command = connection.CreateCommand();
             command.CommandText = "SELECT revision FROM main.extension_documents WHERE extension_id='fixture-plugin' AND name='tasks';";
             Assert.Equal(2L, command.ExecuteScalar());
         }
@@ -112,7 +110,7 @@ public sealed class WorkEffectTests
             await Completed(unknown);
             using (var read = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true))
             using (var count = read.CreateCommand())
-            { count.CommandText = "SELECT COUNT(*) FROM main.work_effect_claims;"; Assert.Equal(2L, count.ExecuteScalar()); }
+            { count.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE kind='effect';"; Assert.Equal(2L, count.ExecuteScalar()); }
             File.Delete(Path.Combine(installed.ActivationDirectory, "effects-" + second.ToString("D") + ".json"));
             Write(second, "recheck"); var resolving = await Run(second); using var resolved = await Report(second);
             Assert.Equal("Unknown", resolved.RootElement.GetProperty("game").GetString());
@@ -128,28 +126,11 @@ public sealed class WorkEffectTests
             Assert.True(final.RootElement.GetProperty("confirmedSubmitDenied").GetBoolean());
             Assert.True(final.RootElement.GetProperty("completedAcquireDenied").GetBoolean());
             await Completed(confirmed);
-            WorkEffectInventory.Verify(catalog.Instance, catalog.Database, new(), true, null);
             using var connection = DatabaseConnections.Open(catalog.Database.DatabasePath, readOnly: true, allowPooling: true);
             using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_claims;"; Assert.Equal(4L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"; Assert.Equal(2L, command.ExecuteScalar());
-            command.CommandText = "SELECT COUNT(*) FROM main.work_effect_events WHERE kind='confirmed';"; Assert.Equal(4L, command.ExecuteScalar());
-            if (!concurrent)
-            {
-                connection.Close();
-                using (var previous = DatabaseConnections.Open(catalog.Database.DatabasePath, false, true))
-                {
-                    using var convert = previous.CreateCommand();
-                    convert.CommandText = "DROP TABLE main.work_effect_epoch_results; DROP TABLE main.work_effect_epochs;";
-                    convert.ExecuteNonQuery();
-                    Assert.Throws<IOException>(() => DatabaseSchema.VerifyCatalog(previous, null));
-                }
-                var before = File.ReadAllBytes(catalog.Database.DatabasePath);
-                Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(catalog.Instance,
-                    Path.Combine(catalog.Instance.RuntimeRoot, "legacy-effect-inspection"),
-                    new JournalStartupAdmission(catalog.Instance, new(), null, null, null), catalog.Lease));
-                Assert.Equal(before, File.ReadAllBytes(catalog.Database.DatabasePath));
-            }
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE kind='effect';"; Assert.Equal(4L, command.ExecuteScalar());
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status IN ('submitted','confirmed') AND parent_key IS NOT NULL;"; Assert.Equal(2L, command.ExecuteScalar());
+            command.CommandText = "SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status='confirmed';"; Assert.Equal(4L, command.ExecuteScalar());
         }
         finally { await schedules.StopAsync(); await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10)); }
 
@@ -174,7 +155,7 @@ public sealed class WorkEffectTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); ManualWorkInventory.Visit(catalog.Instance, catalog.Database, new(), states.Add);
+                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
                 var state = states.Single(value => value.Source.Document.OperationId == operation);
                 if (state.Result is not null) { Assert.Equal("returned", state.Result.Completion); return; }
                 await Task.Delay(20, timeout.Token);

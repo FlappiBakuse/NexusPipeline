@@ -34,7 +34,7 @@ internal static class RunBudgetInventory
         if (value.OccurrenceId is { } occurrence)
         {
             using var source = connection.CreateCommand(); source.Transaction = transaction;
-            source.CommandText = "SELECT EXISTS(SELECT 1 FROM main.startup_queue_occurrences WHERE occurrence_id=$id);";
+            source.CommandText = "SELECT EXISTS(SELECT 1 FROM main.startup_queue WHERE occurrence_id=$id);";
             source.Parameters.AddWithValue("$id", occurrence.ToString("D"));
             if ((long)source.ExecuteScalar()! != 0)
             {

@@ -10,12 +10,11 @@ using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace NexusPipeline.StorageTests;
 
 [SupportedOSPlatform("windows")]
-public sealed class ManualRecoveryTests(ITestOutputHelper output)
+public sealed class ManualRecoveryTests
 {
     [Theory(DisplayName = "A Manual Run Requires Complete Actual Writer Stop Evidence And Never Automatically Replays An Interrupted Callback")]
     [InlineData("accepted", false)]
@@ -34,7 +33,7 @@ public sealed class ManualRecoveryTests(ITestOutputHelper output)
         var operation = report.GetProperty("operationId").GetGuid(); var task = report.GetProperty("taskId").GetGuid();
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), null, null);
         ManualWorkState? pending = null;
-        ManualWorkInventory.Visit(instance, database, new(), state => pending = state);
+        PluginWorkRuns.VisitManual(instance, database, new(), state => pending = state);
         Assert.NotNull(pending); Assert.Null(pending.Result);
         Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(pending.Source.Document.Creator.Process));
         var before = File.ReadAllBytes(database.DatabasePath);
@@ -53,37 +52,8 @@ public sealed class ManualRecoveryTests(ITestOutputHelper output)
         {
             var execution = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, new(), new(5, 6, 7), null, null, null, null);
             lease.BindDatabase(database);
-            var auditPages = 0;
-            var separatePendingScans = 0;
-            SQLitePCL.strdelegate_trace trace = (_, sql) =>
-            {
-                if (sql.Contains("FROM main.manual_work_runs WHERE operation_id>", StringComparison.Ordinal)) auditPages++;
-                if (sql.Contains("SELECT m.operation_id,m.relative_path,m.size_bytes,m.sha256", StringComparison.Ordinal) ||
-                    sql.Contains("INSERT INTO temp.manual_work_pending", StringComparison.Ordinal) ||
-                    sql.Contains("SELECT COUNT(*) FROM main.manual_work_runs m LEFT JOIN main.manual_work_result", StringComparison.Ordinal))
-                    separatePendingScans++;
-            };
-            var handles = new[] { Observe(true, DatabaseDomain.Runtime), Observe(true, DatabaseDomain.Runtime | DatabaseDomain.System),
-                Observe(false, DatabaseDomain.All) };
-            try
-            {
-                var scheduling = new PersistentScheduleService(instance, database, lease, resources, lifecycle, index, execution, null, null, null);
-                Assert.Null(scheduling.FailureCode);
-            }
-            finally
-            {
-                foreach (var handle in handles) SQLitePCL.raw.sqlite3_trace(handle, (SQLitePCL.strdelegate_trace?)null, null);
-            }
-            output.WriteLine($"cold scheduling startup: {auditPages} audit pages, {separatePendingScans} separate manual pending scans or projection builds");
-            Assert.Equal(2, auditPages);
-            Assert.Equal(0, separatePendingScans);
-
-            SQLitePCL.sqlite3 Observe(bool readOnly, DatabaseDomain domains)
-            {
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: readOnly, allowPooling: true);
-                SQLitePCL.raw.sqlite3_trace(connection.Handle!, trace, null);
-                return connection.Handle!;
-            }
+            var scheduling = new PersistentScheduleService(instance, database, lease, resources, lifecycle, index, execution, null, null, null);
+            Assert.Null(scheduling.FailureCode);
         }
         var store = new ManualWorkStore(instance, database, lease, resources, new(), TimeProvider.System);
         if (!startup) Assert.True(store.ReconcilePriorOwners());

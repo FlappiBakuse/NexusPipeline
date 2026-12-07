@@ -20,7 +20,7 @@ internal sealed class DatabaseChanges : IDisposable
             if (name == "temp") return;
             var target = table.utf8_to_string();
             SchedulePlansChanged |= target is "extension_documents";
-            RetentionChanged |= target is "notification_deliveries" or "notification_receipt_progress" or "settings_current";
+            RetentionChanged |= target is "notification_deliveries" or "settings_current";
             Domains |= DatabaseTables.Domain(target);
             ControlStatistics |= target switch
             {
@@ -28,7 +28,6 @@ internal sealed class DatabaseChanges : IDisposable
                 "attempt_receipts" => ControlStatisticsFields.Attempts,
                 "run_records" => ControlStatisticsFields.Runs,
                 "automation_catalog_state" => ControlStatisticsFields.Catalog,
-                "notification_task_ids" => ControlStatisticsFields.Notifications,
                 "settings_current" or "settings_snapshots" or "settings_extensions" => ControlStatisticsFields.Settings,
                 _ => 0
             };

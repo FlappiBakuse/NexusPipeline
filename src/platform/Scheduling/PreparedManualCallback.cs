@@ -43,7 +43,7 @@ internal sealed class PreparedManualCallback(ManualWorkRuntime owner, ResourceLe
             submission.OperationId != FrozenInvocation.NotificationOperationId ||
             submission.NotificationTaskIds.Any(id => !FrozenInvocation.NotificationTaskIds.Contains(id)))
             throw new UnauthorizedAccessException("manual_notification_invocation_unbound");
-        return new(actual.Source.Reference, FrozenInvocation, actual.Activity, actual.Budget, resources,
+        return new(FrozenInvocation, actual.Activity, resources,
             AcceptedManualWork.Claims(actual.Entry.ExtensionId), "manual_notification_admission_blocked", (connection, transaction) =>
             {
                 RequireCurrent();

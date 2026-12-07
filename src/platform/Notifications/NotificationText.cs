@@ -1,17 +1,21 @@
 using System.Text;
 using System.Collections.Immutable;
+using NexusPipeline.Core.Notifications;
+using NexusPipeline.Core.Settings;
 
 namespace NexusPipeline.Platform.Notifications;
 
-internal static class NotificationReceiptText
+internal sealed record NotificationBindingLabel(Guid BindingId, string ScriptName, string UserName,
+    string SelectionDisposition, string SelectionReason, ImmutableArray<string> StepIds);
+
+internal static class NotificationText
 {
-    internal static (string Title, string Body) Render(ReceiptReadContext context, int ordinal)
+    internal static (string Title, string Body) Render(ExecutionNotificationSource source, NotificationRoute route, HostLocale locale)
     {
-        var route = context.Routes[ordinal];
-        var receipt = context.Snapshot.Document.Receipt;
-        var chinese = context.Snapshot.Document.Locale == NexusPipeline.Core.Settings.HostLocale.ZhCn;
-        var labels = route.Kind == NexusPipeline.Core.Notifications.NotificationRoutingKind.Queue
-            ? context.Bindings : context.Bindings.Where(item => item.BindingId == route.SourceId).ToImmutableArray();
+        var receipt = source.Receipt;
+        var chinese = locale == HostLocale.ZhCn;
+        var labels = route.Kind == NotificationRoutingKind.Queue
+            ? source.Bindings : source.Bindings.Where(item => item.BindingId == route.SourceId).ToImmutableArray();
         var title = labels.Length == 1 ? $"NexusPipeline · {labels[0].UserName} · {labels[0].ScriptName}" :
             chinese ? "NexusPipeline · 队列" : "NexusPipeline · Queue";
         var body = new StringBuilder();
@@ -24,7 +28,7 @@ internal static class NotificationReceiptText
         foreach (var label in labels)
         {
             body.AppendLine($"{label.UserName} / {label.ScriptName}: {label.SelectionDisposition} ({label.SelectionReason})");
-            foreach (var step in context.Snapshot.Document.OrderedFacts.Where(item => label.StepIds.Contains(item.StepId)))
+            foreach (var step in source.Facts.Where(item => label.StepIds.Contains(item.StepId)))
                 body.AppendLine($"  {step.StepId}: Engine={step.Engine}; Business={step.Business}; Reason={step.ReasonCode}");
         }
         return (Bound(title, 200), Bound(body.ToString().TrimEnd(), 4000));

@@ -15,21 +15,20 @@ namespace NexusPipeline.Platform.Notifications;
 [SupportedOSPlatform("windows")]
 internal sealed class NotificationWebhookTransport(NotificationWebhookEndpoints endpoints)
 {
-    internal async Task<NotificationTransportResult> SendAsync(NotificationDeliverySnapshot snapshot, NotificationTaskDefinition task,
-        NotificationSecretMaterial material, PreparedNotificationNetwork network, NotificationAttachment? image, CancellationToken cancellation)
+    internal async Task<NotificationTransportResult> SendAsync(NotificationDeliveryPayload payload, NotificationTaskDefinition task,
+        NotificationSecretMaterial material, HttpClient client, NotificationAttachment? image, CancellationToken cancellation)
     {
         if (!NotificationReadiness.Configured(task, material.Has)) return new(NotificationTransportOutcome.Rejected, null);
         var target = new Uri(material.Text(NotificationSecretField.WebhookUrl), UriKind.Absolute);
         NotificationWebhookHttp.RequireTarget(target);
         var configuration = task.Configuration;
-        using var client = network.CreateHttpClient();
         var http = new NotificationWebhookHttp(client);
         try
         {
             if (configuration.WebhookKind == NotificationWebhookKind.Generic)
                 return NotificationWebhookProtocol.Result(configuration.WebhookKind, await http.PostAsync(target,
-                    NotificationJsonContent.Generic(configuration.WebhookTemplate, snapshot.Document.Body, image), null, cancellation).ConfigureAwait(false));
-            var text = NotificationWebhookProtocol.TextBody(configuration.WebhookKind, snapshot.Document.Body);
+                    NotificationJsonContent.Generic(configuration.WebhookTemplate, payload.Body, image), null, cancellation).ConfigureAwait(false));
+            var text = NotificationWebhookProtocol.TextBody(configuration.WebhookKind, payload.Body);
             if (configuration.WebhookKind == NotificationWebhookKind.Feishu) text = NotificationWebhookProtocol.SignFeishu(text, material);
             if (configuration.WebhookKind == NotificationWebhookKind.Discord && image is not null)
             {
@@ -40,11 +39,12 @@ internal sealed class NotificationWebhookTransport(NotificationWebhookEndpoints 
             var sent = NotificationWebhookProtocol.Result(configuration.WebhookKind,
                 await http.PostAsync(target, NotificationJsonContent.Plain(text), null, cancellation).ConfigureAwait(false));
             if (sent.Outcome != NotificationTransportOutcome.Delivered || image is null) return sent;
-            return configuration.WebhookKind switch {
+            var attached = configuration.WebhookKind switch {
                 NotificationWebhookKind.Wecom => await Wecom(http, target, image, cancellation).ConfigureAwait(false),
                 NotificationWebhookKind.Feishu => await Feishu(http, target, configuration, material, image, sent, cancellation).ConfigureAwait(false),
                 NotificationWebhookKind.Slack => await Slack(http, configuration, material, image, sent, cancellation).ConfigureAwait(false),
                 _ => sent };
+            return attached with { Retryable = false };
         }
         catch (NotificationApiRejection error) { return new(NotificationTransportOutcome.Rejected, error.Status); }
         catch (Exception error) when (error is IOException or OperationCanceledException or HttpRequestException or JsonException)
@@ -148,7 +148,7 @@ internal static class NotificationWebhookProtocol
 
     internal static NotificationTransportResult Result(NotificationWebhookKind kind, NotificationHttpReply reply)
     {
-        if (!reply.IsSuccessful) return new(NotificationTransportOutcome.Rejected, reply.Status);
+        if (!reply.IsSuccessful) return new(NotificationTransportOutcome.Rejected, reply.Status, Retryable: reply.Status == 429);
         if (kind == NotificationWebhookKind.Generic || string.IsNullOrWhiteSpace(reply.Body) ||
             kind == NotificationWebhookKind.Slack && reply.Body.Trim() == "ok")
             return new(NotificationTransportOutcome.Delivered, reply.Status);

@@ -1,7 +1,6 @@
 {
   "group": "windows-records-notifications",
   "classes": [
-    "NexusPipeline.WindowsTests.CatalogPublicationTests",
     "NexusPipeline.WindowsTests.CatalogSecretTests",
     "NexusPipeline.WindowsTests.RgbCaptureTests",
     "NexusPipeline.WindowsTests.SecretBoundaryTests"

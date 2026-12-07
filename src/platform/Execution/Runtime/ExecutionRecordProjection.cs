@@ -49,8 +49,8 @@ public sealed class ExecutionRecordProjection(RuntimeInstance instance, NexusSta
                 "JOIN main.execution_start_sources s ON s.operation_id=a.operation_id " +
                 "WHERE dirty.attempt_id>$after " +
                 "AND NOT EXISTS(SELECT 1 FROM main.execution_start_sources n WHERE n.run_id=a.run_id AND n.attempt_ordinal>a.ordinal) " +
-                "AND NOT EXISTS(SELECT 1 FROM main.execution_retry_intents i LEFT JOIN main.execution_retry_outcomes d ON d.retry_operation_id=i.operation_id " +
-                "WHERE i.previous_attempt_id=a.attempt_id AND d.operation_id IS NULL) ORDER BY dirty.attempt_id LIMIT $limit;";
+                "AND NOT EXISTS(SELECT 1 FROM main.pending_retries i " +
+                "WHERE i.previous_attempt_id=a.attempt_id AND i.outcome_operation_id IS NULL) ORDER BY dirty.attempt_id LIMIT $limit;";
             command.Parameters.AddWithValue("$after", after?.ToString("D") ?? "");
             command.Parameters.AddWithValue("$limit", maximum);
             using var rows = command.ExecuteReader();
@@ -256,7 +256,7 @@ internal sealed class ExecutionRecordWitness(RuntimeInstance instance, NexusStat
         if (retry is not null)
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT o.created_at FROM main.execution_retry_outcomes d JOIN main.operations o ON o.operation_id=d.operation_id WHERE d.retry_operation_id=$retry;";
+            command.CommandText = "SELECT o.created_at FROM main.pending_retries d JOIN main.operations o ON o.operation_id=d.outcome_operation_id WHERE d.operation_id=$retry;";
             command.Parameters.AddWithValue("$retry", RetryIntentCodec.Identity(retry).OperationId.ToString("D"));
             var closed = DateTimeOffset.ParseExact(command.ExecuteScalar() as string ?? throw Invalid(), "O",
                 System.Globalization.CultureInfo.InvariantCulture);

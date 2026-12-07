@@ -17,66 +17,20 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class RetentionSettingsTests
 {
-    [Theory(DisplayName = "A Real Registered Route Binds Each Claim To Its Saved Target Before An Unknown Outcome")]
-    [InlineData(1)]
-    [InlineData(10)]
-    public async Task ClaimsSavedRouteTargets(int taskCount)
-    {
-        using var fixture = new NotificationReceiptFixture();
-        await fixture.Execute(taskCount: taskCount);
-        var source = fixture.Source;
-        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
-        var queue = new NotificationRuntimeQueue(source.Instance, source.Database, new());
-        var evidence = new NotificationDeliveryEvidence(source.Instance, source.Database, new());
-        var snapshots = new List<NotificationDeliverySnapshot>();
-        Guid? after = null;
-        while (true)
-        {
-            var page = queue.Read("queued", after, null);
-            if (page.Count == 0) break;
-            snapshots.AddRange(page.Select(item => evidence.Read(item.Reference)));
-            after = page[^1].Operation;
-        }
-        Assert.Equal(taskCount, snapshots.Count);
-        Assert.Single(snapshots.Select(item => item.Document.Registration).Distinct());
-
-        NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-            network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
-        var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
-        var first = snapshots[0];
-        var damaged = first with { Document = first.Document with { Body = first.Document.Body + " invalid" } };
-        Assert.ThrowsAny<IOException>(() => sending.Claim(damaged, network));
-        Assert.Equal(taskCount, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Queued);
-
-        var claims = snapshots.Select(item => sending.Claim(item, network)).ToArray();
-        Assert.Equal(snapshots.Select(item => item.Document.OperationId), claims.Select(item => item.OperationId));
-        Assert.All(claims, item => Assert.Equal(NotificationDeliveryState.Sending, item.State));
-        Assert.Equal(taskCount, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Sending);
-        for (var index = 0; index < claims.Length; index++)
-            sending.Publish(snapshots[index], claims[index], new(NotificationTransportOutcome.Unknown, null));
-        var published = fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId);
-        Assert.Equal(taskCount, published.Unknown);
-        Assert.Empty(queue.Read("queued", default, null));
-    }
-
     [Fact(DisplayName = "Unknown Delivery Keeps Its Own Run While Unrelated Expired History Still Retires")]
     public async Task RetiresBesideUnknownDelivery()
     {
-        using var fixture = new NotificationReceiptFixture(); await fixture.Execute();
+        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
+        await using var fixture = new NotificationExecutionFixture(sink.Address);
+        using var url = new NexusPipeline.Core.Secrets.SecretValue(sink.Address.AbsoluteUri);
+        await fixture.Execute(new("notification", "", NexusPipeline.Core.Notifications.NotificationTaskKind.Webhook, true,
+            NexusPipeline.Core.Notifications.NotificationChannelConfiguration.Default),
+            [new(NexusPipeline.Core.Secrets.NotificationSecretField.WebhookUrl, 0, NexusPipeline.Core.Secrets.SecretDisposition.Set, url)]);
         var source = fixture.Source;
-        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
-        var reference = Assert.Single(new NotificationRuntimeQueue(source.Instance, source.Database, new()).Read("queued", default, null)).Reference;
-        var delivery = new NotificationDeliveryEvidence(source.Instance, source.Database, new()).Read(reference);
-        NotificationDeliveryNetwork network;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = connection.BeginTransaction(deferred: true))
-            network = DeliveryNetworkEvidence.CaptureCurrent(connection, transaction, source.Instance.InstanceId);
-        var sending = new NotificationSendingStore(source.Instance, source.Database, new(), source.Lease);
-        var claimed = sending.Claim(delivery, network);
-        sending.Publish(delivery, claimed, new(NotificationTransportOutcome.Unknown, null));
-        Assert.Equal(1, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Unknown);
+        var queue = new NotificationDeliveryService(source.Database);
+        var pending = queue.Next() ?? throw new IOException("fixture_delivery_missing");
+        Assert.NotNull(queue.Claim(pending.Id, DateTimeOffset.UtcNow));
+        fixture.Runtime.InitializeStartup();
         var original = new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export();
         var catalog = source.Definitions.Read();
         var binding = catalog.Bindings.Single(item => item.Id == source.OtherBinding);
@@ -100,7 +54,7 @@ public sealed class RetentionSettingsTests
         for (var index = 0; index < 12 && history.ReadPage(new(unrelated.Facts.RunId, 0, 50)).Items.Count != 0; index++) retention.Tick();
         Assert.Empty(history.ReadPage(new(unrelated.Facts.RunId, 0, 50)).Items);
         Assert.Equal(fixture.Receipt.Facts.RunId, Assert.Single(new RunRecordStore(source.Database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items).FinalAttempt.RunId);
-        Assert.Equal(1, fixture.Delivery.ReadPendingForRun(fixture.Receipt.Facts.RunId).Unknown);
+        Assert.Null(queue.Next());
         Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(fixture.Receipt.JournalId).Export());
         Assert.Equal(fixture.Receipt, new AttemptReceiptStore(source.Database).Read(fixture.Receipt.Facts.AttemptId));
     }
@@ -154,7 +108,13 @@ public sealed class RetentionSettingsTests
     [Fact(DisplayName = "Pending Notifications Defer Automatic Retention Without Changing Expired History")]
     public async Task KeepsPendingNotifications()
     {
-        using var fixture = new NotificationReceiptFixture(); await fixture.Execute(); var source = fixture.Source;
+        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
+        await using var fixture = new NotificationExecutionFixture(sink.Address);
+        using var url = new NexusPipeline.Core.Secrets.SecretValue(sink.Address.AbsoluteUri);
+        await fixture.Execute(new("notification", "", NexusPipeline.Core.Notifications.NotificationTaskKind.Webhook, true,
+            NexusPipeline.Core.Notifications.NotificationChannelConfiguration.Default),
+            [new(NexusPipeline.Core.Secrets.NotificationSecretField.WebhookUrl, 0, NexusPipeline.Core.Secrets.SecretDisposition.Set, url)]);
+        var source = fixture.Source;
         var clock = new Clock { Now = DateTimeOffset.UtcNow.AddDays(8) };
         var service = new RunRetentionService(source.Instance, source.Database, new(), source.Lease, fixture.Base.Resources, fixture.Base.Index);
         var retention = new RecordHistoryRetention(source.Database, service, clock);

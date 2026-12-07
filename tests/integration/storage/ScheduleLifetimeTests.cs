@@ -208,9 +208,9 @@ public sealed class ScheduleLifetimeTests
                 Assert.True(service.IsRunning); Assert.Null(service.FailureCode); Assert.True(fixture.Base.Index.Current.IsReady);
             }
             var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (fixture.Base.Count("schedule_minute_claims") != 1 && DateTime.UtcNow < deadline)
+            while (fixture.Base.Count("schedule_state WHERE revision IS NOT NULL") != 1 && DateTime.UtcNow < deadline)
                 await Task.Delay(50);
-            Assert.Equal(1, fixture.Base.Count("schedule_minute_claims"));
+            Assert.Equal(1, fixture.Base.Count("schedule_state WHERE revision IS NOT NULL"));
             Assert.Null(service.FailureCode); Assert.True(service.IsRunning); Assert.True(fixture.Base.Index.Current.IsReady);
         }
         finally { await service.StopAsync(); }
@@ -220,7 +220,7 @@ public sealed class ScheduleLifetimeTests
     public async Task ReportsLoopFailure()
     {
         var clock = new Clock(); using var fixture = new ScheduleNativeFixture(clock); var source = fixture.Source;
-        fixture.Base.Execute("CREATE TRIGGER main.fixture_schedule_failure BEFORE INSERT ON schedule_minute_claims BEGIN SELECT RAISE(ABORT,'fixture_schedule_failure'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fixture_schedule_failure BEFORE INSERT ON schedule_state WHEN NEW.revision IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture_schedule_failure'); END;");
         var service = new PersistentScheduleService(source.Instance, source.Database, source.Lease,
             fixture.Base.Resources, fixture.Base.Lifecycle, fixture.Base.Index, fixture.Base.Service, clock, null, null);
         try
@@ -236,7 +236,7 @@ public sealed class ScheduleLifetimeTests
     public async Task SkipsEmptyMinutes()
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source; var clock = new Clock();
-        fixture.Execute("CREATE TRIGGER main.reject_empty_minute BEFORE INSERT ON schedule_minute_claims BEGIN SELECT RAISE(ABORT,'unexpected_empty_minute'); END;");
+        fixture.Execute("CREATE TRIGGER main.reject_empty_minute BEFORE INSERT ON schedule_state WHEN NEW.revision IS NOT NULL BEGIN SELECT RAISE(ABORT,'unexpected_empty_minute'); END;");
         var store = new ScheduleOccurrenceStore(source.Instance, source.Database, source.Lease, fixture.Resources, clock);
         var admission = new ScheduledExecutionAdmission(source.Instance, source.Database, source.Lease, fixture.Service, clock);
         var before = fixture.Count("operations");
@@ -249,7 +249,7 @@ public sealed class ScheduleLifetimeTests
             }
             await runtime.StopAsync();
         }
-        Assert.Equal(before, fixture.Count("operations")); Assert.Equal(0, fixture.Count("schedule_minute_claims"));
+        Assert.Equal(before, fixture.Count("operations")); Assert.Equal(0, fixture.Count("schedule_state WHERE revision IS NOT NULL"));
         Assert.Null(store.ReadCheckpoint().Watermark.HighestUtcMinute);
     }
 
@@ -294,6 +294,6 @@ public sealed class ScheduleLifetimeTests
         var error = Assert.Throws<InvalidOperationException>(service.Start);
         Assert.Equal("schedule_service_stopped", error.Message);
         Assert.False(service.IsRunning); await service.StopAsync();
-        Assert.Equal(0, fixture.Count("scheduled_provider_occurrences")); Assert.Equal(0, fixture.Count("attempt_receipts"));
+        Assert.Equal(0, fixture.Count("plugin_work_runs WHERE kind='scheduled'")); Assert.Equal(0, fixture.Count("attempt_receipts"));
     }
 }

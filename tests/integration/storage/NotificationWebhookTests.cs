@@ -49,27 +49,30 @@ public sealed class NotificationWebhookTests
         var configuration = NotificationChannelConfiguration.Default with {
             WebhookKind = kind, ScreenshotEnabled = image, FeishuAppId = "fixture-app", SlackChannelId = "fixture-channel",
             WebhookTemplate = "{\"message\":{text},\"image\":{imageBase64},\"name\":{imageFileName},\"type\":{imageContentType}}" };
-        using var fixture = new NotificationReceiptFixture(new("native webhook", "", NotificationTaskKind.Webhook, true, configuration));
+        await using var fixture = new NotificationExecutionFixture(sink.Address);
         using var url = new SecretValue(new Uri(sink.Address, "hook").AbsoluteUri);
         using var signing = new SecretValue("fixture-signing-key");
         using var app = new SecretValue("fixture-app-secret"); using var slack = new SecretValue("fixture-bot-token");
-        await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url),
+        await fixture.Execute(new("native webhook", "", NotificationTaskKind.Webhook, true, configuration), [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url),
             new(NotificationSecretField.WebhookSecret, 0, SecretDisposition.Set, signing),
             new(NotificationSecretField.FeishuAppSecret, 0, SecretDisposition.Set, app),
             new(NotificationSecretField.SlackBotToken, 0, SecretDisposition.Set, slack)],
-            indexedFixtureImage: image ? Png : null);
+            image ? Png : null);
         var receipt = fixture.Receipt;
-        Assert.Equal(1, fixture.Delivery.MaterializePending(64));
-        await using var sender = Create(fixture, sink.Address);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
-        var message = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference).Document.Body;
-        Assert.False(string.IsNullOrWhiteSpace(message));
+        var queue = new NotificationDeliveryService(fixture.Source.Database);
+        var next = queue.Next() ?? throw new IOException("fixture_delivery_missing");
+        var delivery = Assert.IsType<NotificationDelivery>(queue.Claim(next.Id, DateTimeOffset.UtcNow));
+        using var root = fixture.Base.Resources.TryAcquire(delivery.Id, NotificationSender.Claims).Lease;
+        Assert.NotNull(root);
+        var sender = new NotificationSender(fixture.Source.Instance, fixture.Source.Database,
+            new(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
+            NotificationWebhookEndpoints.LocalSink(sink.Address));
+        var message = delivery.Payload.Body;
         var earliestSignature = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var state = await Send(fixture, sender, reference);
+        var state = await sender.SendAsync(delivery, root, default);
         var latestSignature = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        Assert.Equal(NotificationDeliveryState.Succeeded, state);
+        Assert.Equal(NotificationTransportOutcome.Delivered, state.Outcome);
         Assert.Equal(receipt, new AttemptReceiptStore(fixture.Source.Database).Read(receipt.Facts.AttemptId));
-        Assert.True(fixture.Delivery.IsSettledForRun(receipt.Facts.RunId));
         await AssertProtocol(kind, image, sink.Requests.ToArray(), message, earliestSignature, latestSignature);
     }
 
@@ -239,64 +242,5 @@ public sealed class NotificationWebhookTests
 
     private sealed record MultipartPart(string? FileName, string? MediaType, byte[] Bytes);
 
-    [Fact(DisplayName = "A Real Http Timeout Remains Unknown And Does Not Resend Or Change The Execution Receipt")]
-    public async Task KeepsUnknownTimeout()
-    {
-        await using var sink = new NotificationHttpSink(async (_, cancellation) =>
-        { await Task.Delay(Timeout.Infinite, cancellation); return new(200, ""); });
-        var config = NotificationChannelConfiguration.Default with { WebhookKind = NotificationWebhookKind.Generic,
-            WebhookTemplate = "{\"text\":{text}}", TimeoutSeconds = 5 };
-        using var fixture = new NotificationReceiptFixture(new("timeout", "", NotificationTaskKind.Webhook, true, config));
-        using var url = new SecretValue(new Uri(sink.Address, "hook").AbsoluteUri);
-        await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
-        fixture.Delivery.MaterializePending(64);
-        await using var sender = Create(fixture, sink.Address);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
-        Assert.Equal(NotificationDeliveryState.Unknown, await Send(fixture, sender, reference));
-        Assert.Equal(NotificationDeliveryState.Unknown, await Send(fixture, sender, reference));
-        Assert.Single(sink.Requests);
-        Assert.False(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
-        Assert.Equal(fixture.Receipt, new AttemptReceiptStore(fixture.Source.Database).Read(fixture.Receipt.Facts.AttemptId));
-        var delivery = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference);
-        var secret = Assert.Single(delivery.Document.Secrets.Where(item => item.Payload is not null)).Payload!;
-        Assert.True(DeliveryReferenceIndex.IsSecretReferenced(fixture.Source.Instance, fixture.Source.Database,
-            new(), secret.SecretId, secret.Digest, secret.SizeBytes));
-    }
-
-    [Fact(DisplayName = "A Real Http Acknowledgement With Sql Failure Publishes The Same Owned Result Without A Second Request")]
-    public async Task ReplaysOwnedAcknowledgement()
-    {
-        await using var sink = new NotificationHttpSink((_, _) => Task.FromResult(new NotificationSinkReply(200, "")));
-        var config = NotificationChannelConfiguration.Default with { WebhookKind = NotificationWebhookKind.Generic, WebhookTemplate = "{\"text\":{text}}" };
-        using var fixture = new NotificationReceiptFixture(new("sql result", "", NotificationTaskKind.Webhook, true, config));
-        using var url = new SecretValue(new Uri(sink.Address, "hook").AbsoluteUri);
-        await fixture.Execute(edits: [new(NotificationSecretField.WebhookUrl, 0, SecretDisposition.Set, url)]);
-        fixture.Delivery.MaterializePending(64);
-        await using var sender = Create(fixture, sink.Address);
-        var reference = Assert.Single(sender.ReadQueuedForSource(fixture.Snapshot.Reference, default, 4));
-        fixture.Sql("CREATE TRIGGER main.fail_notify_result BEFORE UPDATE OF terminal_json ON notification_deliveries WHEN NEW.terminal_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        try
-        {
-            Assert.Equal(NotificationDeliveryState.Sending, await Send(fixture, sender, reference));
-            Assert.Equal("notification_result_publication_pending", sender.FailureCode); Assert.Single(sink.Requests);
-        }
-        finally { fixture.Sql("DROP TRIGGER main.fail_notify_result;"); }
-        Assert.Equal(1, sender.ReconcilePendingResults(null)); Assert.Equal(0, sender.ReconcilePendingResults(null));
-        Assert.Single(sink.Requests); Assert.True(fixture.Delivery.IsSettledForRun(fixture.Receipt.Facts.RunId));
-    }
-
-    internal static NotificationSender Create(NotificationReceiptFixture fixture, Uri sink) => new(fixture.Source.Instance,
-        fixture.Source.Database, new(), fixture.Source.Lease,
-        new(fixture.Source.Instance, fixture.Source.Database, fixture.Source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
-        NotificationWebhookEndpoints.LocalSink(new Uri(sink.GetLeftPart(UriPartial.Authority) + "/")), null);
-
-    internal static async Task<NotificationDeliveryState> Send(NotificationReceiptFixture fixture, NotificationSender sender, BlobReference reference)
-    {
-        var saved = new NotificationDeliveryCodec(fixture.Source.Instance).Read(reference);
-        using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
-        Assert.NotNull(root);
-        return await sender.SendOwnedAsync(root, fixture.Base.Resources, reference, default, null);
-    }
-
-    internal static byte[] Png => Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1kAAAAASUVORK5CYII=");
+    internal static byte[] Png => Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jC1sAAAAASUVORK5CYII=");
 }

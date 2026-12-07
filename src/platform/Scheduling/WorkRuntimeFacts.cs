@@ -229,7 +229,7 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatab
         Guid taskId, DateOnly date, int minute)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT EXISTS(SELECT 1 FROM main.scheduled_provider_occurrences WHERE extension_id=$0 AND provider_id=$1 AND task_id=$2 AND local_date=$3 AND local_minute=$4);",
+            "SELECT EXISTS(SELECT 1 FROM plugin_work_runs WHERE kind='scheduled' AND extension_id=$0 AND provider_id=$1 AND task_id=$2 AND local_date=$3 AND local_minute=$4);",
             extensionId, providerId, taskId.ToString("D"), date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), minute);
         return (long)command.ExecuteScalar()! != 0;
     }

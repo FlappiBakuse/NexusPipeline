@@ -12,13 +12,8 @@ internal static class ScheduledProviderRows
     internal static OperationIdentity Identity(ScheduledProviderSnapshot source) => new(source.Document.OperationId,
         "host:scheduled-provider", source.Reference.Sha256, Kind);
 
-    internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid occurrence)
-    {
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM main.scheduled_provider_occurrences WHERE occurrence_id=$0;", occurrence.ToString("D"));
-        using var row = command.ExecuteReader();
-        return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : null;
-    }
+    internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid occurrence) =>
+        PluginWorkRuns.Find(connection, transaction, occurrence, "scheduled");
 
     internal static void InsertInside(SqliteConnection connection, SqliteTransaction transaction,
         ScheduledProviderSnapshot source, DateTimeOffset observedAt)
@@ -30,14 +25,12 @@ internal static class ScheduledProviderRows
             throw ScheduledProviderCodec.Invalid();
         _ = OperationRows.Accept(connection, transaction, Identity(source), observedAt);
         using var command = DatabaseConnections.Command(connection, transaction,
-            "INSERT INTO main.scheduled_provider_occurrences VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10);",
+            "INSERT INTO plugin_work_runs(run_key,kind,operation_id,minute_id,extension_id,provider_id,task_id,local_date,local_minute,relative_path,size_bytes,sha256) VALUES($0,'scheduled',$1,$2,$3,$4,$5,$6,$7,$8,$9,$10);",
             document.Invocation.OccurrenceId.ToString("D"), document.OperationId.ToString("D"), document.MinuteOperationId.ToString("D"),
             document.ExtensionId, document.ProviderId, document.Task.TaskId.ToString("D"), document.LocalDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             document.Task.LocalMinute, source.Reference.RelativePath, source.Reference.SizeBytes, source.Reference.Sha256);
         command.ExecuteNonQuery();
-        using var pending = DatabaseConnections.Command(connection, transaction,
-            "INSERT INTO main.scheduled_provider_pending VALUES($0,$1);", document.Invocation.OccurrenceId.ToString("D"), document.TriggerUtcMinute);
-        pending.ExecuteNonQuery();
+
     }
 
     internal static IEnumerable<(string OperationId, BlobReference Reference, long Ordinal, bool NeedsProof)> TaskCandidates(
@@ -45,11 +38,9 @@ internal static class ScheduledProviderRows
     {
         using var command = DatabaseConnections.Command(connection, transaction,
             "SELECT s.operation_id,s.relative_path,s.size_bytes,s.sha256,o.rowid, " +
-            "o.status<>'completed' OR r.occurrence_id IS NULL OR p.occurrence_id IS NOT NULL " +
-            "FROM main.scheduled_provider_occurrences s LEFT JOIN main.operations o USING(operation_id) " +
-            "LEFT JOIN main.scheduled_provider_result r USING(occurrence_id) " +
-            "LEFT JOIN main.scheduled_provider_pending p USING(occurrence_id) " +
-            "WHERE s.extension_id=$0 AND s.provider_id=$1 ORDER BY o.rowid DESC;", extensionId, providerId);
+            "s.result_json IS NULL " +
+            "FROM plugin_work_runs s LEFT JOIN main.operations o USING(operation_id) " +
+            "WHERE s.kind='scheduled' AND s.extension_id=$0 AND s.provider_id=$1 ORDER BY o.rowid DESC;", extensionId, providerId);
         using var rows = command.ExecuteReader();
         while (rows.Read())
         {
@@ -67,8 +58,8 @@ internal static class ScheduledProviderRows
         if (minute.Scan.HighestUtcMinute != document.TriggerUtcMinute || minute.ObservedAtUtc != document.ObservedAtUtc)
             throw ScheduledProviderCodec.Invalid();
         using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256,operation_id,minute_operation_id,extension_id,provider_id,task_id,local_date,local_minute " +
-            "FROM main.scheduled_provider_occurrences WHERE occurrence_id=$0;",
+            "SELECT relative_path,size_bytes,sha256,operation_id,minute_id,extension_id,provider_id,task_id,local_date,local_minute " +
+            "FROM plugin_work_runs WHERE operation_id=$0 AND kind='scheduled';",
             document.Invocation.OccurrenceId.ToString("D"));
         using var row = command.ExecuteReader();
         var reference = source.Reference;
@@ -82,35 +73,14 @@ internal static class ScheduledProviderRows
         return operation;
     }
 
-    internal static BlobReference? Leaf(SqliteConnection connection, SqliteTransaction? transaction, Guid occurrence, string leaf)
-    {
-        if (leaf is not ("begin" or "close" or "result")) throw new ArgumentException("scheduled_provider_leaf_invalid");
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM main.scheduled_provider_" + leaf + " WHERE occurrence_id=$0;", occurrence.ToString("D"));
-        using var row = command.ExecuteReader();
-        return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : null;
-    }
+    internal static BlobReference? Leaf(SqliteConnection connection, SqliteTransaction? transaction, Guid occurrence, string leaf) =>
+        PluginWorkRuns.Leaf(connection, transaction, occurrence, leaf);
 
     internal static void AppendLeafInside(SqliteConnection connection, SqliteTransaction transaction, ScheduledProviderSnapshot source,
         string leaf, BlobReference reference)
     {
         RequireSaved(connection, transaction, source);
-        if (Leaf(connection, transaction, source.Document.Invocation.OccurrenceId, leaf) is { } existing)
-        { if (existing != reference) throw ScheduledProviderCodec.Invalid(); return; }
-        if (Leaf(connection, transaction, source.Document.Invocation.OccurrenceId, "result") is not null) throw ScheduledProviderCodec.Invalid();
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "INSERT INTO main.scheduled_provider_" + leaf + " VALUES($0,$1,$2,$3);", source.Document.Invocation.OccurrenceId.ToString("D"),
-            reference.RelativePath, reference.SizeBytes, reference.Sha256);
-        command.ExecuteNonQuery();
-        if (leaf == "result")
-        {
-            using var completed = DatabaseConnections.Command(connection, transaction,
-                "UPDATE main.operations SET status='completed' WHERE operation_id=$0 AND status='accepted';", source.Document.OperationId.ToString("D"));
-            if (completed.ExecuteNonQuery() != 1) throw ScheduledProviderCodec.Invalid();
-            using var pending = DatabaseConnections.Command(connection, transaction,
-                "DELETE FROM main.scheduled_provider_pending WHERE occurrence_id=$0;", source.Document.Invocation.OccurrenceId.ToString("D"));
-            if (pending.ExecuteNonQuery() != 1) throw ScheduledProviderCodec.Invalid();
-        }
+        PluginWorkRuns.Append(connection, transaction, source.Document.OperationId, leaf, reference);
     }
 
     internal static void RequireCapacity(SqliteConnection connection, SqliteTransaction transaction, int additions)

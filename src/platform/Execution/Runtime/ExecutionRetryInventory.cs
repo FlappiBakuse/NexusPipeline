@@ -52,9 +52,9 @@ internal static class ExecutionRetryInventory
                 AttemptPlanCodec.Reference(nextAttempt.ExecutionPlan) != totalRef) throw RetryIntentCodec.Invalid();
         }
         command.Parameters.Clear();
-        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.execution_retry_intents r ON r.operation_id=o.operation_id WHERE o.operation_kind='execution.retry.prepare' AND r.operation_id IS NULL LIMIT 1;";
+        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.pending_retries r ON r.operation_id=o.operation_id WHERE o.operation_kind='execution.retry.prepare' AND r.operation_id IS NULL LIMIT 1;";
         if (command.ExecuteScalar() is not null) throw RetryIntentCodec.Invalid();
-        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.execution_retry_outcomes r ON r.operation_id=o.operation_id WHERE o.operation_kind='execution.retry.decline' AND r.operation_id IS NULL LIMIT 1;";
+        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.pending_retries r ON r.outcome_operation_id=o.operation_id WHERE o.operation_kind='execution.retry.decline' AND r.operation_id IS NULL LIMIT 1;";
         if (command.ExecuteScalar() is not null) throw RetryIntentCodec.Invalid();
         foreach (var run in ReadIds(connection, transaction, retries: false))
             _ = RunBudgetRows.Read(connection, transaction, run, boundary =>
@@ -91,7 +91,7 @@ internal static class ExecutionRetryInventory
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = retries
-                ? "SELECT operation_id FROM main.execution_retry_intents WHERE operation_id>$after ORDER BY operation_id LIMIT 64;"
+                ? "SELECT operation_id FROM main.pending_retries WHERE operation_id>$after ORDER BY operation_id LIMIT 64;"
                 : "SELECT run_id FROM main.execution_run_budget_states WHERE run_id>$after ORDER BY run_id LIMIT 64;";
             command.Parameters.AddWithValue("$after", after);
             var page = new List<string>(64);

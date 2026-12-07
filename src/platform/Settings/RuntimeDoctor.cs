@@ -62,7 +62,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
         if (support)
         {
             var queues = _database.AutomationConfig.ReadQueueCount();
-            var waiting = Count(connection, transaction, "SELECT COUNT(*) FROM main.scheduled_occurrences o WHERE NOT EXISTS(SELECT 1 FROM main.execution_start_sources s WHERE s.operation_id=o.start_operation_id) AND NOT EXISTS(SELECT 1 FROM main.schedule_occurrence_outcomes f WHERE f.occurrence_id=o.occurrence_id);");
+            var waiting = Count(connection, transaction, "SELECT COUNT(*) FROM main.schedule_state WHERE waiting=1;");
             var installed = " FROM main.extension_installations i JOIN main.extension_installation_revisions r ON r.extension_id=i.extension_id AND r.revision=i.revision WHERE r.is_installed=1";
             var extensionCount = Count(connection, transaction, "SELECT COUNT(*)" + installed + ";");
             var managed = Count(connection, transaction, "SELECT COUNT(*)" + installed + " AND r.package_kind='managed-code';");

@@ -1,19 +1,22 @@
-using NexusPipeline.Platform.Composition;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
-using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Core.Operations;
+using NexusPipeline.Platform.Composition;
 using NexusPipeline.Platform.Execution;
+using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Scheduling;
 using NexusPipeline.Platform.Security;
-using NexusPipeline.Platform.Storage.Sqlite;
-using CoreSubmission = NexusPipeline.Core.Notifications.NotificationSubmission;
-using ExtensionManifest = NexusPipeline.Extensibility.Protocol.ExtensionManifest;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
+using ExtensionManifest = NexusPipeline.Extensibility.Protocol.ExtensionManifest;
 
 namespace NexusPipeline.Platform.Notifications;
 
@@ -25,408 +28,258 @@ public sealed class NotificationRuntime : IAttemptTerminalObserver, IAsyncDispos
     private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
-    private readonly RecoveryIndex _recovery;
+    private readonly ExecutionRunFinality _finality;
     private readonly ExecutionRecordProjection _records;
-    private readonly ExecutionNotificationRegistration _registration;
-    private readonly NotificationDeliveryService _delivery;
+    private readonly NotificationDeliveryService _queue;
     private readonly NotificationSender _sender;
-    private readonly TaskTestService _tests;
-    private readonly QueueActivityOwner _activity;
-    private readonly NotificationRuntimeQueue _queue;
-    private readonly CancellationTokenSource _stopping = new();
+    private readonly TimeProvider _clock;
     private readonly ChangeSignal _wake = new();
-    private Task _worker = Task.CompletedTask;
-    private Guid? _sendingAfter;
-    private bool _registrationPending;
-    private int _started, _disposed, _stepping;
-    private Task? _resourceReleased;
-    private bool _madeProgress;
-    internal Func<bool>? AutomaticAllowed { get; set; }
+    private readonly CancellationTokenSource _stopping = new();
+    private Task? _worker;
+    private int _disposed;
+
+    internal Func<bool>? AutomaticAllowed { get; init; }
     public string? FailureCode { get; private set; }
-    internal bool HasPendingActivity => _activity.IsActive;
 
     public NotificationRuntime(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex recovery, SecretFieldService secrets)
-        : this(instance, database, contracts, lease, resources, recovery, secrets, null) { }
+        ResourceLeaseManager resources, SecretFieldService secrets)
+        : this(instance, database, contracts, lease, resources, secrets, NotificationWebhookEndpoints.Production, TimeProvider.System) { }
 
     internal NotificationRuntime(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex recovery, SecretFieldService secrets, NotificationWebhookEndpoints? endpoints)
+        ResourceLeaseManager resources, SecretFieldService secrets, NotificationWebhookEndpoints endpoints, TimeProvider clock)
     {
         lease.VerifyHeld(instance);
-        if (!resources.UsesRecoveryIndex(recovery)) throw new IOException("notification_recovery_owner_unbound");
-        _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources; _recovery = recovery;
-        var finality = new ExecutionRunFinality(instance, database, contracts);
-        _records = new(instance, database, contracts, lease, finality);
-        _registration = new(instance, database, contracts, lease, finality);
-        _delivery = new(instance, database, contracts, lease);
-        _sender = new(instance, database, contracts, lease, secrets, endpoints, null);
-        _tests = new(instance, database, contracts, lease);
-        _activity = new(resources, Signal); _queue = new(instance, database, contracts);
+        _instance = instance;
+        _database = database;
+        _contracts = contracts;
+        _lease = lease;
+        _resources = resources;
+        _clock = clock;
+        _finality = new(instance, database, contracts);
+        _records = new(instance, database, contracts, lease, _finality);
+        _queue = new(database);
+        _sender = new(instance, database, secrets, endpoints);
     }
 
-    public void BindSchedules(PersistentScheduleService schedules)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        ArgumentNullException.ThrowIfNull(schedules);
-        schedules.BindNotificationPorts(this);
-    }
+    public void BindSchedules(PersistentScheduleService schedules) => schedules.BindNotificationPorts(this);
 
-    NotificationSubmissionPort IWorkNotificationPorts.CreateScheduled(ExtensionManifest manifest, ExtensionScope scope,
-        Func<CoreSubmission, WorkNotificationOrigin> bind)
+    public void InitializeStartup()
     {
-        var backend = new ScheduledNotificationSubmission(_instance, _database, _contracts, _lease, bind, this);
-        return new(manifest, scope, backend, backend, _contracts);
-    }
-
-    NotificationSubmissionPort IWorkNotificationPorts.CreateManual(ExtensionManifest manifest, ExtensionScope scope,
-        Func<CoreSubmission, WorkNotificationOrigin> bind)
-    {
-        var backend = new ManualNotificationSubmission(_instance, _database, _contracts, _lease, bind, this);
-        return new(manifest, scope, backend, backend, _contracts);
-    }
-
-    internal WorkRegistration PrepareWork(AcceptedExecutionRun actualOrigin)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var registration = _activity.BeginRegistration();
-        try
-        {
-            _activity.Ensure(actualOrigin);
-            return new WorkRegistration(this, actualOrigin, registration);
-        }
-        catch { registration.Dispose(); throw; }
-    }
-    internal sealed class WorkRegistration(NotificationRuntime owner, AcceptedExecutionRun origin, IDisposable registration) : IDisposable
-    {
-        private BlobReference? _source;
-        private int _disposed;
-        internal void CommittedScheduled(BlobReference source)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref owner._disposed) != 0, owner);
-            owner._lease.VerifyHeld(owner._instance);
-            if (!origin.IsActive || _source is not null && _source != source)
-                throw new IOException("notification_scheduled_source_unbound");
-            NotificationScheduledSource.VerifyCommitted(owner._instance, owner._database, owner._contracts, source, origin.RunId);
-            _source = source;
-        }
-        internal void CommittedManual(BlobReference source)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref owner._disposed) != 0, owner);
-            owner._lease.VerifyHeld(owner._instance);
-            if (!origin.IsActive || _source is not null && _source != source) throw NotificationManualCodec.Invalid();
-            NotificationManualSource.VerifyCommitted(owner._instance, owner._database, owner._contracts, source, origin.RunId); _source = source;
-        }
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0) registration.Dispose();
-        }
-    }
-
-    public void InitializeStartup(NotificationStartupState? verified)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        using var registering = _activity.BeginRegistration();
-        try
-        {
-            verified?.Consume(_instance, _lease.StartupGeneration);
-            _registrationPending = _registration.HasPending();
-            if (!_registrationPending && !_queue.HasIndexedPending()) return;
-            using var root = _resources.TryAcquire(Guid.NewGuid(), [new("notifications:queue", ResourceClaimMode.Mutation)]).Lease ??
-                throw new IOException("notification_startup_queue_blocked");
-            _activity.Ensure(root);
-        }
-        catch { BlockIntegrity(); throw; }
+        _lease.VerifyHeld(_instance);
+        _queue.RecoverInterrupted(_clock.GetUtcNow());
     }
 
     public void OnCommitted(AttemptReceipt receipt)
     {
-        using var registering = _activity.BeginRegistration();
-        using var reads = new NotificationAttemptReads(_instance, _database, _contracts, _lease);
-        reads.HoldJournal(receipt.JournalId);
         _records.OnCommitted(receipt);
-        if (AutomaticAllowed?.Invoke() == false) DeferRegistration();
-        else
+        if (AutomaticAllowed?.Invoke() != false)
         {
-            try { _registration.OnCommitted(receipt); }
-            catch (NotificationConfigurationUnavailable) { DeferRegistration(); }
+            try { EnqueueRun(receipt); }
+            catch (NotificationConfigurationUnavailable) { Signal(); }
         }
-        var status = _delivery.ReadPendingForRun(receipt.Facts.RunId);
-        if (status.IsRegistered && !status.IsSettled)
-            _activity.Ensure(_lease.RunBudgets.AcceptedForTerminal(_database, receipt));
-
-        void DeferRegistration()
-        {
-            Volatile.Write(ref _registrationPending, true);
-            _activity.Ensure(_lease.RunBudgets.AcceptedForTerminal(_database, receipt));
-        }
+        else Signal();
     }
 
-    internal TaskTestAcceptance EnqueueSavedTest(ResourceOperationLease root, Guid operation,
-        string subject, long catalogRevision, Guid task, long taskRevision)
+    internal bool EnqueueRun(AttemptReceipt receipt)
     {
-        using var registering = _activity.BeginRegistration();
-        var queue = _activity.Ensure(root);
-        return _tests.EnqueueOwned(root, _resources, queue, operation, subject, catalogRevision, task, taskRevision);
+        var subject = "notification:run:" + receipt.Facts.RunId.ToString("D");
+        var identity = Identity(Id(receipt.Facts.AttemptId, "execution"), subject, "notification.registration", receipt.Facts.AttemptId);
+        using (var connection = _database.Open())
+            if (OperationRows.ReadExisting(connection, null, identity) is not null) return false;
+        var source = ExecutionNotificationSource.ReadActual(_instance, _database, _contracts, _finality, receipt);
+        if (source is null) return false;
+        return _database.Write((connection, transaction) =>
+        {
+            var now = _clock.GetUtcNow();
+            if (!OperationRows.Accept(connection, transaction, identity, now).IsNew) return false;
+            ExecutionNotificationSource.RequirePublishedRecord(connection, transaction, receipt);
+            var config = NotificationConfigDocument.Read(connection, transaction);
+            var enabled = config.Catalog().Tasks.Where(task => task.IsEnabled).ToDictionary(task => task.Id);
+            var locale = HostSettingsRows.ReadCurrent(connection, transaction).Values.Locale;
+            var image = NotificationAssets.ReadPublished(connection, transaction, receipt.Facts.RunId);
+            foreach (var (route, ordinal) in source.Routes.Select((route, ordinal) => (route, ordinal)))
+            {
+                var (title, body) = NotificationText.Render(source, route, locale);
+                foreach (var task in route.Selection.TaskIds.Select(id => enabled.GetValueOrDefault(id)).OfType<NotificationTaskDefinition>())
+                    _queue.Enqueue(connection, transaction, Id(identity.OperationId, $"{ordinal}/{task.Id:D}"), identity.OperationId,
+                        receipt.Facts.RunId, config, task, title, body, image, now);
+            }
+            DatabaseConnections.Execute(connection, transaction, "INSERT INTO operation_deduplication VALUES($0,$1,$2,NULL);",
+                subject, identity.OperationId, identity.RequestDigest);
+            Complete(connection, transaction, identity.OperationId);
+            return true;
+        }, durable: true);
     }
-
-    public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) => _tests.ReadResult(operationId, subject);
 
     public NotificationTestAcceptance EnqueueTaskTest(Guid operation, string subject,
         long expectedCatalogRevision, Guid taskId, long expectedTaskRevision)
     {
         _lease.RequireReal();
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        _lease.VerifyHeld(_instance);
-        var identity = TaskTestCodec.Identity(operation, subject,
-            expectedCatalogRevision, taskId, expectedTaskRevision);
-        var prior = _lease.PublishExecution(() => _tests.ReadExisting(identity));
-        if (prior is not null) return new(operation, taskId, false);
-        var admission = _resources.TryAcquire(operation, TaskTestService.AdmissionClaims);
-        using var root = admission.Lease ?? throw new InvalidOperationException(admission.Denial == ResourceLeaseDenial.Conflict
-            ? "notification_resource_conflict" : "notification_host_unavailable");
-        var accepted = EnqueueSavedTest(root, operation, subject, expectedCatalogRevision, taskId, expectedTaskRevision);
-        return new(operation, taskId, accepted.IsNew);
+        if (taskId == Guid.Empty || expectedCatalogRevision < 1 || expectedTaskRevision < 1)
+            throw new ArgumentException("notification_saved_test_invalid");
+        var identity = Identity(operation, subject, "notification.saved-test", new { expectedCatalogRevision, taskId, expectedTaskRevision });
+        return _lease.PublishExecution(() => _database.Write((connection, transaction) =>
+        {
+            var now = _clock.GetUtcNow();
+            if (!OperationRows.Accept(connection, transaction, identity, now).IsNew) return new NotificationTestAcceptance(operation, taskId, false);
+            var config = NotificationConfigDocument.Read(connection, transaction);
+            var task = config.Catalog().Tasks.SingleOrDefault(item => item.Id == taskId);
+            if (config.Revision != expectedCatalogRevision || task?.Revision != expectedTaskRevision)
+                throw new NotificationTaskException("notification_revision_conflict");
+            var delivery = Id(operation, taskId.ToString("D"));
+            _queue.Enqueue(connection, transaction, delivery, operation, null, config, task, "NexusPipeline saved notification test",
+                "NexusPipeline is testing this saved notification task. No execution result is changed.", null, now);
+            DatabaseConnections.Execute(connection, transaction, "INSERT INTO notification_test_results VALUES($0,$1,$2);", operation, subject, delivery);
+            Complete(connection, transaction, operation);
+            return new NotificationTestAcceptance(operation, taskId, true);
+        }, durable: true));
+    }
+
+    public NotificationTestResult? ReadTaskTestResult(Guid operationId, string subject) => _queue.ReadTest(operationId, subject);
+
+    NotificationSubmissionPort IWorkNotificationPorts.CreateScheduled(ExtensionManifest manifest, ExtensionScope scope,
+        Func<NotificationSubmission, WorkNotificationOrigin> bind) => CreatePort(manifest, scope, bind, "scheduled");
+
+    NotificationSubmissionPort IWorkNotificationPorts.CreateManual(ExtensionManifest manifest, ExtensionScope scope,
+        Func<NotificationSubmission, WorkNotificationOrigin> bind) => CreatePort(manifest, scope, bind, "manual");
+
+    private NotificationSubmissionPort CreatePort(ExtensionManifest manifest, ExtensionScope scope,
+        Func<NotificationSubmission, WorkNotificationOrigin> bind, string source)
+    {
+        var port = new WorkNotifications(this, bind, source);
+        return new(manifest, scope, port, port, _contracts);
+    }
+
+    private sealed class WorkNotifications(NotificationRuntime runtime, Func<NotificationSubmission, WorkNotificationOrigin> bind,
+        string source) : INotificationSubmissionAuthorization, INotificationSubmissionQueue
+    {
+        public void AssertAllowed(NotificationSubmission submission) => _ = bind(submission);
+
+        public ValueTask<NotificationQueueAcceptance> AcceptAsync(NotificationSubmission submission, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var work = bind(submission);
+            var id = submission.OperationId;
+            var identity = Identity(id, submission.ExtensionId, "notification." + source, new
+            {
+                work.OperationId, submission.Title, submission.Body, submission.NotificationTaskIds
+            });
+            return new(work.Use(() => runtime._lease.PublishExecution(() => runtime._database.Write((connection, transaction) =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                work.RequireCurrent(connection, transaction);
+                var now = runtime._clock.GetUtcNow();
+                if (!OperationRows.Accept(connection, transaction, identity, now).IsNew) return new NotificationQueueAcceptance(id, id, false);
+                var config = NotificationConfigDocument.Read(connection, transaction);
+                var selected = submission.NotificationTaskIds.ToHashSet();
+                foreach (var task in config.Catalog().Tasks.Where(task => task.IsEnabled && selected.Contains(task.Id)))
+                    runtime._queue.Enqueue(connection, transaction, Id(id, task.Id.ToString("D")), id, null, config, task,
+                        submission.Title, submission.Body, null, now);
+                Complete(connection, transaction, id);
+                return new NotificationQueueAcceptance(id, id, true);
+            }, durable: true))));
+        }
     }
 
     public void Start()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("notification_runtime_already_started");
-        _worker = RunAsync();
+        if (_worker is not null) throw new InvalidOperationException("notification_runtime_already_started");
+        _worker = RunAsync(_stopping.Token);
     }
 
-    internal async Task RunPassAsync(CancellationToken cancellation)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (Interlocked.CompareExchange(ref _stepping, 1, 0) != 0) throw new IOException("notification_worker_already_active");
-        try
-        {
-            _resourceReleased = null;
-            _madeProgress = false;
-            if (!_activity.IsActive) return;
-            using var reads = new NotificationAttemptReads(_instance, _database, _contracts, _lease);
-            if (Volatile.Read(ref _registrationPending) && AutomaticAllowed?.Invoke() != false)
-            {
-                using var registering = _activity.BeginRegistration();
-                Volatile.Write(ref _registrationPending, _registration.ReconcilePending(64, cancellation) == 64);
-            }
-            _madeProgress |= _sender.ReconcilePendingResults(reads) != 0;
-            using (var materialization = Continue(Guid.NewGuid()))
-            {
-                if (materialization is null) return;
-                _madeProgress |= _delivery.MaterializePending(64, reads) != 0;
-            }
-            var sending = _queue.Read("sending", _sendingAfter, reads);
-            foreach (var item in sending)
-            {
-                using var root = Continue(item.Operation);
-                if (root is null) return;
-                reads.HoldDelivery(item.Operation);
-                _madeProgress |= _sender.ReconcileStoppedOwner(root, _resources, item.Reference, reads);
-            }
-            _sendingAfter = sending.Count == 4 ? sending[^1].Operation : null;
-            foreach (var item in _queue.Read("queued", reads: reads, after: default))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                if (AutomaticAllowed?.Invoke() == false) break;
-                using var root = Continue(item.Operation);
-                if (root is null) return;
-                reads.HoldDelivery(item.Operation);
-                await _sender.SendOwnedAsync(root, _resources, item.Reference, cancellation, reads).ConfigureAwait(false);
-                _madeProgress = true;
-            }
-            TryReleaseSettled();
-        }
-        finally { Volatile.Write(ref _stepping, 0); }
-
-        ResourceOperationLease? Continue(Guid operation)
-        {
-            var released = _resources.ObserveRelease();
-            var root = _activity.Continue(operation);
-            if (root is null) _resourceReleased = released;
-            return root;
-        }
-    }
-
-    internal bool TryReleaseSettled()
-    {
-        if (Volatile.Read(ref _registrationPending)) return false;
-        var epoch = _activity.ReadReleaseEpoch();
-        if (epoch is null) return false;
-        using var root = _activity.Continue(Guid.NewGuid());
-        if (root is null || !_queue.VerifySettled()) return false;
-        return _activity.TryRelease(epoch.Value);
-    }
-
-    private async Task RunAsync()
+    private async Task RunAsync(CancellationToken cancellation)
     {
         await Task.Yield();
-        _recovery.Changed += Signal;
+        _database.Committed += Signal;
         _database.AdmissionChanged += Signal;
         try
         {
-            while (!_stopping.IsCancellationRequested)
+            while (!cancellation.IsCancellationRequested)
             {
                 var changed = _wake.Observe();
+                var released = _resources.ObserveRelease();
                 DateTimeOffset? due = null;
-                var configurationUnavailable = false;
-                try
+                if (AutomaticAllowed?.Invoke() != false)
                 {
-                    await RunPassAsync(_stopping.Token).ConfigureAwait(false);
-                    FailureCode = _sender.FailureCode;
-                }
-                catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { return; }
-                catch (NotificationConfigurationUnavailable) { configurationUnavailable = true; }
-                catch (SqliteException)
-                {
-                    FailureCode = "notification_result_publication_pending";
-                    due = DateTimeOffset.UtcNow.AddSeconds(1);
-                }
-                catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
-                { BlockIntegrity(); return; }
-                if (!configurationUnavailable && _activity.IsActive && _resourceReleased is null && due is null &&
-                    AutomaticAllowed?.Invoke() != false)
-                {
-                    if (_madeProgress || _registrationPending) { await Task.Yield(); continue; }
-                    try { due = _queue.NextAttemptAt(); }
+                    try
+                    {
+                        var pass = await RunPassAsync(cancellation).ConfigureAwait(false);
+                        if (pass.Progress) continue;
+                        due = pass.Next;
+                        FailureCode = null;
+                    }
+                    catch (NotificationConfigurationUnavailable) { due = null; }
                     catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6)
-                    { due = DateTimeOffset.UtcNow.AddSeconds(1); }
+                    {
+                        FailureCode = "notification_database_busy";
+                        due = _clock.GetUtcNow().AddSeconds(1);
+                    }
                 }
-                await ChangeSignal.WaitForAnyAsync(_resourceReleased is null ? [changed] : [changed, _resourceReleased],
-                    due, TimeProvider.System, _stopping.Token).ConfigureAwait(false);
+                await ChangeSignal.WaitForAnyAsync([changed, released], due, _clock, cancellation).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (_stopping.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or SqliteException or InvalidOperationException or System.Text.Json.JsonException)
+        { FailureCode = "notification_runtime_failed"; }
         finally
         {
+            _database.Committed -= Signal;
             _database.AdmissionChanged -= Signal;
-            _recovery.Changed -= Signal;
         }
     }
 
-    private void Signal()
+    internal async Task<(bool Progress, DateTimeOffset? Next)> RunPassAsync(CancellationToken cancellation)
     {
-        if (Volatile.Read(ref _disposed) == 0) _wake.Pulse();
+        if (RegisterPending(cancellation)) return (true, null);
+        var pending = _queue.Next();
+        if (pending is not { } item || item.Due > _clock.GetUtcNow()) return (false, pending?.Due);
+        using var root = _resources.TryAcquire(item.Id, NotificationSender.Claims).Lease;
+        if (root is null) return (false, null);
+        var delivery = _queue.Claim(item.Id, _clock.GetUtcNow());
+        if (delivery is null) return (false, _queue.Next()?.Due);
+        var outcome = await _sender.SendAsync(delivery, root, cancellation).ConfigureAwait(false);
+        _queue.Finish(delivery, outcome, _clock.GetUtcNow());
+        return (true, null);
     }
 
-    private void BlockIntegrity()
+    private bool RegisterPending(CancellationToken cancellation)
     {
-        FailureCode = "notification_runtime_integrity_unverified";
-        _recovery.BlockUnknown(FailureCode);
+        var attempts = new List<Guid>();
+        using (var connection = _database.Open())
+        using (var command = DatabaseConnections.Command(connection, null, """
+            SELECT r.attempt_id FROM run_records r JOIN attempt_receipts a ON a.attempt_id=r.attempt_id
+            WHERE NOT EXISTS(SELECT 1 FROM operation_deduplication WHERE subject='notification:run:' || r.run_id)
+            ORDER BY r.run_id LIMIT 32;
+            """))
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) attempts.Add(Guid.Parse(reader.GetString(0)));
+        var completed = 0;
+        foreach (var attempt in attempts)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var receipt = new AttemptReceiptStore(_database).Read(attempt) ?? throw new IOException("notification_run_attempt_missing");
+            if (EnqueueRun(receipt)) completed++;
+        }
+        return completed == 32;
     }
+
+    private static OperationIdentity Identity(Guid id, string subject, string kind, object input) =>
+        new(id, subject, Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(input, null))), kind);
+
+    private static Guid Id(Guid source, string key) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"notification/{source:D}/{key}")).AsSpan(0, 16));
+
+    private static void Complete(SqliteConnection connection, SqliteTransaction transaction, Guid operation) =>
+        DatabaseConnections.Execute(connection, transaction, "UPDATE operations SET status='completed' WHERE operation_id=$0;", operation);
+
+    private void Signal() => _wake.Pulse();
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _stopping.Cancel();
-        try { await _worker.ConfigureAwait(false); }
-        finally
-        {
-            try { await _sender.DisposeAsync().ConfigureAwait(false); }
-            finally
-            {
-                _activity.Dispose(); _stopping.Dispose();
-            }
-        }
-    }
-}
-
-internal sealed class NotificationRuntimeQueue(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
-{
-    internal DateTimeOffset? NextAttemptAt()
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var command = NotificationDeliveryRows.Command(connection, null,
-            "SELECT next_attempt_at_utc_ticks FROM main.notification_deliveries WHERE state='Pending' ORDER BY next_attempt_at_utc_ticks,operation_id LIMIT 1;");
-        return command.ExecuteScalar() is long ticks ? new(ticks, TimeSpan.Zero) : null;
-    }
-
-    internal bool HasIndexedPending()
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        return HasIndexedPending(connection, null);
-    }
-
-    private static bool HasIndexedPending(SqliteConnection connection, SqliteTransaction? transaction)
-    {
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT EXISTS(SELECT 1 FROM main.notification_deliveries WHERE state IN ('Pending','Sending','Unknown')) OR " +
-            "EXISTS(SELECT 1 FROM main.notification_receipt_progress INDEXED BY ix_notification_receipt_pending WHERE next_ordinal<route_count);");
-        return (long)command.ExecuteScalar()! != 0;
-    }
-
-    internal bool VerifySettled()
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var version = NotificationProjectionVersion.Read(connection, null);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        if (HasIndexedPending(connection, transaction)) return false;
-        if (version != NotificationProjectionVersion.Read(connection, transaction) || !version.IsVerified(connection))
-        {
-            NotificationReferenceInventory.RequireNoOrphans(connection, transaction);
-            using var command = DatabaseConnections.Command(connection, transaction, ProjectionQuery);
-            if ((long)command.ExecuteScalar()! != 0) throw NotificationReceiptCodec.Invalid();
-        }
-        transaction.Commit();
-        version.RecordIfCurrent(connection);
-        return true;
-    }
-
-    private const string ProjectionQuery = """
-        SELECT EXISTS(SELECT 1 FROM main.notification_deliveries d
-            LEFT JOIN main.operation_deduplication o ON o.operation_id=d.operation_id
-            WHERE d.receipt_json IS NULL OR o.receipt_json IS NULL OR d.receipt_json<>o.receipt_json OR d.sha256<>o.request_digest
-            OR d.receipt_json IS NOT coalesce(d.terminal_json,d.sending_json,d.queued_json)
-            OR d.state IS NOT CASE json_extract(d.receipt_json,'$.state')
-                WHEN 'queued' THEN 'Pending' WHEN 'sending' THEN 'Sending' WHEN 'succeeded' THEN 'Sent'
-                WHEN 'failed' THEN 'Failed' WHEN 'unknown' THEN 'Unknown' WHEN 'skipped' THEN 'Skipped' END)
-        OR EXISTS(SELECT 1 FROM main.notification_receipt_progress p
-            WHERE p.next_ordinal<0 OR p.next_ordinal>p.route_count
-               OR p.next_ordinal<>(SELECT count(*) FROM main.notification_receipt_routes r WHERE r.operation_id=p.operation_id)
-               OR (p.next_ordinal>0 AND (
-                   (SELECT min(ordinal) FROM main.notification_receipt_routes r WHERE r.operation_id=p.operation_id)<>0 OR
-                   (SELECT max(ordinal) FROM main.notification_receipt_routes r WHERE r.operation_id=p.operation_id)<>p.next_ordinal-1)));
-        """;
-
-    internal IReadOnlyList<(Guid Operation, BlobReference Reference)> Read(string state, Guid? after,
-        NotificationAttemptReads? reads)
-    {
-        if (state is not ("queued" or "sending")) throw new ArgumentException("notification_pending_state_invalid");
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var result = new List<(Guid Operation, BlobReference Reference)>();
-        using (var command = NotificationDeliveryRows.Command(connection, transaction,
-            "SELECT d.operation_id,d.relative_path,d.size_bytes,d.sha256 FROM main.notification_deliveries d " +
-            (state == "queued" ? "WHERE d.state='Pending' AND d.next_attempt_at_utc_ticks<=$0 ORDER BY d.next_attempt_at_utc_ticks,d.operation_id LIMIT 4;" :
-                "WHERE d.state='Sending' AND d.operation_id>$0 ORDER BY d.operation_id LIMIT 4;"),
-            state == "queued" ? (object)DateTimeOffset.UtcNow.UtcTicks : after?.ToString("D") ?? ""))
-        using (var rows = command.ExecuteReader())
-            while (rows.Read()) result.Add((Guid.ParseExact(rows.GetString(0), "D"), new(rows.GetString(1), rows.GetInt64(2), rows.GetString(3))));
-        foreach (var item in result)
-        {
-            reads?.HoldDelivery(item.Operation);
-            var saved = new NotificationDeliveryEvidence(instance, database, contracts).ReadFromSnapshot(item.Reference, connection, transaction, out var transition, null);
-            if (saved.Document.OperationId != item.Operation || transition.State.ToString().ToLowerInvariant() != state)
-                throw new IOException("notification_pending_source_unbound");
-        }
-        transaction.Commit(); return result;
-    }
-}
-
-public sealed class NotificationStartupState
-{
-    private readonly RuntimeInstance _instance;
-    private readonly Guid _generation;
-    private int _consumed;
-
-    internal NotificationStartupState(RuntimeInstance instance, Guid generation)
-    { _instance = instance; _generation = generation; }
-
-    internal void Consume(RuntimeInstance instance, Guid generation)
-    {
-        if (_instance != instance || _generation != generation || Interlocked.Exchange(ref _consumed, 1) != 0)
-            throw new IOException("notification_startup_inventory_unbound");
+        if (_worker is not null) await _worker.ConfigureAwait(false);
+        _stopping.Dispose();
     }
 }

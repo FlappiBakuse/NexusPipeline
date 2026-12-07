@@ -15,7 +15,7 @@ internal static class ExecutionRetryOutcomes
         OperationIdentity source)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT r.operation_id,r.reason_code,o.subject_id,o.request_digest,o.operation_kind,o.status,o.initial_journal_id FROM main.execution_retry_outcomes r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.retry_operation_id=$id;";
+        command.CommandText = "SELECT r.outcome_operation_id,r.reason_code,o.subject_id,o.request_digest,o.operation_kind,o.status,o.initial_journal_id FROM main.pending_retries r JOIN main.operations o ON o.operation_id=r.outcome_operation_id WHERE r.operation_id=$id;";
         command.Parameters.AddWithValue("$id", source.OperationId.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
@@ -57,7 +57,7 @@ internal static class ExecutionRetryOutcomes
         RequireWaiting(connection, transaction, retry, source);
         _ = OperationRows.Accept(connection, transaction, identity, now);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.execution_retry_outcomes(retry_operation_id,operation_id,reason_code) VALUES($retry,$id,$reason);";
+        command.CommandText = "UPDATE main.pending_retries SET outcome_operation_id=$id,reason_code=$reason WHERE operation_id=$retry AND outcome_operation_id IS NULL;";
         command.Parameters.AddWithValue("$retry", source.OperationId.ToString("D"));
         command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D")); command.Parameters.AddWithValue("$reason", reason);
         command.ExecuteNonQuery();
@@ -114,7 +114,7 @@ internal static class ExecutionRetryCancellation
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT o.operation_id,r.operation_id FROM main.operations o LEFT JOIN main.execution_retry_intents r " +
+        command.CommandText = "SELECT o.operation_id,r.operation_id FROM main.operations o LEFT JOIN main.pending_retries r " +
             "ON r.previous_journal_id=o.initial_journal_id WHERE o.operation_kind=$kind ORDER BY o.operation_id;";
         command.Parameters.AddWithValue("$kind", Kind);
         var pairs = new List<(Guid Operation, Guid Retry)>();

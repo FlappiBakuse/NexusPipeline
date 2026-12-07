@@ -225,7 +225,7 @@ internal static class HostSettingsRows
         Execute(connection, transaction, "UPDATE main.settings_current SET revision=$0,config_fingerprint=$1 WHERE singleton=1;",
             next.Revision, ConfigFingerprint.Hash(payload).ToString("x16", CultureInfo.InvariantCulture));
         DatabaseConfiguration.Open(connection, transaction).PrepareInside(connection, transaction, configuration.Revision,
-            new() { [Document] = payload }, static () => new HostSettingsException("settings_revision_conflict"), default);
+            new() { [Document] = payload }, static () => new HostSettingsException("settings_revision_conflict"));
     }
 
     internal static void EnsureFrozen(SqliteConnection connection, SqliteTransaction transaction, HostSettingsSnapshot snapshot)

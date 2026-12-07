@@ -14,19 +14,17 @@ namespace NexusPipeline.Platform.Notifications;
 internal sealed class ExecutionNotificationSource
 {
     internal AttemptReceipt Receipt { get; }
-    internal string SubjectId { get; }
-    internal string? DeclineReasonCode { get; }
-    internal BlobReference TotalPlan { get; }
-    internal BlobReference DefinitionBundle { get; }
     internal ImmutableArray<NotificationRoute> Routes { get; }
     internal ImmutableArray<ExecutionStepFact> Facts { get; }
+    internal ImmutableArray<NotificationBindingLabel> Bindings { get; }
 
-    private ExecutionNotificationSource(AttemptReceipt receipt, string subject, string? declineReason,
-        BlobReference totalPlan, BlobReference bundle, ImmutableArray<NotificationRoute> routes,
-        ImmutableArray<ExecutionStepFact> facts)
+    private ExecutionNotificationSource(AttemptReceipt receipt, ImmutableArray<NotificationRoute> routes,
+        ImmutableArray<ExecutionStepFact> facts, ImmutableArray<NotificationBindingLabel> bindings)
     {
-        Receipt = receipt; SubjectId = subject; DeclineReasonCode = declineReason;
-        TotalPlan = totalPlan; DefinitionBundle = bundle; Routes = routes; Facts = facts;
+        Receipt = receipt;
+        Routes = routes;
+        Facts = facts;
+        Bindings = bindings;
     }
 
     [SupportedOSPlatform("windows")]
@@ -52,19 +50,16 @@ internal sealed class ExecutionNotificationSource
         var bundle = ReadBundle(instance, contracts, definition);
         var routes = ReadRoutes(total, bundle);
         var facts = OrderedFacts(bound.Plan, total, document.Root, receipt);
-        string subject;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
+        var bindings = bundle.Bindings.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var scripts = bundle.Scripts.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var users = bundle.Users.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var labels = total.Selection.Select(item =>
         {
-            RequirePublishedRecord(connection, transaction, receipt);
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "SELECT subject_id FROM main.operations WHERE operation_id=$operation AND operation_kind='execution.start' AND status='completed';";
-            command.Parameters.AddWithValue("$operation", receipt.OperationId.ToString("D"));
-            subject = command.ExecuteScalar() as string ?? throw Invalid();
-            transaction.Commit();
-        }
-        return new(receipt, subject, decision.DeclineReasonCode, AttemptPlanCodec.Reference(bound.Plan.ExecutionPlan),
-            definition, routes, facts);
+            var binding = bindings[item.BindingId];
+            return new NotificationBindingLabel(Guid.Parse(binding.Id), scripts[binding.ScriptId].Name, users[binding.UserId].Name,
+                item.Disposition, item.ReasonCode, total.Steps.Where(step => step.BindingId == binding.Id).Select(step => step.StepId).ToImmutableArray());
+        }).ToImmutableArray();
+        return new(receipt, routes, facts, labels);
     }
 
     internal static ImmutableArray<ExecutionStepFact> OrderedFacts(RunAttemptPlan attempt, ExecutionPlan total,
@@ -95,7 +90,6 @@ internal sealed class ExecutionNotificationSource
 
     internal static AutomationBundle ReadBundle(RuntimeInstance instance, ContractReader contracts, BlobReference reference)
     {
-        NotificationDeliveryCodec.Content(reference);
         if (reference.SizeBytes is < 1 or > StrictJson.MaximumBytes) throw Invalid();
         using var input = new RuntimePayloadStore(instance, contracts).OpenVerified(reference);
         var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);

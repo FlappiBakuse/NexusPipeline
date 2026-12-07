@@ -39,8 +39,8 @@ internal static class CredentialIdentity
 
     private static string KeyPath(RuntimeInstance instance) => PathGuard.Resolve(instance.RuntimeRoot, "secrets/credential-key.dpapi");
 
-    internal static string Compute(RuntimeInstance instance, SqliteConnection connection, OperationIdentity operation, SecretValue value)
-        => Hash(instance, connection, $"nexus.credential.operation/1/{operation.OperationId:D}/{operation.SubjectId}/{operation.RequestDigest}/", value);
+    internal static string Compute(RuntimeInstance instance, SqliteConnection connection, OperationIdentity operation, SecretValue value, SqliteTransaction? transaction = null)
+        => Hash(instance, connection, $"nexus.credential.operation/1/{operation.OperationId:D}/{operation.SubjectId}/{operation.RequestDigest}/", value, transaction);
 
     internal static string Identity(RuntimeInstance instance, SqliteConnection connection, SecretFieldKey key, string version, SecretValue value)
     {
@@ -50,9 +50,9 @@ internal static class CredentialIdentity
         return Hash(instance, connection, $"nexus.work.credential-identity/1/{key.ExtensionId}/{key.Field}/{version}/", value);
     }
 
-    private static string Hash(RuntimeInstance instance, SqliteConnection connection, string domain, SecretValue value)
+    private static string Hash(RuntimeInstance instance, SqliteConnection connection, string domain, SecretValue value, SqliteTransaction? transaction = null)
     {
-        using var query = DatabaseConnections.Command(connection, null,
+        using var query = DatabaseConnections.Command(connection, transaction,
             "SELECT instance_id FROM main.state_identity WHERE singleton=1;");
         if (query.ExecuteScalar() is not string id || id != instance.InstanceId.ToString("D"))
             throw new IOException("credential_identity_unavailable");

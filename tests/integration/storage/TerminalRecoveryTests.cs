@@ -100,9 +100,6 @@ public sealed class TerminalRecoveryTests(ITestOutputHelper output)
         Assert.Equal(record.DurationMilliseconds.HasValue ? RecordDurationKind.CheckpointLowerBound : RecordDurationKind.Unknown, record.DurationKind);
         new ExecutionRecordProjection(instance, database, new(), lease, finality).ReconcileStopped(receipt);
         Assert.Equal(record, Assert.Single(new RunRecordStore(database).ReadPage(new(50, default, default, default, null, default, default, default, global::NexusPipeline.Core.Records.RecordScope.All)).Items));
-        var notifications = new ExecutionNotificationRegistration(instance, database, new(), lease, finality);
-        notifications.OnCommitted(receipt);
-        Assert.Equal(0, notifications.ReconcilePending(64, default));
         Assert.False(finality.IsFinal(receipt));
         Assert.Throws<IOException>(() => new ExecutionRecordProjection(instance, database, new(), lease, finality)
             .ReconcileStopped(receipt with { Facts = receipt.Facts with { ReasonCode = "forged_recovery" } }));

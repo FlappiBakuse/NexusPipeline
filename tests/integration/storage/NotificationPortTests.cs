@@ -17,7 +17,7 @@ public sealed class NotificationPortTests
     public async Task ReadsDeclaredTargets(bool declared)
     {
         using var catalog = new ExtensionCatalogFixture();
-        var notifications = new NotificationCatalogService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, catalog.Index, new(), null);
+        var notifications = new NotificationCatalogService(catalog.Instance, catalog.Database, catalog.Lease, catalog.Resources, null);
         var targetId = Guid.NewGuid();
         using var password = new SecretValue("synthetic-smtp-secret");
         _ = await notifications.SaveAsync(Guid.NewGuid(), "fixture:notification-editor", 0, targetId, 0,

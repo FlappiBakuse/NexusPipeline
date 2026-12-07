@@ -104,7 +104,7 @@ public sealed class RetryRuntimeTests
         var receipt = await fixture.RunInterruptedAsync();
         Assert.Equal(LifecycleOutcome.Interrupted, receipt.Facts.Lifecycle);
         Assert.Null(Retry(fixture).Prepare(receipt.Facts.RunId, receipt.Facts.AttemptId, DateTimeOffset.UtcNow));
-        Assert.Equal(0, fixture.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Base.Count("pending_retries"));
         Assert.True(new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()).IsFinal(receipt));
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
         if (declared && !approved)
@@ -187,9 +187,10 @@ public sealed class RetryRuntimeTests
         var before = BudgetCount(fixture);
         fixture.Source.Lease.Dispose();
         using var lease = InstanceLease.Acquire(fixture.Source.Instance, new());
-        var retries = new ExecutionRetryService(fixture.Source.Instance, fixture.Source.Database, new(), lease, fixture.Service, null, null, null, null);
+        var database = NexusStateDatabase.OpenCurrent(fixture.Source.Instance, lease);
+        var retries = new ExecutionRetryService(fixture.Source.Instance, database, new(), lease, fixture.Service, null, null, null, null);
         retries.Tick(DateTimeOffset.UtcNow);
-        Assert.Equal(before, BudgetCount(fixture)); Assert.Equal(1, fixture.Base.Count("execution_retry_outcomes"));
+        Assert.Equal(before, BudgetCount(fixture)); Assert.Equal(1, fixture.Base.Count("pending_retries WHERE outcome_operation_id IS NOT NULL"));
         var decision = new ExecutionRunFinality(fixture.Source.Instance, fixture.Source.Database, new()).ReadDecision(first);
         Assert.True(decision.IsFinal); Assert.Equal("retry_budget_unknown", decision.DeclineReasonCode);
         Assert.Single(File.ReadAllLines(fixture.Marker + ".attempts"));
@@ -207,10 +208,10 @@ public sealed class RetryRuntimeTests
         var first = await fixture.RunInterruptedAsync();
         fixture.Base.Execute(damage switch
         {
-            "missing" => "DELETE FROM main.execution_retry_intents;",
+            "missing" => "DELETE FROM main.pending_retries;",
             "digest" => "UPDATE main.operations SET request_digest='" + new string('a', 64) + "' WHERE operation_kind='execution.retry.prepare';",
-            "subject" => "UPDATE main.execution_retry_intents SET document_json=json_set(document_json,'$.subjectId','foreign');",
-            _ => "UPDATE main.execution_retry_intents SET document_json=json_set(document_json,'$.totalPlan.sha256','" + new string('b', 64) + "');"
+            "subject" => "UPDATE main.pending_retries SET document_json=json_set(document_json,'$.subjectId','foreign');",
+            _ => "UPDATE main.pending_retries SET document_json=json_set(document_json,'$.totalPlan.sha256','" + new string('b', 64) + "');"
         });
         var before = RuntimeFingerprint.CaptureDatabaseFiles(fixture.Source.Database.DatabasePath, DatabaseDomain.All);
         var rejected = Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Source.Instance,

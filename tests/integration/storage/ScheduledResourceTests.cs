@@ -18,7 +18,6 @@ public sealed class ScheduledResourceTests
         {
             Assert.NotNull(blocker); await fixture.Tick.TickAsync();
             Assert.Empty(fixture.States()); Assert.Equal(0, fixture.PlannedCalls); Assert.Equal(0, fixture.Effects);
-            Assert.Equal(0, fixture.Base.Count("notification_scheduled_sources"));
         }
         await fixture.Tick.TickAsync(); await fixture.PumpUntilResult();
         var state = Assert.Single(fixture.States()); Assert.Equal("returned", state.Result!.Completion);
@@ -26,6 +25,6 @@ public sealed class ScheduledResourceTests
         Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(1, fixture.Effects);
         await fixture.Tick.TickAsync();
         Assert.Single(fixture.States()); Assert.Equal(1, fixture.Effects);
-        Assert.Equal(1, fixture.Base.Count("scheduled_provider_occurrences")); Assert.Equal(0, fixture.Base.Count("scheduled_provider_pending"));
+        Assert.Equal(1, fixture.Base.Count("plugin_work_runs WHERE kind='scheduled'")); Assert.Equal(0, fixture.Base.Count("plugin_work_runs WHERE kind='scheduled' AND result_json IS NULL"));
     }
 }

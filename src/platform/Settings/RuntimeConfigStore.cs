@@ -121,12 +121,8 @@ internal sealed class RuntimeConfigStore : IDisposable
     }
 
     internal void PrepareInside(SqliteConnection connection, SqliteTransaction transaction, string expectedRevision,
-        Dictionary<string, byte[]?> changes, Func<Exception>? conflict, Guid? notificationOperationId)
+        Dictionary<string, byte[]?> changes, Func<Exception>? conflict)
     {
-        if (notificationOperationId is { } id)
-            DatabaseConnections.Execute(connection, transaction,
-                "INSERT INTO main.notification_config_publication VALUES(1,$0) ON CONFLICT(singleton) DO UPDATE SET publication_id=excluded.publication_id;",
-                id.ToString("D"));
         var publication = Publications.GetOrAdd(transaction, _ => new(this, expectedRevision,
             new(StringComparer.Ordinal), conflict));
         if (publication.Revision != expectedRevision || publication.Store._gate != _gate)

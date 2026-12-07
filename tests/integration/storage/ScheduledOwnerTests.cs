@@ -55,20 +55,20 @@ public sealed class ScheduledOwnerTests
         service.Start(); await service.StopAsync();
         Assert.Equal(effectBefore, File.ReadAllBytes(effectPath));
         var replay = new ScheduledProviderPublication(instance, database, new(), lease, resources, TimeProvider.System);
-        Assert.True(replay.ReconcilePriorOwners());
+        Assert.True(replay.ReconcilePendingOwners());
         var repeated = Read(instance, database);
         Assert.Equal(after.Source.Reference, repeated.Source.Reference); Assert.Equal(after.BeginReference, repeated.BeginReference);
         Assert.Equal(after.CloseReference, repeated.CloseReference); Assert.Equal(after.ResultReference, repeated.ResultReference);
         Assert.Equal(after.Result, repeated.Result);
         _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true); using var count = connection.CreateCommand();
-        count.CommandText = "SELECT (SELECT COUNT(*) FROM main.scheduled_provider_pending)+(SELECT COUNT(*) FROM main.attempt_receipts)+(SELECT COUNT(*) FROM main.notification_deliveries);";
+        count.CommandText = "SELECT (SELECT COUNT(*) FROM plugin_work_runs WHERE kind='scheduled' AND result_json IS NULL)+(SELECT COUNT(*) FROM main.attempt_receipts)+(SELECT COUNT(*) FROM main.notification_deliveries);";
         Assert.Equal(0L, count.ExecuteScalar());
     }
 
     private static ScheduledProviderState Read(RuntimeInstance instance, NexusStateDatabase database)
     {
-        var states = new List<ScheduledProviderState>(); ScheduledProviderInventory.Visit(instance, database, new(), states.Add);
+        var states = new List<ScheduledProviderState>(); PluginWorkRuns.VisitScheduled(instance, database, new(), states.Add);
         return Assert.Single(states);
     }
 }

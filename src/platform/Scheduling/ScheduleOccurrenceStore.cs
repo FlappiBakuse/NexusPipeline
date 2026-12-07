@@ -2,7 +2,6 @@ using NexusPipeline.Platform.Composition;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Automation;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Automation;
@@ -11,7 +10,6 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
 
@@ -95,9 +93,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
                 JsonSerializer.SerializeToElement(expected, ScheduleMinuteCodec.Options))) throw new IOException("schedule_scan_changed");
             if (watermark.HighestUtcMinute >= expected.HighestUtcMinute) return [];
             if (!retainEmpty && expected.Occurrences.IsEmpty) return [];
-            var document = new ScheduleMinuteDocument("nexus.schedule.minute", 1, instance.InstanceId,
-                ScheduleMinuteCodec.Subject, now, settingsRevision, expected);
-            var identity = ScheduleMinuteCodec.Identity(document);
+            var document = new ScheduleMinuteDocument(instance.InstanceId, now, settingsRevision, expected);
             return database.Write((connection, transaction) =>
             {
                 if (ScheduleMinuteRows.ReadMinuteOccurrences(connection, transaction, operationId, instance.InstanceId) is { } replay)
@@ -113,13 +109,12 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
                 var waiting = ScheduleWaitingCapacity.CountInside(connection, transaction);
                 foreach (var candidate in document.Scan.Occurrences)
                 {
-                    command.CommandText = "SELECT 1 FROM main.scheduled_occurrences WHERE occurrence_id=$occurrence;";
+                    command.CommandText = "SELECT 1 FROM main.schedule_state WHERE occurrence_id=$occurrence;";
                     command.Parameters.AddWithValue("$occurrence", candidate.OccurrenceId.ToString("D"));
                     if (command.ExecuteScalar() is null) waiting++;
                     command.Parameters.RemoveAt("$occurrence");
                 }
                 if (waiting > ScheduleWaitingCapacity.Maximum) throw new IOException("schedule_waiting_capacity");
-                _ = OperationRows.Accept(connection, transaction, identity, now);
                 ScheduleMinuteRows.Insert(connection, transaction, document);
                 return ScheduleMinuteRows.ReadMinuteOccurrences(connection, transaction, operationId, instance.InstanceId) ??
                     throw ScheduleMinuteCodec.Invalid();
@@ -170,7 +165,9 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
 
     public ScheduledOccurrence BlockWaiting(ScheduledOccurrence expected, string reasonCode)
     {
-        RequireInstance(); ScheduleOccurrenceOutcomes.RequireReason(reasonCode);
+        RequireInstance();
+        if (reasonCode is not ("schedule_source_unavailable" or "schedule_source_cancelled" or "schedule_budget_continuity_unknown"))
+            throw new ArgumentException("schedule_block_reason_invalid");
         if (expected.InstanceId != instance.InstanceId || expected.SubjectId != ScheduleMinuteCodec.Subject)
             throw ScheduleMinuteCodec.Invalid();
         using var origin = PreparedExecutionOrigin.Capture(instance, database, lease, expected.Frozen.OccurrenceId, allowBlocked: true, revalidate: false);
@@ -183,7 +180,7 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
             if (actual.Frozen != expected.Frozen || actual.SubjectId != expected.SubjectId ||
                 actual.InstanceId != expected.InstanceId) throw new IOException("schedule_occurrence_changed");
             if (actual.Phase is ScheduleOccurrencePhase.Accepted or ScheduleOccurrencePhase.Completed) return actual;
-            ScheduleOccurrenceOutcomes.Insert(connection, transaction, actual, reasonCode, clock.GetUtcNow());
+            ScheduleMinuteRows.Block(connection, transaction, actual.Frozen.OccurrenceId, reasonCode);
             return ScheduleMinuteRows.ReadOccurrence(connection, transaction, actual.Frozen.OccurrenceId, instance.InstanceId);
         }, false);
             if (saved.Phase == ScheduleOccurrencePhase.Blocked)
@@ -203,403 +200,96 @@ internal sealed class ScheduleOccurrenceStore(RuntimeInstance instance, NexusSta
 
 internal static class ScheduleMinuteRows
 {
-    private const string OccurrenceColumns = "c.occurrence_id,c.first_operation_id,c.position,c.run_id,c.start_operation_id," +
-        "c.schedule_id,c.local_date,c.local_minute,c.trigger_utc_minute,o.operation_id,o.subject_id,o.operation_kind,o.status,o.initial_journal_id," +
-        ScheduleOccurrenceOutcomes.Columns;
-    private const string OccurrenceOperations = " LEFT JOIN main.operations o ON o.operation_id=c.start_operation_id" +
-        " LEFT JOIN main.schedule_occurrence_outcomes b ON b.occurrence_id=c.occurrence_id" +
-        " LEFT JOIN main.operations bo ON bo.operation_id=b.operation_id";
-
     internal static ScheduleMinuteWatermark Checkpoint(SqliteConnection connection, SqliteTransaction transaction)
     {
-        using var command = Command(connection, transaction, "SELECT revision,highest_utc_minute FROM main.scheduling_watermark WHERE singleton=1;");
-        ScheduleMinuteWatermark result;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read()) throw ScheduleMinuteCodec.Invalid();
-            result = new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
-            if (reader.Read() || result.Revision < 0 || result.HighestUtcMinute is < 0) throw ScheduleMinuteCodec.Invalid();
-        }
-        command.CommandText = "SELECT utc_minute FROM main.schedule_minute_claims WHERE watermark_revision=$revision;";
-        command.Parameters.AddWithValue("$revision", result.Revision - 1);
-        using (var reader = command.ExecuteReader())
-        {
-            if (result.Revision == 0 ? reader.Read() || result.HighestUtcMinute is not null :
-                !reader.Read() || reader.GetInt64(0) != result.HighestUtcMinute || reader.Read())
-                throw ScheduleMinuteCodec.Invalid();
-        }
-        return result;
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT revision,utc_minute FROM schedule_state WHERE revision IS NOT NULL ORDER BY revision DESC LIMIT 1;");
+        using var row = command.ExecuteReader();
+        return row.Read() ? new(row.GetInt64(0), row.GetInt64(1)) : new(0, null);
     }
 
-    internal static ScheduleMinuteDocument? ReadMinute(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, Guid instanceId)
-        => ReadMinute(connection, transaction, operationId, instanceId, null, includeOccurrences: false, out _);
-
-    internal static ImmutableArray<ScheduledOccurrence>? ReadMinuteOccurrences(SqliteConnection connection, SqliteTransaction transaction,
-        Guid operationId, Guid instanceId)
-        => ReadMinute(connection, transaction, operationId, instanceId, null, includeOccurrences: true, out var occurrences) is null
-            ? null : occurrences;
-
-    internal sealed class PendingMinute
+    internal static ScheduleMinuteDocument? ReadMinute(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid instance)
     {
-        private readonly SqliteConnection _connection;
-        private readonly SqliteTransaction _transaction;
-        private readonly Dictionary<Guid, ScheduledOccurrence> _occurrences;
-        internal long SettingsRevision { get; }
-
-        private PendingMinute(SqliteConnection connection, SqliteTransaction transaction,
-            Dictionary<Guid, ScheduledOccurrence> occurrences, long settingsRevision)
-        {
-            _connection = connection; _transaction = transaction;
-            _occurrences = occurrences; SettingsRevision = settingsRevision;
-        }
-
-        internal static PendingMinute Read(SqliteConnection connection, SqliteTransaction transaction, Guid operationId,
-            Guid instanceId, IReadOnlySet<Guid> pending)
-        {
-            var occurrences = new Dictionary<Guid, ScheduledOccurrence>(pending.Count);
-            var minute = ReadMinute(connection, transaction, operationId, instanceId, occurrence =>
-            {
-                var id = occurrence.Frozen.OccurrenceId;
-                if (pending.Contains(id)) occurrences.Add(id, occurrence);
-            }, includeOccurrences: false, out _) ?? throw ScheduleMinuteCodec.Invalid();
-            if (occurrences.Count != pending.Count) throw ScheduleMinuteCodec.Invalid();
-            return new(connection, transaction, occurrences, minute.SettingsRevision);
-        }
-
-        internal ScheduledOccurrence RequireWaiting(NexusStateDatabase database, Guid id)
-        {
-            if (!ReferenceEquals(_transaction.Connection, _connection) ||
-                !DatabaseConnections.IsBound(_connection, database.DatabasePath) ||
-                !_occurrences.TryGetValue(id, out var occurrence) || occurrence.InstanceId != database.InstanceId)
-                throw new IOException("execution_scheduled_origin_unbound");
-            if (occurrence.Phase is ScheduleOccurrencePhase.Accepted or ScheduleOccurrencePhase.Completed)
-                throw new IOException("execution_scheduled_already_accepted");
-            if (occurrence.Phase != ScheduleOccurrencePhase.WaitingForAdmission)
-                throw new IOException("execution_occurrence_blocked");
-            return occurrence;
-        }
-    }
-
-    private static ScheduleMinuteDocument? ReadMinute(SqliteConnection connection, SqliteTransaction transaction, Guid operationId,
-        Guid instanceId, Action<ScheduledOccurrence>? observe, bool includeOccurrences, out ImmutableArray<ScheduledOccurrence> occurrences)
-    {
-        occurrences = [];
-        using var command = Command(connection, transaction,
-            "SELECT m.document_json,m.occurrence_count,o.subject_id,o.request_digest,o.operation_kind,o.status FROM main.schedule_minute_claims m JOIN main.operations o ON o.operation_id=m.operation_id WHERE m.operation_id=$id;");
-        command.Parameters.AddWithValue("$id", operationId.ToString("D"));
-        ScheduleMinuteDocument saved;
-        int count;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read())
-            {
-                using var orphan = Command(connection, transaction, "SELECT 1 FROM main.operations WHERE operation_id=$id;");
-                orphan.Parameters.AddWithValue("$id", operationId.ToString("D"));
-                if (orphan.ExecuteScalar() is not null) throw ScheduleMinuteCodec.Invalid();
-                return null;
-            }
-            var json = reader.GetString(0); count = reader.GetInt32(1);
-            saved = ScheduleMinuteCodec.Decode(Encoding.UTF8.GetBytes(json), instanceId);
-            var identity = ScheduleMinuteCodec.Identity(saved);
-            if (identity.OperationId != operationId || reader.GetString(2) != identity.SubjectId ||
-                reader.GetString(3) != identity.RequestDigest || reader.GetString(4) != identity.Kind ||
-                reader.GetString(5) != "completed" || count != saved.Scan.Occurrences.Length) throw ScheduleMinuteCodec.Invalid();
-        }
-        command.CommandText = "SELECT l.position,l.occurrence_id," + OccurrenceColumns + " FROM main.schedule_minute_occurrences l" +
-            " LEFT JOIN main.scheduled_occurrences c ON c.occurrence_id=l.occurrence_id" + OccurrenceOperations +
-            " WHERE l.operation_id=$id ORDER BY l.position;";
-        var members = new List<(int Position, StoredOccurrence Row)>(count);
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read())
-            {
-                var position = members.Count;
-                if (position >= count || reader.GetInt32(0) != position || reader.IsDBNull(2) ||
-                    reader.GetString(1) != saved.Scan.Occurrences[position].OccurrenceId.ToString("D")) throw ScheduleMinuteCodec.Invalid();
-                members.Add((position, StoredOccurrence.Read(reader, 2)));
-            }
-        }
-        if (members.Count != count) throw ScheduleMinuteCodec.Invalid();
-        var verified = includeOccurrences ? ImmutableArray.CreateBuilder<ScheduledOccurrence>(count) : null;
-        if (verified is not null) verified.Count = count;
-        foreach (var group in members.GroupBy(member => member.Row.SourceOperationId))
-        {
-            // A repeated DST local minute references the first accepted immutable occurrence.
-            var source = group.Key == operationId ? saved : ReadOccurrenceSource(connection, transaction, group.Key, instanceId);
-            foreach (var (position, row) in group)
-            {
-                var occurrence = saved.Scan.Occurrences[position];
-                var original = row.Bind(source);
-                if (original.Frozen.QueueId != occurrence.QueueId || original.Frozen.TimeZoneId != occurrence.TimeZoneId || original.Frozen.LocalDate != occurrence.LocalDate ||
-                    original.Frozen.LocalMinute != occurrence.LocalMinute || original.Frozen.RunId != occurrence.RunId ||
-                    original.Frozen.StartOperationId != occurrence.StartOperationId) throw ScheduleMinuteCodec.Invalid();
-                if (verified is not null) verified[position] = original;
-                observe?.Invoke(original);
-            }
-        }
-        if (verified is not null) occurrences = verified.MoveToImmutable();
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT document_json FROM schedule_state WHERE occurrence_id=$0 AND revision IS NOT NULL;", id.ToString("D"));
+        if (command.ExecuteScalar() is not string json) return null;
+        var saved = JsonSerializer.Deserialize<ScheduleMinuteDocument>(json, ScheduleMinuteCodec.Options) ?? throw ScheduleMinuteCodec.Invalid();
+        if (saved.InstanceId != instance || id != ScheduleMinuteCodec.OperationId(instance, saved.Scan.HighestUtcMinute))
+            throw ScheduleMinuteCodec.Invalid();
         return saved;
     }
 
-    internal static ScheduledOccurrence ReadOccurrence(SqliteConnection connection, SqliteTransaction transaction, Guid occurrenceId, Guid instanceId)
+    internal static ImmutableArray<ScheduledOccurrence>? ReadMinuteOccurrences(SqliteConnection connection,
+        SqliteTransaction transaction, Guid id, Guid instance)
     {
-        using var command = Command(connection, transaction,
-            "SELECT " + OccurrenceColumns + " FROM main.scheduled_occurrences c" + OccurrenceOperations + " WHERE c.occurrence_id=$id;");
-        command.Parameters.AddWithValue("$id", occurrenceId.ToString("D"));
-        StoredOccurrence stored;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read()) throw ScheduleMinuteCodec.Invalid();
-            stored = StoredOccurrence.Read(reader, 0);
-        }
-        return stored.Bind(ReadOccurrenceSource(connection, transaction, stored.SourceOperationId, instanceId));
+        var minute = ReadMinute(connection, transaction, id, instance);
+        return minute?.Scan.Occurrences.Select(item => ReadOccurrence(connection, transaction, item.OccurrenceId, instance)).ToImmutableArray();
     }
 
-    private static ScheduleMinuteDocument ReadOccurrenceSource(SqliteConnection connection, SqliteTransaction transaction, Guid source, Guid instanceId)
+    internal static ScheduledOccurrence ReadOccurrence(SqliteConnection connection, SqliteTransaction transaction, Guid id, Guid instance)
     {
-        using var command = Command(connection, transaction,
-            "SELECT m.document_json,o.subject_id,o.request_digest,o.operation_kind,o.status FROM main.schedule_minute_claims m" +
-            " JOIN main.operations o ON o.operation_id=m.operation_id WHERE m.operation_id=$source;");
-        command.Parameters.AddWithValue("$source", source.ToString("D"));
-        using var reader = command.ExecuteReader();
-        if (!reader.Read()) throw ScheduleMinuteCodec.Invalid();
-        var document = ScheduleMinuteCodec.Decode(Encoding.UTF8.GetBytes(reader.GetString(0)), instanceId);
-        var identity = ScheduleMinuteCodec.Identity(document);
-        if (identity.OperationId != source || reader.GetString(1) != identity.SubjectId || reader.GetString(2) != identity.RequestDigest ||
-            reader.GetString(3) != identity.Kind || reader.GetString(4) != "completed") throw ScheduleMinuteCodec.Invalid();
-        return document;
-    }
-
-    private readonly record struct StartOperation(string Subject, string Kind, string Status, string? JournalId);
-
-    private readonly record struct StoredOccurrence(Guid Id, Guid SourceOperationId, int Position, string RunId,
-        string StartOperationId, string ScheduleId, string LocalDate, int LocalMinute, long TriggerUtcMinute,
-        StartOperation? Start, ScheduleOccurrenceOutcomes.StoredOutcome? Outcome)
-    {
-        internal static StoredOccurrence Read(SqliteDataReader reader, int offset)
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT c.document_json,c.run_id,c.start_operation_id,c.reason_code,o.status,o.subject_id,o.operation_kind,o.initial_journal_id
+            FROM schedule_state c LEFT JOIN operations o ON o.operation_id=c.start_operation_id
+            WHERE c.occurrence_id=$0 AND c.minute_id IS NOT NULL;
+            """, id.ToString("D"));
+        using var row = command.ExecuteReader();
+        if (!row.Read()) throw ScheduleMinuteCodec.Invalid();
+        var proposal = JsonSerializer.Deserialize<ScheduledOccurrenceProposal>(row.GetString(0), ScheduleMinuteCodec.Options)
+            ?? throw ScheduleMinuteCodec.Invalid();
+        if (proposal.OccurrenceId != id || row.GetString(1) != proposal.RunId.ToString("D") ||
+            row.GetString(2) != proposal.StartOperationId.ToString("D"))
+            throw ScheduleMinuteCodec.Invalid();
+        var reason = row.IsDBNull(3) ? null : row.GetString(3);
+        var phase = reason is null ? ScheduleOccurrencePhase.WaitingForAdmission : ScheduleOccurrencePhase.Blocked;
+        Guid? journal = null;
+        if (!row.IsDBNull(4))
         {
-            StartOperation? start = reader.IsDBNull(offset + 9) ? null : new(reader.GetString(offset + 10), reader.GetString(offset + 11),
-                reader.GetString(offset + 12), reader.IsDBNull(offset + 13) ? null : reader.GetString(offset + 13));
-            return new(Guid.ParseExact(reader.GetString(offset), "D"), Guid.ParseExact(reader.GetString(offset + 1), "D"),
-                reader.GetInt32(offset + 2), reader.GetString(offset + 3), reader.GetString(offset + 4), reader.GetString(offset + 5),
-                reader.GetString(offset + 6), reader.GetInt32(offset + 7), reader.GetInt64(offset + 8), start,
-                ScheduleOccurrenceOutcomes.StoredOutcome.Read(reader, offset + 14));
-        }
-
-        internal ScheduledOccurrence Bind(ScheduleMinuteDocument document)
-        {
-            if (Position < 0 || Position >= document.Scan.Occurrences.Length || document.Scan.Occurrences[Position].OccurrenceId != Id)
+            if (reason is not null || row.GetString(5) != ScheduleMinuteCodec.Subject || row.GetString(6) != "execution.start" || row.IsDBNull(7))
                 throw ScheduleMinuteCodec.Invalid();
-            var proposal = document.Scan.Occurrences[Position];
-            if (RunId != proposal.RunId.ToString("D") || StartOperationId != proposal.StartOperationId.ToString("D") ||
-                ScheduleId != proposal.ScheduleId.ToString("D") || LocalDate != proposal.LocalDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ||
-                LocalMinute != proposal.LocalMinute || TriggerUtcMinute != proposal.TriggerUtcMinute) throw ScheduleMinuteCodec.Invalid();
-            var reason = ScheduleOccurrenceOutcomes.Bind(Outcome, document.InstanceId, proposal, document.SubjectId);
-            if (Start is not { } start) return new(document.InstanceId, proposal, document.SubjectId,
-                reason is null ? ScheduleOccurrencePhase.WaitingForAdmission : ScheduleOccurrencePhase.Blocked, null, null, reason);
-            if (reason is not null || start.Subject != document.SubjectId || start.Kind != "execution.start" || start.JournalId is null)
-                throw ScheduleMinuteCodec.Invalid();
-            var journalId = Guid.ParseExact(start.JournalId, "D");
-            return new(document.InstanceId, proposal, document.SubjectId, start.Status == "accepted" ?
-                ScheduleOccurrencePhase.Accepted : ScheduleOccurrencePhase.Completed, journalId, null, null);
+            phase = row.GetString(4) == "accepted" ? ScheduleOccurrencePhase.Accepted : ScheduleOccurrencePhase.Completed;
+            journal = Guid.Parse(row.GetString(7));
         }
+        return new(instance, proposal, ScheduleMinuteCodec.Subject, phase, journal, null, reason);
     }
 
-    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, ScheduleMinuteDocument document)
+    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, ScheduleMinuteDocument minute)
     {
-        var identity = ScheduleMinuteCodec.Identity(document);
-        using var command = Command(connection, transaction,
-            "INSERT INTO main.schedule_minute_claims(operation_id,document_json,occurrence_count,watermark_revision,utc_minute) VALUES($id,$json,$count,$revision,$utc);");
-        command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D"));
-        command.Parameters.AddWithValue("$json", Encoding.UTF8.GetString(ScheduleMinuteCodec.Encode(document)));
-        command.Parameters.AddWithValue("$count", document.Scan.Occurrences.Length);
-        command.Parameters.AddWithValue("$revision", document.Scan.ExpectedWatermarkRevision);
-        command.Parameters.AddWithValue("$utc", document.Scan.HighestUtcMinute); command.ExecuteNonQuery();
-        for (var position = 0; position < document.Scan.Occurrences.Length; position++)
-        {
-            var item = document.Scan.Occurrences[position];
-            command.CommandText = "INSERT INTO main.scheduled_occurrences(occurrence_id,run_id,start_operation_id,schedule_id,local_date,local_minute,trigger_utc_minute,first_operation_id,position) VALUES($occurrence,$run,$start,$schedule,$date,$minute,$utc,$id,$position) ON CONFLICT(occurrence_id) DO NOTHING;";
-            command.Parameters.AddWithValue("$occurrence", item.OccurrenceId.ToString("D"));
-            command.Parameters.AddWithValue("$run", item.RunId.ToString("D"));
-            command.Parameters.AddWithValue("$start", item.StartOperationId.ToString("D"));
-            command.Parameters.AddWithValue("$schedule", item.ScheduleId.ToString("D"));
-            command.Parameters.AddWithValue("$date", item.LocalDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
-            command.Parameters.AddWithValue("$minute", item.LocalMinute);
-            command.Parameters.AddWithValue("$position", position);
-            if (command.ExecuteNonQuery() == 1) ScheduleWaitingCapacity.Enqueue(connection, transaction, item.OccurrenceId);
-            command.CommandText = "INSERT INTO main.schedule_minute_occurrences(operation_id,position,occurrence_id) VALUES($id,$position,$occurrence);";
-            command.ExecuteNonQuery();
-            foreach (var name in new[] { "$occurrence", "$run", "$start", "$schedule", "$date", "$minute", "$position" }) command.Parameters.RemoveAt(name);
-        }
-        command.CommandText = "UPDATE main.scheduling_watermark SET revision=revision+1,highest_utc_minute=$highest WHERE singleton=1 AND revision=$expected AND (highest_utc_minute IS NULL OR highest_utc_minute<$highest);";
-        command.Parameters.AddWithValue("$highest", document.Scan.HighestUtcMinute);
-        command.Parameters.AddWithValue("$expected", document.Scan.ExpectedWatermarkRevision);
-        if (command.ExecuteNonQuery() != 1) throw new IOException("schedule_watermark_revision_conflict");
-        command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$id AND operation_kind='schedule.minute';";
-        if (command.ExecuteNonQuery() != 1) throw ScheduleMinuteCodec.Invalid();
+        var scan = minute.Scan;
+        var id = ScheduleMinuteCodec.OperationId(minute.InstanceId, scan.HighestUtcMinute);
+        DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO schedule_state(occurrence_id,utc_minute,revision,settings_revision,document_json)
+            VALUES($0,$1,$2,$3,$4);
+            """, id, scan.HighestUtcMinute, scan.ExpectedWatermarkRevision + 1, minute.SettingsRevision,
+            Serialize(minute));
+        foreach (var item in scan.Occurrences)
+            DatabaseConnections.Execute(connection, transaction, """
+                INSERT INTO schedule_state(occurrence_id,minute_id,utc_minute,settings_revision,document_json,run_id,start_operation_id,waiting)
+                VALUES($0,$1,$2,$3,$4,$5,$6,1) ON CONFLICT(occurrence_id) DO NOTHING;
+                """, item.OccurrenceId, id, scan.HighestUtcMinute, minute.SettingsRevision, Serialize(item), item.RunId, item.StartOperationId);
     }
 
-    private static SqliteCommand Command(SqliteConnection connection, SqliteTransaction transaction, string sql)
-    { var result = connection.CreateCommand(); result.Transaction = transaction; result.CommandText = sql; return result; }
+    internal static void Block(SqliteConnection connection, SqliteTransaction transaction, Guid id, string reason) =>
+        DatabaseConnections.Execute(connection, transaction,
+            "UPDATE schedule_state SET reason_code=$0,waiting=0 WHERE occurrence_id=$1 AND waiting=1;", reason, id);
+
+    internal static long SettingsRevision(SqliteConnection connection, SqliteTransaction transaction, Guid occurrence)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT settings_revision FROM schedule_state WHERE occurrence_id=$0 AND minute_id IS NOT NULL;", occurrence.ToString("D"));
+        return command.ExecuteScalar() is long revision ? revision : throw ScheduleMinuteCodec.Invalid();
+    }
+
+    private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, ScheduleMinuteCodec.Options);
 }
 
-internal sealed record ScheduleMinuteDocument(string Format, int Version, Guid InstanceId, string SubjectId,
-    DateTimeOffset ObservedAtUtc, long SettingsRevision, ScheduleMinuteScan Scan);
+internal sealed record ScheduleMinuteDocument(Guid InstanceId, DateTimeOffset ObservedAtUtc, long SettingsRevision, ScheduleMinuteScan Scan);
 
 internal static class ScheduleMinuteCodec
 {
-    internal const string Kind = "schedule.minute";
     internal const string Subject = "host:scheduler";
-    internal static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
-        { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
-
-    internal static Guid OperationId(Guid instanceId, long utcMinute) => new(
-        SHA256.HashData(Encoding.UTF8.GetBytes("nexus.schedule.minute/1/" + instanceId.ToString("D") + "/" +
-            utcMinute.ToString(System.Globalization.CultureInfo.InvariantCulture))).AsSpan(0, 16), bigEndian: true);
-    internal static byte[] Encode(ScheduleMinuteDocument document) => BoundedJson.Serialize(document, Options);
-    internal static OperationIdentity Identity(ScheduleMinuteDocument document) => new(
-        OperationId(document.InstanceId, document.ObservedAtUtc.ToUnixTimeSeconds() / 60), document.SubjectId,
-        Convert.ToHexStringLower(SHA256.HashData(Encode(document))), Kind);
-
-    internal static ScheduleMinuteDocument Decode(byte[] bytes, Guid instanceId)
-    {
-        using var json = StrictJson.Parse(bytes);
-        var value = StrictJson.DecodeExact<ScheduleMinuteDocument>(json.RootElement, Options) ?? throw Invalid();
-        if (value.Format != "nexus.schedule.minute" || value.Version != 1 || value.InstanceId != instanceId ||
-            value.SubjectId != Subject || value.ObservedAtUtc.Offset != TimeSpan.Zero ||
-            value.ObservedAtUtc < DateTimeOffset.UnixEpoch || value.SettingsRevision < 0 || value.Scan is null ||
-            value.Scan.ExpectedWatermarkRevision < 0 || value.Scan.CatalogRevision < 0 ||
-            value.Scan.HighestUtcMinute != value.ObservedAtUtc.ToUnixTimeSeconds() / 60 ||
-            value.Scan.Occurrences.IsDefault || value.Scan.Occurrences.Length > 4096 ||
-            value.Scan.Occurrences.Select(item => item.OccurrenceId).Distinct().Count() != value.Scan.Occurrences.Length)
-            throw Invalid();
-        foreach (var item in value.Scan.Occurrences)
-            if (item.InstanceInvalid() || item.CatalogRevision != value.Scan.CatalogRevision ||
-                item.TriggerUtcMinute != value.Scan.HighestUtcMinute) throw Invalid();
-        return value;
-    }
-
-    private static bool InstanceInvalid(this ScheduledOccurrenceProposal item) => item is null ||
-        new[] { item.OccurrenceId, item.RunId, item.StartOperationId, item.ScheduleId, item.QueueId }.Any(id => id == Guid.Empty) ||
-        item.ScheduleRevision is < 1 or > 9007199254740991 || item.QueueRevision is < 1 or > 9007199254740991 ||
-        item.LocalMinute is < 0 or > 1439 || string.IsNullOrWhiteSpace(item.TimeZoneId) || item.TimeZoneId.Length > 128;
+    internal static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    internal static Guid OperationId(Guid instance, long minute) => new(
+        SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"nexus.schedule.minute/1/{instance:D}/{minute}"))).AsSpan(0, 16), bigEndian: true);
     internal static IOException Invalid() => new("schedule_minute_metadata_unbound");
-}
-
-internal static class ScheduleOccurrenceOutcomes
-{
-    private const string Kind = "schedule.occurrence.block";
-    internal const string Columns = "b.operation_id,b.reason_code,bo.subject_id,bo.request_digest,bo.operation_kind,bo.status,bo.initial_journal_id";
-
-    internal readonly record struct StoredOutcome(string OperationId, string Reason, string? Subject, string? Digest,
-        string? OperationKind, string? Status, bool HasJournal)
-    {
-        internal static StoredOutcome? Read(SqliteDataReader reader, int offset)
-        {
-            if (reader.IsDBNull(offset)) return null;
-            string? Optional(int column) => reader.IsDBNull(column) ? null : reader.GetString(column);
-            return new(reader.GetString(offset), reader.GetString(offset + 1), Optional(offset + 2), Optional(offset + 3),
-                Optional(offset + 4), Optional(offset + 5), !reader.IsDBNull(offset + 6));
-        }
-    }
-
-    internal static void RequireReason(string reason)
-    {
-        if (reason is not ("schedule_source_unavailable" or "schedule_source_cancelled" or "schedule_budget_continuity_unknown"))
-            throw new ArgumentException("schedule_block_reason_invalid");
-    }
-
-    private static OperationIdentity Identity(Guid instance, ScheduledOccurrenceProposal frozen, string subject, string reason)
-    {
-        RequireReason(reason);
-        var id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("nexus.schedule.block/1/" + instance.ToString("D") + "/" +
-            frozen.OccurrenceId.ToString("D"))).AsSpan(0, 16), bigEndian: true);
-        var bytes = BoundedJson.Serialize(new { instanceId = instance, frozen, subject, reason }, ScheduleMinuteCodec.Options);
-        return new(id, subject, Convert.ToHexStringLower(SHA256.HashData(bytes)), Kind);
-    }
-
-    internal static string? Read(SqliteConnection connection, SqliteTransaction transaction, Guid instance,
-        ScheduledOccurrenceProposal frozen, string subject)
-    {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT " + Columns + " FROM main.schedule_occurrence_outcomes b " +
-            "LEFT JOIN main.operations bo ON bo.operation_id=b.operation_id WHERE b.occurrence_id=$occurrence;";
-        command.Parameters.AddWithValue("$occurrence", frozen.OccurrenceId.ToString("D"));
-        using var reader = command.ExecuteReader();
-        return reader.Read() ? Bind(StoredOutcome.Read(reader, 0), instance, frozen, subject) : null;
-    }
-
-    internal static string? Bind(StoredOutcome? outcome, Guid instance, ScheduledOccurrenceProposal frozen, string subject)
-    {
-        if (outcome is not { } row) return null;
-        var identity = Identity(instance, frozen, subject, row.Reason);
-        if (row.OperationId != identity.OperationId.ToString("D") || row.Subject != identity.SubjectId ||
-            row.Digest != identity.RequestDigest || row.OperationKind != Kind || row.Status != "completed" || row.HasJournal)
-            throw ScheduleMinuteCodec.Invalid();
-        return row.Reason;
-    }
-
-    internal static void Insert(SqliteConnection connection, SqliteTransaction transaction, ScheduledOccurrence occurrence,
-        string reason, DateTimeOffset now)
-    {
-        var identity = Identity(occurrence.InstanceId, occurrence.Frozen, occurrence.SubjectId, reason);
-        var accepted = OperationRows.Accept(connection, transaction, identity, now);
-        if (!accepted.IsNew)
-        {
-            if (Read(connection, transaction, occurrence.InstanceId, occurrence.Frozen, occurrence.SubjectId) != reason)
-                throw ScheduleMinuteCodec.Invalid();
-            return;
-        }
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.schedule_occurrence_outcomes(occurrence_id,operation_id,reason_code) VALUES($occurrence,$operation,$reason);";
-        command.Parameters.AddWithValue("$occurrence", occurrence.Frozen.OccurrenceId.ToString("D"));
-        command.Parameters.AddWithValue("$operation", identity.OperationId.ToString("D"));
-        command.Parameters.AddWithValue("$reason", reason); command.ExecuteNonQuery();
-        ScheduleWaitingCapacity.RetireOccurrence(connection, transaction, occurrence.Frozen.OccurrenceId);
-        command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation;"; command.ExecuteNonQuery();
-    }
-
-    internal static void VerifyInventory(SqliteConnection connection, SqliteTransaction transaction)
-    {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.schedule_occurrence_outcomes b ON b.operation_id=o.operation_id WHERE o.operation_kind='schedule.occurrence.block' AND b.operation_id IS NULL LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw ScheduleMinuteCodec.Invalid();
-    }
-}
-
-internal static class ScheduleMinuteInventory
-{
-    internal static void Verify(NexusStateDatabase database)
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var checkpoint = ScheduleMinuteRows.Checkpoint(connection, transaction);
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT operation_id,watermark_revision,utc_minute FROM main.schedule_minute_claims ORDER BY watermark_revision;";
-        long revision = 0; long? highest = null;
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read())
-            {
-                if (reader.GetInt64(1) != revision || highest >= reader.GetInt64(2)) throw ScheduleMinuteCodec.Invalid();
-                var document = ScheduleMinuteRows.ReadMinute(connection, transaction, Guid.ParseExact(reader.GetString(0), "D"), database.InstanceId)
-                    ?? throw ScheduleMinuteCodec.Invalid();
-                if (document.Scan.ExpectedWatermarkRevision != revision || document.Scan.HighestUtcMinute != reader.GetInt64(2))
-                    throw ScheduleMinuteCodec.Invalid();
-                highest = document.Scan.HighestUtcMinute; revision++;
-            }
-        }
-        ScheduleOccurrenceOutcomes.VerifyInventory(connection, transaction);
-        if (checkpoint.Revision != revision || checkpoint.HighestUtcMinute != highest) throw ScheduleMinuteCodec.Invalid();
-        command.CommandText = "SELECT 1 FROM main.operations o LEFT JOIN main.schedule_minute_claims m ON m.operation_id=o.operation_id WHERE o.operation_kind='schedule.minute' AND m.operation_id IS NULL LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw ScheduleMinuteCodec.Invalid();
-        command.CommandText = "SELECT occurrence_id FROM main.scheduled_occurrences ORDER BY occurrence_id;";
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read())
-                _ = ScheduleMinuteRows.ReadOccurrence(connection, transaction, Guid.ParseExact(reader.GetString(0), "D"), database.InstanceId);
-        }
-        command.CommandText = "SELECT 1 FROM main.scheduled_occurrences c LEFT JOIN main.schedule_minute_occurrences l ON l.operation_id=c.first_operation_id AND l.position=c.position AND l.occurrence_id=c.occurrence_id WHERE l.occurrence_id IS NULL LIMIT 1;";
-        if (command.ExecuteScalar() is not null) throw ScheduleMinuteCodec.Invalid();
-    }
 }

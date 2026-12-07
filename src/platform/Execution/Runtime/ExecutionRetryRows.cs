@@ -19,7 +19,7 @@ internal static class ExecutionRetryRows
         var identity = RetryIntentCodec.Identity(value, bytes);
         if (!OperationRows.Accept(connection, transaction, identity, budget.ObservedAtUtc).IsNew) throw RetryIntentCodec.Invalid();
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "INSERT INTO main.execution_retry_intents(operation_id,run_id,previous_attempt_id,previous_journal_id,next_operation_id,next_attempt_id,next_journal_id,next_ordinal,document_json) VALUES($id,$run,$prior,$journal,$next,$attempt,$nextJournal,$ordinal,$json);";
+        command.CommandText = "INSERT INTO main.pending_retries(operation_id,run_id,previous_attempt_id,previous_journal_id,next_operation_id,next_attempt_id,next_journal_id,next_ordinal,document_json) VALUES($id,$run,$prior,$journal,$next,$attempt,$nextJournal,$ordinal,$json);";
         command.Parameters.AddWithValue("$id", identity.OperationId.ToString("D")); command.Parameters.AddWithValue("$run", f.RunId.ToString("D"));
         command.Parameters.AddWithValue("$prior", f.PreviousAttemptId.ToString("D")); command.Parameters.AddWithValue("$journal", value.PreviousJournalId.ToString("D"));
         command.Parameters.AddWithValue("$next", f.NextOperationId.ToString("D")); command.Parameters.AddWithValue("$attempt", f.NextAttemptId.ToString("D"));
@@ -31,7 +31,7 @@ internal static class ExecutionRetryRows
     internal static ExecutionRetryIntent Read(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT r.document_json,r.run_id,r.previous_attempt_id,r.previous_journal_id,r.next_operation_id,r.next_attempt_id,r.next_journal_id,r.next_ordinal,o.subject_id,o.request_digest,o.operation_kind,o.status,o.initial_journal_id FROM main.execution_retry_intents r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.operation_id=$id;";
+        command.CommandText = "SELECT r.document_json,r.run_id,r.previous_attempt_id,r.previous_journal_id,r.next_operation_id,r.next_attempt_id,r.next_journal_id,r.next_ordinal,o.subject_id,o.request_digest,o.operation_kind,o.status,o.initial_journal_id FROM main.pending_retries r JOIN main.operations o ON o.operation_id=r.operation_id WHERE r.operation_id=$id;";
         command.Parameters.AddWithValue("$id", operationId.ToString("D"));
         ExecutionRetryIntent value;
         using (var reader = command.ExecuteReader())
@@ -58,7 +58,7 @@ internal static class ExecutionRetryRows
     internal static IReadOnlyList<Guid> Waiting(SqliteConnection connection, SqliteTransaction transaction)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT r.operation_id FROM main.execution_retry_intents r LEFT JOIN main.operations n ON n.operation_id=r.next_operation_id LEFT JOIN main.execution_retry_outcomes d ON d.retry_operation_id=r.operation_id WHERE n.operation_id IS NULL AND d.operation_id IS NULL ORDER BY json_extract(r.document_json,'$.frozen.notBefore'),r.run_id,r.next_ordinal LIMIT 64;";
+        command.CommandText = "SELECT r.operation_id FROM main.pending_retries r LEFT JOIN main.operations n ON n.operation_id=r.next_operation_id WHERE n.operation_id IS NULL AND r.outcome_operation_id IS NULL ORDER BY r.due_at,r.run_id,r.next_ordinal LIMIT 64;";
         var ids = new List<Guid>();
         using var reader = command.ExecuteReader();
         while (reader.Read()) ids.Add(Guid.ParseExact(reader.GetString(0), "D"));
@@ -68,7 +68,7 @@ internal static class ExecutionRetryRows
     internal static ExecutionRetryIntent? After(SqliteConnection connection, SqliteTransaction transaction, Guid attemptId)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT operation_id FROM main.execution_retry_intents WHERE previous_attempt_id=$attempt;";
+        command.CommandText = "SELECT operation_id FROM main.pending_retries WHERE previous_attempt_id=$attempt;";
         command.Parameters.AddWithValue("$attempt", attemptId.ToString("D"));
         return command.ExecuteScalar() is string id ? Read(connection, transaction, Guid.ParseExact(id, "D")) : null;
     }
@@ -96,7 +96,7 @@ internal static class ExecutionRetryRows
     internal static Guid? ForNext(SqliteConnection connection, SqliteTransaction transaction, Guid nextOperationId)
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT operation_id FROM main.execution_retry_intents WHERE next_operation_id=$next;";
+        command.CommandText = "SELECT operation_id FROM main.pending_retries WHERE next_operation_id=$next;";
         command.Parameters.AddWithValue("$next", nextOperationId.ToString("D"));
         return command.ExecuteScalar() is string text ? Guid.ParseExact(text, "D") : null;
     }

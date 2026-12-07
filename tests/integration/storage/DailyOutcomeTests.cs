@@ -74,14 +74,14 @@ public sealed class DailyOutcomeTests
         var (database, _) = RecordStoreFixture.NewStore();
         var task = Guid.NewGuid();
         var empty = Guid.NewGuid();
-        AddDelivery(database, task, "Sent", TodayStart.AddTicks(-1));
-        AddDelivery(database, task, "Sent", TodayStart);
+        AddDelivery(database, task, "Succeeded", TodayStart.AddTicks(-1));
+        AddDelivery(database, task, "Succeeded", TodayStart);
         AddDelivery(database, task, "Failed", TomorrowStart.AddTicks(-1));
         AddDelivery(database, task, "Failed", TodayStart, savedTest: true);
-        AddDelivery(database, task, "Sent", TodayStart, savedTest: true);
+        AddDelivery(database, task, "Succeeded", TodayStart, savedTest: true);
         AddDelivery(database, task, "Failed", TomorrowStart);
-        AddDelivery(database, task, "Sent", TodayStart.AddDays(-14).AddTicks(-1));
-        foreach (var state in new[] { "Pending", "Sending", "Unknown", "Skipped" })
+        AddDelivery(database, task, "Succeeded", TodayStart.AddDays(-14).AddTicks(-1));
+        foreach (var state in new[] { "Pending", "Sending", "Unknown" })
             AddDelivery(database, task, state, TodayStart);
 
         var result = Reader(database).ReadNotifications([task, empty]);
@@ -101,7 +101,7 @@ public sealed class DailyOutcomeTests
         Assert.Contains(scripts, row => row.Contains("SEARCH s USING PRIMARY KEY (run_id=?)", StringComparison.Ordinal));
         var notifications = Plan(database, DailyOutcomeReader.NotificationsSql);
         Assert.Contains(notifications, row => row.Contains("SEARCH n USING COVERING INDEX notification_deliveries_terminal_summary (updated_at>? AND updated_at<?)", StringComparison.Ordinal));
-        Assert.Contains(notifications, row => row.Contains("SEARCH t USING COVERING INDEX sqlite_autoindex_notification_saved_tests_", StringComparison.Ordinal));
+        Assert.Contains(notifications, row => row.Contains("SEARCH t USING COVERING INDEX sqlite_autoindex_notification_test_results_", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -162,9 +162,9 @@ public sealed class DailyOutcomeTests
         var task = Guid.NewGuid();
         var fallStart = new DateTimeOffset(2026, 11, 1, 4, 0, 0, TimeSpan.Zero);
         var next = fallStart.AddHours(25);
-        AddDelivery(database, task, "Sent", fallStart.AddTicks(-1));
-        AddDelivery(database, task, "Sent", fallStart.AddMinutes(90));
-        AddDelivery(database, task, "Sent", fallStart.AddMinutes(150));
+        AddDelivery(database, task, "Succeeded", fallStart.AddTicks(-1));
+        AddDelivery(database, task, "Succeeded", fallStart.AddMinutes(90));
+        AddDelivery(database, task, "Succeeded", fallStart.AddMinutes(150));
         AddDelivery(database, task, "Failed", next.AddTicks(-1));
         AddDelivery(database, task, "Failed", next);
         var result = new DailyOutcomeReader(database, new FixedClock(next.AddTicks(-1)), Zone).ReadNotifications([task]);
@@ -212,12 +212,12 @@ public sealed class DailyOutcomeTests
         database.Write((connection, transaction) =>
         {
             DatabaseConnections.Execute(connection, transaction, """
-                INSERT INTO main.notification_deliveries(operation_id,acceptance_id,task_id,relative_path,size_bytes,sha256,document_json,state,updated_at)
-                VALUES($0,$0,$1,'fixture.json',2,$2,X'7B7D',$3,$4);
-                """, operation, task, operation.ToString("N") + Digest[..32], state, timestamp.ToString("O", CultureInfo.InvariantCulture));
+                INSERT INTO main.notification_deliveries(operation_id,source_operation_id,task_id,status,payload_json,next_attempt_at,updated_at)
+                VALUES($0,$0,$1,$2,'{}',1,$3);
+                """, operation, task, state, timestamp.ToString("O", CultureInfo.InvariantCulture));
             if (savedTest)
-                DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.notification_saved_tests VALUES($0,$1,'fixture.json',2,$2);",
-                    testOperation, operation, Digest);
+                DatabaseConnections.Execute(connection, transaction, "INSERT INTO main.notification_test_results VALUES($0,$1,$2);",
+                    testOperation, "daily-fixture", operation);
             return 0;
         }, false);
     }

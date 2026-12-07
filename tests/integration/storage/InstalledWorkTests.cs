@@ -243,7 +243,7 @@ public sealed class InstalledWorkTests
             var states = new List<ManualWorkState>();
             while (true)
             {
-                states.Clear(); ManualWorkInventory.Visit(catalog.Instance, catalog.Database, new(), states.Add);
+                states.Clear(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
                 if (states.Count == 2 && states.All(state => state.Result is not null)) break;
                 await Task.Delay(20, timeout.Token);
             }
@@ -258,7 +258,7 @@ public sealed class InstalledWorkTests
     private static ManualWorkState ReadState(InstallRuntimeFixture installed)
     {
         var states = new List<ManualWorkState>();
-        ManualWorkInventory.Visit(installed.Package.Catalog.Instance, installed.Package.Catalog.Database, new(), states.Add);
+        PluginWorkRuns.VisitManual(installed.Package.Catalog.Instance, installed.Package.Catalog.Database, new(), states.Add);
         return Assert.Single(states);
     }
     private static async Task WaitResultAsync(InstallRuntimeFixture installed)

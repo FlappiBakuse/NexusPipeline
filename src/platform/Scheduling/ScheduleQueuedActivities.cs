@@ -1,6 +1,5 @@
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
-using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
@@ -14,39 +13,32 @@ internal static class ScheduleQueuedActivities
     {
         lease.VerifyHeld(instance);
         using var held = metadataRoot.Borrow(resources, metadataRoot.OperationId, [new("scheduling:state", ResourceClaimMode.Mutation)]);
-        try { held.Use(() =>
+        try
         {
-            using var connection = DatabaseConnections.Open(database.DatabasePath, false, true);
-            using var transaction = DatabaseConnections.BeginRead(connection);
-            var ids = ScheduleWaitingCapacity.ReadActivityCandidatesInside(connection, transaction);
-            if (ids.Count == 0) { transaction.Commit(); return true; }
-            var byMinute = ids.Where(item => item.Minute.HasValue).ToLookup(item => item.Minute.GetValueOrDefault(), item => item.Id);
-            var verified = new Dictionary<Guid, ScheduleMinuteRows.PendingMinute>();
-            foreach (var (id, minute) in ids)
+            held.Use(() =>
             {
-                if (minute is { } source)
+                using var connection = database.Open();
+                using var transaction = DatabaseConnections.BeginRead(connection);
+                foreach (var (id, startup) in ScheduleWaitingCapacity.ReadActivityCandidatesInside(connection, transaction))
                 {
-                    if (!verified.TryGetValue(source, out var saved))
+                    if (startup)
                     {
-                        saved = ScheduleMinuteRows.PendingMinute.Read(connection, transaction, source, instance.InstanceId, byMinute[source].ToHashSet());
-                        verified.Add(source, saved);
+                        using var origin = PreparedExecutionOrigin.CaptureStartup(instance, database, lease, id, false, false);
+                        _ = origin.RegisterUnderRoot(resources, metadataRoot);
                     }
-                    PreparedExecutionOrigin.RegisterWaitingUnderRoot(instance, database, lease, resources, metadataRoot, saved, id);
+                    else
+                    {
+                        PreparedExecutionOrigin.RegisterWaitingUnderRoot(instance, database, lease, resources, metadataRoot, connection, transaction, id);
+                    }
                 }
-                else
-                {
-                    using var origin = PreparedExecutionOrigin.CaptureStartup(instance, database, lease, id, false, false);
-                    _ = origin.RegisterUnderRoot(resources, metadataRoot);
-                }
-            }
-            transaction.Commit();
-            return true;
-        }); }
+                transaction.Commit();
+                return true;
+            });
+        }
         catch
         {
             resources.ReportUncertainOwnership(metadataRoot, "schedule_activity_reconciliation_required");
             throw;
         }
     }
-
 }

@@ -14,16 +14,17 @@ namespace NexusPipeline.Platform.Maintenance;
 public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractReader contracts, PayloadApplyRoots? payloadRoots,
     Maintenance.UpdateReleaseTrust? maintenanceTrust, InstanceLease? startupLease) : IDatabaseStartupAdmission
 {
-    public Notifications.NotificationStartupState? NotificationStartup { get; private set; }
-
     public void Verify(DatabaseInspection inspection)
     {
+        startupLease?.VerifyHeld(instance);
         var database = NexusStateDatabase.Inspected(inspection, instance);
         using var reads = new HistoryReadScope(instance, database, contracts, false);
         var snapshot = VerifyContents(inspection, database);
         new JournalRecoveryOwnership(database).VerifyRecoverable(snapshot.Journals);
-        using (StartupProfile.Measure("inventory.ManualWorkInventory"))
-            Scheduling.ManualWorkInventory.VerifyStopped(instance, database, contracts);
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        foreach (var work in Scheduling.PluginWorkRuns.PendingManual(instance, database, contracts))
+            if (Processes.WriterStopEvidence.ObserveProcess(work.Source.Document.Creator.Process) != Core.Execution.WriterState.Stopped)
+                throw new IOException("manual_work_owner_unconfirmed");
     }
 
     internal RecoveryRegistrySnapshot VerifyContents(DatabaseInspection inspection)
@@ -77,10 +78,6 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
             Configuration.ConfigurationEditInventory.VerifyReadOnly(database);
         using (StartupProfile.Measure("inventory.ConfigurationRunInventory"))
             Configuration.ConfigurationRunInventory.VerifyReadOnly(instance, database, contracts);
-        using (StartupProfile.Measure("inventory.ScheduleMinuteInventory"))
-            Scheduling.ScheduleMinuteInventory.Verify(database);
-        using (StartupProfile.Measure("inventory.StartupQueueInventory"))
-            Scheduling.StartupQueueInventory.Verify(instance, database);
         using (StartupProfile.Measure("inventory.StartSourceRows"))
             Execution.StartSourceRows.VerifyInventory(instance, database, contracts);
         using (StartupProfile.Measure("inventory.RunBudgetInventory"))
@@ -104,17 +101,6 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
             Settings.StartupRegistrationCoordinator.VerifyReadOnly(database);
         using (StartupProfile.Measure("inventory.Secrets"))
             new NexusPipeline.Platform.Security.SecretDocumentInventory(instance, database, contracts).Verify();
-        using (StartupProfile.Measure("inventory.WorkEffectInventory"))
-            Scheduling.WorkEffectInventory.Verify(instance, database, contracts, rotations: true, pendingManual: null);
-        using (StartupProfile.Measure("inventory.DeliveryReferenceIndex"))
-        {
-            Notifications.DeliveryReferenceIndex.VerifyReadOnly(instance, database, contracts);
-            if (startupLease is not null)
-            {
-                startupLease.VerifyHeld(instance);
-                NotificationStartup = new(instance, startupLease.StartupGeneration);
-            }
-        }
         using (StartupProfile.Measure("inventory.SecretFieldStore"))
             SecretFieldStore.VerifyInventory(database);
         using (StartupProfile.Measure("inventory.MaintenancePendingInventory"))

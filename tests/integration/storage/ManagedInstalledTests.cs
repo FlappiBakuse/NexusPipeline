@@ -97,7 +97,7 @@ public sealed class ManagedInstalledTests
             RequirePinned(installed);
             await installed.Activator.StopAllAsync(TimeSpan.FromSeconds(10));
             Assert.Empty(installed.Activator.ReadPublishedScopes()); RequireReleased(installed);
-            var work = new List<ScheduledProviderState>(); ScheduledProviderInventory.Visit(source.Instance, source.Database, new(), work.Add);
+            var work = new List<ScheduledProviderState>(); PluginWorkRuns.VisitScheduled(source.Instance, source.Database, new(), work.Add);
             Assert.Empty(work); inputs.VerifyUnchanged();
         }
         finally

@@ -71,15 +71,12 @@ public sealed class CatalogSecretTests
         using var newUrl = new SecretValue("https://notification-fixture.invalid/after");
         using var newSecret = new SecretValue("notification-after");
         var operationId = Guid.NewGuid();
-        using var root = runtime.Resources.TryAcquire(operationId,
-            [new("notifications:catalog", ResourceClaimMode.Mutation), new("secrets:fields", ResourceClaimMode.Mutation)]).Lease ?? throw new IOException("notification_fixture_admission_failed");
-        using var prepared = new NotificationCatalogPreparation(runtime.Instance, runtime.Database).Freeze(
-            operationId, "local:notification-fixture", new(NotificationCatalogChange.Save, 1, taskId, 1, input with { Name = "after" }, [], null),
-            [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, newUrl),
-             new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Set, newSecret)], null);
-        ExecuteSql(runtime, "CREATE TRIGGER main.notification_final_fault BEFORE INSERT ON operation_deduplication WHEN json_type(NEW.receipt_json,'$.publication')='object' BEGIN SELECT RAISE(ABORT,'notification_final_fault'); END;");
-        var acceptance = new NotificationCatalogAcceptance(runtime.Instance, runtime.Database);
-        Assert.Throws<SqliteException>(() => acceptance.Accept(prepared, DateTimeOffset.UtcNow));
+        Task<NotificationTaskCatalog> Save() => service.SaveAsync(operationId, "local:notification-fixture", 1, taskId, 1,
+            input with { Name = "after" }, [new(NotificationSecretField.WebhookUrl, 1, SecretDisposition.Set, newUrl),
+                new(NotificationSecretField.WebhookSecret, 1, SecretDisposition.Set, newSecret)], default).AsTask();
+        ExecuteSql(runtime, "CREATE TRIGGER main.notification_final_fault BEFORE INSERT ON operation_deduplication "
+            + "WHEN json_type(NEW.receipt_json,'$.catalog')='object' BEGIN SELECT RAISE(ABORT,'notification_final_fault'); END;");
+        await Assert.ThrowsAsync<SqliteException>(Save);
         Assert.Equal(1, service.Read().Revision);
         Assert.Equal(oldUrl, await Status(runtime, taskId, NotificationSecretField.WebhookUrl));
         Assert.Equal(oldSecret, await Status(runtime, taskId, NotificationSecretField.WebhookSecret));
@@ -87,10 +84,12 @@ public sealed class CatalogSecretTests
         AssertMaterial(runtime, taskId, NotificationSecretField.WebhookSecret, oldSecret.SecretId!.Value, "notification-before");
         using (var connection = DatabaseConnections.Open(runtime.Database.DatabasePath, readOnly: true, allowPooling: true))
         {
-            Assert.Null(NotificationCatalogRows.ReadReceipt(connection, null, operationId));
+            using var pending = DatabaseConnections.Command(connection, null,
+                "SELECT 1 FROM operations WHERE operation_id=$0;", operationId.ToString("D"));
+            Assert.Null(pending.ExecuteScalar());
         }
         ExecuteSql(runtime, "DROP TRIGGER main.notification_final_fault;");
-        Assert.True(acceptance.Accept(prepared, DateTimeOffset.UtcNow));
+        await Save();
         Assert.Equal(2, service.Read().Revision);
         AssertMaterial(runtime, taskId, NotificationSecretField.WebhookUrl, (await Status(runtime, taskId, NotificationSecretField.WebhookUrl)).SecretId!.Value,
             "https://notification-fixture.invalid/after");
@@ -98,7 +97,7 @@ public sealed class CatalogSecretTests
     }
 
     private static NotificationCatalogService Service(SecretTestRuntime runtime) =>
-        new(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, runtime.Index, new(), null);
+        new(runtime.Instance, runtime.Database, runtime.Lease, runtime.Resources, null);
 
     private static ValueTask<SecretFieldStatus> Status(SecretTestRuntime runtime, Guid taskId, NotificationSecretField field) =>
         runtime.Store.GetStateAsync(SecretFieldKey.NotificationTask(runtime.Instance.InstanceId, taskId, field), default);

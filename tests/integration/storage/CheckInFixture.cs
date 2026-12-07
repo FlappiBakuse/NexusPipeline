@@ -39,8 +39,8 @@ internal sealed class CheckInFixture : IAsyncDisposable
         Catalog = Execution.CreateCatalog(); var source = Execution.Source;
         Schedules = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Lifecycle, Execution.Index, Execution.Service, clock, null, null);
         Secrets = new(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new());
-        Notifications = new(source.Instance, source.Database, new(), source.Lease, Execution.Resources, Execution.Index, Secrets);
-        Notifications.InitializeStartup(null); Notifications.BindSchedules(Schedules);
+        Notifications = new(source.Instance, source.Database, new(), source.Lease, Execution.Resources, Secrets);
+        Notifications.InitializeStartup(); Notifications.BindSchedules(Schedules);
         if (native)
         {
             Clients = new(Catalog.Instance.InstanceId); Logins = new(null);
@@ -78,7 +78,7 @@ internal sealed class CheckInFixture : IAsyncDisposable
     internal async Task<Guid> SaveNotification(Uri address)
     {
         var id = Guid.NewGuid(); var source = Execution.Source;
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Execution.Resources, Execution.Index, new(), null);
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, Execution.Resources, null);
         using var url = new SecretValue(address.AbsoluteUri);
         var revision = catalog.Read().Revision;
         _ = await catalog.SaveAsync(Guid.NewGuid(), "local:checkin-notification", revision, id, 0,
@@ -93,7 +93,7 @@ internal sealed class CheckInFixture : IAsyncDisposable
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         while (true)
         {
-            var values = new List<ScheduledProviderState>(); ScheduledProviderInventory.Visit(Catalog.Instance, Catalog.Database, new(), values.Add);
+            var values = new List<ScheduledProviderState>(); PluginWorkRuns.VisitScheduled(Catalog.Instance, Catalog.Database, new(), values.Add);
             var state = values.LastOrDefault(item => item.Source.Document.Task.OwnerTaskId == task);
             if (state?.Result is not null) { Assert.Equal("returned", state.Result.Completion); return state; }
             await Task.Delay(100, deadline.Token);
@@ -105,7 +105,7 @@ internal sealed class CheckInFixture : IAsyncDisposable
         using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(15));
         while (true)
         {
-            var values = new List<ManualWorkState>(); ManualWorkInventory.Visit(Catalog.Instance, Catalog.Database, new(), values.Add);
+            var values = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(Catalog.Instance, Catalog.Database, new(), values.Add);
             var state = values.LastOrDefault(item => item.Source.Document.Task.TaskId == task);
             if (state?.Result is not null) { Assert.Equal("returned", state.Result.Completion); return state; }
             await Task.Delay(100, deadline.Token);

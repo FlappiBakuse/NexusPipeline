@@ -1,142 +1,180 @@
-using NexusPipeline.Platform.Maintenance;
 using System.Collections.Immutable;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Secrets;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Security;
-using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Settings;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Notifications;
 
-[SupportedOSPlatform("windows")]
-public sealed class NotificationCatalogService
+public sealed record NotificationSecretEdit(NotificationSecretField Field, long ExpectedRevision,
+    SecretDisposition Disposition, SecretValue? Value);
+
+internal static class NotificationReadiness
 {
-    private readonly RuntimeInstance _instance;
-    private readonly NexusStateDatabase _database;
-    private readonly InstanceLease _lease;
-    private readonly ResourceLeaseManager _resources;
-    private readonly RecoveryIndex _index;
-    private readonly ContractReader _contracts;
-    private readonly ISecretPreparationObserver? _observer;
+    internal static bool Configured(NotificationTaskDefinition task, Func<NotificationSecretField, bool> hasSecret)
+    {
+        var config = task.Configuration;
+        return task.Kind switch
+        {
+            NotificationTaskKind.Smtp => !string.IsNullOrWhiteSpace(config.SmtpHost) && !string.IsNullOrWhiteSpace(config.SmtpUser) &&
+                !string.IsNullOrWhiteSpace(config.SmtpTo) && hasSecret(NotificationSecretField.SmtpPassword),
+            NotificationTaskKind.Webhook => hasSecret(NotificationSecretField.WebhookUrl) &&
+                (config.WebhookKind != NotificationWebhookKind.Generic || !string.IsNullOrWhiteSpace(config.WebhookTemplate)),
+            _ => false
+        };
+    }
+}
+
+[SupportedOSPlatform("windows")]
+public sealed class NotificationCatalogService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
+    ResourceLeaseManager resources, ISecretPreparationObserver? observer)
+{
     private readonly SecretOperationFlights _flights = new();
     private static readonly ResourceClaim[] Claims = [new("notifications:catalog", ResourceClaimMode.Mutation),
         new("secrets:fields", ResourceClaimMode.Mutation)];
-
-    public NotificationCatalogService(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-        ResourceLeaseManager resources, RecoveryIndex index, ContractReader contracts, ISecretPreparationObserver? observer)
-    {
-        lease.VerifyHeld(instance);
-        _ = new SecretFieldStore(instance, database, null);
-        if (!resources.UsesRecoveryIndex(index)) throw new IOException("notification_resource_index_unbound");
-        _instance = instance; _database = database; _lease = lease; _resources = resources; _index = index;
-        _contracts = contracts; _observer = observer;
-    }
+    private sealed record CatalogResult(Guid? TaskId, NotificationTaskCatalog Catalog, NotificationConfigVersion Version);
 
     public NotificationTaskCatalog Read()
     {
-        _lease.VerifyHeld(_instance);
-        return NotificationConfigDocument.Read(_instance).Catalog();
+        lease.VerifyHeld(instance);
+        return NotificationConfigDocument.Read(instance).Catalog();
     }
 
     public NotificationTargetCatalog ReadTargets()
     {
-        _lease.VerifyHeld(_instance);
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
+        lease.VerifyHeld(instance);
+        using var connection = database.Open();
         using var transaction = DatabaseConnections.BeginRead(connection);
         var document = NotificationConfigDocument.Read(connection, transaction);
         var saved = document.Catalog();
         return new(saved.Revision, saved.Tasks.Select(task => new NotificationTargetState(task.Id, task.Revision,
             task.Name, task.IsEnabled, NotificationReadiness.Configured(task, field => document.SecretId(task.Id, field) is { } secret &&
-                SecretFieldRows.ReadField(connection, transaction, SecretFieldKey.NotificationTask(_instance.InstanceId, task.Id, field)).SecretId == secret),
+                SecretFieldRows.ReadField(connection, transaction, SecretFieldKey.NotificationTask(instance.InstanceId, task.Id, field)).SecretId == secret),
             task.Kind)).ToImmutableArray());
     }
 
     public ValueTask<NotificationTaskCatalog> SaveAsync(Guid operationId, string subject, long expectedCatalogRevision, Guid taskId,
         long expectedTaskRevision, NotificationTaskInput input, IReadOnlyList<NotificationSecretEdit> secrets, CancellationToken cancellationToken) =>
-        ApplyAsync(operationId, subject, new(NotificationCatalogChange.Save, expectedCatalogRevision, taskId, expectedTaskRevision,
-            input, [], null), secrets, cancellationToken);
+        ApplyAsync(operationId, subject, "notification.task.save", new { expectedCatalogRevision, taskId, expectedTaskRevision, input },
+            taskId, expectedTaskRevision == 0, secrets, before => NotificationTaskPolicy.Save(before, expectedCatalogRevision, taskId, expectedTaskRevision, input),
+            cancellationToken);
 
     public ValueTask<NotificationTaskCatalog> DeleteAsync(Guid operationId, string subject, long expectedCatalogRevision, Guid taskId,
         long expectedTaskRevision, CancellationToken cancellationToken) =>
-        ApplyAsync(operationId, subject, new(NotificationCatalogChange.Delete, expectedCatalogRevision, taskId, expectedTaskRevision,
-            null, [], null), [], cancellationToken);
+        ApplyAsync(operationId, subject, "notification.task.delete", new { expectedCatalogRevision, taskId, expectedTaskRevision },
+            taskId, false, [], before => NotificationTaskPolicy.Remove(before, expectedCatalogRevision, taskId, expectedTaskRevision), cancellationToken);
 
     public ValueTask<NotificationTaskCatalog> ReorderAsync(Guid operationId, string subject, long expectedCatalogRevision,
         IReadOnlyList<Guid> order, CancellationToken cancellationToken) =>
-        ApplyAsync(operationId, subject, new(NotificationCatalogChange.Reorder, expectedCatalogRevision, null, null,
-            null, order.ToImmutableArray(), null), [], cancellationToken);
+        ApplyAsync(operationId, subject, "notification.catalog.reorder", new { expectedCatalogRevision, order }, null, false, [],
+            before => NotificationTaskPolicy.Reorder(before, expectedCatalogRevision, order.ToImmutableArray()), cancellationToken);
 
     public ValueTask<NotificationTaskCatalog> SetMaximumAsync(Guid operationId, string subject, long expectedCatalogRevision,
         int maximum, CancellationToken cancellationToken) =>
-        ApplyAsync(operationId, subject, new(NotificationCatalogChange.Limit, expectedCatalogRevision, null, null,
-            null, [], maximum), [], cancellationToken);
+        ApplyAsync(operationId, subject, "notification.catalog.limit", new { expectedCatalogRevision, maximum }, null, false, [],
+            before => NotificationTaskPolicy.SetLimit(before, expectedCatalogRevision, maximum), cancellationToken);
 
-    private async ValueTask<NotificationTaskCatalog> ApplyAsync(Guid operationId, string subject, NotificationCatalogRequest request,
-        IReadOnlyList<NotificationSecretEdit> secrets, CancellationToken cancellationToken)
+    private async ValueTask<NotificationTaskCatalog> ApplyAsync(Guid id, string subject, string kind, object request, Guid? taskId,
+        bool creating, IReadOnlyList<NotificationSecretEdit> edits, Func<NotificationTaskCatalog, NotificationTaskCatalog> apply,
+        CancellationToken cancellationToken)
     {
-        _lease.VerifyHeld(_instance); cancellationToken.ThrowIfCancellationRequested();
-        NotificationCatalogPreparation.RequireEdits(request, secrets);
-        _ = new OperationIdentity(operationId, subject, new string('0', 64), NotificationPublicationCodec.Kind(request.Change));
-        using var flight = await _flights.EnterAsync(operationId, cancellationToken).ConfigureAwait(false);
-        var replay = Lookup(operationId, subject, request, secrets);
-        if (replay is not null) return replay;
-        var admitted = _resources.TryAcquire(operationId, Claims);
-        using var root = admitted.Lease ?? throw new InvalidOperationException(admitted.Denial == ResourceLeaseDenial.Conflict
+        lease.VerifyHeld(instance);
+        if (edits.Count > 5 || edits.Select(edit => edit.Field).Distinct().Count() != edits.Count ||
+            edits.Any(edit => !Enum.IsDefined(edit.Field) || !Enum.IsDefined(edit.Disposition) ||
+                edit.ExpectedRevision is < 0 or > SecretFieldReference.MaximumRevision ||
+                (edit.Disposition == SecretDisposition.Set) != (edit.Value is not null)))
+            throw new ArgumentException("notification_secret_edit_invalid");
+        using var flight = await _flights.EnterAsync(id, cancellationToken).ConfigureAwait(false);
+        var identity = RequestIdentity(id, subject, kind, request, taskId, edits);
+        using (var connection = database.Open())
+            if (ReadReplay(connection, null, identity) is { } replay) return replay;
+        var admission = resources.TryAcquire(id, Claims);
+        using var root = admission.Lease ?? throw new InvalidOperationException(admission.Denial == ResourceLeaseDenial.Conflict
             ? "notification_resource_conflict" : "notification_host_unavailable");
-        using var prepared = new NotificationCatalogPreparation(_instance, _database)
-            .Freeze(operationId, subject, request, secrets, _observer);
-        cancellationToken.ThrowIfCancellationRequested();
-        using var cleanup = new NotificationRetirementCleanup(_instance, _database, _contracts, _resources,
-            prepared.Publication.Document.Secrets.Where(change => change.Retirement?.Plan is not null)
-                .Select(change => change.Retirement!.Plan!));
-        var acceptance = new NotificationCatalogAcceptance(_instance, _database);
-        var retires = prepared.Retirements.Any();
-        if (retires) _index.BlockUnknown("notification_publication_in_progress");
-        try
+        return lease.PublishExecution(() => database.Write((connection, transaction) =>
         {
-            if (!acceptance.Accept(prepared, DateTimeOffset.UtcNow))
-                return Lookup(operationId, subject, request, secrets) ?? throw new IOException("notification_original_result_missing");
-            cleanup.Finish(_instance, _database, _contracts, _lease, _index);
-            foreach (var child in prepared.Payloads.Keys) _observer?.Reached(SecretPreparationPoint.Published, child);
-            return prepared.Publication.After.Catalog;
-        }
-        finally { if (retires) PublishRecovery(); }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!OperationRows.Accept(connection, transaction, identity, DateTimeOffset.UtcNow).IsNew)
+                return ReadReplay(connection, transaction, identity) ?? throw new IOException("notification_original_result_missing");
+            var current = NotificationConfigDocument.Read(connection, transaction);
+            if (creating)
+            {
+                using var retired = DatabaseConnections.Command(connection, transaction,
+                    "SELECT 1 FROM operation_deduplication d JOIN operations o USING(operation_id) " +
+                    "WHERE o.operation_kind='notification.task.save' AND json_extract(d.receipt_json,'$.taskId')=$0 LIMIT 1;",
+                    taskId!.Value.ToString("D"));
+                if (retired.ExecuteScalar() is not null) throw new IOException("notification_task_id_retired");
+            }
+            var next = apply(current.Catalog());
+            if (taskId is { } task) ApplySecrets(connection, transaction, id, task, current, edits, kind == "notification.task.delete");
+            var document = current.PrepareInside(instance, connection, transaction, id, next);
+            var saved = new CatalogResult(taskId, next, NotificationConfigVersion.Describe(document));
+            DatabaseConnections.Execute(connection, transaction, "INSERT INTO operation_deduplication VALUES($0,$1,$2,$3);",
+                subject, id, identity.RequestDigest, JsonSerializer.Serialize(saved, RuntimeDocumentFile.Json));
+            DatabaseConnections.Execute(connection, transaction, "UPDATE operations SET status='completed' WHERE operation_id=$0;", id);
+            return next;
+        }, durable: true));
     }
 
-    private NotificationTaskCatalog? Lookup(Guid operationId, string subject, NotificationCatalogRequest request,
-        IReadOnlyList<NotificationSecretEdit> secrets)
+    private OperationIdentity RequestIdentity(Guid id, string subject, string kind, object request, Guid? task,
+        IReadOnlyList<NotificationSecretEdit> edits)
     {
-        using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-        var receipt = NotificationCatalogRows.ReadReceipt(connection, null, operationId);
-        if (receipt is null) return null;
-        if (receipt.Subject != subject) throw new OperationConflictException();
-        var saved = new NotificationPublicationCodec(_instance).Read(receipt.Reference);
-        if (saved.Document.OperationId != operationId || saved.Document.SubjectId != subject ||
-            saved.Document.RequestDigest != receipt.Digest) throw new IOException("notification_publication_unbound");
-        if (!NotificationCatalogCodec.Encode(saved.Document.Request).AsSpan().SequenceEqual(NotificationCatalogCodec.Encode(request)))
-            throw new OperationConflictException();
-        var source = new NotificationCatalogPreparation(_instance, _database).ReadSecrets(request, secrets, operationId,
-            field => saved.Document.Secrets.Single(item => item.Field == field).Before);
-        if (NotificationPublicationCodec.Digest(_instance.InstanceId, subject, request, source) != saved.Document.RequestDigest)
-            throw new OperationConflictException();
-        return saved.After.Catalog;
+        using var connection = database.Open();
+        var fields = edits.OrderBy(edit => edit.Field).Select(edit =>
+        {
+            var child = SecretFieldStore.Identity(ChildId(id, edit.Field), SecretFieldKey.NotificationTask(instance.InstanceId, task!.Value, edit.Field),
+                edit.ExpectedRevision, edit.Disposition);
+            var proof = edit.Value is null ? null : CredentialIdentity.Compute(instance, connection, child, edit.Value);
+            return new { edit.Field, edit.ExpectedRevision, edit.Disposition, Proof = proof };
+        }).ToArray();
+        return new(id, subject, Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(new { request, fields }, null))), kind);
     }
 
-    private void PublishRecovery()
+    private void ApplySecrets(SqliteConnection connection, SqliteTransaction transaction, Guid operation, Guid task,
+        NotificationConfigDocument current, IReadOnlyList<NotificationSecretEdit> edits, bool deleting)
     {
-        try
+        var files = new SecretPayloadFiles(instance, new());
+        var saved = SecretFieldRows.ReadNotificationFields(connection, transaction, instance.InstanceId, task);
+        foreach (var field in Enum.GetValues<NotificationSecretField>())
         {
-            new RecoveryCoordinator(new OperationRecoveryStore(_database),
-                new OperationStateRecoveryEvidence(_instance, new(_instance, _contracts), _database), _index, null).VerifyAndPublish();
+            var edit = edits.SingleOrDefault(item => item.Field == field);
+            var before = saved.GetValueOrDefault(field) ?? new(0, null);
+            current.RequireSecret(task, field, before.SecretId);
+            if (edit is not null && edit.ExpectedRevision != before.Revision) throw new InvalidOperationException("secret_revision_conflict");
+            if (edit is null && !deleting || edit?.Disposition == SecretDisposition.Keep) continue;
+            var disposition = deleting ? SecretDisposition.Clear : edit!.Disposition;
+            var key = SecretFieldKey.NotificationTask(instance.InstanceId, task, field);
+            var child = SecretFieldStore.Identity(ChildId(operation, field), key, before.Revision, disposition);
+            using var staged = edit?.Value is { } value ? files.WriteCandidate(key, value) : null;
+            if (staged is not null) observer?.Reached(SecretPreparationPoint.CiphertextFlushed, child.OperationId);
+            var next = SecretMutationPolicy.Apply(before, before.Revision, disposition, staged?.Identity.SecretId);
+            if (!OperationRows.Accept(connection, transaction, child, DateTimeOffset.UtcNow).IsNew) throw new OperationConflictException();
+            var proof = edit?.Value is { } material ? CredentialIdentity.Compute(instance, connection, child, material, transaction) : null;
+            SecretFieldStore.WriteResult(connection, transaction, child, key, next, null, staged is not null, proof);
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-        { _index.BlockUnknown("notification_publication_reconciliation_required"); }
     }
+
+    private static NotificationTaskCatalog? ReadReplay(SqliteConnection connection, SqliteTransaction? transaction, OperationIdentity operation)
+    {
+        if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT receipt_json FROM operation_deduplication WHERE operation_id=$0;", operation.OperationId.ToString("D"));
+        return command.ExecuteScalar() is string json
+            ? (JsonSerializer.Deserialize<CatalogResult>(json, RuntimeDocumentFile.Json) ??
+                throw new IOException("notification_original_result_missing")).Catalog
+            : throw new IOException("notification_original_result_missing");
+    }
+
+    private static Guid ChildId(Guid id, NotificationSecretField field) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"notification-secret/{id:D}/{NotificationSecretFields.Name(field)}")).AsSpan(0, 16));
 }

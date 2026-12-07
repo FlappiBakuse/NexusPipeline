@@ -99,7 +99,7 @@ public sealed class InstalledPortFactory
                     secretService: _dependencies.Secrets, observer: null), secrets, manifest.ExtensionId,
                 manifest.Permissions.FileAccess?.Contains("instance-data", StringComparer.Ordinal) == true, effects),
             new InstalledNotificationTargets(consumption,
-                new NotificationCatalogService(_instance, _database, _lease, _resources, _recovery, _contracts, null),
+                new NotificationCatalogService(_instance, _database, _lease, _resources, null),
                 manifest.Capabilities.Contains("notification.submit", StringComparer.Ordinal)),
             _dependencies.Scheduling is null ? null : new InstalledWorkTasks(consumption, _dependencies.Scheduling, scope, _lease,
                 manifest.Capabilities.Contains("schedule.register", StringComparer.Ordinal)),

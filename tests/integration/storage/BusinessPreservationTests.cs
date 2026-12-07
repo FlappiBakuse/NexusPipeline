@@ -152,7 +152,7 @@ public sealed class BusinessPreservationTests
             $"JOIN main.configuration_run_sessions s ON s.session_id=r.session_id WHERE s.parent_journal_id='{state.Journal.JournalId:D}' " +
             "AND s.primary_job_name=j.job_name AND s.invocation_ordinal BETWEEN 1 AND 3"));
         Assert.Equal(3, fixture.Base.Count("configuration_run_sessions"));
-        Assert.Equal(0, fixture.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Base.Count("pending_retries"));
         Assert.Equal(original, File.ReadAllBytes(fixture.Source.Configuration));
         new LogCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
         var logs = new ExecutionLogReader(fixture.Source.Instance, fixture.Source.Database, new());

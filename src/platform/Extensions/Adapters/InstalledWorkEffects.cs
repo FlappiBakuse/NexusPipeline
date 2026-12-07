@@ -72,7 +72,7 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
             var saved = WorkEffectRows.Find(connection, transaction, effectKey, "", "");
             if (saved is not null) return saved;
             var created = new WorkEffectClaim(Guid.NewGuid(), effectKey, null, "", "", owner);
-            WorkEffectRows.Insert(connection, transaction, created); _ = WorkEffectEpochs.Open(connection, transaction, created.Id, 1, owner); return created;
+            WorkEffectRows.Insert(connection, transaction, created); _ = WorkEffectRows.SetOwner(connection, transaction, created.Id, 1, owner); return created;
         }, false);
         var activity = ReadActivity(claim, owner, work, use, lifetime.Token);
         use.RequireCurrent(); return Bind(claim, work, key, secretId, status.Revision, activity.State, activity.Epoch, true);
@@ -90,7 +90,7 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var found = database.Write((connection, transaction) =>
         {
             use.RequireCurrent(); lifetime.Token.ThrowIfCancellationRequested();
-            var epoch = WorkEffectEpochs.Require(connection, transaction, parent.Claim.Id, parent.Epoch);
+            var epoch = WorkEffectRows.RequireOwner(connection, transaction, parent.Claim.Id, parent.Epoch);
             if (epoch.Closed is not null)
                 throw new UnauthorizedAccessException("work_effect_parent_completed");
             var saved = WorkEffectRows.Find(connection, transaction, parent.Claim.Key, roleId, serverId);
@@ -129,7 +129,7 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         {
             use.RequireCurrent(); lifetime.Token.ThrowIfCancellationRequested();
             var rootId = binding.Claim.ParentId ?? binding.Claim.Id;
-            var epoch = WorkEffectEpochs.Require(connection, transaction, rootId, binding.Epoch);
+            var epoch = WorkEffectRows.RequireOwner(connection, transaction, rootId, binding.Epoch);
             var claim = binding.Claim;
             if (binding.IsPersisted)
             { if (WorkEffectRows.Require(connection, transaction, claim.Id) != claim) throw WorkEffectRows.Invalid(); }
@@ -139,26 +139,26 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
                 var existing = WorkEffectRows.Find(connection, transaction, claim.Key, claim.RoleId, claim.ServerId);
                 if (existing is not null)
                 {
-                    if (existing.ParentId == claim.ParentId && WorkEffectRows.State(connection, transaction, existing.Id).Kind == "confirmed") return false;
+                    if (existing.ParentId == claim.ParentId && WorkEffectRows.State(connection, transaction, existing.Id) == "confirmed") return false;
                     throw new IOException("work_effect_role_changed");
                 }
                 WorkEffectRows.Insert(connection, transaction, claim);
             }
             var state = WorkEffectRows.State(connection, transaction, claim.Id);
-            if (kind == "submitted" && (epoch.Closed is not null || epoch.Owner.OperationId != work.OperationId || state.Kind != "acquired" || !Owns(claim, work)))
+            if (kind == "submitted" && (epoch.Closed is not null || epoch.Owner.OperationId != work.OperationId || state != "acquired" || !Owns(claim, work)))
                 throw new UnauthorizedAccessException("work_effect_submission_forbidden");
             if (complete)
             {
                 if (epoch.Closed is not null) return false;
                 var children = WorkEffectRows.Children(connection, transaction, claim.Id);
-                if (children.Count == 0 || children.Any(id => WorkEffectRows.State(connection, transaction, id).Kind != "confirmed"))
+                if (children.Count == 0 || children.Any(id => WorkEffectRows.State(connection, transaction, id) != "confirmed"))
                     throw new IOException("work_effect_roles_unconfirmed");
-                if (state.Kind != "confirmed") WorkEffectRows.Append(connection, transaction, claim.Id, Owner(work, binding.SecretId, binding.SecretRevision), kind, evidence);
-                WorkEffectEpochs.Close(connection, transaction, epoch, new(work.OperationId, work.FrozenInvocation.RunId, work.FrozenInvocation.AttemptId)); return true;
+                if (state != "confirmed") WorkEffectRows.SetState(connection, transaction, claim.Id, kind, evidence);
+                WorkEffectRows.CloseOwner(connection, transaction, epoch, new(work.OperationId, work.FrozenInvocation.RunId, work.FrozenInvocation.AttemptId)); return true;
             }
-            if (state.Kind == "confirmed") return false;
+            if (state == "confirmed") return false;
             if (epoch.Closed is not null) throw new UnauthorizedAccessException("work_effect_parent_completed");
-            WorkEffectRows.Append(connection, transaction, claim.Id, Owner(work, binding.SecretId, binding.SecretRevision), kind, evidence); return true;
+            WorkEffectRows.SetState(connection, transaction, claim.Id, kind, evidence); return true;
         }, false);
         use.RequireCurrent();
     }
@@ -169,16 +169,16 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var state = WorkEffectRows.State(connection, null, claim.Id);
         var owner = claim.Owner;
         var stopped = scheduling.ObserveEffectOwner(extensionId, owner.ProviderId, owner.TaskId, owner.OperationId, owner.RunId, owner.AttemptId, work, cancellation);
-        if (state.Kind == "confirmed") return WorkEffectState.Confirmed;
-        if (Owns(claim, work)) return state.Kind == "acquired" ? WorkEffectState.New : WorkEffectState.Unknown;
+        if (state == "confirmed") return WorkEffectState.Confirmed;
+        if (Owns(claim, work)) return state == "acquired" ? WorkEffectState.New : WorkEffectState.Unknown;
         return stopped ? WorkEffectState.Unknown : WorkEffectState.Busy;
     }
 
     private (long Epoch, WorkEffectState State) ReadActivity(WorkEffectClaim claim, WorkEffectOwner owner, IInstalledWork work,
         InstalledExtensionConsumption.Use use, CancellationToken cancellation)
     {
-        WorkEffectEpoch epoch;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true)) epoch = WorkEffectEpochs.Latest(connection, null, claim.Id);
+        WorkClaimOwnership epoch;
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true)) epoch = WorkEffectRows.ReadOwner(connection, null, claim.Id);
         if (epoch.Closed?.OperationId == work.OperationId) return (epoch.Ordinal, WorkEffectState.Confirmed);
         if (epoch.Closed is null && epoch.Owner.OperationId == work.OperationId) return (epoch.Ordinal, WorkEffectState.New);
         var operation = epoch.Closed?.OperationId ?? epoch.Owner.OperationId;
@@ -189,8 +189,8 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var next = database.Write((connection, transaction) =>
         {
             use.RequireCurrent(); cancellation.ThrowIfCancellationRequested();
-            if (WorkEffectEpochs.Latest(connection, transaction, claim.Id) != epoch) throw new IOException("work_effect_epoch_changed");
-            return WorkEffectEpochs.Open(connection, transaction, claim.Id, epoch.Ordinal + 1, owner);
+            if (WorkEffectRows.ReadOwner(connection, transaction, claim.Id) != epoch) throw new IOException("work_effect_epoch_changed");
+            return WorkEffectRows.SetOwner(connection, transaction, claim.Id, epoch.Ordinal + 1, owner);
         }, false);
         return (next.Ordinal, WorkEffectState.New);
     }

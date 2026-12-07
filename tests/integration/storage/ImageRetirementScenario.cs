@@ -49,7 +49,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
     {
         var source = fixture.Source; var task = Guid.NewGuid();
         var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, new(), null);
+            fixture.Base.Resources, null);
         using var url = new SecretValue(sink.AbsoluteUri);
         await catalog.SaveAsync(Guid.NewGuid(), "local:image-retirement", 0, task, 0,
             new("image retirement", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {

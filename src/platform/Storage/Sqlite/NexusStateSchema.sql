@@ -164,52 +164,30 @@ CREATE INDEX secret_operation_result ON operation_deduplication(json_extract(rec
     WHERE json_valid(receipt_json) AND json_extract(receipt_json,'$.kind')='secret.change';
 
 CREATE TABLE notification_deliveries (
-    operation_id TEXT PRIMARY KEY CHECK (length(operation_id)=36),
-    acceptance_id TEXT NOT NULL CHECK (length(acceptance_id)=36),
-    source_attempt_id TEXT,
-    source_operation_id TEXT,
-    task_id TEXT NOT NULL CHECK (length(task_id)=36),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK (length(sha256)=64),
-    document_json BLOB NOT NULL CHECK (length(document_json) BETWEEN 1 AND 2097152),
-    state TEXT NOT NULL CHECK (state IN ('Pending', 'Sending', 'Sent', 'Failed', 'Unknown', 'Skipped')),
+    operation_id TEXT PRIMARY KEY,
+    source_operation_id TEXT NOT NULL REFERENCES operations(operation_id),
+    run_id TEXT,
+    task_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('Pending','Sending','Succeeded','Failed','Unknown')),
+    payload_json TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0),
+    next_attempt_at INTEGER,
     updated_at TEXT NOT NULL,
-    next_attempt_at_utc_ticks INTEGER NOT NULL DEFAULT 1 CHECK(next_attempt_at_utc_ticks>0),
-    queued_json TEXT,
-    sending_json TEXT,
-    terminal_json TEXT,
-    receipt_json TEXT,
-    FOREIGN KEY(source_attempt_id) REFERENCES attempt_receipts(attempt_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
+    last_error TEXT,
+    protocol_status INTEGER,
+    CHECK(status!='Pending' OR next_attempt_at IS NOT NULL)
 ) STRICT;
-CREATE INDEX ix_notification_deliveries_acceptance ON notification_deliveries(acceptance_id);
-CREATE UNIQUE INDEX ix_notification_deliveries_document ON notification_deliveries(sha256);
-CREATE INDEX notification_delivery_state ON notification_deliveries(state,operation_id);
-CREATE INDEX notification_delivery_due ON notification_deliveries(next_attempt_at_utc_ticks,operation_id) WHERE state='Pending';
-CREATE INDEX IF NOT EXISTS notification_deliveries_terminal_summary
-    ON notification_deliveries(updated_at,task_id,state,operation_id) WHERE state IN ('Sent','Failed');
-CREATE INDEX notification_delivery_source ON notification_deliveries(source_operation_id,state,operation_id);
-CREATE TABLE notification_task_ids (task_id TEXT PRIMARY KEY CHECK (length(task_id)=36)) STRICT;
-CREATE TABLE notification_config_publication (
-    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
-    publication_id TEXT NOT NULL
+CREATE INDEX notification_deliveries_due ON notification_deliveries(next_attempt_at,operation_id) WHERE status='Pending';
+CREATE INDEX notification_deliveries_terminal_summary
+    ON notification_deliveries(updated_at,task_id,status,operation_id) WHERE status IN ('Succeeded','Failed');
+CREATE INDEX notification_deliveries_run ON notification_deliveries(run_id,status) WHERE run_id IS NOT NULL;
+
+CREATE TABLE notification_test_results (
+    operation_id TEXT PRIMARY KEY REFERENCES operations(operation_id),
+    subject_id TEXT NOT NULL,
+    delivery_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id)
 ) STRICT;
-CREATE TABLE notification_inputs (
-    sha256 TEXT PRIMARY KEY CHECK (length(sha256)=64),
-    content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 2097152)
-) STRICT;
-CREATE TABLE schedule_watermarks (
-    schedule_id TEXT PRIMARY KEY,
-    last_minute_utc INTEGER NOT NULL
-) STRICT;
-CREATE TABLE pending_retries (
-    retry_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL,
-    due_at TEXT NOT NULL,
-    request_json TEXT NOT NULL
-) STRICT;
-CREATE INDEX pending_retries_due ON pending_retries (due_at);
+
 CREATE TABLE active_backups (
     run_id TEXT PRIMARY KEY,
     backup_complete INTEGER NOT NULL CHECK (backup_complete IN (0, 1)),
@@ -275,110 +253,6 @@ CREATE TABLE secret_document_publications (
     receipt_json TEXT NOT NULL,
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-
--- Accepted notification origins and immutable reference membership.
-CREATE TABLE notification_delivery_secrets (
-    operation_id TEXT NOT NULL REFERENCES notification_deliveries(operation_id),
-    field TEXT NOT NULL CHECK(field IN ('webhook-url','webhook-secret','feishu-app-secret','slack-bot-token','smtp-password')),
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
-    secret_id TEXT,
-    PRIMARY KEY(operation_id,field),
-    FOREIGN KEY(secret_id) REFERENCES secret_payloads(secret_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_delivery_assets (
-    operation_id TEXT PRIMARY KEY REFERENCES notification_deliveries(operation_id),
-    run_id TEXT NOT NULL,
-    digest TEXT NOT NULL,
-    kind INTEGER NOT NULL CHECK(kind=0),
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 0 AND 1073741824)) STRICT;
-
-CREATE TABLE notification_receipt_sources (
-    operation_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL UNIQUE,
-    attempt_id TEXT NOT NULL UNIQUE,
-    route_count INTEGER NOT NULL CHECK(route_count BETWEEN 0 AND 4096),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
-    FOREIGN KEY(attempt_id) REFERENCES attempt_receipts(attempt_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(run_id) REFERENCES run_records(run_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_receipt_progress (
-    operation_id TEXT PRIMARY KEY REFERENCES notification_receipt_sources(operation_id),
-    next_ordinal INTEGER NOT NULL CHECK(next_ordinal BETWEEN 0 AND 4096),
-    route_count INTEGER NOT NULL CHECK(route_count BETWEEN 0 AND 4096),
-    CHECK(next_ordinal<=route_count)) STRICT;
-
-CREATE INDEX ix_notification_receipt_pending ON notification_receipt_progress(operation_id) WHERE next_ordinal<route_count;
-
-CREATE TABLE notification_receipt_secrets (
-    operation_id TEXT NOT NULL REFERENCES notification_receipt_sources(operation_id),
-    task_id TEXT NOT NULL CHECK(length(task_id)=36),
-    field TEXT NOT NULL CHECK(field IN ('webhook-url','webhook-secret','feishu-app-secret','slack-bot-token','smtp-password')),
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
-    secret_id TEXT,
-    PRIMARY KEY(operation_id,task_id,field),
-    FOREIGN KEY(secret_id) REFERENCES secret_payloads(secret_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_receipt_routes (
-    operation_id TEXT NOT NULL REFERENCES notification_receipt_sources(operation_id),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 4095),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
-    PRIMARY KEY(operation_id,ordinal)) STRICT;
-
-CREATE TABLE notification_receipt_deliveries (
-    operation_id TEXT NOT NULL,
-    route_ordinal INTEGER NOT NULL,
-    delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id),
-    PRIMARY KEY(operation_id,route_ordinal,delivery_operation_id),
-    FOREIGN KEY(operation_id,route_ordinal) REFERENCES notification_receipt_routes(operation_id,ordinal)) STRICT;
-
-CREATE TABLE notification_saved_tests (
-    operation_id TEXT PRIMARY KEY,
-    delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_scheduled_sources(
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    occurrence_id TEXT NOT NULL UNIQUE,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL,
-    FOREIGN KEY(occurrence_id) REFERENCES scheduled_provider_occurrences(occurrence_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_scheduled_deliveries(
-    operation_id TEXT NOT NULL REFERENCES notification_scheduled_sources(operation_id),
-    task_id TEXT NOT NULL,
-    delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY(operation_id,task_id)) STRICT;
-
-CREATE TABLE notification_manual_sources (
-    operation_id TEXT PRIMARY KEY,
-    invocation_operation_id TEXT NOT NULL UNIQUE,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
-    FOREIGN KEY(invocation_operation_id) REFERENCES manual_work_runs(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE notification_manual_deliveries (
-    operation_id TEXT NOT NULL REFERENCES notification_manual_sources(operation_id),
-    task_id TEXT NOT NULL,
-    delivery_operation_id TEXT NOT NULL UNIQUE REFERENCES notification_deliveries(operation_id) DEFERRABLE INITIALLY DEFERRED,
-    PRIMARY KEY(operation_id,task_id)) STRICT;
 
 CREATE TABLE operations (
     operation_id TEXT PRIMARY KEY NOT NULL CHECK(length(operation_id) = 36),
@@ -586,43 +460,21 @@ CREATE TABLE execution_provider_launcher_ended (
     PRIMARY KEY(journal_id,launcher_id),
     FOREIGN KEY(journal_id,launcher_id) REFERENCES execution_provider_launcher_roots(journal_id,launcher_id)) STRICT;
 
-CREATE TABLE scheduling_watermark (
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-    revision INTEGER NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
-    highest_utc_minute INTEGER CHECK(highest_utc_minute IS NULL OR highest_utc_minute>=0)) STRICT;
-
-CREATE TABLE schedule_minute_claims (
-    operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
-    document_json TEXT NOT NULL CHECK(length(document_json) BETWEEN 2 AND 2097152),
-    occurrence_count INTEGER NOT NULL CHECK(occurrence_count BETWEEN 0 AND 4096),
-    watermark_revision INTEGER UNIQUE NOT NULL CHECK(watermark_revision BETWEEN 0 AND 9007199254740991),
-    utc_minute INTEGER UNIQUE NOT NULL CHECK(utc_minute>=0)) STRICT;
-
-CREATE TABLE scheduled_occurrences (
-    occurrence_id TEXT PRIMARY KEY NOT NULL CHECK(length(occurrence_id)=36),
-    run_id TEXT UNIQUE NOT NULL CHECK(length(run_id)=36),
-    start_operation_id TEXT UNIQUE NOT NULL CHECK(length(start_operation_id)=36),
-    schedule_id TEXT NOT NULL CHECK(length(schedule_id)=36),
-    local_date TEXT NOT NULL CHECK(length(local_date)=10),
-    local_minute INTEGER NOT NULL CHECK(local_minute BETWEEN 0 AND 1439),
-    trigger_utc_minute INTEGER NOT NULL CHECK(trigger_utc_minute>=0),
-    first_operation_id TEXT NOT NULL REFERENCES schedule_minute_claims(operation_id),
-    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4095),
-    UNIQUE(schedule_id,local_date,local_minute),
-    UNIQUE(first_operation_id,position)) STRICT;
-
-CREATE TABLE scheduled_occurrences_waiting (
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_occurrences(occurrence_id) ON DELETE CASCADE,
-    trigger_utc_minute INTEGER NOT NULL CHECK(trigger_utc_minute>=0)
+CREATE TABLE schedule_state (
+    occurrence_id TEXT PRIMARY KEY,
+    minute_id TEXT REFERENCES schedule_state(occurrence_id),
+    utc_minute INTEGER NOT NULL,
+    revision INTEGER UNIQUE,
+    settings_revision INTEGER NOT NULL,
+    document_json TEXT NOT NULL,
+    run_id TEXT UNIQUE,
+    start_operation_id TEXT UNIQUE,
+    waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0,1)),
+    reason_code TEXT,
+    CHECK((minute_id IS NULL AND revision IS NOT NULL AND run_id IS NULL AND start_operation_id IS NULL AND waiting=0)
+        OR (minute_id IS NOT NULL AND revision IS NULL AND run_id IS NOT NULL AND start_operation_id IS NOT NULL))
 ) STRICT;
-CREATE INDEX scheduled_occurrences_waiting_order ON scheduled_occurrences_waiting(trigger_utc_minute,occurrence_id);
-
-CREATE TABLE schedule_minute_occurrences (
-    operation_id TEXT NOT NULL REFERENCES schedule_minute_claims(operation_id),
-    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4095),
-    occurrence_id TEXT NOT NULL REFERENCES scheduled_occurrences(occurrence_id),
-    PRIMARY KEY(operation_id,position),
-    UNIQUE(operation_id,occurrence_id)) STRICT;
+CREATE INDEX schedule_state_waiting ON schedule_state(utc_minute,occurrence_id) WHERE waiting=1;
 
 CREATE TABLE execution_run_budget_states (
     run_id TEXT PRIMARY KEY NOT NULL CHECK(length(run_id)=36),
@@ -637,11 +489,6 @@ CREATE TABLE execution_run_budget_observations (
     journal_id TEXT REFERENCES operation_journals(journal_id),
     UNIQUE(run_id,ordinal)) STRICT;
 
-CREATE TABLE schedule_occurrence_outcomes (
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_occurrences(occurrence_id),
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    reason_code TEXT NOT NULL CHECK(reason_code IN ('schedule_source_unavailable','schedule_source_cancelled','schedule_budget_continuity_unknown'))) STRICT;
-
 CREATE TABLE execution_start_sources (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
     subject_id TEXT NOT NULL CHECK(length(subject_id) BETWEEN 1 AND 256),
@@ -655,7 +502,7 @@ CREATE TABLE execution_start_sources (
 
 CREATE INDEX execution_start_sources_run ON execution_start_sources(run_id,operation_id);
 
-CREATE TABLE execution_retry_intents (
+CREATE TABLE pending_retries (
     operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations(operation_id),
     run_id TEXT NOT NULL CHECK(length(run_id)=36),
     previous_attempt_id TEXT NOT NULL UNIQUE,
@@ -665,31 +512,28 @@ CREATE TABLE execution_retry_intents (
     next_journal_id TEXT NOT NULL UNIQUE CHECK(length(next_journal_id)=36),
     next_ordinal INTEGER NOT NULL CHECK(next_ordinal BETWEEN 2 AND 99),
     document_json TEXT NOT NULL CHECK(length(document_json) BETWEEN 2 AND 2097152),
+    due_at TEXT GENERATED ALWAYS AS (json_extract(document_json,'$.frozen.notBefore')) STORED,
+    outcome_operation_id TEXT UNIQUE REFERENCES operations(operation_id),
+    reason_code TEXT CHECK(reason_code IN ('retry_budget_unknown','retry_budget_exhausted','retry_sources_unavailable','retry_authority_revoked','retry_run_cancelled')),
+    CHECK((outcome_operation_id IS NULL)=(reason_code IS NULL)),
     UNIQUE(run_id,next_ordinal),
     FOREIGN KEY(previous_attempt_id) REFERENCES attempt_receipts(attempt_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE execution_retry_outcomes (
-    retry_operation_id TEXT PRIMARY KEY NOT NULL REFERENCES execution_retry_intents(operation_id),
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    reason_code TEXT NOT NULL CHECK(reason_code IN ('retry_budget_unknown','retry_budget_exhausted','retry_sources_unavailable','retry_authority_revoked','retry_run_cancelled'))) STRICT;
+CREATE INDEX pending_retries_due ON pending_retries(due_at,run_id,next_ordinal) WHERE outcome_operation_id IS NULL;
 
-CREATE TABLE startup_queue_batches (
-    generation TEXT PRIMARY KEY CHECK(length(generation)=36),
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    document_json TEXT NOT NULL CHECK(length(document_json) BETWEEN 1 AND 2097152)) STRICT;
-
-CREATE TABLE startup_queue_occurrences (
-    occurrence_id TEXT PRIMARY KEY CHECK(length(occurrence_id)=36),
-    generation TEXT NOT NULL REFERENCES startup_queue_batches(generation),
-    queue_id TEXT NOT NULL CHECK(length(queue_id)=36),
-    run_id TEXT NOT NULL UNIQUE CHECK(length(run_id)=36),
-    start_operation_id TEXT NOT NULL UNIQUE CHECK(length(start_operation_id)=36),
-    UNIQUE(generation,queue_id)) STRICT;
-
-CREATE TABLE startup_queue_outcomes (
-    occurrence_id TEXT PRIMARY KEY REFERENCES startup_queue_occurrences(occurrence_id),
-    reason_code TEXT NOT NULL CHECK(reason_code IN ('startup_owner_restarted','schedule_definition_changed','schedule_definition_deleted','schedule_settings_changed','schedule_inputs_unavailable','schedule_budget_continuity_unknown'))) STRICT;
+CREATE TABLE startup_queue (
+    occurrence_id TEXT PRIMARY KEY,
+    generation TEXT REFERENCES startup_queue(occurrence_id),
+    queue_id TEXT,
+    run_id TEXT UNIQUE,
+    start_operation_id TEXT UNIQUE,
+    reason_code TEXT,
+    document_json TEXT,
+    UNIQUE(generation,queue_id),
+    CHECK((generation IS NULL AND document_json IS NOT NULL AND queue_id IS NULL)
+        OR (generation IS NOT NULL AND document_json IS NULL AND queue_id IS NOT NULL))
+) STRICT;
 
 CREATE TABLE completion_candidates (
     run_id TEXT PRIMARY KEY CHECK(length(run_id)=36),
@@ -725,45 +569,35 @@ CREATE TABLE completion_action_transitions (
     snapshot_json TEXT NOT NULL CHECK(length(snapshot_json) BETWEEN 1 AND 2097152),
     PRIMARY KEY(operation_id,ordinal)) STRICT;
 
-CREATE TABLE scheduled_provider_occurrences(
-    occurrence_id TEXT PRIMARY KEY NOT NULL,
-    operation_id TEXT NOT NULL UNIQUE REFERENCES operations(operation_id),
-    minute_operation_id TEXT NOT NULL REFERENCES schedule_minute_claims(operation_id),
+CREATE TABLE plugin_work_runs (
+    run_key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('scheduled','manual','effect','identity')),
+    operation_id TEXT UNIQUE REFERENCES operations(operation_id),
+    minute_id TEXT REFERENCES schedule_state(occurrence_id),
     extension_id TEXT NOT NULL,
-    provider_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    local_date TEXT NOT NULL,
-    local_minute INTEGER NOT NULL CHECK(local_minute BETWEEN 0 AND 1439),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL,
-    UNIQUE(extension_id,provider_id,task_id,local_date,local_minute)) STRICT;
-
-CREATE INDEX scheduled_provider_order ON scheduled_provider_occurrences(minute_operation_id,occurrence_id);
-
-CREATE TABLE scheduled_provider_begin(
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_provider_occurrences(occurrence_id),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL) STRICT;
-
-CREATE TABLE scheduled_provider_close(
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_provider_occurrences(occurrence_id),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL) STRICT;
-
-CREATE TABLE scheduled_provider_result(
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_provider_occurrences(occurrence_id),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 2097152),
-    sha256 TEXT NOT NULL) STRICT;
-
-CREATE TABLE scheduled_provider_pending(
-    occurrence_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_provider_occurrences(occurrence_id),
-    trigger_utc_minute INTEGER NOT NULL CHECK(trigger_utc_minute>=0)) STRICT;
-
-CREATE INDEX scheduled_provider_pending_order ON scheduled_provider_pending(trigger_utc_minute,occurrence_id);
+    provider_id TEXT,
+    task_id TEXT,
+    local_date TEXT,
+    local_minute INTEGER,
+    relative_path TEXT,
+    size_bytes INTEGER,
+    sha256 TEXT,
+    begin_json TEXT,
+    close_json TEXT,
+    result_json TEXT,
+    payload_json TEXT,
+    effect_key TEXT UNIQUE,
+    parent_key TEXT REFERENCES plugin_work_runs(run_key),
+    effect_status TEXT CHECK(effect_status IN ('acquired','submitted','confirmed')),
+    owner_json TEXT,
+    evidence_code TEXT,
+    UNIQUE(extension_id,provider_id,task_id,local_date,local_minute),
+    CHECK((kind IN ('scheduled','manual') AND operation_id IS NOT NULL AND relative_path IS NOT NULL AND size_bytes IS NOT NULL AND sha256 IS NOT NULL)
+        OR (kind IN ('effect','identity') AND operation_id IS NULL AND payload_json IS NOT NULL))
+) STRICT;
+CREATE INDEX plugin_work_tasks ON plugin_work_runs(kind,extension_id,provider_id,task_id);
+CREATE INDEX plugin_work_pending ON plugin_work_runs(kind,operation_id) WHERE result_json IS NULL AND operation_id IS NOT NULL;
+CREATE INDEX plugin_work_children ON plugin_work_runs(parent_key) WHERE parent_key IS NOT NULL;
 
 CREATE TABLE operation_state_children (
     journal_id TEXT PRIMARY KEY NOT NULL REFERENCES operation_journals(journal_id) ON DELETE CASCADE,
@@ -772,114 +606,10 @@ CREATE TABLE operation_state_children (
 ) STRICT;
 CREATE INDEX operation_state_children_parent ON operation_state_children(parent_id,journal_id);
 
-CREATE TABLE manual_work_runs (
-    operation_id TEXT PRIMARY KEY REFERENCES operations(operation_id),
-    extension_id TEXT NOT NULL,
-    provider_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64)) STRICT;
-
-CREATE TABLE manual_work_begin (
-    operation_id TEXT PRIMARY KEY REFERENCES manual_work_runs(operation_id),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64)) STRICT;
-
-CREATE TABLE manual_work_pending (
-    operation_id TEXT PRIMARY KEY NOT NULL REFERENCES manual_work_runs(operation_id) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE manual_work_result (
-    operation_id TEXT PRIMARY KEY REFERENCES manual_work_runs(operation_id),
-    relative_path TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576),
-    sha256 TEXT NOT NULL CHECK(length(sha256)=64)) STRICT;
-
-CREATE INDEX manual_work_tasks ON manual_work_runs(extension_id,provider_id,task_id);
-
-CREATE TABLE work_identity_versions (
-    extension_id TEXT NOT NULL,
-    field TEXT NOT NULL,
-    identity_version TEXT NOT NULL,
-    PRIMARY KEY(extension_id,field)) STRICT;
-
-CREATE TABLE work_effect_claims (
-    claim_id TEXT PRIMARY KEY,
-    extension_id TEXT NOT NULL,
-    field TEXT NOT NULL,
-    activity_id TEXT NOT NULL,
-    local_date TEXT NOT NULL,
-    family_sha256 TEXT NOT NULL CHECK(length(family_sha256)=64),
-    parent_id TEXT REFERENCES work_effect_claims(claim_id),
-    role_id TEXT NOT NULL,
-    server_id TEXT NOT NULL,
-    operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    provider_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    attempt_id TEXT NOT NULL,
-    secret_id TEXT NOT NULL,
-    secret_revision INTEGER NOT NULL CHECK(secret_revision>0),
-    UNIQUE(extension_id,field,activity_id,local_date,family_sha256,role_id,server_id),
-    CHECK((parent_id IS NULL AND role_id='' AND server_id='') OR (parent_id IS NOT NULL AND role_id<>''))) STRICT;
-
-CREATE TABLE work_effect_events (
-    claim_id TEXT NOT NULL REFERENCES work_effect_claims(claim_id),
-    sequence INTEGER NOT NULL CHECK(sequence>0),
-    operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    run_id TEXT NOT NULL,
-    attempt_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('acquired','submitted','confirmed')),
-    evidence_code TEXT,
-    PRIMARY KEY(claim_id,sequence),
-    CHECK((kind='confirmed' AND evidence_code IS NOT NULL) OR (kind<>'confirmed' AND evidence_code IS NULL))) STRICT;
-
-CREATE INDEX work_effect_children ON work_effect_claims(parent_id);
-
-CREATE TABLE work_effect_rotations (
-    claim_id TEXT NOT NULL REFERENCES work_effect_claims(claim_id),
-    operation_id TEXT NOT NULL,
-    source_operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    run_id TEXT NOT NULL,
-    attempt_id TEXT NOT NULL,
-    before_secret_id TEXT NOT NULL,
-    before_revision INTEGER NOT NULL CHECK(before_revision>0),
-    after_secret_id TEXT NOT NULL,
-    after_revision INTEGER NOT NULL CHECK(after_revision=before_revision+1),
-    PRIMARY KEY(claim_id,operation_id),
-    CHECK(before_secret_id<>after_secret_id),
-    FOREIGN KEY(operation_id) REFERENCES secret_document_publications(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE work_effect_epochs (
-    claim_id TEXT NOT NULL REFERENCES work_effect_claims(claim_id),
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 1 AND 4096),
-    operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    provider_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    attempt_id TEXT NOT NULL,
-    secret_id TEXT NOT NULL,
-    secret_revision INTEGER NOT NULL CHECK(secret_revision>0),
-    PRIMARY KEY(claim_id,ordinal),
-    UNIQUE(claim_id,operation_id)) STRICT;
-
-CREATE TABLE work_effect_epoch_results (
-    claim_id TEXT NOT NULL,
-    ordinal INTEGER NOT NULL,
-    operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    run_id TEXT NOT NULL,
-    attempt_id TEXT NOT NULL,
-    PRIMARY KEY(claim_id,ordinal),
-    FOREIGN KEY(claim_id,ordinal) REFERENCES work_effect_epochs(claim_id,ordinal)) STRICT;
-
 CREATE INDEX execution_target_roots_step ON execution_target_job_roots(journal_id,step_id);
 
 INSERT INTO "recovery_index_state" VALUES(1,0,1);
 
-INSERT INTO "scheduling_watermark" VALUES(1,0,NULL);
 
 CREATE TABLE automation_catalog_state (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),

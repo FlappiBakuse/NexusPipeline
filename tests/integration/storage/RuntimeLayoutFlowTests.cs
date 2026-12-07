@@ -123,7 +123,7 @@ public sealed class RuntimeLayoutFlowTests
     private static async Task SaveTask(AndroidRuntimeFixture fixture, Uri address, Guid task)
     {
         var source = fixture.Source;
-        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new(), null);
+        var catalog = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Base.Resources, null);
         using var url = new SecretValue(new Uri(address, "hook").AbsoluteUri);
         await catalog.SaveAsync(Guid.NewGuid(), "local:runtime-layout", 0, task, 0,
             new("Runtime flow", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with
@@ -151,9 +151,10 @@ public sealed class RuntimeLayoutFlowTests
         Assert.True(File.Exists(fixture.Marker + ".pre"));
         Assert.True(File.Exists(fixture.Marker + ".main"));
         Assert.True(File.Exists(fixture.Marker + ".post"));
-        var finality = new ExecutionRunFinality(source.Instance, source.Database, new());
-        new ExecutionRecordProjection(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
-        new ExecutionNotificationRegistration(source.Instance, source.Database, new(), source.Lease, finality).OnCommitted(receipt);
+        await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
+            fixture.Base.Resources, new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
+            NotificationWebhookEndpoints.LocalSink(sink.Address), TimeProvider.System);
+        runtime.OnCommitted(receipt);
         var directory = RunFileLocation.FromJournal(source.Instance, source.Database, new(), accepted.JournalId)!.Directory;
         Assert.True(File.Exists(Path.Combine(directory, "run.json")));
         Assert.NotEmpty(Directory.GetFiles(directory, "*.log"));
@@ -161,18 +162,7 @@ public sealed class RuntimeLayoutFlowTests
         var image = Assert.Single(RunImageIndex.Read(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId));
         Assert.EndsWith(".png", image.RelativePath);
         Assert.True(File.Exists(RunImageIndex.PathFor(source.Instance, image.RelativePath!)));
-        BlobReference reference;
-        using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
-        using (var transaction = DatabaseConnections.BeginRead(connection))
-            reference = Assert.IsType<BlobReference>(NotificationReceiptRows.Find(connection, transaction, receipt.Facts.AttemptId));
-        Assert.Equal(1, new NotificationDeliveryService(source.Instance, source.Database, new(), source.Lease).MaterializePending(64));
-        await using var sender = new NotificationSender(source.Instance, source.Database, new(), source.Lease,
-            new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()),
-            NotificationWebhookEndpoints.LocalSink(sink.Address), null);
-        var delivery = Assert.Single(sender.ReadQueuedForSource(reference, default, 4));
-        var saved = new NotificationDeliveryCodec(source.Instance).Read(delivery);
-        using var root = fixture.Base.Resources.TryAcquire(saved.Document.OperationId, NotificationSender.Claims).Lease;
-        Assert.NotNull(root);
-        Assert.Equal(NotificationDeliveryState.Succeeded, await sender.SendOwnedAsync(root, fixture.Base.Resources, delivery, default, null));
+        Assert.True((await runtime.RunPassAsync(default)).Progress);
+        Assert.Single(sink.Requests);
     }
 }

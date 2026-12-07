@@ -193,21 +193,19 @@ internal sealed partial class DebugSimulationData
             var task = notifications.Tasks[_random.Next(notifications.Tasks.Length)];
             var at = EndTime(day, _random.Next(8 * 60, 23 * 60)).ToString("O", CultureInfo.InvariantCulture);
             var failed = _random.Next(100) < (day is 2 or 3 ? 23 : 8);
-            return (Id: Id(18, index).ToString("D"), TaskId: task.Id, At: at, State: failed ? "Failed" : "Sent");
+            return (Id: Id(18, index).ToString("D"), TaskId: task.Id, At: at, State: failed ? "Failed" : "Succeeded");
         });
         foreach (var batch in deliveries.Chunk(256))
             database.Write((connection, transaction) =>
             {
                 foreach (var (id, task, at, state) in batch)
                 {
-                    var document = RuntimeDocumentFile.Encode(new { operationId = id, taskId = task, synthetic = true });
-                    var digest = Convert.ToHexStringLower(SHA256.HashData(document));
                     DatabaseConnections.Execute(connection, transaction, "INSERT INTO operations VALUES($0,'debug:fixture',$1,'notification.delivery','completed',$2,NULL);",
-                        id, digest, at);
+                        id, new string('0', 64), at);
                     DatabaseConnections.Execute(connection, transaction, """
-                        INSERT INTO notification_deliveries(operation_id,acceptance_id,task_id,relative_path,size_bytes,sha256,document_json,state,updated_at)
-                        VALUES($0,$0,$1,$2,$3,$4,$5,$6,$7);
-                        """, id, task.ToString("D"), $"blobs/plans/{digest}.json", document.Length, digest, document, state, at);
+                        INSERT INTO notification_deliveries(operation_id,source_operation_id,task_id,payload_json,status,updated_at)
+                        VALUES($0,$0,$1,'{}',$2,$3);
+                        """, id, task.ToString("D"), state, at);
                 }
                 return 0;
             }, durable: false);

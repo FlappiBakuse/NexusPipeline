@@ -86,7 +86,7 @@ public sealed class RetryHooksTests
         Assert.Equal("preHook", inherited.Role); Assert.Equal(1, inherited.Source!.InvocationOrdinal);
         Assert.Equal(original, inherited.Source.Result); Assert.Equal(receipt.JournalId, inherited.Source.JournalId);
         Assert.DoesNotContain(state.Jobs, job => job.Role == "preHook");
-        Assert.Equal(0, provider.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, provider.Base.Count("pending_retries"));
         Assert.Equal(2, File.ReadAllLines(provider.Marker + ".attempts").Length);
         Assert.Single(Directory.GetFiles(provider.Marker + ".effects"));
         Assert.True(new ExecutionRunFinality(provider.Source.Instance, provider.Source.Database, new()).IsFinal(receipt));
@@ -121,7 +121,7 @@ public sealed class RetryHooksTests
         Assert.Equal(["pre", "pre"], fixture.Calls);
         Assert.Equal(2, state.AllJobs.Length); Assert.All(state.AllJobs, job => Assert.Equal("preHook", job.Role)); Assert.Empty(state.Steps);
         Assert.Null(fixture.Retries.Prepare(receipt.Facts.RunId, receipt.Facts.AttemptId, DateTimeOffset.UtcNow));
-        Assert.Equal(0, fixture.Provider.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Provider.Base.Count("pending_retries"));
     }
 
     [Fact(DisplayName = "A Failed Actual Post Preserves Main Business And Consumes The Remaining Ordinary Invocation")]
@@ -136,7 +136,7 @@ public sealed class RetryHooksTests
         Assert.Equal(["pre", "post", "post"], fixture.Calls);
         Assert.Equal(2, state.AllJobs.Count(job => job.Role == "process"));
         Assert.Null(fixture.Retries.Prepare(receipt.Facts.RunId, receipt.Facts.AttemptId, DateTimeOffset.UtcNow));
-        Assert.Equal(0, fixture.Provider.Base.Count("execution_retry_intents"));
+        Assert.Equal(0, fixture.Provider.Base.Count("pending_retries"));
     }
 
     [Theory(DisplayName = "Ordinary Invocation Honors Hook Repeat Preferences Without Claiming Cold Recovery Authority")]

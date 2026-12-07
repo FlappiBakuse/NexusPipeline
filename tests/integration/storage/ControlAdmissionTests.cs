@@ -34,8 +34,8 @@ public sealed class ControlAdmissionTests
         var secrets = new NexusPipeline.Platform.Security.SecretFieldService(source.Instance, source.Database, source.Lease,
             fixture.Base.Resources, fixture.Base.Index, new());
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index, secrets);
-        runtime.InitializeStartup(null);
+            fixture.Base.Resources, secrets);
+        runtime.InitializeStartup();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
@@ -71,7 +71,7 @@ public sealed class ControlAdmissionTests
         string deliveryId;
         using (var connection = DatabaseConnections.Open(source.Database.DatabasePath, readOnly: true, allowPooling: true))
         using (var delivery = DatabaseConnections.Command(connection, null,
-            "SELECT delivery_operation_id FROM main.notification_saved_tests WHERE operation_id=$0;", operationId.ToString("D")))
+            "SELECT delivery_id FROM main.notification_test_results WHERE operation_id=$0;", operationId.ToString("D")))
             deliveryId = Assert.IsType<string>(delivery.ExecuteScalar());
         using var wrongKind = await client.GetAsync($"{route}/{deliveryId}");
         Assert.Equal(foreign.StatusCode, wrongKind.StatusCode);
@@ -108,9 +108,8 @@ public sealed class ControlAdmissionTests
         await fixture.Save(new Uri($"http://127.0.0.1:{port}/fixture"));
         var source = fixture.Base.Source;
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index,
-            new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        runtime.InitializeStartup(null);
+            fixture.Base.Resources, new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
+        runtime.InitializeStartup();
         const string subject = "local:unavailable";
         var id = Guid.NewGuid();
         runtime.EnqueueTaskTest(id, subject, 1, fixture.TaskId, 1);
@@ -132,19 +131,18 @@ public sealed class ControlAdmissionTests
         await fixture.Save(new(sink.Address, "public"), enabled);
         var source = fixture.Base.Source;
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index,
-            new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        runtime.InitializeStartup(null);
+            fixture.Base.Resources, new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
+        runtime.InitializeStartup();
         var operation = Guid.NewGuid();
         var first = runtime.EnqueueTaskTest(operation, "local:control-test", 1, fixture.TaskId, 1);
         var replay = runtime.EnqueueTaskTest(operation, "local:control-test", 1, fixture.TaskId, 1);
         Assert.True(first.IsNew); Assert.False(replay.IsNew);
         Assert.Equal(operation, replay.OperationId); Assert.Equal(fixture.TaskId, replay.TaskId);
-        Assert.True(runtime.HasPendingActivity); Assert.Empty(sink.Requests);
+        Assert.Empty(sink.Requests);
         await runtime.RunPassAsync(default);
         Assert.Equal("/public", Assert.Single(sink.Requests).Target);
         await runtime.RunPassAsync(default);
-        Assert.Single(sink.Requests); Assert.False(runtime.HasPendingActivity);
+        Assert.Single(sink.Requests);
         Assert.Equal(0, fixture.Base.Count("attempt_receipts")); Assert.Equal(0, fixture.Base.Count("run_records"));
         Assert.False(runtime.EnqueueTaskTest(operation, "local:control-test", 1, fixture.TaskId, 1).IsNew);
         Assert.Single(sink.Requests);
@@ -158,9 +156,8 @@ public sealed class ControlAdmissionTests
         await fixture.Save(sink.Address);
         var source = fixture.Base.Source;
         await using var runtime = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease,
-            fixture.Base.Resources, fixture.Base.Index,
-            new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
-        runtime.InitializeStartup(null);
+            fixture.Base.Resources, new(source.Instance, source.Database, source.Lease, fixture.Base.Resources, fixture.Base.Index, new()));
+        runtime.InitializeStartup();
         var operation = Guid.NewGuid();
         _ = runtime.EnqueueTaskTest(operation, "local:control-test", 1, fixture.TaskId, 1);
         var rows = fixture.Base.Count("operations");

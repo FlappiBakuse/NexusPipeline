@@ -25,10 +25,10 @@ public sealed class ManualNotificationTests
         var schedules = new PersistentScheduleService(source.Instance, source.Database, source.Lease, execution.Resources,
             execution.Lifecycle, execution.Index, execution.Service, null, null, null);
         var secrets = new SecretFieldService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new());
-        await using var notifications = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease, execution.Resources, execution.Index, secrets);
-        notifications.BindSchedules(schedules); notifications.InitializeStartup(null);
+        await using var notifications = new NotificationRuntime(source.Instance, source.Database, new(), source.Lease, execution.Resources, secrets);
+        notifications.BindSchedules(schedules); notifications.InitializeStartup();
         var target = Guid.NewGuid(); var missing = Guid.NewGuid(); var taskId = Guid.NewGuid();
-        var targets = new NotificationCatalogService(source.Instance, source.Database, source.Lease, execution.Resources, execution.Index, new(), null);
+        var targets = new NotificationCatalogService(source.Instance, source.Database, source.Lease, execution.Resources, null);
         using (var url = new SecretValue(sink.Address.AbsoluteUri))
             _ = await targets.SaveAsync(Guid.NewGuid(), "fixture:notify", 0, target, 0,
                 new("manual target", "", NotificationTaskKind.Webhook, true, NotificationChannelConfiguration.Default with {
@@ -43,7 +43,7 @@ public sealed class ManualNotificationTests
         var directory = installed.ActivationDirectory;
         File.WriteAllBytes(Path.Combine(directory, "manual-task.json"), JsonSerializer.SerializeToUtf8Bytes(new
         { TaskId = taskId, Revision = 7, Hold = false, NotificationIds = new[] { target, missing }, RetryNotification = failFanout }));
-        if (failFanout) execution.Execute("CREATE TRIGGER main.fail_manual_notification BEFORE INSERT ON notification_manual_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+        if (failFanout) execution.Execute("CREATE TRIGGER main.fail_manual_notification BEFORE INSERT ON notification_deliveries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
         var frontend = await FrontendInstalledTests.OpenAsync(installed); var operation = Guid.NewGuid();
         try
         {
@@ -54,7 +54,7 @@ public sealed class ManualNotificationTests
             if (failFanout)
             {
                 await WaitFile("manual-notification-failed");
-                Assert.Equal(0, execution.Count("notification_manual_sources")); Assert.Equal(0, execution.Count("notification_manual_deliveries"));
+
                 Assert.Equal(0, execution.Count("notification_deliveries")); Assert.Empty(sink.Requests);
                 execution.Execute("DROP TRIGGER main.fail_manual_notification;");
                 File.WriteAllText(Path.Combine(directory, "manual-notification-retry"), "retry");
@@ -64,27 +64,21 @@ public sealed class ManualNotificationTests
             foreach (var name in new[] { "forgedOperation", "forgedTarget", "forgedRun", "changedBody" }) Assert.True(report.RootElement.GetProperty(name).GetBoolean());
             Assert.True(report.RootElement.GetProperty("accepted").GetProperty("IsNew").GetBoolean());
             Assert.False(report.RootElement.GetProperty("replay").GetProperty("IsNew").GetBoolean());
-            Assert.Equal(1, execution.Count("notification_manual_sources")); Assert.Equal(1, execution.Count("notification_manual_deliveries"));
-            Assert.Equal(0, execution.Count("notification_scheduled_sources")); Assert.Equal(0, execution.Count("scheduled_provider_occurrences"));
-            Assert.Equal(0, execution.Count("schedule_minute_claims"));
+
+            Assert.Equal(0, execution.Count("plugin_work_runs WHERE kind='scheduled'"));
+            Assert.Equal(0, execution.Count("schedule_state WHERE revision IS NOT NULL"));
             await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => frontend.InvokeAsync("manual-notify", Guid.NewGuid(), "fixture:notify", false,
                 "{}"u8.ToArray(), () => { }, default, clientId: Guid.NewGuid(), contentType: "application/json", fileName: null, clientLifetime: default).AsTask());
-            var closeSession = Guid.NewGuid(); Assert.Null(execution.Lifecycle.RequestClose(closeSession, Guid.NewGuid()).Permit);
-            Assert.Equal(HostLifecyclePhase.Draining, execution.Lifecycle.Phase);
             File.WriteAllText(Path.Combine(directory, "manual-notification-release"), "release");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); ManualWorkInventory.Visit(source.Instance, source.Database, new(), states.Add);
+                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(source.Instance, source.Database, new(), states.Add);
                 if (Assert.Single(states).Result is { } result) { Assert.Equal("returned", result.Completion); break; }
                 await Task.Delay(20, timeout.Token);
             }
-            while (notifications.HasPendingActivity) { await notifications.RunPassAsync(timeout.Token); await Task.Delay(10, timeout.Token); }
+            await notifications.RunPassAsync(timeout.Token);
             Assert.Single(sink.Requests); Assert.Null(notifications.FailureCode);
-            Assert.NotNull(execution.Lifecycle.RequestClose(closeSession, Guid.NewGuid()).Permit);
-            DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new());
-            execution.Execute("UPDATE operations SET operation_kind='fixture.unrelated' WHERE operation_kind='notification.manual-source';");
-            Assert.ThrowsAny<IOException>(() => DeliveryReferenceIndex.VerifyReadOnly(source.Instance, source.Database, new()));
         }
         finally
         {

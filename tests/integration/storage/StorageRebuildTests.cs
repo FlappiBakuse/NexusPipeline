@@ -94,7 +94,7 @@ public sealed class StorageRebuildTests
             var database = RuntimeStorage.Initialize(instance, lease);
             var index = new StartupJournalRecovery(instance, new(), database,
                 new(Path.Combine(instance.RuntimeRoot, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
-            var service = new NotificationCatalogService(instance, database, lease, new(new(index, TimeProvider.System)), index, new(), null);
+            var service = new NotificationCatalogService(instance, database, lease, new(new(index, TimeProvider.System)), null);
             Assert.False(database.CheckpointPassive().Busy);
             File.Copy(layout.Database, backup);
             _ = await service.SaveAsync(Guid.NewGuid(), "fixture", 0, task, 0, input,
@@ -312,10 +312,7 @@ public sealed class StorageRebuildTests
             return 0;
         }, false);
 
-        var registration = new ExecutionNotificationRegistration(instance, state, new(), lease,
-            new NexusPipeline.Platform.Execution.ExecutionRunFinality(instance, state, new()));
-        Assert.False(registration.HasPending());
-        Assert.Equal(0, registration.ReconcilePending(64, default));
+        Assert.Null(new NotificationDeliveryService(state).Next());
     }
 
     private static void RequireGates(JsonElement storage)

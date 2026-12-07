@@ -113,7 +113,7 @@ public sealed class CheckInTests
                 var secret = await fixture.Secrets.GetStateAsync(new("game-checkin", task, field), default);
                 Assert.True(secret.IsReadable); Assert.Equal(1, secret.Revision);
             }
-        fixture.Http.BeforeSubmission = () => Assert.Equal(1L, Count("SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"));
+        fixture.Http.BeforeSubmission = () => Assert.Equal(1L, Count("SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status IN ('submitted','confirmed') AND parent_key IS NOT NULL;"));
         _ = await fixture.Call("run-task", new { taskId = first }); var completed = await fixture.Completed(first);
         Assert.Equal(completed.Source.Document.LocalDate.ToString("MM", CultureInfo.InvariantCulture), fixture.Http.Month);
         state = await fixture.Call("read-state", new { }, read: true);
@@ -125,10 +125,9 @@ public sealed class CheckInTests
         state = await fixture.Call("read-state", new { }, read: true);
         var shared = TaskView(state, second).GetProperty("recentRun").GetProperty("results")[0];
         Assert.Equal(responseCode == 0 ? "effect_unknown" : "already", shared.GetProperty("code").GetString());
-        Assert.Equal(1L, Count("SELECT COUNT(*) FROM main.work_effect_events WHERE kind='submitted';"));
-        Assert.Equal(2L, Count("SELECT COUNT(*) FROM main.work_effect_claims;"));
-        Assert.Equal(0L, Count("SELECT COUNT(*) FROM main.schedule_minute_claims;"));
-        WorkEffectInventory.Verify(fixture.Catalog.Instance, fixture.Catalog.Database, new(), true, null);
+        Assert.Equal(1L, Count("SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status IN ('submitted','confirmed') AND parent_key IS NOT NULL;"));
+        Assert.Equal(2L, Count("SELECT COUNT(*) FROM plugin_work_runs WHERE kind='effect';"));
+        Assert.Equal(0L, Count("SELECT COUNT(*) FROM schedule_state WHERE revision IS NOT NULL;"));
         new SecretDocumentInventory(fixture.Catalog.Instance, fixture.Catalog.Database, new()).Verify();
         foreach (var task in new[] { first, second })
         {

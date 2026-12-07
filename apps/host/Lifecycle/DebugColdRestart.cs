@@ -65,7 +65,8 @@ internal sealed class DebugColdRestart(DebugRuntimeCoordinator coordinator, Debu
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         if ((long)DatabaseConnections.Scalar(connection, """
             SELECT EXISTS(SELECT 1 FROM operations WHERE status='accepted') OR
-                EXISTS(SELECT 1 FROM pending_retries);
+                EXISTS(SELECT 1 FROM pending_retries r WHERE r.outcome_operation_id IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM operations WHERE operation_id=r.next_operation_id));
             """) != 0)
             throw new ControlRequestException(409, "debug_switch_busy");
     }

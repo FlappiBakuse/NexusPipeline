@@ -58,7 +58,7 @@ internal sealed class ScheduledContextFixture : IAsyncDisposable
     internal ScheduledProviderState State()
     {
         var result = new List<ScheduledProviderState>();
-        ScheduledProviderInventory.Visit(Base.Source.Instance, Base.Source.Database, new(), result.Add);
+        PluginWorkRuns.VisitScheduled(Base.Source.Instance, Base.Source.Database, new(), result.Add);
         return Assert.Single(result);
     }
     internal async Task WaitResult()
