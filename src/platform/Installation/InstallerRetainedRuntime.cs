@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Runtime.Versioning;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Serialization;
@@ -8,28 +9,13 @@ namespace NexusPipeline.Platform.Installation;
 [SupportedOSPlatform("windows")]
 internal sealed class InstallerRetainedRuntime(InstallerPaths paths)
 {
-    internal InstallationIdentity Read(InstallerCheckpoint frame)
-    {
-        var before = InstallerSnapshotCodec.Decode(frame.Before, frame.Root);
-        if (!before.Ownership.Exists || before.Uninstall.Exists || before.Files.Length != 2 ||
-            before.Files.Any(file => file.Role != "manager"))
-            throw InstallationIdentityCodec.Invalid();
-        var identity = new InstallerIdentityPublication(paths).Read(frame, original: true);
-        var worker = before.Files.SingleOrDefault(file => file.Name == InstallationAnchor.WorkerFile);
-        if (identity.State != "retained-data" || worker is null ||
-            identity.Worker != new InstallerFile(worker.SizeBytes, worker.Sha256, worker.Identity))
-            throw InstallationIdentityCodec.Invalid();
-        return identity;
-    }
-
-    internal void RequireDestination(InstallationDestination destination, bool checkpoint)
+    internal void RequireDestination(InstallationDestination destination)
     {
         if (destination is not { Kind: InstallationDestinationKind.Retained, Identity: { } identity })
             throw InstallationIdentityCodec.Invalid();
-        var metadata = InstallerMetadataInventory.Capture(destination.Root, paths, "installation");
-        if (metadata.Uninstall.Exists || metadata.Files.Length != 2 || metadata.Files.Any(file => file.Role != "manager"))
-            throw InstallationIdentityCodec.Invalid();
-        RequireManager(checkpoint);
+        using var uninstall = Registry.CurrentUser.OpenSubKey(paths.UninstallRegistryKey);
+        if (uninstall is not null) throw InstallationIdentityCodec.Invalid();
+        RequireManager();
         RequireRuntime(identity);
     }
 
@@ -49,15 +35,16 @@ internal sealed class InstallerRetainedRuntime(InstallerPaths paths)
             ExclusiveProgramAdmission.RequireStopped(Path.Combine(identity.ApplicationRoot, name), false);
         var runtime = RequireRuntime(identity);
         using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), setup);
-        _ = new InstallerRuntimeAdmission(runtime, new(), new(identity.ApplicationRoot, Path.Combine(runtime.RuntimeRoot, "extensions")))
+        _ = new InstallerRuntimeAdmission(runtime)
             .Open(lease, workRoot, identity);
     }
 
-    internal void RequireManager(bool checkpoint)
+    internal void RequireManager()
     {
+        if (File.Exists(paths.ManagerRoot)) throw InstallationIdentityCodec.Invalid();
+        if (!Directory.Exists(paths.ManagerRoot)) return;
         foreach (var path in Directory.EnumerateFileSystemEntries(paths.ManagerRoot))
-            if (Path.GetFileName(path) is not (InstallationAnchor.IdentityFile or InstallationAnchor.WorkerFile) &&
-                !(checkpoint && Path.GetFileName(path) == "metadata-checkpoint" && Directory.Exists(path)))
+            if (Path.GetFileName(path) is not (InstallationAnchor.IdentityFile or InstallationAnchor.WorkerFile))
                 throw InstallationIdentityCodec.Invalid();
     }
 }

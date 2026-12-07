@@ -9,7 +9,7 @@ namespace NexusPipeline.WindowsTests;
 
 public sealed class ShortcutJobTests
 {
-    [Theory(DisplayName = "Short And Long Image Detached Jobs Revalidate Complete Frozen Shortcut Bytes And Object Identity")]
+    [Theory(DisplayName = "Detached Jobs Validate Native Shortcuts Without Mutating Their Files")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ReadsDetachedShortcut(bool longImage)
@@ -36,14 +36,12 @@ public sealed class ShortcutJobTests
         }
         var bytes = File.ReadAllBytes(path);
         var identity = PhysicalObjectIdentity.Read(path);
-        var source = Path.Combine(root, "metadata.json");
-        File.WriteAllBytes(source, InstallerSnapshotCodec.Encode(InstallerMetadataInventory.Capture(root, paths, "installation")));
         using var origin = MaintenanceStartupOrigin.CaptureUnjobbedProcess();
         using var job = new MaintenanceStartupJob(origin, _ => { });
         var report = Path.Combine(root, "shortcut-read.json");
         var fixture = Environment.GetEnvironmentVariable("NEXUS_PROCESS_FIXTURE_EXE")!;
         if (longImage) fixture = CopyImage(root, fixture);
-        var child = job.Start(fixture, ["installer-shortcut-native", source, root, paths.ManagerRoot, paths.RegistryKey, report], Path.GetPathRoot(fixture)!,
+        var child = job.Start(fixture, ["installer-shortcut-native", path, root, report], Path.GetPathRoot(fixture)!,
             Guid.NewGuid(), Guid.NewGuid(), job.RequirePersistingRoot, null, global::NexusPipeline.Platform.Processes.MaintenanceStartupRole.HelperBootstrap);
         var exit = await job.AwaitRootAsync(child, TimeSpan.FromSeconds(25));
         Assert.True(await job.StopAsync(TimeSpan.FromSeconds(5)));

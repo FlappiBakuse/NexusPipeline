@@ -70,7 +70,7 @@ internal sealed class MaintenancePayloadRestoration(RuntimeInstance instance, Ne
                         lease.PublishExecution(() =>
                         {
                             RequireAdmission(bound, stop, contents);
-                            new MaintenanceInstallation(instance, contracts).CancelPreparation(bound.Source, bound.Plan, verifier.PayloadProfile);
+                            new MaintenanceInstallation(instance, contracts).RequireOriginal(bound.Source, bound.Plan, verifier.PayloadProfile);
                             Append(bound, first with { Stage = stage, BeforeRevision = bound.Latest.Revision }, stop, contents);
                         });
                     continue;

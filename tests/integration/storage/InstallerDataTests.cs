@@ -40,7 +40,7 @@ public sealed class InstallerDataTests
         NativeRemoved(fixture);
         fixture.Owner.FinishData(fixture.Product.Application, Guid.NewGuid(), fixture.Native);
         Assert.False(Directory.Exists(fixture.Product.Paths.ManagerRoot));
-        Assert.False(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.RegistryKey).Exists);
+        Assert.False(InstallerRegistrationFixture.RegistryExists(fixture.Product.Paths.RegistryKey));
         Assert.Equal("Retained bytes outside runtime", File.ReadAllText(outside));
     }
 
@@ -95,32 +95,29 @@ public sealed class InstallerDataTests
     {
         using var fixture = new InstallerUninstallFixture();
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var intent = Prepare(fixture); Relocate(fixture);
-        var entry = intent.Runtime.Entries.Single(entry => entry.RelativePath == "instance.lock");
-        var physical = intent.Objects.Single(item => item.RelativePath == entry.RelativePath).Identity;
-        PhysicalObjectDeletion.DeleteVerified(new(Path.Combine(InstallerRuntimeRemoval.Retired(fixture.Product.Application), entry.RelativePath),
-            fixture.Identity.RuntimeIdentity, physical, entry.Kind, entry.SizeBytes, entry.Sha256));
+        _ = Prepare(fixture);
+        Relocate(fixture);
+        File.Delete(Path.Combine(InstallerRuntimeRemoval.Retired(fixture.Product.Application), "instance.lock"));
         fixture.Owner.DeleteData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot);
         AssertRemoved(fixture);
     }
 
-    [Theory(DisplayName = "Remaining Data Must Match The Frozen Object Identity And Bytes Before Any Further Deletion")]
-    [InlineData("added")]
-    [InlineData("changed")]
-    [InlineData("replacement")]
-    public void PreservesChangedObjects(string fault)
+    [Fact]
+    public void PreservesReplacementRuntime()
     {
         using var fixture = new InstallerUninstallFixture();
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        _ = Prepare(fixture); Relocate(fixture);
+        _ = Prepare(fixture);
+        Relocate(fixture);
         var retired = InstallerRuntimeRemoval.Retired(fixture.Product.Application);
-        var path = Path.Combine(retired, "instance.json");
-        if (fault == "added") File.WriteAllText(Path.Combine(retired, "foreign.txt"), "Unknown retained bytes");
-        if (fault == "changed") File.AppendAllText(path, "changed");
-        if (fault == "replacement") { var bytes = File.ReadAllBytes(path); File.Move(path, Path.Combine(fixture.Product.Root, "original.json")); File.WriteAllBytes(path, bytes); }
-        var before = Snapshot(retired);
+        Directory.Move(retired, Path.Combine(fixture.Product.Root, "original-runtime"));
+        Directory.CreateDirectory(retired);
+        var unknown = Path.Combine(retired, "foreign.txt");
+        File.WriteAllText(unknown, "Foreign data");
+
         Assert.Throws<IOException>(() => fixture.Owner.DeleteData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
-        Assert.Equal(before, Snapshot(retired));
+
+        Assert.Equal("Foreign data", File.ReadAllText(unknown));
     }
 
     [Theory(DisplayName = "Unknown Protected Deletion Plans And Names Stay In Place Without Removing Runtime Bytes")]
@@ -130,21 +127,16 @@ public sealed class InstallerDataTests
     [InlineData("numeric-string")]
     [InlineData("extra")]
     [InlineData("profile")]
-    [InlineData("object")]
     [InlineData("namespace")]
-    [InlineData("actor-format")]
-    [InlineData("actor-source")]
-    [InlineData("actor-writer")]
-    [InlineData("pending")]
+    [InlineData("writer")]
+    [InlineData("root")]
     public void PreservesUnknownPlans(string fault)
     {
         using var fixture = new InstallerUninstallFixture();
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         _ = Prepare(fixture);
         var store = new InstallerDataStore(fixture.Product.Paths, "test");
-        var actor = fault.StartsWith("actor-", StringComparison.Ordinal);
-        var path = Path.Combine(store.DirectoryPath, actor ? "owner.protected" : fault == "pending" ? "owner.pending" : "intent.protected");
-        if (fault == "pending") File.Copy(Path.Combine(store.DirectoryPath, "owner.protected"), path);
+        var path = Path.Combine(store.DirectoryPath, "intent.protected");
         if (fault == "ciphertext") File.WriteAllBytes(path, [3, 5, 7]);
         else if (fault == "namespace") File.WriteAllText(Path.Combine(store.DirectoryPath, "foreign.txt"), "Unknown retained bytes");
         else
@@ -157,35 +149,14 @@ public sealed class InstallerDataTests
             if (fault == "numeric-string") document["version"] = "1";
             if (fault == "extra") document["foreign"] = true;
             if (fault == "profile") document["profile"] = "production";
-            if (fault == "object") document["objects"]![0]!["identity"]!["fileId"] = new string('a', 32);
-            if (fault == "actor-format") document["format"] = "other.data-actor";
-            if (fault == "actor-source") document["intentSha256"] = new string('b', 64);
-            if (fault == "actor-writer") document["writer"]!["imageSha256"] = new string('c', 64);
-            if (fault == "pending") document["parentSha256"] = new string('d', 64);
+            if (fault == "writer") document["writer"]!["imageSha256"] = new string('c', 64);
+            if (fault == "root") document["root"] = fixture.Product.Root;
             File.WriteAllBytes(path, WindowsDataProtection.Transform(JsonSerializer.SerializeToUtf8Bytes(document), entropy, protect: true, maximumOutputBytes: 1048576));
         }
         var before = Snapshot(fixture.Instance.RuntimeRoot); var bytes = File.ReadAllBytes(path);
         var error = Record.Exception(() => fixture.Owner.DeleteData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
         Assert.True(error is IOException or JsonException or System.ComponentModel.Win32Exception or CryptographicException);
         Assert.Equal(before, Snapshot(fixture.Instance.RuntimeRoot)); Assert.Equal(bytes, File.ReadAllBytes(path));
-    }
-
-    [Fact(DisplayName = "A Known Interrupted Actor Publication Is Promoted Before Data Deletion Continues")]
-    public void ResumesActorPublication()
-    {
-        using var fixture = new InstallerUninstallFixture();
-        using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        _ = Prepare(fixture);
-        var store = new InstallerDataStore(fixture.Product.Paths, "test");
-        var path = Path.Combine(store.DirectoryPath, "owner.protected"); var bytes = File.ReadAllBytes(path);
-        var transaction = Guid.NewGuid();
-        var pending = InstallerDataCodec.Actor(bytes) with { TransactionId = transaction,
-            ParentSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
-        File.WriteAllBytes(Path.Combine(store.DirectoryPath, "owner.pending"), InstallerDataCodec.Seal(pending));
-        fixture.Owner.DeleteData(fixture.Product.Application, transaction, fixture.Native, fixture.WorkRoot);
-        AssertRemoved(fixture);
-        Assert.Equal(transaction, InstallerDataCodec.Actor(File.ReadAllBytes(path)).TransactionId);
-        Assert.False(File.Exists(Path.Combine(store.DirectoryPath, "owner.pending")));
     }
 
     [Fact(DisplayName = "Pending Explicit Deletion Blocks Host Recreation Even After Its Native Guard And Registration Are Gone")]
@@ -253,20 +224,16 @@ public sealed class InstallerDataTests
             key.SetValue("Foreign", "Unknown retained native registration");
         }
         var files = RuntimeFingerprint.CaptureFileEvidence(seal, worker, intent, foreignManagerFile, foreignJournalFile);
-        var ownership = JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.RegistryKey));
-        var native = JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.UninstallRegistryKey));
+        var ownership = InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.RegistryKey);
+        var native = InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.UninstallRegistryKey);
         Assert.Throws<IOException>(() => fixture.Owner.FinishData(fixture.Product.Application, Guid.NewGuid(), fixture.Native));
         Assert.Equal(files, RuntimeFingerprint.CaptureFileEvidence(seal, worker, intent, foreignManagerFile, foreignJournalFile));
-        Assert.Equal(ownership, JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.RegistryKey)));
-        Assert.Equal(native, JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.UninstallRegistryKey)));
+        Assert.Equal(ownership, InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.RegistryKey));
+        Assert.Equal(native, InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.UninstallRegistryKey));
     }
 
-    private static InstallerDataIntent Prepare(InstallerUninstallFixture fixture)
-    {
-        var frozen = InstallerRuntimeRemoval.Freeze(fixture.Identity);
-        return new InstallerDataStore(fixture.Product.Paths, "test").Create(fixture.Product.Application, Guid.NewGuid(), fixture.Identity,
-            InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "ownership"), frozen.Tree, frozen.Objects, fixture.Native);
-    }
+    private static InstallerDataIntent Prepare(InstallerUninstallFixture fixture) =>
+        new InstallerDataStore(fixture.Product.Paths, "test").Create(fixture.Product.Application, Guid.NewGuid(), fixture.Identity, fixture.Native);
 
     private static void Relocate(InstallerUninstallFixture fixture)
         => PhysicalObjectMove.MoveVerified(new(fixture.Instance.RuntimeRoot, fixture.Identity.RootIdentity, fixture.Identity.RuntimeIdentity,

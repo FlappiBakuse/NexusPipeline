@@ -61,7 +61,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         if (source.Installation is not null)
         {
             if (!OperatingSystem.IsWindows()) throw Invalid();
-            _ = new Installation.InstallationUpdateBinding(instance, contracts).Read(source.Installation, plan.TargetPath, plan.Before, profile: null);
+            _ = new MaintenanceInstallation(instance, contracts).ReadOriginal(source.Installation, plan.TargetPath, plan.Before, profile: null);
         }
         return release;
     }
@@ -92,7 +92,7 @@ internal sealed class UpdateSourceCodec(RuntimeInstance instance, ContractReader
         if (source.Installation is not null)
         {
             if (!OperatingSystem.IsWindows()) throw Invalid();
-            _ = new Installation.InstallationUpdateBinding(instance, contracts).Read(source.Installation, plan.TargetPath, plan.Before, verifier.PayloadProfile);
+            _ = new MaintenanceInstallation(instance, contracts).ReadOriginal(source.Installation, plan.TargetPath, plan.Before, verifier.PayloadProfile);
         }
         RequireCurrentHead(source, database, head);
         return head;

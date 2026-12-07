@@ -68,27 +68,18 @@ public sealed class InstallerGateTests
         finally { Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", saved); }
     }
 
-    [Fact(DisplayName = "A Durable Pending Installer Checkpoint Blocks Normal Host Initialization After The Native Guard Closes")]
-    public void BlocksPendingCheckpoint()
+    [Fact]
+    public void BlocksPendingRegistration()
     {
-        var root = Root(); var scope = Guid.NewGuid().ToString("N");
-        File.WriteAllText(Path.Combine(root, ".nexus-installer-fixture"), scope);
-        var saved = Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT");
-        try
-        {
-            Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", root);
-            var paths = InstallerPaths.Current();
-            var application = Path.Combine(root, "application"); var id = Guid.NewGuid();
-            Directory.CreateDirectory(application);
-            var store = new InstallerCheckpointStore(paths, "test", "installation");
-            store.Create(application, id, new('a', 64), Parent(), null, null, null);
-            Assert.Throws<IOException>(() => new InstanceRoot(new()).OpenOrCreate(Path.Combine(application, "runtime")));
-            Assert.False(Directory.Exists(Path.Combine(application, "runtime")));
-            new InstallerMetadataRecovery(paths, store).RestoreCurrentMetadata(application, id);
-            new InstallerCheckpointCompletion(paths, store).CompleteCurrent(application, id, committed: false);
-            Assert.NotEqual(Guid.Empty, new InstanceRoot(new()).OpenOrCreate(Path.Combine(application, "runtime")).InstanceId);
-        }
-        finally { Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", saved); }
+        using var fixture = new InstallerRegistrationFixture();
+        fixture.Begin();
+        var runtime = Path.Combine(fixture.Application, "runtime");
+        Assert.Throws<IOException>(() => new InstanceRoot(new()).OpenOrCreate(runtime));
+        Assert.False(Directory.Exists(runtime));
+
+        fixture.Owner.CancelPrepared(fixture.Application, fixture.Transaction);
+
+        Assert.NotEqual(Guid.Empty, new InstanceRoot(new()).OpenOrCreate(runtime).InstanceId);
     }
 
     private static string Root()

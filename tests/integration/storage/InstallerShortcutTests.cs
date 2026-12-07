@@ -38,35 +38,6 @@ public sealed class InstallerShortcutTests
         Assert.Equal("Controlled shortcut target"u8.ToArray(), File.ReadAllBytes(target));
     }
 
-    [Theory(DisplayName = "Frozen Shortcut Validation Requires Original Bytes And Physical Identity And Preserves Changed Inputs")]
-    [InlineData("current")]
-    [InlineData("arguments")]
-    [InlineData("object")]
-    public void VerifiesFrozenShortcut(string mode)
-    {
-        var scope = Guid.NewGuid().ToString("N");
-        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, "fl-" + scope[..8]);
-        var application = Path.Combine(root, "app");
-        Directory.CreateDirectory(application);
-        File.WriteAllText(Path.Combine(root, ".nexus-installer-fixture"), scope);
-        var target = Path.Combine(application, ApplicationTree.HostEntry);
-        File.WriteAllBytes(target, "Controlled frozen shortcut target"u8.ToArray());
-        var paths = new InstallerPaths(Path.Combine(root, "installer-manager"), @"Software\NexusPipeline\Tests\Installer\" + scope);
-        Directory.CreateDirectory(paths.GroupRoot);
-        var path = Path.Combine(paths.GroupRoot, "NexusPipeline.lnk");
-        Create(path, target, "");
-        var expected = InstallerMetadataInventory.Capture(application, paths, "installation");
-        if (mode == "arguments") Create(path, target, "--unexpected");
-        if (mode == "object") { File.Move(path, path + ".old"); File.Copy(path + ".old", path); }
-        var bytes = File.ReadAllBytes(path);
-        var identity = PhysicalObjectIdentity.Read(path);
-        using var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (mode == "current") Assert.True(InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, paths, "installation")));
-        else Assert.Throws<IOException>(() => InstallerMetadataInventory.CaptureFrozen(expected, paths, "installation"));
-        Assert.Equal(bytes, File.ReadAllBytes(path));
-        Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
-    }
-
     private static void Create(string path, string target, string arguments)
     {
         object? shell = null; object? shortcut = null;

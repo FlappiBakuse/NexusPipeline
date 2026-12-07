@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -23,7 +24,7 @@ internal static class InstallerEntry
                 {
                     Console.WriteLine(JsonSerializer.Serialize(source, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
                     return 0;
-                }, false);
+                });
             }
             if (args is ["installer-state", "guard-name", "--root", var guardedRoot])
             {
@@ -139,15 +140,15 @@ internal static class InstallerEntry
             RequireTransitionSpace(root, Path.GetDirectoryName(workerPath)!, target);
             var prepared = Registration(workerPath).BeginTransition(root, transaction, target, Parent(), work);
             Console.WriteLine(JsonSerializer.Serialize(new { format = "nexus.installer.transition-preparation", version = 1,
-                prepared.TransactionId, installationId = prepared.OwnedSource!.Identity.InstallationId,
-                runtimeId = prepared.OwnedSource.Identity.RuntimeId, sourceManifestSha256 = prepared.OwnedSource.Identity.ManifestSha256,
+                prepared.TransactionId, installationId = prepared.Original.InstallationId,
+                runtimeId = prepared.Original.RuntimeId, sourceManifestSha256 = prepared.Original.ManifestSha256,
                 targetManifestSha256 = prepared.ManifestSha256 }));
             return 0;
         }
         if (args is ["installer-state", "cancel-transition" or "preserve-transition", "--root", var cancelledRoot, "--transaction", var cancelledId,
             "--work-root", var cancelledWork] && Guid.TryParseExact(cancelledId, "D", out var cancelledTransaction))
         {
-            if (args[1] == "preserve-transition") Registration(workerPath).PreserveTransition(cancelledRoot, cancelledTransaction, cancelledWork);
+            if (args[1] == "preserve-transition") Registration(workerPath).PreserveTransition(cancelledRoot, cancelledTransaction);
             else Registration(workerPath).CancelTransition(cancelledRoot, cancelledTransaction, cancelledWork);
             return 0;
         }
@@ -170,8 +171,8 @@ internal static class InstallerEntry
     {
         var paths = InstallerPaths.Current();
         var destination = InstallationDestination.Inspect(root, paths);
-        var metadata = InstallerMetadataInventory.Capture(destination.Root, paths, "installation");
-        if (destination.Kind == InstallationDestinationKind.New && metadata.Uninstall.Exists)
+        using var uninstall = Registry.CurrentUser.OpenSubKey(paths.UninstallRegistryKey);
+        if (destination.Kind == InstallationDestinationKind.New && uninstall is not null)
             throw new IOException("installer_unanchored_native_registration");
         if (action == "check-new" && destination.Kind != InstallationDestinationKind.New ||
             action == "check-install" && destination.Kind == InstallationDestinationKind.Owned)
@@ -180,7 +181,7 @@ internal static class InstallerEntry
             return 10;
         }
         if (action == "check-install" && destination.Kind == InstallationDestinationKind.Retained)
-            new InstallerRetainedRuntime(paths).RequireDestination(destination, false);
+            new InstallerRetainedRuntime(paths).RequireDestination(destination);
         var kind = destination.Kind switch
         {
             InstallationDestinationKind.New => "new", InstallationDestinationKind.Owned => "owned",

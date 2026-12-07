@@ -71,7 +71,7 @@ internal static class UpdateSourceSeed
             saved, hostVersion, blobs.PersistPlan(manifest), archive, timing, window);
         var archiveTree = new RuntimeTreeTransfer(new(SnapshotBudget.Default), blobs);
         var before = archiveTree.CaptureApplication(plan.TargetPath, default);
-        source = source with { Installation = new InstallationUpdateBinding(instance, contracts).Capture(plan.TargetPath, before, profile) };
+        source = source with { Installation = new MaintenanceInstallation(instance, contracts).Capture(plan.TargetPath, before, profile) };
         return plan with { Before = before,
             Candidate = archiveTree.CaptureApplication(candidate, default),
             MaintenanceSource = new UpdateSourceCodec(instance, contracts).Persist(source) };

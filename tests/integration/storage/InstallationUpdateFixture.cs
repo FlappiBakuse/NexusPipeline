@@ -18,9 +18,7 @@ internal sealed class InstallationUpdateFixture : IDisposable
     internal NexusStateDatabase Database { get; }
     internal FrozenPayloadApply Plan { get; }
     internal HostUpdateSource Source { get; }
-    internal InstallationUpdateSource Installation { get; }
     internal ProcessIdentity Host { get; }
-    internal string Checkpoint => Product.Checkpoint;
     private readonly string? _previousRoot;
 
     internal InstallationUpdateFixture()
@@ -31,7 +29,7 @@ internal sealed class InstallationUpdateFixture : IDisposable
         Environment.SetEnvironmentVariable("NEXUS_TEST_ROOT", Product.Root);
         Instance = new InstanceRoot(new()).OpenExisting(Path.Combine(Product.Application, "runtime"));
         using var lease = InstanceLease.Acquire(Instance, new());
-        Database = NexusStateDatabase.CreateFresh(Instance, null);
+        Database = NexusStateDatabase.OpenCurrent(Instance, lease);
         _ = new StartupJournalRecovery(Instance, new(), Database,
             new(Product.Application, Path.Combine(Instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var blobs = new RuntimePayloadStore(Instance, new());
@@ -45,7 +43,6 @@ internal sealed class InstallationUpdateFixture : IDisposable
             archive.CaptureApplication(candidate, default), ["maintenance:host-payload"]);
         Plan = UpdateSourceSeed.Bind(Instance, Database, plan, candidate, executableTestPayload: true, hostVersion: "0.18.1");
         Source = new UpdateSourceCodec(Instance, new()).ReadMetadata(Plan.MaintenanceSource!, null);
-        Installation = new InstallationUpdateBinding(Instance, new()).Read(Source.Installation!, Plan.TargetPath, Plan.Before, "test");
         var current = ProcessIdentityReader.Read(Environment.ProcessId);
         Host = current with { ImagePath = Path.Combine(Plan.TargetPath, ApplicationTree.HostEntry),
             ImageSha256 = Plan.Candidate.Snapshot.Entries.Single(item => item.RelativePath == ApplicationTree.HostEntry).Sha256! };
@@ -62,15 +59,12 @@ internal sealed class InstallationUpdateFixture : IDisposable
         effects.InstallCandidate(Plan, scene with { Stage = "original-preserved" });
     }
 
-    internal (BlobReference Reference, InstallationUpdateFrame Frame, MaintenanceCommitEntry Commit) Prepare()
+    internal MaintenanceCommitEntry Prepare()
     {
-        var codec = new InstallationUpdateCheckpoint(Instance, new());
-        var reference = codec.Prepare(Installation, Source, Plan, Host);
-        var frame = codec.Read(reference, Installation, Source, Plan);
+        var reference = new MaintenanceInstallation(Instance, new()).PrepareCommit(Source, Plan, "test", Host);
         var intent = new MaintenanceCommitIntent(MaintenanceCommitCodec.Format, 1, 7, Source.PayloadManifest) { Installation = reference };
-        var commit = new MaintenanceCommitEntry(intent, Guid.NewGuid(), Guid.NewGuid(), Host,
+        return new(intent, Guid.NewGuid(), Guid.NewGuid(), Host,
             "Local\\NexusWorker-" + Guid.NewGuid().ToString("N"), Original.RootIdentity);
-        return (reference, frame, commit);
     }
 
     public void Dispose()

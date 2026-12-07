@@ -1,295 +1,198 @@
-using NexusPipeline.Platform.Settings;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Win32;
-using NexusPipeline.Core.Configuration;
-using NexusPipeline.Platform.Processes;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Maintenance;
-using NexusPipeline.Platform.Storage;
+using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Storage.Recovery;
+using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.Platform.Processes;
+using NexusPipeline.Platform.Security;
+using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Platform.Settings;
+using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Storage.Recovery;
 
 namespace NexusPipeline.Platform.Installation;
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstallerRegistration(InstallerPaths paths, string profile, string workerPath)
 {
-    private readonly InstallerCheckpointStore _store = new(paths, profile, "installation");
-    private string CheckpointRoot => Path.Combine(paths.ManagerRoot, "metadata-checkpoint");
+    private static readonly byte[] Entropy = "nexus.installer.registration/v1"u8.ToArray();
+    private InstallerExchange Exchange => new(paths, profile);
+    private InstallationAnchor Anchor => new(paths.ManagerRoot, paths.RegistryKey);
+    private sealed record Plan(Guid Id, ProcessIdentity Setup, PhysicalObjectIdentity Root, string Manifest, string Worker,
+        InstallationIdentity? Original, Guid? RuntimeId);
+
+    internal static string Marker(string root) => PathGuard.Resolve(root, ".nexus-install-register.protected");
 
     internal void RecoverTransition(string root, ProcessIdentity setup, string workRoot)
     {
-        InstallerCheckpointStore.RequireCaller(setup);
+        Exchange.Recover(root, setup, RequireWorker(), workRoot);
+        if (!File.Exists(Marker(root))) return;
         using var gate = InstallerRuntimeGate.Acquire(root);
-        PhysicalPathPolicy.NormalizeWithoutLinks(CheckpointRoot);
-        if (File.Exists(CheckpointRoot)) throw InstallationIdentityCodec.Invalid();
-        if (!Directory.Exists(CheckpointRoot)) return;
-        var frame = _store.ReadPending(root);
-        InstallerSourceBinding.Require(frame);
-        if (frame.WorkerSha256 != RequireWorker()) throw InstallationIdentityCodec.Invalid();
-        new InstallerTransition(paths, profile).RecoverStopped(frame, setup, workRoot);
-    }
-
-    internal InstallerCheckpoint BeginTransition(string root, Guid transactionId, InstallerTargetManifest target, ProcessIdentity setup, string workRoot)
-    {
-        InstallerCheckpointStore.RequireCaller(setup);
-        if (target.Profile != profile || transactionId == Guid.Empty) throw InstallationIdentityCodec.Invalid();
-        var worker = RequireWorker();
-        var pending = Directory.Exists(CheckpointRoot) ? _store.RequireCurrentSetup(root, transactionId) : null;
-        if (pending is not null && (pending.Stage != "prepared" || pending.WorkerSha256 != worker || pending.SetupOwner != setup ||
-            pending.ManifestSha256 != target.Sha256 || pending.TargetManifest is null ||
-            !target.Bytes.Span.SequenceEqual(pending.TargetManifest))) throw InstallationIdentityCodec.Invalid();
-        return new InstallerOwnedRuntime(paths, profile).Use(root, setup, workRoot, source =>
+        var plan = Read(root);
+        if (WriterStopEvidence.ObserveProcess(plan.Setup) != WriterState.Stopped)
+            throw InstallationIdentityCodec.Invalid();
+        if (Anchor.ReadSealIfPresent(root) is { State: "active" } current && current.ManifestSha256 == plan.Manifest &&
+            current.RuntimeId == plan.RuntimeId && current.InstallationId == (plan.Original?.InstallationId ?? plan.Id) &&
+            current.Worker.Sha256 == plan.Worker)
         {
-            if (pending is null) return _store.Create(root, transactionId, target.Sha256, setup, worker, target, source);
-            InstallerSourceBinding.Require(pending);
-            if (!InstallerSourceBinding.Equal(source, pending.OwnedSource)) throw InstallationIdentityCodec.Invalid();
-            return pending;
-        }, checkpoint: pending is not null);
-    }
-
-    internal void CancelTransition(string root, Guid transactionId, string workRoot)
-    {
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        InstallerSourceBinding.Require(frame);
-        if (frame.TargetApplication is not null)
-        {
-            if (frame.WorkerSha256 != RequireWorker()) throw InstallationIdentityCodec.Invalid();
-            new InstallerTransition(paths, profile).Recover(root, transactionId, workRoot);
+            Anchor.PublishRegistration(current);
+            File.Delete(Marker(root));
             return;
         }
-        if (frame.Stage is not ("prepared" or "payload") || frame.WorkerSha256 != RequireWorker() ||
-            File.Exists(Path.Combine(CheckpointRoot, "worker.pending")) || File.Exists(Path.Combine(CheckpointRoot, "identity.pending")))
-            throw InstallationIdentityCodec.Invalid();
-        if (frame.PayloadIdentity is not null)
-        {
-            var runtime = new InstallerRetainedRuntime(paths).RequireRuntime(frame.OwnedSource!.Identity);
-            using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), frame.SetupOwner);
-            _ = new InstallerRuntimeAdmission(runtime, new(), new(root, Path.Combine(runtime.RuntimeRoot, "extensions"))).Open(lease, workRoot, null);
-            new InstallerPayloadTree(frame).RestoreOriginal();
-            new InstallerPayloadTree(frame).CompleteRestoration();
-        }
-        else if (File.Exists(InstallerPayloadTree.Workspace(frame)) || Directory.Exists(InstallerPayloadTree.Workspace(frame)))
-            throw InstallationIdentityCodec.Invalid();
-        _ = new InstallerOwnedRuntime(paths, profile).Use(root, frame.SetupOwner, workRoot, source =>
-        {
-            if (!InstallerSourceBinding.Equal(source, frame.OwnedSource)) throw InstallationIdentityCodec.Invalid();
-            new InstallerMetadataRecovery(paths, _store).RestoreCurrentMetadata(root, transactionId);
-            new InstallerCheckpointCompletion(paths, _store).CompleteCurrent(root, transactionId, committed: false);
-            return 0;
-        }, checkpoint: true);
+        Cancel(root, plan);
     }
 
-    internal void PreserveTransition(string root, Guid transactionId, string workRoot)
-    {
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        InstallerSourceBinding.Require(frame);
-        if (frame.WorkerSha256 != RequireWorker() || frame.Stage is not ("prepared" or "payload")) throw InstallationIdentityCodec.Invalid();
-        if (frame.Stage == "prepared")
-            frame = new InstallerOwnedRuntime(paths, profile).Use(root, frame.SetupOwner, workRoot, source =>
-            {
-                if (!InstallerSourceBinding.Equal(source, frame.OwnedSource)) throw InstallationIdentityCodec.Invalid();
-                return _store.PreparePayload(root, transactionId);
-            }, checkpoint: true);
-        var runtime = new InstallerRetainedRuntime(paths).RequireRuntime(frame.OwnedSource!.Identity);
-        using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), frame.SetupOwner);
-        _ = new InstallerRuntimeAdmission(runtime, new(), new(root, Path.Combine(runtime.RuntimeRoot, "extensions"))).Open(lease, workRoot, null);
-        new InstallerPayloadTree(frame).PreserveOriginal();
-    }
+    internal InstallerExchangePlan BeginTransition(string root, Guid transactionId, InstallerTargetManifest target,
+        ProcessIdentity setup, string workRoot) =>
+        Exchange.Begin(root, transactionId, target, setup, RequireWorker(), workRoot);
+
+    internal void CancelTransition(string root, Guid transactionId, string workRoot) =>
+        Exchange.Cancel(root, transactionId, RequireWorker(), workRoot);
+
+    internal void PreserveTransition(string root, Guid transactionId) =>
+        Exchange.RequireCurrent(root, transactionId, RequireWorker());
+
+    internal void ApplyTransition(string root, Guid transactionId, string payloadRoot, string workRoot) =>
+        Exchange.Apply(root, transactionId, RequireWorker(), payloadRoot, workRoot);
 
     internal void Begin(string root, Guid transactionId, InstallerTargetManifest target, ProcessIdentity setup, string? workRoot)
     {
-        InstallerCheckpointStore.RequireCaller(setup);
-        if (target.Profile != profile) throw InstallationIdentityCodec.Invalid();
-        var manifestSha256 = target.Sha256;
-        var workerSha256 = RequireWorker();
-        if (Directory.Exists(CheckpointRoot))
+        InstallerRuntimeGate.RequireCaller(setup);
+        if (transactionId == Guid.Empty || target.Profile != profile) throw InstallationIdentityCodec.Invalid();
+        var worker = RequireWorker();
+        if (File.Exists(Marker(root)))
         {
-            var pending = _store.RequireCurrentSetup(root, transactionId);
-            var original = InstallerSnapshotCodec.Decode(pending.Before, root);
-            if (pending.SetupOwner != setup || pending.Stage != "prepared" || pending.ManifestSha256 != manifestSha256 || pending.WorkerSha256 != workerSha256 ||
-                PhysicalObjectIdentity.Read(root) != original.RootIdentity || pending.TargetManifest is null ||
-                !target.Bytes.Span.SequenceEqual(pending.TargetManifest)) throw InstallationIdentityCodec.Invalid();
-            if (original.Ownership.Exists)
-            {
-                var retained = new InstallerRetainedRuntime(paths);
-                retained.RequireDestination(InstallationDestination.Inspect(root, paths), checkpoint: true);
-                retained.Admit(retained.Read(pending), setup, workRoot);
-            }
-            else if (original.Uninstall.Exists || original.Files.Length != 0) throw InstallationIdentityCodec.Invalid();
-            var expected = original with { Directories = original.Directories.Select(directory => directory.Role == "manager" && directory.Identity is null
-                ? directory with { Identity = pending.ManagerIdentity } : directory).ToArray() };
-            if (!InstallerMetadataInventory.Equal(expected, _store.Capture(root))) throw InstallationIdentityCodec.Invalid();
+            var existing = Read(root);
+            if (existing.Id != transactionId || existing.Setup != setup || existing.Manifest != target.Sha256 || existing.Worker != worker)
+                throw InstallationIdentityCodec.Invalid();
             return;
         }
         var destination = InstallationDestination.Inspect(root, paths);
-        if (destination.Kind == InstallationDestinationKind.Owned || transactionId == Guid.Empty ||
-            !InstallationIdentityCodec.Digest(manifestSha256)) throw InstallationIdentityCodec.Invalid();
-        var metadata = InstallerMetadataInventory.Capture(destination.Root, paths, "installation");
-        if (destination.Kind == InstallationDestinationKind.Retained)
-        {
-            var retained = new InstallerRetainedRuntime(paths);
-            retained.RequireDestination(destination, false);
-            retained.Admit(destination.Identity!, setup, workRoot);
-        }
-        else if (metadata.Uninstall.Exists || metadata.Ownership.Exists || metadata.Files.Length != 0)
-            throw InstallationIdentityCodec.Invalid();
+        var original = destination.Identity;
+        using var native = Registry.CurrentUser.OpenSubKey(paths.UninstallRegistryKey);
+        if (destination.Kind == InstallationDestinationKind.Owned || native is not null) throw InstallationIdentityCodec.Invalid();
+        if (original is not null)
+            new InstallerRetainedRuntime(paths).Admit(original, setup, workRoot);
         Directory.CreateDirectory(destination.Root);
-        _store.Create(destination.Root, transactionId, manifestSha256, setup, workerSha256, target, null);
-    }
-
-    internal void ApplyTransition(string root, Guid transactionId, string payloadRoot, string workRoot)
-    {
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        if (frame.WorkerSha256 != RequireWorker()) throw InstallationIdentityCodec.Invalid();
-        new InstallerTransition(paths, profile).Apply(root, transactionId, payloadRoot, workRoot);
+        Write(destination.Root, new(transactionId, setup, PhysicalObjectIdentity.Read(destination.Root), target.Sha256, worker, original, null));
     }
 
     internal InstallationIdentity Register(string root, Guid transactionId, string? initialExtensions)
     {
-        if (!Directory.Exists(CheckpointRoot))
+        var worker = RequireWorker();
+        if (!File.Exists(Marker(root)))
         {
-            var existing = new InstallationAnchor(paths.ManagerRoot, paths.RegistryKey).Read(root);
-            if (transactionId == Guid.Empty || existing is not { State: "active" } || existing.Worker.Sha256 != RequireWorker())
+            var current = Anchor.Read(root);
+            if (transactionId == Guid.Empty || current is not { State: "active" } || current.Worker.Sha256 != worker)
                 throw InstallationIdentityCodec.Invalid();
-            using var installedPayload = InstallationPayload.Open(root, existing.ManifestSha256, profile, false);
-            RequireNative(InstallerMetadataInventory.Capture(root, paths, "installation"), existing.ProductVersion);
-            return existing;
+            using var ready = InstallationPayload.Open(root, current.ManifestSha256, profile, exclusiveRoot: false);
+            using var native = InstallationAnchor.OpenNative(paths, root, current.ProductVersion, current.ProductVersion, writable: false);
+            return current;
         }
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        if (RequireWorker() != frame.WorkerSha256) throw InstallationIdentityCodec.Invalid();
-        var before = InstallerSnapshotCodec.Decode(frame.Before, root);
-        var original = Original(frame);
-        using var payload = InstallationPayload.Open(root, frame.ManifestSha256, profile, false);
-        InstallerTargetManifest.Read(frame).RequireInstalled(payload.Snapshot);
-        if (payload.RootIdentity != before.RootIdentity) throw InstallationIdentityCodec.Invalid();
-        if (frame.Stage == "prepared") Prepare(frame, payload);
-        frame = _store.RequireCurrentSetup(root, transactionId);
-        var publication = new InstallerIdentityPublication(paths);
-        var identity = publication.Read(frame, original: false);
-        if (original is not null && (identity.InstallationId != original.InstallationId || identity.RuntimeId != original.RuntimeId ||
-            identity.RuntimeIdentity != original.RuntimeIdentity || identity.CreatedAt != original.CreatedAt)) throw InstallationIdentityCodec.Invalid();
-        var runtime = new InstanceRoot(new ContractReader()).OpenExisting(Path.Combine(root, "runtime"));
-        if (runtime.InstanceId != identity.RuntimeId || PhysicalObjectIdentity.Read(runtime.RuntimeRoot) != identity.RuntimeIdentity)
+
+        var plan = RequireCurrent(root, transactionId);
+        if (plan.Worker != worker) throw InstallationIdentityCodec.Invalid();
+        using var payload = InstallationPayload.Open(root, plan.Manifest, profile, exclusiveRoot: false);
+        using var registration = InstallationAnchor.OpenNative(paths, root, payload.Manifest.HostVersion, payload.Manifest.HostVersion, writable: false);
+        paths.RequireShortcuts(root);
+        var retained = new InstallerRetainedRuntime(paths);
+        retained.RequireManager();
+        if (plan.Original is { } saved && plan.RuntimeId is null && Anchor.Read(root, retainedEngineReplaced: true) != saved)
             throw InstallationIdentityCodec.Invalid();
-        using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), frame.SetupOwner);
+        var instanceRoot = new InstanceRoot(new());
+        var runtimeRoot = PathGuard.Resolve(root, "runtime");
+        RuntimeInstance runtime;
+        if (plan.Original is { } original)
+            runtime = retained.RequireRuntime(original);
+        else if (plan.RuntimeId is { } recovered)
+        {
+            runtime = instanceRoot.OpenExisting(runtimeRoot);
+            if (runtime.InstanceId != recovered) throw InstallationIdentityCodec.Invalid();
+        }
+        else
+        {
+            if (File.Exists(runtimeRoot) || Directory.Exists(runtimeRoot)) throw InstallationIdentityCodec.Invalid();
+            runtime = instanceRoot.OpenInstaller(runtimeRoot, plan.Setup);
+        }
+        using var lease = InstanceLease.AcquireInstaller(runtime, new(), plan.Setup);
+        if (plan.RuntimeId is null) Write(root, plan with { RuntimeId = runtime.InstanceId });
+
         var database = RuntimeStorage.Initialize(runtime, lease);
-        if (original is null && initialExtensions is not null)
+        if (plan.Original is null && initialExtensions is not null)
             InstallerInitialExtensions.InstallAsync(runtime, lease, database, root, initialExtensions).GetAwaiter().GetResult();
-        else if (original is null || database.Recovery.Reason is not null)
+        else if (plan.Original is null || database.Recovery.Reason is not null)
             _ = new StartupJournalRecovery(runtime, new(), database,
                 new(root, Path.Combine(runtime.RuntimeRoot, "extensions")), null).Recover(lease);
-        publication.Publish(frame);
-        _store.Observe(root, transactionId);
-        var installed = new InstallationAnchor(paths.ManagerRoot, paths.RegistryKey).Read(root);
-        if (installed != identity) throw InstallationIdentityCodec.Invalid();
-        new InstallerCheckpointCompletion(paths, _store).CompleteCurrent(root, transactionId, committed: true);
+
+        var engine = InstallationAnchor.ReadFile(PathGuard.Resolve(root, InstallationAnchor.EngineEntry));
+        var installedWorker = PublishWorker(worker);
+        var identity = new InstallationIdentity("nexus.installation", 1, "v1", plan.Original?.InstallationId ?? transactionId,
+            InstallationIdentityCodec.UserSid, root, plan.Root, runtime.InstanceId, PhysicalObjectIdentity.Read(runtimeRoot), plan.Manifest,
+            payload.Manifest.HostVersion, "active", plan.Original?.CreatedAt ?? DateTimeOffset.UtcNow, installedWorker, engine);
+        Anchor.PublishRegistration(identity);
+        File.Delete(Marker(root));
         return identity;
     }
 
-    internal void PrepareRegistration(string root, Guid transactionId)
+    internal void CancelPrepared(string root, Guid transactionId) => Cancel(root, RequireCurrent(root, transactionId));
+
+    private void Cancel(string root, Plan plan)
     {
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        var before = InstallerSnapshotCodec.Decode(frame.Before, root);
-        if (frame.Stage != "prepared")
+        using var native = Registry.CurrentUser.OpenSubKey(paths.UninstallRegistryKey);
+        if (native is not null || plan.RuntimeId is not null ||
+            Directory.EnumerateFileSystemEntries(root).Any(path => !StringComparer.OrdinalIgnoreCase.Equals(path, Marker(root)) &&
+                !(plan.Original is not null && StringComparer.OrdinalIgnoreCase.Equals(path, Path.Combine(root, "runtime")))))
             throw InstallationIdentityCodec.Invalid();
-        _ = Original(frame);
-        using var payload = InstallationPayload.Open(root, frame.ManifestSha256, profile, false);
-        InstallerTargetManifest.Read(frame).RequireInstalled(payload.Snapshot);
-        if (payload.RootIdentity != before.RootIdentity) throw InstallationIdentityCodec.Invalid();
-        Prepare(frame, payload);
+        File.Delete(Marker(root));
     }
 
-    internal void CancelPrepared(string root, Guid transactionId)
+    private Plan RequireCurrent(string root, Guid transaction)
     {
-        var frame = _store.RequireCurrentSetup(root, transactionId);
-        if (frame.Stage != "prepared" || File.Exists(Path.Combine(CheckpointRoot, "worker.pending")) ||
-            File.Exists(Path.Combine(CheckpointRoot, "identity.pending"))) throw InstallationIdentityCodec.Invalid();
-        var before = InstallerSnapshotCodec.Decode(frame.Before, root);
-        var original = Original(frame);
-        if (original is not null)
-        {
-            var retained = new InstallerRetainedRuntime(paths);
-            retained.RequireManager(checkpoint: true);
-            retained.RequireRuntime(original);
-            if (ApplicationTree.Roots.Any(name => File.Exists(Path.Combine(root, name)) || Directory.Exists(Path.Combine(root, name))) ||
-                !InstallerMetadataInventory.Equal(before, _store.Capture(root))) throw InstallationIdentityCodec.Invalid();
-        }
-        else if (Directory.EnumerateFileSystemEntries(root).Any()) throw InstallationIdentityCodec.Invalid();
-        new InstallerMetadataRecovery(paths, _store).RestoreCurrentMetadata(root, transactionId);
-        new InstallerCheckpointCompletion(paths, _store).CompleteCurrent(root, transactionId, committed: false);
+        var plan = Read(root);
+        InstallerRuntimeGate.RequireCaller(plan.Setup);
+        if (plan.Id != transaction) throw InstallationIdentityCodec.Invalid();
+        return plan;
     }
 
-    private void Prepare(InstallerCheckpoint frame, InstallationPayload payload)
+    private static Plan Read(string root)
     {
-        var original = Original(frame);
-        var metadata = InstallerMetadataInventory.Capture(frame.Root, paths, "installation");
-        if (original is null && (metadata.Ownership.Exists || metadata.Files.Any(file => file.Role == "manager") ||
-            Directory.EnumerateFileSystemEntries(paths.ManagerRoot).Any(path => path != CheckpointRoot)))
-            throw InstallationIdentityCodec.Invalid();
-        if (original is not null)
-        {
-            var before = InstallerSnapshotCodec.Decode(frame.Before, frame.Root);
-            new InstallerRetainedRuntime(paths).RequireManager(checkpoint: true);
-            if (!InstallerMetadataInventory.Equal(before, before with { Files = metadata.Files.Where(file => file.Role == "manager").ToArray(),
-                Ownership = metadata.Ownership })) throw InstallationIdentityCodec.Invalid();
-        }
-        RequireNative(metadata, payload.Manifest.HostVersion);
-        var runtimeRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(frame.Root, "runtime"));
-        if (original is null && (File.Exists(runtimeRoot) || Directory.Exists(runtimeRoot))) throw InstallationIdentityCodec.Invalid();
-        var runtime = original is null ? new InstanceRoot(new ContractReader()).OpenInstaller(runtimeRoot, frame.SetupOwner)
-            : new InstallerRetainedRuntime(paths).RequireRuntime(original);
-        using var lease = InstanceLease.AcquireInstaller(runtime, new ContractReader(), frame.SetupOwner);
-        var pendingPath = Path.Combine(CheckpointRoot, "worker.pending");
-        using (var source = new FileStream(workerPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-        // lint-allow: PERF_NO_WRITETHROUGH_OR_FSYNC - Keep the verified uninstall worker durable before publishing its registration.
-        using (var output = new FileStream(pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-        // lint-allow: PERF_NO_WRITETHROUGH_OR_FSYNC - Keep the verified uninstall worker durable before publishing its registration.
-        { source.CopyTo(output); output.Flush(flushToDisk: true); }
-        var worker = InstallerMetadataInventory.CaptureFile("manager", pendingPath);
-        var engine = metadata.Files.Single(file => file.Role == "uninstall" && file.Name == "unins000.exe");
-        var identity = new InstallationIdentity("nexus.installation", 1, "v1", original?.InstallationId ?? frame.TransactionId, InstallationIdentityCodec.UserSid,
-            frame.Root, payload.RootIdentity, runtime.InstanceId, PhysicalObjectIdentity.Read(runtimeRoot), payload.ManifestSha256,
-            payload.Manifest.HostVersion, "active", original?.CreatedAt ?? DateTimeOffset.UtcNow, Proof(worker), Proof(engine));
-        var files = metadata.Files.Where(file => file.Role != "manager" || file.Name != InstallationAnchor.WorkerFile)
-            .Append(worker with { Name = InstallationAnchor.WorkerFile, ParentIdentity = frame.ManagerIdentity }).ToArray();
-        var target = new InstallerIdentityPublication(paths).Stage(frame, identity, metadata with { Files = files });
-        _store.Plan(frame.Root, frame.TransactionId, target);
+        var bytes = File.ReadAllBytes(Marker(root));
+        if (bytes.Length is < 1 or > 65536) throw InstallationIdentityCodec.Invalid();
+        var decoded = WindowsDataProtection.Transform(bytes, Entropy, protect: false, maximumOutputBytes: 65536);
+        var plan = JsonSerializer.Deserialize<Plan>(decoded, RuntimeDocumentFile.Json) ?? throw InstallationIdentityCodec.Invalid();
+        if (plan.Id == Guid.Empty || plan.Root != PhysicalObjectIdentity.Read(root)) throw InstallationIdentityCodec.Invalid();
+        return plan;
     }
 
-    private InstallationIdentity? Original(InstallerCheckpoint frame)
+    private static void Write(string root, Plan plan) => AtomicFile.Write(root, Marker(root),
+        WindowsDataProtection.Transform(RuntimeDocumentFile.Encode(plan), Entropy, protect: true, maximumOutputBytes: 65536));
+
+    private InstallerFile PublishWorker(string expected)
     {
-        var before = InstallerSnapshotCodec.Decode(frame.Before, frame.Root);
-        if (before.Ownership.Exists) return new InstallerRetainedRuntime(paths).Read(frame);
-        if (before.Uninstall.Exists || before.Files.Length != 0) throw InstallationIdentityCodec.Invalid();
-        return null;
+        var manager = PathGuard.Resolve(paths.ManagerRoot, paths.ManagerRoot);
+        Directory.CreateDirectory(manager);
+        var installed = PathGuard.Resolve(manager, InstallationAnchor.WorkerFile);
+        if (File.Exists(installed) && InstallationAnchor.ReadFile(installed) is { } current && current.Sha256 == expected) return current;
+        var staging = PathGuard.Resolve(manager, InstallationAnchor.WorkerFile + ".staging");
+        File.Copy(workerPath, staging, overwrite: true);
+        var copied = InstallationAnchor.ReadFile(staging);
+        if (copied.Sha256 != expected) throw InstallationIdentityCodec.Invalid();
+        File.Move(staging, installed, overwrite: true);
+        return copied;
     }
-
-    internal static void RequireNative(InstallerMetadataSnapshot metadata, string version)
-    {
-        if (!metadata.Uninstall.Exists || !metadata.Files.Any(file => file.Role == "uninstall" && file.Name == "unins000.exe"))
-            throw InstallationIdentityCodec.Invalid();
-        var values = metadata.Uninstall.Values.ToDictionary(value => value.Name, StringComparer.OrdinalIgnoreCase);
-        if (values.GetValueOrDefault("InstallLocation") is not { Kind: RegistryValueKind.String, Text: { } location } ||
-            !StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(location), metadata.Root) ||
-            values.GetValueOrDefault("DisplayVersion") is not { Kind: RegistryValueKind.String, Text: { } installed } || installed != version ||
-            values.GetValueOrDefault("UninstallString") is not { Kind: RegistryValueKind.String, Text: { } command } ||
-            !StringComparer.OrdinalIgnoreCase.Equals(command, "\"" + Path.Combine(metadata.Root, InstallationAnchor.EngineEntry).Replace('/', '\\') + "\""))
-            throw InstallationIdentityCodec.Invalid();
-    }
-
-    private static InstallerFile Proof(InstallerMetadataFile file) => new(file.SizeBytes, file.Sha256, file.Identity);
 
     private string RequireWorker()
     {
-        PhysicalPathPolicy.NormalizeWithoutLinks(workerPath);
-        PhysicalObjectIdentity.RequireSingleLink(workerPath);
-        using var source = new FileStream(workerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var path = PhysicalPathPolicy.NormalizeWithoutLinks(workerPath);
+        PhysicalObjectIdentity.RequireSingleLink(path);
+        using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         UpdateBuildProfile.RequireBundle(source, "NexusPipeline.Installer.dll", profile);
         source.Position = 0;
-        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(source));
+        return Convert.ToHexStringLower(SHA256.HashData(source));
     }
 }
 

@@ -40,7 +40,7 @@ public sealed class InstallerUninstallTests
             var before = Directory.EnumerateFiles(state).Order(StringComparer.Ordinal).ToArray();
             Assert.Equal(main, before.Select(Path.GetFileName).Where(name => name!.EndsWith(".db", StringComparison.Ordinal)));
             var evidence = RuntimeFingerprint.CaptureFileEvidence(before);
-            var ready = new InstallerRuntimeAdmission(instance, new(), new(application, Path.Combine(runtime, "extensions"))).Open(lease, work, null);
+            var ready = new InstallerRuntimeAdmission(instance).Open(lease, work, null);
             Assert.NotNull(ready);
             Assert.True(ready.Recovery.Current.IsReady);
             var after = Directory.EnumerateFiles(state).Order(StringComparer.Ordinal).ToArray();
@@ -65,6 +65,7 @@ public sealed class InstallerUninstallTests
         var identityBytes = File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, "instance.json"));
         var savedData = Snapshot(layout.Data);
         var savedSecrets = Snapshot(Path.Combine(fixture.Instance.RuntimeRoot, "secrets"));
+        var savedState = File.Exists(layout.Database) ? PhysicalObjectIdentity.Read(layout.Database) : null;
         var log = Path.Combine(fixture.Product.Application, "uninstall/unins000.dat");
         var nativeBytes = File.ReadAllBytes(log);
         using var nativeLog = new FileStream(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -76,7 +77,7 @@ public sealed class InstallerUninstallTests
         nativeLog.Position = 0;
         var retainedBytes = new byte[nativeBytes.Length]; nativeLog.ReadExactly(retainedBytes);
         Assert.Equal(nativeBytes, retainedBytes);
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
         Assert.Equal(retained, fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
         AssertRetained();
 
@@ -85,7 +86,7 @@ public sealed class InstallerUninstallTests
             Assert.Equal(identityBytes, File.ReadAllBytes(Path.Combine(fixture.Instance.RuntimeRoot, "instance.json")));
             Assert.Equal(savedData, Snapshot(layout.Data));
             Assert.Equal(savedSecrets, Snapshot(Path.Combine(fixture.Instance.RuntimeRoot, "secrets")));
-            Assert.False(Directory.Exists(layout.State));
+            Assert.Equal(savedState, File.Exists(layout.Database) ? PhysicalObjectIdentity.Read(layout.Database) : null);
             Assert.False(Directory.Exists(layout.Temp));
             Assert.False(Directory.Exists(layout.DesktopProfile));
         }
@@ -106,7 +107,7 @@ public sealed class InstallerUninstallTests
         using var guard = fault == "guard" ? null : InstallerRuntimeGate.Acquire(fixture.Product.Application);
         Assert.Throws<IOException>(() => fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(fixture.Product.Paths.ManagerRoot, InstallationAnchor.IdentityFile)));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Fact(DisplayName = "Default Uninstall Rejects A Live Runtime Lease Before Metadata Or Runtime Changes")]
@@ -118,7 +119,7 @@ public sealed class InstallerUninstallTests
         var before = File.ReadAllBytes(Path.Combine(fixture.Product.Paths.ManagerRoot, InstallationAnchor.IdentityFile));
         Assert.Throws<IOException>(() => fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(fixture.Product.Paths.ManagerRoot, InstallationAnchor.IdentityFile)));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Theory(DisplayName = "Uninstall Admission Preserves Unknown Runtime Database Payload And Manager Inputs")]
@@ -156,7 +157,7 @@ public sealed class InstallerUninstallTests
         Assert.Equal(saved.Values with { AutoStart = false }, config.Read(true).Settings);
         Assert.False(Directory.Exists(new RuntimeLayout(fixture.Instance).State));
         Assert.Equal(1, fixture.Startup.Deletes); Assert.False(File.Exists(fixture.Startup.Path));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Fact(DisplayName = "Unknown Startup Removal Stops Uninstall And Keeps The Original Installation Identity And Native Evidence")]
@@ -168,7 +169,7 @@ public sealed class InstallerUninstallTests
         using var guard = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         Assert.Throws<IOException>(() => fixture.Owner.KeepData(fixture.Product.Application, Guid.NewGuid(), fixture.Native, fixture.WorkRoot));
         Assert.Equal(identity, File.ReadAllBytes(Path.Combine(fixture.Product.Paths.ManagerRoot, InstallationAnchor.IdentityFile)));
-        Assert.True(File.Exists(fixture.Startup.Path)); Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.True(File.Exists(fixture.Startup.Path)); Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     private static string Snapshot(string root)

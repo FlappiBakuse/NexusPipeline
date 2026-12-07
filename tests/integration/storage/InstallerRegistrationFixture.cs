@@ -5,6 +5,7 @@ using Microsoft.Win32;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Installation;
 
 namespace NexusPipeline.StorageTests;
@@ -22,8 +23,19 @@ internal sealed class InstallerRegistrationFixture : IDisposable
     internal string TargetPath => Path.Combine(Root, "target-manifest.json");
     internal string WorkerPath { get; }
     internal InstallerRegistration Owner { get; }
-    internal string Checkpoint => Path.Combine(Paths.ManagerRoot, "metadata-checkpoint");
+    internal string Pending => InstallerRegistration.Marker(Application);
     private int _command;
+
+    internal static void Checkpoint(RuntimeInstance instance)
+    {
+        using var connection = DatabaseConnections.Open(new RuntimeLayout(instance).Database, readOnly: false, allowPooling: false);
+        using var command = DatabaseConnections.Command(connection, null, "PRAGMA wal_checkpoint(TRUNCATE);");
+        using var row = command.ExecuteReader();
+        if (!row.Read() || row.GetInt32(0) != 0) throw new IOException("fixture_checkpoint_busy");
+    }
+
+    internal static bool IsSqliteSidecar(string relativePath) =>
+        relativePath.Replace('\\', '/') is "state/nexus.db-shm" or "state/nexus.db-wal";
 
     internal InstallerRegistrationFixture()
     {
@@ -95,6 +107,19 @@ internal sealed class InstallerRegistrationFixture : IDisposable
         var observed = ProcessSnapshotProbe.Capture(Environment.ProcessId, "", default);
         if (observed.Truncated || observed.Processes.Count != 1) throw new IOException("installer_parent_unverified");
         return ProcessIdentityReader.Read(observed.Processes[0].Ppid);
+    }
+
+    internal static bool RegistryExists(string path)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(path);
+        return key is not null;
+    }
+
+    internal static string RegistryEvidence(string path)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(path);
+        return JsonSerializer.Serialize(key?.GetValueNames().Order(StringComparer.Ordinal).Select(name =>
+            new { name, kind = key.GetValueKind(name), value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) }));
     }
 
     public void Dispose()

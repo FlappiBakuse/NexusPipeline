@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
+using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Installation;
@@ -48,6 +49,10 @@ internal sealed class InstallerRuntimeGate : IDisposable
 
     private static void RequireActive(string root)
     {
+        if (File.Exists(InstallerExchange.Marker(root)) || Directory.Exists(InstallerExchange.Marker(root)))
+            throw new IOException("installer_runtime_recovery_pending");
+        if (File.Exists(InstallerRegistration.Marker(root)) || Directory.Exists(InstallerRegistration.Marker(root)))
+            throw new IOException("installer_runtime_recovery_pending");
 #if NEXUS_TEST_HOST
         var paths = InstallerTestPaths.TryCurrent();
         if (paths is null) return;
@@ -66,16 +71,15 @@ internal sealed class InstallerRuntimeGate : IDisposable
             var identity = new InstallationAnchor(paths.ManagerRoot, paths.RegistryKey).Read(root) ?? throw InstallationIdentityCodec.Invalid();
             if (identity.State != "active") throw new IOException("installer_runtime_retained");
         }
-        var checkpointRoot = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(paths.ManagerRoot, "metadata-checkpoint"));
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(checkpointRoot,
-            File.Exists(Path.Combine(checkpointRoot, "committed.protected")) ? "committed.protected" : "prepared.protected"));
-        if (!File.Exists(path)) return;
-        PhysicalObjectIdentity.RequireSingleLink(path);
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is < 1 or > InstallerCheckpointCodec.MaximumProtectedBytes) throw InstallationIdentityCodec.Invalid();
-        var bytes = new byte[checked((int)input.Length)]; input.ReadExactly(bytes);
-        var checkpoint = InstallerCheckpointCodec.Unseal(bytes);
-        if (StringComparer.OrdinalIgnoreCase.Equals(root, checkpoint.Root)) throw new IOException("installer_runtime_recovery_pending");
+    }
+
+    internal static void RequireCaller(ProcessIdentity setup)
+    {
+        var observed = ProcessSnapshotProbe.Capture(Environment.ProcessId, "", default);
+        var self = ProcessIdentityReader.Read(Environment.ProcessId);
+        if (observed.Truncated || observed.Processes.Count != 1 || observed.Processes[0].Ppid != setup.ProcessId ||
+            self.UserSid != setup.UserSid || self.IsElevated != setup.IsElevated || ProcessIdentityReader.Read(setup.ProcessId) != setup)
+            throw InstallationIdentityCodec.Invalid();
     }
 
     public void Dispose() => _handle.Dispose();

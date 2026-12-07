@@ -20,7 +20,7 @@ public sealed class InstallerIdentityTests
         Assert.Equal(bytes, File.ReadAllBytes(fixture.SealPath));
     }
 
-    [Theory(DisplayName = "Update Checkpoints Seal And Restore The Target Installation Identity")]
+    [Theory(DisplayName = "Installation Identity Accepts Supported Update Versions")]
     [InlineData("0.19.0", true)]
     [InlineData("0.19.0-beta.1", true)]
     [InlineData("0.19.0-rc.2", true)]
@@ -28,32 +28,9 @@ public sealed class InstallerIdentityTests
     public void SealsUpdatedVersionInCheckpoint(string version, bool valid)
     {
         using var fixture = new InstallerIdentityFixture();
-        var paths = new InstallerPaths(fixture.Manager, fixture.RegistryPath);
-        var metadata = InstallerMetadataInventory.Capture(fixture.Application, paths, "installation");
-        var checkpoint = Path.Combine(fixture.Manager, "metadata-checkpoint");
-        var backup = Directory.CreateDirectory(Path.Combine(checkpoint, "before"));
-        var writer = ProcessIdentityReader.Read(Environment.ProcessId);
         var target = fixture.Identity with { ManifestSha256 = new('d', 64), ProductVersion = version };
-        var frame = new InstallerCheckpoint("nexus.installer.checkpoint", 1, Guid.NewGuid(), "prepared",
-            fixture.Application, "test", "installation", target.ManifestSha256, target.Worker.Sha256,
-            PhysicalObjectIdentity.Read(fixture.Manager), PhysicalObjectIdentity.Read(checkpoint),
-            PhysicalObjectIdentity.Read(backup.FullName), writer, writer, DateTimeOffset.UtcNow,
-            InstallerSnapshotCodec.Encode(metadata), null, null);
-        var publication = new InstallerIdentityPublication(paths);
-        if (!valid)
-        {
-            Assert.Equal("installer_ownership_unverified",
-                Assert.Throws<IOException>(() => publication.Stage(frame, target, metadata)).Message);
-            Assert.False(File.Exists(Path.Combine(checkpoint, "identity.pending")));
-            return;
-        }
-
-        var staged = publication.Stage(frame, target, metadata);
-        var planned = frame with { Stage = "planned", After = InstallerSnapshotCodec.Encode(staged),
-            ParentSha256 = InstallerIdentityFixture.Digest(InstallerCheckpointCodec.Seal(frame)) };
-        var restored = InstallerCheckpointCodec.Unseal(InstallerCheckpointCodec.Seal(planned));
-        Assert.Equal(target, publication.Read(restored, original: false));
-        Assert.Equal(fixture.Identity, publication.Read(restored, original: true));
+        if (valid) Assert.Equal(target, InstallationIdentityCodec.Unseal(InstallationIdentityCodec.Seal(target), fixture.Application));
+        else Assert.Throws<IOException>(() => InstallationIdentityCodec.Seal(target));
     }
 
     [Theory(DisplayName = "Unknown Current Installation Formats Remain Untouched After Native DPAPI Decryption")]

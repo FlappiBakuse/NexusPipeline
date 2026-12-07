@@ -67,7 +67,7 @@ internal sealed class PreparedHostUpdate : IDisposable
                     var source = new HostUpdateSource(UpdateSourceCodec.Format, 1, instance.InstanceId, request.OperationId,
                         Guid.NewGuid(), feed, release.HostVersion, manifest, archive, request.Timing, request.Window)
                     {
-                        Installation = new Installation.InstallationUpdateBinding(instance, contracts).Capture(target, before, candidate.Manifest.Profile)
+                        Installation = new MaintenanceInstallation(instance, contracts).Capture(target, before, candidate.Manifest.Profile)
                     };
                     var sourceReference = new UpdateSourceCodec(instance, contracts).Persist(source);
                     var plan = new FrozenPayloadApply(instance.InstanceId, source.OperationId, source.JournalId, JournalKind.UpdateApply,

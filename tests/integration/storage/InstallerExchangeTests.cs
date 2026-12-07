@@ -10,23 +10,36 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class InstallerExchangeTests
 {
-    [Fact(DisplayName = "A Failed Installer Copy Retains Foreign Bytes And Preserves The Original And Secondary Errors")]
-    public void PreservesForeignTargetMemberOnCopyFailure()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoversOwnedEntries(bool published)
     {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var tree = new InstallerTargetTree(Preserve(fixture));
-        var foreign = Path.Combine(tree.DirectoryPath, "unowned.bin");
-        var primary = new IOException("test installer copy failure");
-        Assert.Same(primary, Assert.Throws<IOException>(() => tree.Stage(payload, () =>
-        {
-            File.WriteAllText(foreign, "independent bytes");
-            throw primary;
-        })));
-        Assert.Equal("independent bytes", File.ReadAllText(foreign));
-        Assert.Equal(new[] { foreign }, Directory.GetFiles(tree.DirectoryPath, "*", SearchOption.AllDirectories));
-        Assert.Contains(CleanupFailures.Read(primary), error => error.Message == "deletion_directory_not_empty");
+        var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT")!, Guid.NewGuid().ToString("N"));
+        var staging = AtomicDirectorySwap.StagingPath(root, "payload");
+        var backup = Path.Combine(root, "payload.bak");
+        var runtime = Path.Combine(root, "runtime");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(runtime);
+        File.WriteAllText(Path.Combine(runtime, "instance"), "runtime");
+        string[] entries = ["program", "resources"];
+        File.WriteAllText(Path.Combine(root, entries[0]), "old program");
+        Directory.CreateDirectory(Path.Combine(root, entries[1]));
+        File.WriteAllText(Path.Combine(root, entries[1], "data"), "old data");
+        File.WriteAllText(Path.Combine(staging, entries[0]), "new program");
+        Directory.CreateDirectory(Path.Combine(staging, entries[1]));
+        File.WriteAllText(Path.Combine(staging, entries[1], "data"), "new data");
+
+        Assert.Throws<IOException>(() => AtomicDirectorySwap.SwapOwned(root, "payload", entries,
+            () => throw new IOException("interrupted_publication")));
+        AtomicDirectorySwap.RecoverOwned(root, "payload", entries, published);
+        AtomicDirectorySwap.RecoverOwned(root, "payload", entries, published);
+
+        Assert.Equal(published ? "new program" : "old program", File.ReadAllText(Path.Combine(root, entries[0])));
+        Assert.Equal(published ? "new data" : "old data", File.ReadAllText(Path.Combine(root, entries[1], "data")));
+        Assert.Equal("runtime", File.ReadAllText(Path.Combine(runtime, "instance")));
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(backup));
     }
 
     [Theory]
@@ -36,19 +49,24 @@ public sealed class InstallerExchangeTests
     {
         using var fixture = new InstallerOwnedTests.OwnedFixture(initialized);
         var payload = Payload(fixture);
-        var before = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
+        InstallerRegistrationFixture.Checkpoint(fixture.Runtime);
+        var before = RuntimeEntries();
         var oldObjects = PhysicalTreeIdentity.Capture(fixture.Product.Application,
             ApplicationTree.Capture(fixture.Scanner, fixture.Product.Application, default));
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = Preserve(fixture);
-        fixture.Product.Owner.ApplyTransition(frame.Root, frame.TransactionId, payload, Work(fixture));
-        var identity = new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(frame.Root);
+        var frame = Prepare(fixture);
+        fixture.Product.Owner.ApplyTransition(frame.Original.ApplicationRoot, frame.TransactionId, payload, Work(fixture));
+        var identity = new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(frame.Original.ApplicationRoot);
         Assert.Equal(fixture.Identity, identity);
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.False(Directory.Exists(InstallerPayloadTree.Workspace(frame)));
-        Assert.True(before.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
+        Assert.False(File.Exists(fixture.Product.Pending));
+        Assert.False(File.Exists(InstallerExchange.Marker(frame.Original.ApplicationRoot)));
+        InstallerRegistrationFixture.Checkpoint(fixture.Runtime);
+        Assert.Equal(before, RuntimeEntries());
         Assert.NotEqual(oldObjects.Single(item => item.RelativePath == ApplicationTree.HostEntry).Identity,
-            PhysicalObjectIdentity.Read(Path.Combine(frame.Root, ApplicationTree.HostEntry)));
+            PhysicalObjectIdentity.Read(Path.Combine(frame.Original.ApplicationRoot, ApplicationTree.HostEntry)));
+
+        FileTreeEntry[] RuntimeEntries() => fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries
+            .Where(entry => !InstallerRegistrationFixture.IsSqliteSidecar(entry.RelativePath)).ToArray();
     }
 
     [Theory]
@@ -76,150 +94,56 @@ public sealed class InstallerExchangeTests
             case "hardlink": Assert.True(CreateHardLink(outside, readme, IntPtr.Zero)); break;
         }
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = Preserve(fixture);
+        var frame = Prepare(fixture);
+        var before = ApplicationTree.Capture(fixture.Scanner, frame.Original.ApplicationRoot, default);
         try
         {
             var work = fault == "diagnostics" ? Path.Combine(payload, "inspection") : Work(fixture);
-            Assert.ThrowsAny<IOException>(() => fixture.Product.Owner.ApplyTransition(frame.Root, frame.TransactionId, payload, work));
-            Assert.False(Directory.Exists(new InstallerTargetTree(frame).DirectoryPath));
-            fixture.Product.Owner.CancelTransition(frame.Root, frame.TransactionId, Work(fixture));
-            var restored = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
-            Assert.True(frame.OwnedSource!.ApplicationObjects.SequenceEqual(PhysicalTreeIdentity.Capture(frame.Root, restored)));
-            Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+            Assert.ThrowsAny<IOException>(() => fixture.Product.Owner.ApplyTransition(frame.Original.ApplicationRoot, frame.TransactionId, payload, work));
+            var restored = ApplicationTree.Capture(fixture.Scanner, frame.Original.ApplicationRoot, default);
+            Assert.Equal(before.Entries, restored.Entries);
+            Assert.False(File.Exists(fixture.Product.Pending));
         }
         finally { if (fault == "junction") Directory.Delete(desktop); }
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void RestoresTargetPrefix(int moved)
-    {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = Freeze(fixture, payload);
-        MoveTargets(frame, moved);
-        fixture.Product.Owner.CancelTransition(frame.Root, frame.TransactionId, Work(fixture));
-        var snapshot = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
-        Assert.True(frame.OwnedSource!.Application.Entries.SequenceEqual(snapshot.Entries));
-        Assert.True(frame.OwnedSource.ApplicationObjects.SequenceEqual(PhysicalTreeIdentity.Capture(frame.Root, snapshot)));
-        Assert.Equal(fixture.Identity, new InstallationAnchor(fixture.Product.Paths.ManagerRoot, fixture.Product.Paths.RegistryKey).Read(frame.Root));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.False(Directory.Exists(InstallerPayloadTree.Workspace(frame)));
-    }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PreservesForeignTarget(bool replace)
+    public void RestoresInterruptedPayload(bool candidateMoved)
     {
         using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = Freeze(fixture, payload);
-        MoveTargets(frame, 4);
-        var target = Path.Combine(frame.Root, "README.md");
-        if (replace)
-        {
-            var bytes = File.ReadAllBytes(target);
-            File.Move(target, Path.Combine(fixture.Product.Root, "preserved-target.md"));
-            File.WriteAllBytes(target, bytes);
-        }
-        else File.AppendAllText(target, "Preserve changed target bytes");
-        var before = File.ReadAllBytes(target);
-        Assert.Throws<IOException>(() => fixture.Product.Owner.CancelTransition(frame.Root, frame.TransactionId, Work(fixture)));
-        Assert.Equal(before, File.ReadAllBytes(target));
-        Assert.True(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.True(File.Exists(Path.Combine(InstallerPayloadTree.Workspace(frame), ApplicationTree.HostEntry)));
+        var product = fixture.Product;
+        using var gate = InstallerRuntimeGate.Acquire(product.Application);
+        var frame = Prepare(fixture);
+        var staging = AtomicDirectorySwap.StagingPath(product.Application, ".nexus-install-payload");
+        var backup = Path.Combine(product.Application, ".nexus-install-payload.bak");
+        Directory.CreateDirectory(staging);
+        Directory.CreateDirectory(backup);
+        var entry = ApplicationTree.HostEntry;
+        var target = Path.Combine(product.Application, entry);
+        var original = PhysicalObjectIdentity.Read(target);
+        File.Copy(target, Path.Combine(staging, entry));
+        File.Move(target, Path.Combine(backup, entry));
+        if (candidateMoved) File.Move(Path.Combine(staging, entry), target);
+
+        product.Owner.CancelTransition(product.Application, frame.TransactionId, Work(fixture));
+
+        Assert.Equal(original, PhysicalObjectIdentity.Read(target));
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(backup));
+        Assert.False(File.Exists(InstallerExchange.Marker(product.Application)));
+        Assert.Equal(frame.Original, new InstallationAnchor(product.Paths.ManagerRoot, product.Paths.RegistryKey).Read(product.Application));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RestoresPublishedTarget(bool published)
+    private static InstallerExchangePlan Prepare(InstallerOwnedTests.OwnedFixture fixture)
     {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        var before = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation");
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = PublishFrame(fixture, payload, published, observed: false);
-        fixture.Product.Owner.CancelTransition(frame.Root, frame.TransactionId, Work(fixture));
-        var snapshot = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
-        Assert.True(frame.OwnedSource!.Application.Entries.SequenceEqual(snapshot.Entries));
-        Assert.True(frame.OwnedSource.ApplicationObjects.SequenceEqual(PhysicalTreeIdentity.Capture(frame.Root, snapshot)));
-        Assert.True(InstallerMetadataInventory.Equal(before, InstallerMetadataInventory.Capture(frame.Root, fixture.Product.Paths, "installation")));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.False(Directory.Exists(InstallerPayloadTree.Workspace(frame)));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    public void ResumesCommittedCleanup(int removed)
-    {
-        using var fixture = new InstallerOwnedTests.OwnedFixture(initialized: true);
-        var payload = Payload(fixture);
-        using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        var frame = PublishFrame(fixture, payload, published: true, observed: true);
-        new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").CommitTransition(frame, false);
-        var original = InstallerApplicationObjects.Tree(frame.OwnedSource!.Application, frame.OwnedSource.ApplicationObjects);
-        foreach (var name in ApplicationTree.Roots.Take(removed))
-            InstallerApplicationObjects.DeleteRemaining(Path.Combine(InstallerPayloadTree.Workspace(frame), name),
-                frame.PayloadIdentity!, ApplicationTree.Slice(original, name, null));
-        fixture.Product.Owner.ApplyTransition(frame.Root, frame.TransactionId, payload, Work(fixture));
-        var snapshot = ApplicationTree.Capture(fixture.Scanner, frame.Root, default);
-        Assert.True(frame.TargetApplication!.Snapshot.Entries.SequenceEqual(snapshot.Entries));
-        var expected = frame.TargetApplication.Objects.Where(item => item.RelativePath.Length > 0);
-        Assert.True(expected.SequenceEqual(PhysicalTreeIdentity.Capture(frame.Root, snapshot).Where(item => item.RelativePath.Length > 0)));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
-        Assert.False(Directory.Exists(InstallerPayloadTree.Workspace(frame)));
-    }
-
-    internal static InstallerCheckpoint PublishFrame(InstallerOwnedTests.OwnedFixture fixture, string payload, bool published, bool observed)
-    {
-        var frame = Freeze(fixture, payload);
-        MoveTargets(frame, 4);
-        var before = InstallerSnapshotCodec.Decode(frame.Before, frame.Root);
-        var identity = fixture.Identity with { ManifestSha256 = frame.ManifestSha256 };
-        var publication = new InstallerIdentityPublication(fixture.Product.Paths);
-        var target = publication.Stage(frame, identity, before);
-        var store = new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation");
-        frame = store.Plan(frame.Root, frame.TransactionId, target);
-        if (published) publication.Publish(frame);
-        return observed ? store.Observe(frame.Root, frame.TransactionId) : frame;
-    }
-
-    internal static InstallerCheckpoint Freeze(InstallerOwnedTests.OwnedFixture fixture, string payload)
-    {
-        var frame = Preserve(fixture);
-        var target = new InstallerTargetTree(frame).Stage(payload, null);
-        return new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").FreezeTarget(frame.Root, frame.TransactionId, target);
-    }
-
-    internal static InstallerCheckpoint Preserve(InstallerOwnedTests.OwnedFixture fixture)
-    {
-        _ = fixture.Product.Owner.BeginTransition(fixture.Product.Application, fixture.Product.Transaction,
-            fixture.Product.Target, InstallerRetainedFixture.Parent(), Work(fixture));
-        fixture.Product.Owner.PreserveTransition(fixture.Product.Application, fixture.Product.Transaction, Work(fixture));
-        return new InstallerCheckpointStore(fixture.Product.Paths, "test", "installation").Read(fixture.Product.Application, fixture.Product.Transaction);
-    }
-
-    internal static void MoveTargets(InstallerCheckpoint frame, int count)
-    {
-        var target = frame.TargetApplication!;
-        var parent = target.Objects.Single(item => item.RelativePath.Length == 0).Identity;
-        var directory = new InstallerTargetTree(frame).DirectoryPath;
-        foreach (var name in ApplicationTree.Roots.Take(count))
-            PhysicalObjectMove.MoveVerified(new(Path.Combine(directory, name), parent,
-                target.Objects.Single(item => item.RelativePath == name).Identity, Path.Combine(frame.Root, name),
-                frame.OwnedSource!.Identity.RootIdentity, name == "resources" ? FileObjectKind.Directory : FileObjectKind.File), null);
+        var product = fixture.Product;
+        var action = product.Owner.BeginTransition(product.Application, product.Transaction, product.Target,
+            InstallerRetainedFixture.Parent(), Work(fixture));
+        product.Owner.PreserveTransition(product.Application, product.Transaction);
+        return action;
     }
 
     internal static string Payload(InstallerOwnedTests.OwnedFixture fixture)

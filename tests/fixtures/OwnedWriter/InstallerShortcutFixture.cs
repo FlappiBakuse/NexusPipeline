@@ -5,14 +5,12 @@ internal static class InstallerShortcutFixture
 {
     internal static async Task<int> RunAsync(string[] args)
     {
-        if (args is not [var source, var root, var manager, var registry, var report]) return 2;
+        if (args is not [var shortcut, var root, var report]) return 2;
         await Task.Yield();
         Exception? failure = null;
         try
         {
-            var expected = InstallerSnapshotCodec.Decode(File.ReadAllBytes(source), root);
-            if (!InstallerMetadataInventory.Equal(expected, InstallerMetadataInventory.CaptureFrozen(expected, new(manager, registry), "installation")))
-                throw new IOException("fixture_metadata_changed");
+            InstallerShortcut.Require(shortcut, root);
         }
         catch (Exception error) { failure = error; }
         File.WriteAllText(report, JsonSerializer.Serialize(new

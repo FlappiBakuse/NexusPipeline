@@ -21,7 +21,7 @@ internal static class RuntimeStorageComposition
         static (instance, lease) => OperatingSystem.IsWindows() ? RuntimeStorage.Initialize(instance, lease) : throw new PlatformNotSupportedException(),
         static lease => new RuntimeLeaseServices(lease),
         static root => { if (OperatingSystem.IsWindows()) InstallerRuntimeGate.RequireAvailable(root); },
-        static caller => { if (OperatingSystem.IsWindows()) InstallerCheckpointStore.RequireCaller(caller); },
+        static caller => { if (OperatingSystem.IsWindows()) InstallerRuntimeGate.RequireCaller(caller); },
         ExtensionReceiptFiles.OpenPackage,
         static (connection, transaction, identity) =>
         {

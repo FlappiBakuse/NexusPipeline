@@ -21,16 +21,10 @@ public sealed class InstallerOwnedTests
     {
         using var fixture = new OwnedFixture(initialized);
         var runtimeBefore = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
-        var nativeBefore = InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation");
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         var source = fixture.Read(source =>
         {
             Assert.Equal(fixture.Identity, source.Identity);
-            Assert.True(InstallerMetadataInventory.Equal(nativeBefore, source.Metadata));
-            Assert.Equal(FileObjectKind.Directory, source.Application.Shape);
-            Assert.Equal(source.Identity.RootIdentity, source.ApplicationObjects.Single(item => item.RelativePath.Length == 0).Identity);
-            Assert.Contains(source.Application.Entries, item => item.RelativePath == ApplicationTree.ManifestPath && item.Sha256 == source.Identity.ManifestSha256);
-            Assert.DoesNotContain(source.Application.Entries, item => item.RelativePath == "runtime" || item.RelativePath.StartsWith("runtime/", StringComparison.Ordinal));
             Assert.Throws<IOException>(() => File.AppendAllText(Path.Combine(fixture.Product.Application, "README.md"), "changed"));
             return source;
         });
@@ -38,8 +32,7 @@ public sealed class InstallerOwnedTests
         Assert.Equal(1, source.Version);
         Assert.Equal("test", source.Profile);
         Assert.True(runtimeBefore.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
-        Assert.True(InstallerMetadataInventory.Equal(nativeBefore, InstallerMetadataInventory.Capture(fixture.Product.Application, fixture.Product.Paths, "installation")));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Theory(DisplayName = "Owned Setup Preflight Preserves Changed Payload Metadata Runtime And Manager Evidence")]
@@ -75,18 +68,18 @@ public sealed class InstallerOwnedTests
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         var applicationRoot = PhysicalObjectIdentity.Read(fixture.Product.Application);
         var files = RuntimeFingerprint.CaptureFileEvidence(evidence, runtimeData, managerData);
-        var registration = JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.UninstallRegistryKey));
+        var registration = InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.UninstallRegistryKey);
         Assert.Throws<IOException>(() => fixture.Read(source => source));
         Assert.Equal(bytes, File.ReadAllBytes(evidence));
         Assert.Equal(files, RuntimeFingerprint.CaptureFileEvidence(evidence, runtimeData, managerData));
-        Assert.Equal(registration, JsonSerializer.Serialize(InstallerMetadataInventory.CaptureRegistry(fixture.Product.Paths.UninstallRegistryKey)));
+        Assert.Equal(registration, InstallerRegistrationFixture.RegistryEvidence(fixture.Product.Paths.UninstallRegistryKey));
         Assert.Equal(applicationRoot, PhysicalObjectIdentity.Read(fixture.Product.Application));
         if (fault == "root")
         {
             Assert.NotEqual(fixture.Identity.RootIdentity, applicationRoot);
             Assert.Equal(fixture.Identity.RootIdentity, PhysicalObjectIdentity.Read(retainedRoot));
         }
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Fact(DisplayName = "Owned Setup Source Inspection Requires Exclusive Runtime Admission Before Returning A Frozen Source")]
@@ -96,7 +89,7 @@ public sealed class InstallerOwnedTests
         using var running = InstanceLease.Acquire(fixture.Runtime, new());
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
         Assert.Throws<IOException>(() => fixture.Read(source => source));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     [Theory(DisplayName = "Owned Setup Diagnostic Copies Cannot Be Written Into Application Runtime Or Installer Ownership Directories")]
@@ -113,7 +106,7 @@ public sealed class InstallerOwnedTests
         };
         var work = Path.Combine(reserved, "inspection");
         using var gate = InstallerRuntimeGate.Acquire(fixture.Product.Application);
-        Assert.Throws<IOException>(() => fixture.Owner.Use(fixture.Product.Application, InstallerRetainedFixture.Parent(), work, source => source, false));
+        Assert.Throws<IOException>(() => fixture.Owner.Use(fixture.Product.Application, InstallerRetainedFixture.Parent(), work, source => source));
         Assert.False(Directory.Exists(work));
     }
 
@@ -122,18 +115,6 @@ public sealed class InstallerOwnedTests
     {
         using var fixture = new OwnedFixture(initialized: true);
         var before = fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default);
-        string[] files = ["NexusPipeline.exe", "NexusPipeline.update.exe", "README.md",
-            "resources/desktop/NexusPipeline.Desktop.exe", "resources/desktop/locales/en-US.pak",
-            "resources/desktop/locales/zh-CN.pak", "resources/desktop/resources/app.asar", "resources/payload-manifest.json"];
-        string[] dirs = ["", "resources", "resources/desktop", "resources/desktop/locales", "resources/desktop/resources"];
-        var identities = files.Concat(dirs).ToDictionary(path => path,
-            path => PhysicalObjectIdentity.Read(Path.Combine(fixture.Product.Application, path)), StringComparer.Ordinal);
-        string Digest(string path)
-        {
-            using var file = File.OpenRead(Path.Combine(fixture.Product.Application, path));
-            return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(file));
-        }
-        var digests = files.ToDictionary(path => path, Digest, StringComparer.Ordinal);
         var result = await fixture.Product.Execute("installer-state", "check-transition", "--root", fixture.Product.Application,
             "--work-root", Path.Combine(fixture.Product.Root, "entry-inspection"));
         Assert.Equal(0, result.ExitCode);
@@ -143,25 +124,8 @@ public sealed class InstallerOwnedTests
         Assert.Equal(fixture.Identity.InstallationId, source.GetProperty("identity").GetProperty("installationId").GetGuid());
         Assert.Equal(fixture.Identity.RuntimeId, source.GetProperty("identity").GetProperty("runtimeId").GetGuid());
         Assert.Equal("active", source.GetProperty("identity").GetProperty("state").GetString());
-        var objects = source.GetProperty("applicationObjects").EnumerateArray().ToArray();
-        Assert.Equal(files.Concat(dirs).Order(StringComparer.Ordinal),
-            objects.Select(item => item.GetProperty("relativePath").GetString()).Order(StringComparer.Ordinal));
-        foreach (var item in objects)
-        {
-            var relative = item.GetProperty("relativePath").GetString()!;
-            Assert.Equal(identities[relative],
-                item.GetProperty("identity").Deserialize<PhysicalObjectIdentity>(JsonSerializerOptions.Web));
-            Assert.Equal(identities[relative], PhysicalObjectIdentity.Read(Path.Combine(fixture.Product.Application, relative)));
-        }
-        var entries = source.GetProperty("application").GetProperty("entries").EnumerateArray().ToArray();
-        Assert.All(digests, expected =>
-        {
-            var entry = Assert.Single(entries, item => item.GetProperty("relativePath").GetString() == expected.Key);
-            Assert.Equal(expected.Value, entry.GetProperty("sha256").GetString());
-            Assert.Equal(expected.Value, Digest(expected.Key));
-        });
         Assert.True(before.Entries.SequenceEqual(fixture.Scanner.Capture(fixture.Runtime.RuntimeRoot, default).Entries));
-        Assert.False(Directory.Exists(fixture.Product.Checkpoint));
+        Assert.False(File.Exists(fixture.Product.Pending));
     }
 
     internal sealed class OwnedFixture : IDisposable
@@ -186,7 +150,7 @@ public sealed class InstallerOwnedTests
         }
 
         internal TResult Read<TResult>(Func<InstallerOwnedSource, TResult> read) => Owner.Use(Product.Application,
-            InstallerRetainedFixture.Parent(), Path.Combine(Product.Root, "inspection"), read, false);
+            InstallerRetainedFixture.Parent(), Path.Combine(Product.Root, "inspection"), read);
 
         public void Dispose() => Product.Dispose();
     }
