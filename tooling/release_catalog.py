@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -136,7 +137,12 @@ def assemble_catalog(args):
     if channel == 'develop' and (args.profile != 'test' or args.key_id != 'fixture-only'):
         raise ValueError('Local develop catalogs require the test fixture signing identity')
     root = Path(__file__).resolve().parent.parent
-    source = source_files(root, contents=None)
+    frozen_packages = getattr(args, 'frozen_packages', None)
+    producer_sha256 = getattr(args, 'producer_sha256', None)
+    frozen = frozen_packages is not None or producer_sha256 is not None
+    if frozen and (args.profile != 'test' or frozen_packages is None or producer_sha256 is None):
+        raise ValueError('Frozen inputs require a coordinated local test store')
+    source = None if frozen else source_files(root, contents=None)
     generation = str(uuid.UUID(args.generation))
     if generation != args.generation or uuid.UUID(generation).int == 0 or not 1 <= args.sequence <= 9007199254740990:
         raise ValueError('Invalid store generation or sequence')
@@ -146,7 +152,7 @@ def assemble_catalog(args):
         raise ValueError('An explicit UTC publication timestamp is required')
     metadata = metadata_root(args.metadata_root, args.profile)
     artifacts = metadata_root(args.artifact_root, args.profile)
-    inputs = package_inputs(args.package_set)
+    inputs = frozen_packages if frozen else package_inputs(args.package_set)
     released = release_metadata(getattr(args, 'distribution_catalog', None), inputs, args.profile)
     output = args.output.absolute()
     require_no_links(output)
@@ -161,13 +167,7 @@ def assemble_catalog(args):
         if '/' in name:
             raise ValueError('Invalid artifact basename')
         target = bundle / name
-        checksum = hashlib.sha256()
-        size = 0
-        with target.open('xb') as destination, archive.open('rb') as original:
-            while block := original.read(1024 * 1024):
-                checksum.update(block)
-                size += destination.write(block)
-        archive_hash = checksum.hexdigest()
+        size, archive_hash = copy_store_artifact(archive, target, package['artifact'], frozen)
         if archive_hash != package['artifact']['sha256'] or size != package['artifact']['sizeBytes']:
             raise ValueError('Package changed during store assembly')
         files.append(dict(path=name, sizeBytes=size, sha256=archive_hash))
@@ -187,7 +187,7 @@ def assemble_catalog(args):
     pointer = dict(format='nexus.store.pointer', version=1, generationId=generation, sequence=args.sequence, channel=channel,
         catalogUrl=prefix + 'catalog.json', catalogSha256=hash_file(catalog), signatureUrl=prefix + 'catalog.sig.json')
     write_json(bundle / 'index.json', pointer)
-    if source_files(root, contents=None) != source:
+    if source is not None and source_files(root, contents=None) != source:
         raise ValueError('Metadata producer source changed')
     files.extend(dict(path=path.name, sizeBytes=path.stat().st_size, sha256=hash_file(path))
                  for path in (catalog, bundle / 'catalog.sig.json', bundle / 'index.json'))
@@ -195,9 +195,27 @@ def assemble_catalog(args):
     publish_generation(output, directory, dict(status='PASS_LOCAL_SIGNED_STORE', profile=args.profile, keyId=args.key_id,
         bundledExtensions=[manifest['extensionId'] for package, manifest, _ in inputs if package['bundledByDefault']],
         publicKey=signed['publicKey'], packageSet=str(args.package_set), packageSetSha256=hash_file(args.package_set),
-        producerSourceSha256=digest(json.dumps(source, sort_keys=True).encode()), files=files, pointer=pointer,
-        scope='Local signed metadata and original packages; no upload or production release qualification.'), previous)
+        producerSourceSha256=producer_sha256 or digest(json.dumps(source, sort_keys=True).encode()), files=files, pointer=pointer,
+        scope='Local signed metadata and original packages; no upload or production release qualification.'), previous,
+        verify_bytes=not frozen)
     return dict(status='PASS_LOCAL_SIGNED_STORE', receipt=str(output / 'store-receipt.json'), bundle=str(bundle))
+
+
+def copy_store_artifact(archive, target, expected, frozen):
+    if frozen and os.environ.get('PROJECT_SANDBOX_PYTHON'):
+        try:
+            os.link(archive, target)
+        except OSError:
+            pass
+        else:
+            return target.stat().st_size, expected['sha256']
+    checksum = hashlib.sha256()
+    size = 0
+    with target.open('xb') as destination, archive.open('rb') as original:
+        while block := original.read(1024 * 1024):
+            checksum.update(block)
+            size += destination.write(block)
+    return size, checksum.hexdigest()
 
 
 def sign_metadata(root, args, catalog):

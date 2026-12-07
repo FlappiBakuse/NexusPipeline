@@ -30,18 +30,18 @@ class StoreWorkspaceTests(unittest.TestCase):
 
     def test_retains_generation(self):
         first, previous, record = self.generation(1)
-        publish_generation(self.output, first, record, previous)
+        publish_generation(self.output, first, record, previous, verify_bytes=True)
         original = (self.output / 'store-receipt.json').read_bytes()
         following, previous, next_record = self.generation(2)
         self.assertEqual(original, (self.output / 'store-receipt.json').read_bytes())
-        publish_generation(self.output, following, next_record, previous)
+        publish_generation(self.output, following, next_record, previous, verify_bytes=True)
         self.assertEqual(original, (first / 'store-receipt.json').read_bytes())
         self.assertEqual(b'1', (first / 'bundle/package.zip').read_bytes())
-        self.assertEqual(following / 'bundle', verify_store(self.output, json.loads((self.output / 'store-receipt.json').read_bytes())))
+        self.assertEqual(following / 'bundle', verify_store(self.output, json.loads((self.output / 'store-receipt.json').read_bytes()), verify_bytes=True))
 
     def test_preserves_changes(self):
         directory, previous, record = self.generation(1)
-        publish_generation(self.output, directory, record, previous)
+        publish_generation(self.output, directory, record, previous, verify_bytes=True)
         path = directory / 'bundle/package.zip'
         path.write_bytes(b'user-change')
         with self.assertRaisesRegex(ValueError, 'changed'):
@@ -50,7 +50,7 @@ class StoreWorkspaceTests(unittest.TestCase):
 
     def test_rejects_rollback(self):
         directory, previous, record = self.generation(4)
-        publish_generation(self.output, directory, record, previous)
+        publish_generation(self.output, directory, record, previous, verify_bytes=True)
         for sequence in (1, 4):
             with self.assertRaisesRegex(ValueError, 'higher sequence'):
                 prepare_generation(self.output, str(uuid.uuid4()), sequence)
@@ -62,12 +62,12 @@ class StoreWorkspaceTests(unittest.TestCase):
 
     def test_binds_pointer(self):
         first, previous, record = self.generation(1)
-        publish_generation(self.output, first, record, previous)
+        publish_generation(self.output, first, record, previous, verify_bytes=True)
         directory, previous, following = self.generation(2)
         pointer = self.output / 'store-receipt.json'
         original = pointer.read_bytes()
         pointer.write_bytes(original + b'\n')
         with self.assertRaisesRegex(ValueError, 'pointer changed'):
-            publish_generation(self.output, directory, following, previous)
+            publish_generation(self.output, directory, following, previous, verify_bytes=True)
         self.assertEqual(original + b'\n', pointer.read_bytes())
         self.assertEqual(b'1', (first / 'bundle/package.zip').read_bytes())

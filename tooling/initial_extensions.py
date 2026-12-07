@@ -30,7 +30,7 @@ def collect_initial(directory, profile):
     stored = json.loads(receipt.read_bytes())
     if stored.get('status') != 'PASS_LOCAL_SIGNED_STORE' or stored['profile'] != profile:
         raise ValueError('Initial catalog profile does not match the product')
-    bundle = verify_store(directory, stored)
+    bundle = verify_store(directory, stored, verify_bytes=True)
     catalog = json.loads((bundle / 'catalog.json').read_bytes())
     if catalog['channel'] != 'stable' or hash_file(bundle / 'catalog.json') != stored['pointer']['catalogSha256']:
         raise ValueError('Signed initial catalog changed')

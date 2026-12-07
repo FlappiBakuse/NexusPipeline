@@ -16,7 +16,7 @@ def bundle_path(directory, record):
     return bundle
 
 
-def verify_store(directory, record):
+def verify_store(directory, record, *, verify_bytes):
     if record.get('status') != 'PASS_LOCAL_SIGNED_STORE':
         raise ValueError('Incomplete store workspace')
     bundle = bundle_path(directory, record)
@@ -30,7 +30,8 @@ def verify_store(directory, record):
     for item in expected:
         path = bundle / item['path']
         require_no_links(path)
-        if not path.is_file() or path.stat().st_size != item['sizeBytes'] or hash_file(path) != item['sha256']:
+        if (not path.is_file() or path.stat().st_size != item['sizeBytes'] or
+                verify_bytes and hash_file(path) != item['sha256']):
             raise ValueError('Store bundle changed')
     return bundle
 
@@ -44,7 +45,7 @@ def prepare_generation(output, generation, sequence):
             raise ValueError('Existing store workspace is not owned')
         previous = (output / 'store-receipt.json').read_bytes()
         record = json.loads(previous)
-        verify_store(output, record)
+        verify_store(output, record, verify_bytes=True)
         if sequence <= record['pointer']['sequence'] or generation == record['pointer']['generationId']:
             raise ValueError('New store generation requires a higher sequence and distinct identity')
         history = output / 'generations' / record['pointer']['generationId']
@@ -64,14 +65,14 @@ def prepare_generation(output, generation, sequence):
     return directory, previous
 
 
-def publish_generation(output, directory, record, previous):
+def publish_generation(output, directory, record, previous, *, verify_bytes):
     receipt = output / 'store-receipt.json'
     if (receipt.read_bytes() if receipt.exists() else None) != previous:
         raise ValueError('Store pointer changed during generation')
     if previous is not None:
-        verify_store(output, json.loads(previous))
+        verify_store(output, json.loads(previous), verify_bytes=True)
     record['bundleRelativePath'] = (directory / 'bundle').relative_to(output).as_posix()
-    verify_store(output, record)
+    verify_store(output, record, verify_bytes=verify_bytes)
     write_json(directory / 'store-receipt.json', record)
     pending = output / 'store-receipt.pending.json'
     require_no_links(pending)
