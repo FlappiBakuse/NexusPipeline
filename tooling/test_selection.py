@@ -29,6 +29,11 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.RequiresCurrentTrust': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.SignsForConfiguredHost': (),
+    'NexusPipeline.StorageTests.ApplicationRecipeTests.CapturesExactPayload': (),
+    'NexusPipeline.StorageTests.ApplicationRecipeTests.RejectsUnboundBase': (),
+    'NexusPipeline.StorageTests.ApplicationRecipeTests.RejectsUnboundRecipe': (),
+    'NexusPipeline.StorageTests.MaintenanceBinaryTests.RestoresInterruptedExchangeAtStartup': (
+        'NexusPipeline.Host', 'NexusPipeline.Maintenance', 'NexusPipeline.Launcher'),
     'NexusPipeline.StorageTests.FeedStoreTests.RevertsFeedFailure': (),
     'NexusPipeline.StorageTests.FeedStoreTests.SeparatesWatermarkDomains': (),
     'NexusPipeline.StorageTests.InstallerExchangeTests.RecoversOwnedEntries': (),

@@ -296,11 +296,11 @@ class BuildInputTests(unittest.TestCase):
 
     def test_exact_storage_fixture_scope(self):
         root = Path(__file__).resolve().parents[2]
-        managed = 'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation'
+        managed = 'NexusPipeline.StorageTests.InstalledActivationTests.ReadsCommittedInstallationsAfterRestart'
         executable = 'NexusPipeline.StorageTests.RuntimeStorageTests.RecoversDatabaseAndRequiresExplicitConfirmation'
         expected = ['ManagedExtension', 'NexusPipeline.Host', 'NexusPipeline.StorageTests']
         self.assertEqual(expected, select_tests(root, 'storage', [managed, executable])['projects'])
-        undeclared = 'NexusPipeline.StorageTests.InstalledActivationTests.ProtectsStartupEvidence'
+        undeclared = 'NexusPipeline.StorageTests.RuntimeStorageTests.ColdStartsAndRepairsThroughTheHost'
         self.assertIn('OwnedWriter', select_tests(root, 'storage', [managed, undeclared])['projects'])
 
 

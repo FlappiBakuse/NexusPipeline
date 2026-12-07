@@ -357,10 +357,10 @@ def reusable_restore(receipt, directory, key):
 
 
 def prepare_bundles(source, build_root, run_root, methods):
-    required = {'NexusPipeline.StorageTests.MaintenanceContentTests.PinsVerifiedContents'} | {
+    required = {
         'NexusPipeline.StorageTests.MaintenanceBinaryTests.' + name for name in (
             'RestoresFailedCandidate', 'RestoresDerivedPayload', 'CommitsPreparedCandidate', 'RejectsUnconfirmedParentStop',
-            'ConsumesStartupUpdate', 'ConsumesDeferredStartup', 'RestartsOwnedDesktop')}
+            'ConsumesStartupUpdate', 'ConsumesDeferredStartup', 'RestartsOwnedDesktop', 'RestoresInterruptedExchangeAtStartup')}
     if not any(required_method == selected or required_method.startswith(selected + '.')
                for required_method in required for selected in methods):
         return None
@@ -379,10 +379,14 @@ def prepare_bundles(source, build_root, run_root, methods):
     run = output / 'runs' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8])
     run.mkdir(parents=True)
     published = {}
+    sdk_binary = shared_sdk(build_root, read_build_binaries(build))
     try:
         for project in ('Host', 'Maintenance', 'Launcher'):
-            publish_component(source, build_root, output, 'test', build, build['source'], source, run,
-                              env, report, published, project)
+            binding = BINDINGS.get(project)
+            image_hash = published[binding[1]][0]['sha256'] if binding else None
+            published[project], evidence = publish_component(source, build_root, output, 'test', build, build['source'],
+                source, run, env, report['executionLevel'], sdk_binary, project, binding, image_hash, 2)
+            report['commands'].append(evidence)
         report.update(status='PASS', published=published)
     except Exception as error:
         report.update(status='FAIL', error=str(error))
