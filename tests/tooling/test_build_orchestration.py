@@ -55,19 +55,17 @@ class BuildOrchestrationTests(unittest.TestCase):
         previous = next_sequence(self.root)
         self.assertGreater(next_sequence(self.root), previous)
 
-    def test_acceptance_rehashes_cache_after_same_size_timestamp_replacement(self):
+    def test_acceptance_detects_artifact_timestamp_changes_without_hashing_cache(self):
         tree = dict(root=str(self.slot / "payload"), paths=["artifact.dll"])
         path = Path(tree["root"]) / "artifact.dll"
         path.parent.mkdir()
         path.write_bytes(b"original")
-        stamp = path.stat()
+        initial_stamp = path.stat()
         run = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {}, started=None)
         run.step("compile", {}, [], lambda log: (dict(trees=[tree]), [path]), cache=True)
-        write_json(self.slot / "file-digests.json",
-                   {str(path): [stamp.st_mtime_ns, stamp.st_size, digest(b"original")]})
         path.write_bytes(b"modified")
-        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        self.assertEqual((stamp.st_size, stamp.st_mtime_ns), (path.stat().st_size, path.stat().st_mtime_ns))
+        os.utime(path, ns=(initial_stamp.st_atime_ns, initial_stamp.st_mtime_ns + 1_000_000_000))
+        self.assertEqual(initial_stamp.st_size, path.stat().st_size)
         replay = BuildRun(self.slot, self.root / "reports", "acceptance", 2, {}, started=None)
         replay.step("compile", {}, [], lambda log: self.fail("Cached corruption must remain a failure"), cache=True)
         self.assertEqual("FAILED", replay.records["compile"]["status"])
@@ -83,10 +81,11 @@ class BuildOrchestrationTests(unittest.TestCase):
         npm = self.root / "node_modules/npm/bin/npm-cli.js"
         npm.parent.mkdir(parents=True)
         npm.write_bytes(b"npm")
-        node = dict(path=str(self.root / "node.exe"))
+        node = self.root / "node.exe"
+        node.write_bytes(b"node")
         actual = dict(path=str(self.root / "dotnet.exe"), version="10.0.100", directory="first")
-        with (patch("orchestrate_build.runtime_identity", return_value=node),
-              patch("build_inputs.resolve_sdk", side_effect=[actual, dict(actual, version="10.0.200", directory="second")]),
+        with (patch("orchestrate_build.shutil.which", return_value=str(node)),
+              patch("orchestrate_build.resolve_sdk", side_effect=[actual, dict(actual, version="10.0.200", directory="second")]),
               patch("orchestrate_build.subprocess.check_output", return_value="11.0.0")):
             for signature in (toolchain(self.root), toolchain(self.root)):
                 run = BuildRun(self.slot, self.root / "reports", "dev", 2, {}, started=None)
@@ -131,7 +130,7 @@ class BuildOrchestrationTests(unittest.TestCase):
         sequences = {}
 
         def sign(log, host, root, packages, channel, sequence, producer_sha256, frozen):
-            self.assertEqual("source-digest", producer_sha256)
+            self.assertEqual(digest(b"[]"), producer_sha256)
             self.assertIs(frozen, frozen_packages)
             sequences[channel] = sequence
             signed.wait(timeout=10)
@@ -155,9 +154,12 @@ class BuildOrchestrationTests(unittest.TestCase):
                        files=[], initialExtensions=dict(files=[dict(path=name)])))
 
         runs = []
+        manifest = self.root / "manifest.json"
+        write_json(manifest, dict(files=[]))
+        host_result = dict(source=dict(sourceManifestPath=str(manifest)))
         frozen_packages = [({}, {}, self.root / "package.zip")]
         with (patch("orchestrate_build.scopes", return_value=scope),
-              patch("orchestrate_build.host_compile", return_value=({}, [])),
+              patch("orchestrate_build.host_compile", return_value=(host_result, [])),
               patch("orchestrate_build.sdk_compile", side_effect=compile_sdk) as sdk,
               patch("orchestrate_build.publish_host", side_effect=publish) as product,
               patch("orchestrate_build.build_packages") as build_packages,

@@ -18,7 +18,7 @@ from desktop_branding import brand_executable
 from desktop_bundle import read_profile, runtime_files, safe_name
 from dotnet_sdk import resolve_sdk, sdk_environment
 from product_assembly import copy_file
-from source_snapshot import SlotDigests, digest, external_directory, ordinary_path, tree_files, write_json
+from source_snapshot import digest, ordinary_path, tree_files, write_json
 
 
 SKIPPED = dict.fromkeys(("versionGuard", "sourceChecks", "codeLint", "frontendLint",
@@ -49,13 +49,19 @@ def paths(root, excluded):
 
 
 def sources(root, directories, additional):
-    return {path.relative_to(root).as_posix(): path for path in
-            sorted([*(path for name in directories for path in paths(root / name, IGNORED_SOURCE)),
-                    *(ordinary_path(root / name) for name in additional if (root / name).is_file())])}
+    return {path.relative_to(root).as_posix(): (path, [info.st_mtime_ns, info.st_size])
+            for directory in (ordinary_path(root / name) for name in directories) if directory.is_dir()
+            for path, info in tree_files(directory, excluded=IGNORED_SOURCE)} | {
+                name: (root / name, stamp(ordinary_path(root / name))) for name in additional if (root / name).is_file()}
+
+
+def stamp(path):
+    info = path.stat()
+    return [info.st_mtime_ns, info.st_size]
 
 
 def fingerprint(files):
-    return digest(json.dumps([(name, hash_file(path)) for name, path in sorted(files.items())]).encode())
+    return digest(json.dumps([(name, item[1]) for name, item in sorted(files.items())]).encode())
 
 
 def command(args, cwd, env, log):
@@ -100,8 +106,8 @@ def web(host, work, env, node, previous, *, force):
     dist = project / "dist"
     if not force and signature == previous.get("signature") and (dist / "index.html").is_file():
         return dist, previous, "REUSED"
-    sync_files(work, inputs, previous.get("files", []))
-    dependencies = hash_file(project / "package-lock.json")
+    sync_files(work, {name: item[0] for name, item in inputs.items()}, previous.get("files", []))
+    dependencies = stamp(project / "package-lock.json")
     npm = Path(node).parent / "node_modules/npm/bin/npm-cli.js"
     vite = project / "node_modules/vite/bin/vite.js"
     if dependencies != previous.get("dependencies") or not vite.is_file():
@@ -121,7 +127,7 @@ def managed(host, work, env, sdk, jobs, previous, *, force):
     for name, (folders, fixtures) in candidates.items():
         project = host / "apps" / name.lower() / f"NexusPipeline.{name}.csproj"
         paths_by_name = sources(host, folders, (*BUILD_ROOT_FILES, *fixtures, "apps/desktop/nexuspipeline.ico"))
-        identity = digest(json.dumps((fingerprint(paths_by_name), sdk, hash_file(Path(__file__)))).encode())
+        identity = digest(json.dumps((fingerprint(paths_by_name), sdk, stamp(Path(__file__)))).encode())
         binary = work / name / "bin"
         locks = work / name / "locks"
         executable = binary / f"NexusPipeline.{name}.exe"
@@ -143,7 +149,7 @@ def electron(host, slot, supplied_archive, *, force):
     pin = read(lock_path)
     profile = read_profile(host)
     icon = host / "apps/desktop/nexuspipeline.ico"
-    key = digest(json.dumps([pin, profile, hash_file(icon), hash_file(host / "tooling/desktop_branding.py")]).encode())
+    key = digest(json.dumps([pin, profile, stamp(icon), stamp(host / "tooling/desktop_branding.py")]).encode())
     runtime = slot / "cache/electron" / key
     receipt = runtime / "inventory.json"
     members = read(receipt)
@@ -173,7 +179,7 @@ def electron(host, slot, supplied_archive, *, force):
     return files
 
 
-def application(slot, desktop, binaries, web_root, plugins, digests):
+def application(slot, desktop, binaries, web_root, plugins, previous_stamps):
     app = ordinary_path(slot / "app")
     assembly = app / "assembly.json"
     previous = read(assembly) or {"files": []}
@@ -188,20 +194,23 @@ def application(slot, desktop, binaries, web_root, plugins, digests):
             files["resources/desktop/" + path.relative_to(launcher).as_posix()] = path
     files.update(("resources/web/" + path.relative_to(web_root).as_posix(), path) for path in paths(web_root, ()))
     files.update(("resources/fast-plugins/" + path.relative_to(plugins).as_posix(), path) for path in paths(plugins, ()))
-    owned = {row["path"] for row in previous["files"]}
-    unmanaged = {path.relative_to(app).as_posix() for path in paths(app, ())} - owned - {"assembly.json"}
+    owned = {row["path"]: row for row in previous["files"]}
+    unmanaged = {path.relative_to(app).as_posix() for path in paths(app, ())} - owned.keys() - {"assembly.json"}
     if unmanaged:
         raise ValueError("Fast application contains unowned files: " + ", ".join(sorted(unmanaged)))
     sync_files(app, files, owned)
-    rows = []
+    rows, stamps = [], {}
     for name in sorted(files):
         path = ordinary_path(app / name)
-        rows.append(dict(digests.record(path, path.stat()), path=name))
+        current = stamps[name] = stamp(path)
+        prior = owned.get(name)
+        rows.append(prior if prior and current == previous_stamps.get(name) and prior["sizeBytes"] == current[1]
+                    else dict(path=name, sizeBytes=current[1], sha256=hash_file(path)))
     value = dict(format="nexus.fast.assembly", version=1, profile="fast", status="PASS_FAST_ASSEMBLED",
                  checks=SKIPPED, files=rows)
     if previous != value:
         publish(assembly, value)
-    return app, rows
+    return app, rows, stamps
 
 
 def deployment_candidate(slot, app, rows):
@@ -240,12 +249,10 @@ def run_fast(args, host, partner, slot, output, *, started):
         try:
             state_path = slot / "inputs.json"
             state = read(state_path) or {}
-            digests = SlotDigests(slot)
-            digests.load_persisted()
             env = dict(os.environ)
             env.setdefault("NUGET_PACKAGES", str(slot / "cache/nuget"))
             env["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false"
-            sdk = resolve_sdk(host, env)
+            sdk = resolve_sdk(host, env, metadata_only=True)
             env = sdk_environment(env, sdk)
             node = str(Path(shutil.which("node") or "").resolve(strict=True))
             if not Path(node).is_file():
@@ -278,12 +285,13 @@ def run_fast(args, host, partner, slot, output, *, started):
             desktop = electron(host, slot, args.electron_archive, force=args.force)
             timings[phase] = monotonic() - stage_start
             phase, stage_start = "assembly", monotonic()
-            app, files = application(slot, desktop, managed_outputs, web_root, plugin_payload, digests)
+            app, files, state["assembly"] = application(slot, desktop, managed_outputs, web_root, plugin_payload,
+                                                        state.get("assembly", {}))
+            publish(state_path, state)
             report["nodes"][phase] = dict(status="PASS_FAST_ASSEMBLED", application=str(app), files=files)
             if getattr(args, "stage_deploy", False):
                 candidate, inventory = deployment_candidate(slot, app, files)
                 report["nodes"][phase].update(candidateRoot=str(candidate), candidateFiles=inventory)
-            digests.save()
             timings[phase] = monotonic() - stage_start
             save("PASS")
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

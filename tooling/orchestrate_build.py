@@ -17,12 +17,13 @@ from uuid import uuid4
 
 from artifact_lock import artifact_lock
 from binary_inputs import hash_file
-from build_inputs import build_context, runtime_identity
+from build_inputs import build_context
 from ci_assets import desktop_archive
-from ci_plan import difference, host_scope, plugins, recorded_source_identity, source_identity
+from ci_plan import difference, host_scope, plugins, source_identity
+from dotnet_sdk import resolve_sdk
 from release_check import producer
 from product_publish import PROJECTS
-from source_snapshot import SlotDigests, digest, external_directory, ordinary_path, source_files, tree_files, write_json
+from source_snapshot import digest, external_directory, ordinary_path, source_paths, tree_files, write_json
 
 
 GOOD = {"BUILT", "REUSED"}
@@ -48,6 +49,17 @@ def file_record(path):
     return dict(path=str(path), sizeBytes=path.stat().st_size, sha256=hash_file(path))
 
 
+def stamp(path, info=None):
+    info = ordinary_path(path).stat() if info is None else info
+    return dict(path=str(path), mtimeNs=info.st_mtime_ns, sizeBytes=info.st_size)
+
+
+def local_source(root):
+    files = [stamp(path, path.stat()) | {"path": name} for name, path in source_paths(root)]
+    return dict(sourceMode="local-uncommitted", sourceCommit=None, sourceTree=None,
+                inputIdentity=identity(files), fileCount=len(files))
+
+
 def python(root, path, *arguments):
     return [sys.executable, "-B", str(root / path), *map(str, arguments)]
 
@@ -60,7 +72,6 @@ class BuildRun:
         self.state = slot / "node-state"
         self.state.mkdir(exist_ok=True)
         self.records = {}
-        self.digests = SlotDigests(slot) if mode == "acceptance" else None
         self.summary_lock = Lock()
         self.started = monotonic() if started is None else started
         self.info = dict(format="nexus.build.summary", version=1, mode=mode, jobs=jobs, inputs=inputs,
@@ -69,7 +80,7 @@ class BuildRun:
     def step(self, name, inputs, dependencies, action, *, cache):
         start = monotonic()
         sources = {key: self.records[key].get("outputIdentity") for key in dependencies}
-        signature = identity(dict(inputs=inputs, dependencies=sources))
+        signature = identity(dict(version=2, inputs=inputs, dependencies=sources))
         log = self.run / (name + ".log")
         receipt = self.state / (name + ".json")
         record = dict(inputIdentity=signature, dependencies=list(dependencies),
@@ -87,9 +98,13 @@ class BuildRun:
                         log.write_text("Cached artifacts verified.\n", encoding="utf-8")
                 if "status" not in record:
                     result, paths = action(log)
-                    files = evidence(paths, result.get("trees", []), self.digests)
-                    proof = dict(version=1, inputIdentity=signature, result=result, files=files,
+                    stamps = evidence(paths, result.get("trees", []))
+                    delivery = name in {"application", "release-candidate"}
+                    files = [file_record(Path(item["path"])) for item in stamps] if delivery else stamps
+                    proof = dict(version=2, inputIdentity=signature, result=result, files=files,
                                  outputIdentity=identity([result, files]), exitCode=0)
+                    if delivery:
+                        proof["stamps"] = stamps
                     if cache:
                         atomic_json(receipt, proof)
                     record.update(proof, status="BUILT")
@@ -105,10 +120,10 @@ class BuildRun:
         return record.get("result")
 
     def verify_cached(self, prior):
-        if (prior.get("version") != 1
+        if (prior.get("version") != 2
                 or prior["outputIdentity"] != identity([prior["result"], prior["files"]])):
             raise ValueError("Cached node evidence changed")
-        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", []), self.digests) != prior["files"]:
+        if evidence((item["path"] for item in prior["files"]), prior["result"].get("trees", [])) != prior.get("stamps", prior["files"]):
             raise ValueError("Cached node evidence changed")
 
     def publish(self, *, final):
@@ -146,7 +161,7 @@ def invoke(log, cwd, *commands, signing_key):
 
 def toolchain(host):
     environment = build_environment()
-    node = runtime_identity("node")
+    node = stamp(Path(shutil.which("node") or "").resolve(strict=True))
     npm = Path(node["path"]).parent / "node_modules/npm/bin/npm-cli.js"
     if not npm.is_file():
         npm = Path(shutil.which("npm") or "").resolve(strict=True)
@@ -155,15 +170,16 @@ def toolchain(host):
     relevant = {key: value for key, value in environment.items()
                 if key.upper().startswith(("NPM_", "NODE_", "NEXUS_")) or
                 key.upper() in {"CI", "TEMP", "TMP", "PROCESSOR_ARCHITECTURE"}}
-    return dict(context=build_context(host, "test", environment, sdk=None, msbuild_properties=()), node=node,
-                npm=dict(file=file_record(npm), version=npm_version), environmentHash=identity(relevant))
+    sdk = resolve_sdk(host, environment, metadata_only=True)
+    return dict(context=build_context(host, "test", environment, sdk=sdk, msbuild_properties=(), metadata_only=True),
+                node=node, npm=dict(file=stamp(npm), version=npm_version), environmentHash=identity(relevant))
 
 
 def tree(root, paths):
     return dict(root=str(root), paths=sorted(paths))
 
 
-def evidence(paths, trees, digests):
+def evidence(paths, trees):
     remaining = {Path(path) for path in paths}
     records = {}
     for item in trees:
@@ -175,12 +191,11 @@ def evidence(paths, trees, digests):
                 raise ValueError("Node file membership changed: " + str(path))
             pending.remove(name)
             remaining.remove(path)
-            records[path] = digests.record(path, attributes) if digests else dict(
-                path=str(path), sizeBytes=attributes.st_size, sha256=hash_file(path))
+            records[path] = stamp(path, attributes)
         if pending:
             raise ValueError("Cached node file membership changed: " + str(root))
     for path in remaining:
-        records[path] = digests.record(ordinary_path(path), path.stat()) if digests else file_record(path)
+        records[path] = stamp(path)
     return [records[path] for path in sorted(records)]
 
 
@@ -232,7 +247,7 @@ def host_compile(log, host, build, projects, expected, jobs):
     original = build / "runs" / value["runId"] / "build-receipt.json"
     binary = Path(value["binaryManifest"]["path"])
     source = value["source"]
-    if source["sourceSnapshotHash"] != expected["sourceSnapshotHash"]:
+    if local_source(host) != expected:
         raise ValueError("Host source changed between planning and compilation")
     files = [current, original, binary, Path(source["sourceManifestPath"])]
     artifacts = document(binary)
@@ -267,7 +282,7 @@ def build_packages(log, partner, output, sdk, names, jobs, maa, expected):
     batch = document(output / "batch-current.json")
     if batch.get("format") != "nexus.plugins.batch" or batch.get("version") != 1 or batch.get("status") != "PASS":
         raise ValueError("Plugin batch receipt did not qualify")
-    if batch["source"]["originalSource"]["sourceSnapshotHash"] != expected["sourceSnapshotHash"]:
+    if local_source(partner) != expected:
         raise ValueError("Plugins source changed between planning and the consumer snapshot")
     package_set = output / "package-set.json"
     entries, files = [], [Path(batch["receipt"]), package_set]
@@ -391,9 +406,11 @@ def sign_acceptance_stores(run, host, slot_root, packaged, inputs):
             with freeze:
                 if packages is None:
                     packages = package_inputs(Path(packaged["packageSet"]))
+            manifest = run.records["host-compile"]["result"]["source"]["sourceManifestPath"]
+            producer = digest(json.dumps(document(manifest)["files"], sort_keys=True).encode())
             sequence = reservations[channel]
             return sign_store(log, host, run.slot / "stores" / str(sequence), packaged["packageSet"], channel,
-                              sequence, inputs["producerSourceSha256"], packages)
+                              sequence, producer, packages)
         return run.step("store-" + channel, inputs["host"], ["plugins-batch"], sign, cache=True)
 
     with ThreadPoolExecutor(max_workers=min(run.info["jobs"], len(channels))) as pool:
@@ -492,15 +509,13 @@ def run_build(args, *, signing_key):
             slot = ordinary_path(document(active)["slot"]).resolve(strict=True)
             if slot.parent != slot_root / args.mode:
                 raise ValueError("Build slot is outside its mode workspace")
-        host_records = source_files(host, contents=None)
-        inputs = dict(host=recorded_source_identity(host, None, host_records), plugins=source_identity(partner, commit=None),
-                      electron=file_record(args.electron_archive) if args.electron_archive else
-                      file_record(host / "apps/desktop/runtime-lock.json"),
-                      maa=file_record(args.maa_archive) if args.maa_archive else
-                      file_record(partner / "plugins/managed/maa-framework/runtime.release.json"),
+        release = args.mode == "release"
+        source = (lambda root: source_identity(root, commit=None)) if release else local_source
+        record = file_record if release else stamp
+        inputs = dict(host=source(host), plugins=source(partner),
+                      electron=record(args.electron_archive or host / "apps/desktop/runtime-lock.json"),
+                      maa=record(args.maa_archive or partner / "plugins/managed/maa-framework/runtime.release.json"),
                       toolchain=toolchain(host))
-        if args.mode == "acceptance":
-            inputs["producerSourceSha256"] = digest(json.dumps(host_records, sort_keys=True).encode())
         run = BuildRun(slot, output, args.mode, args.jobs, inputs, started=started)
         versions = ["versions"]
         run.step("versions", [inputs["host"], inputs["plugins"]], [],

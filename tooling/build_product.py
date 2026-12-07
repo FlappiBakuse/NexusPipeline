@@ -10,7 +10,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from source_snapshot import ALGORITHM, digest, export_source, source_files, write_json, external_directory
-from source_evidence import preserve_source
+from source_snapshot import preserve_source
 from frozen_build import save_build, compile_receipt
 from build_inputs import solution_inputs, project_inputs, verified_source_files
 from source_checks import check_source

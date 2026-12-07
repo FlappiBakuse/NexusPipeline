@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tooling"))
 from fast_build import application, deployment_candidate, managed
-from source_snapshot import SlotDigests
+from unittest.mock import patch
 
 
 class FastBuildTests(unittest.TestCase):
@@ -61,7 +61,10 @@ target.mkdir(parents=True, exist_ok=True)
         self.file(web, "index.html", "<html>")
         self.file(plugins, "index.json", "{}")
         self.file(plugins, "sample/manifest.json", "{}")
-        app, rows = application(slot, {}, {"Host": host, "Launcher": launcher}, web, plugins, SlotDigests(slot))
+        app, rows, stamps = application(slot, {}, {"Host": host, "Launcher": launcher}, web, plugins, {})
+        with patch("fast_build.hash_file", side_effect=AssertionError("Warm assembly read unchanged content")):
+            self.assertEqual((app, rows, stamps), application(
+                slot, {}, {"Host": host, "Launcher": launcher}, web, plugins, stamps))
         assembly = json.loads((app / "assembly.json").read_bytes())
         self.assertEqual(("nexus.fast.assembly", 1, "fast", "PASS_FAST_ASSEMBLED"),
                          tuple(assembly[key] for key in ("format", "version", "profile", "status")))

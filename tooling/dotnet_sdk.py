@@ -24,7 +24,7 @@ def sdk_output(host, argument, root, environment):
     return result.stdout.strip()
 
 
-def resolve_sdk(root, environment):
+def resolve_sdk(root, environment, *, metadata_only=False):
     environment = os.environ if environment is None else environment
     search = next((value for key, value in environment.items() if key.upper() == 'PATH'), '')
     executable = shutil.which('dotnet', path=search)
@@ -40,6 +40,13 @@ def resolve_sdk(root, environment):
     if len(roots) != 1:
         raise ValueError(f'Resolved .NET SDK {version} must identify one installed SDK directory')
     directory = (Path(roots[0]) / version).resolve(strict=True)
+    if metadata_only:
+        def stamp(path):
+            info = path.stat()
+            return [info.st_mtime_ns, info.st_size]
+
+        return {'executable': 'dotnet', 'path': str(host), 'stamp': stamp(host), 'version': version,
+                'directory': str(directory), 'tools': {name: stamp(directory / name) for name in SDK_FILES}}
     return {'executable': 'dotnet', 'path': str(host), 'sha256': hash_file(host), 'version': version,
             'directory': str(directory), 'tools': {name: hash_file(directory / name) for name in SDK_FILES}}
 

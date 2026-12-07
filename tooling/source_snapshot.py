@@ -1,13 +1,12 @@
-"""Export original source bytes with a stable, non-self-referential identity."""
+"""Export original source bytes and preserve their immutable manifest."""
 import hashlib
 import json
 import os
-from pathlib import Path
 import stat
 import subprocess
-from threading import Lock
-from source_evidence import preserve_source
 from git_source import clean_commit, git_identity
+from pathlib import Path
+
 
 ALGORITHM = "nexus-source-manifest-sha256-v1-lf"
 
@@ -19,47 +18,6 @@ def write_json(path, value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
-
-class SlotDigests:
-    """Share byte digests for verified files within a locked build."""
-    def __init__(self, root):
-        self.root = root
-        self.path = ordinary_path(root / "file-digests.json")
-        self.current = {}
-        self.links = {}
-        self.lock = Lock()
-
-    def load_persisted(self):
-        if self.path.is_file():
-            self.current = json.loads(self.path.read_bytes())
-
-    def record(self, path, attributes):
-        stamp = [attributes.st_mtime_ns, attributes.st_size]
-        key = str(path)
-        local = path.is_relative_to(self.root)
-        link = (attributes.st_dev, attributes.st_ino, *stamp) if local and attributes.st_ino else None
-        with self.lock:
-            previous = self.current.get(key) if local else None
-            linked = self.links.get(link)
-        if isinstance(previous, list) and len(previous) == 3 and previous[:2] == stamp:
-            value = previous[2]
-        elif linked is not None:
-            value = linked
-        else:
-            with path.open("rb") as stream:
-                value = hashlib.file_digest(stream, "sha256").hexdigest()
-        if local:
-            with self.lock:
-                self.current[key] = [*stamp, value]
-                if link is not None:
-                    self.links[link] = value
-        return dict(path=key, sizeBytes=stamp[1], sha256=value)
-
-    def save(self):
-        pending = ordinary_path(self.path.with_suffix(".pending"))
-        write_json(pending, self.current)
-        pending.replace(self.path)
 
 
 def ordinary_path(path):
@@ -113,7 +71,7 @@ def external_output(root, output):
     return target
 
 
-def source_files(root, *, contents):
+def source_paths(root):
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         check=True, capture_output=True,
@@ -123,7 +81,6 @@ def source_files(root, *, contents):
                              check=True, capture_output=True)
     paths.difference_update(deleted.stdout.decode("utf-8").split("\0"))
     folded = {}
-    records = []
     for relative in sorted(paths, key=lambda p: p.encode("utf-8")):
         relative = relative.replace("\\", "/")
         if relative.casefold() in folded:
@@ -137,15 +94,21 @@ def source_files(root, *, contents):
                 break
             if parent.is_symlink() or parent.is_junction():
                 raise ValueError(f"Source link parent: {relative}")
-        if not path.is_file() or root not in path.resolve().parents:
+        resolved = path.resolve()
+        if not path.is_file() or root not in resolved.parents:
             raise ValueError(f"Missing, external or non-file source input: {relative}")
-        relative = path.resolve(strict=True).relative_to(root).as_posix()
+        yield resolved.relative_to(root).as_posix(), path
+    if not folded:
+        raise ValueError("A source snapshot cannot be empty")
+
+
+def source_files(root, *, contents):
+    records = []
+    for relative, path in source_paths(root):
         data = path.read_bytes()
         if contents is not None:
             contents[relative] = data
         records.append({"path": relative, "sizeBytes": len(data), "sha256": digest(data), "mode": "100644"})
-    if not records:
-        raise ValueError("A source snapshot cannot be empty")
     return sorted(records, key=lambda record: record["path"].encode("utf-8"))
 
 
@@ -184,3 +147,41 @@ def export_source(root, output, git_commit, *, captured):
     }
     write_json(output / "source-receipt.json", receipt)
     return receipt
+
+
+def preserve_source(exported, output, manifest_bytes):
+    exported = Path(exported).resolve(strict=True)
+    output = Path(output).resolve(strict=True)
+    records = json.loads(manifest_bytes)["files"]
+    blobs = output / "source-blobs"
+    manifests = output / "source-manifests"
+    for directory in (blobs, manifests):
+        if directory.is_symlink() or directory.is_junction():
+            raise ValueError("Source evidence directory is a reparse point")
+        directory.mkdir(exist_ok=True)
+    for record in records:
+        path = exported / record["path"]
+        if path.is_symlink() or path.is_junction() or exported not in path.resolve(strict=True).parents:
+            raise ValueError("Source evidence input leaves its owned export")
+        data = path.read_bytes()
+        fingerprint = hashlib.sha256(data).hexdigest()
+        if fingerprint != record["sha256"] or len(data) != record["sizeBytes"]:
+            raise ValueError("Source evidence input changed")
+        write_immutable(blobs / fingerprint, data)
+    fingerprint = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = manifests / (fingerprint + ".json")
+    write_immutable(manifest, manifest_bytes)
+    return manifest
+
+
+def write_immutable(path, data):
+    if path.is_symlink() or path.is_junction():
+        raise ValueError("Source evidence file is a reparse point")
+    if path.exists():
+        if path.read_bytes() != data:
+            raise ValueError("Immutable source evidence bytes changed")
+        return
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())

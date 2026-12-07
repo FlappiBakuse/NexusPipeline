@@ -17,7 +17,7 @@ HOST = Path(__file__).resolve().parents[2]
 def production_tools(root):
     if not (root / "tooling/ci_plan.py").is_file():
         raise ValueError("Production CI source is missing")
-    names = ("ci_plan", "ci_build", "ci_assets", "git_source", "source_snapshot", "source_evidence")
+    names = ("ci_plan", "ci_build", "ci_assets", "git_source", "source_snapshot")
     previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
     sys.path.insert(0, str(root / "tooling"))
     try:

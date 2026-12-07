@@ -66,14 +66,19 @@ def runtime_identity(executable):
     return {"executable": executable, "path": str(resolved), "sha256": digest(resolved.read_bytes())}
 
 
-def build_context(root, profile, environment, sdk, *, msbuild_properties):
+def build_context(root, profile, environment, sdk, *, msbuild_properties, metadata_only=False):
     environment = os.environ if environment is None else environment
     relevant = {key: value for key, value in environment.items()
                 if key.upper().startswith(("DOTNET_", "MSBUILD", "NUGET_")) or
                 key.upper() in ("PATH", "PATHEXT") or key.upper() in msbuild_properties}
+    python = Path(sys.executable)
+    if metadata_only:
+        info = python.stat()
+        executable = {"mtimeNs": info.st_mtime_ns, "sizeBytes": info.st_size}
+    else:
+        executable = {"sha256": digest(python.read_bytes())}
     return {"profile": profile, "configuration": "Release", "platform": platform.platform(),
-            "machine": platform.machine(), "python": {"version": platform.python_version(),
-                "sha256": digest(Path(sys.executable).read_bytes())},
+            "machine": platform.machine(), "python": {"version": platform.python_version(), **executable},
             "dotnet": resolve_sdk(root, environment) if sdk is None else sdk,
             "environmentHash": digest(json.dumps(relevant, sort_keys=True).encode())}
 
