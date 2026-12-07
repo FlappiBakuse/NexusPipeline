@@ -68,16 +68,16 @@ internal static class CompiledRetryChecks
         var database = catalog.Database;
         var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
         var reader = new ExecutionLogReader(instance, database, contracts);
-        _ = reader.CaptureCatalog(receipt);
+        _ = reader.CaptureIndex(receipt);
         var historyBytes = (ulong)state.RequireValidatedRead().History.Sum(item => (long)item.ByteLength);
         var before = ReadBytes();
-        var cold = reader.CaptureCatalog(receipt);
+        var cold = reader.CaptureIndex(receipt);
         var coldBytes = ReadBytes() - before;
         using var history = AttemptPlanReadScope.HoldAttempt(instance, contracts, database, state.Journal.JournalId);
         before = ReadBytes();
-        var held = reader.CaptureCatalog(receipt);
+        var held = reader.CaptureIndex(receipt);
         var heldBytes = ReadBytes() - before;
-        Assert.Equal(cold.Entries.ToArray(), held.Entries.ToArray());
+        Assert.Equal(cold.ToArray(), held.ToArray());
         Assert.True(coldBytes <= heldBytes + historyBytes + 32768,
             $"Terminal catalog reread history: cold={coldBytes}, held={heldBytes}, history={historyBytes}");
     }

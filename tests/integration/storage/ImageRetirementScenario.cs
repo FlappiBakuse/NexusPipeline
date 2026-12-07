@@ -69,8 +69,7 @@ internal sealed class ImageRetirementScenario(PcStageFixture fixture, AttemptRec
     {
         Assert.Equal(journal, new OperationStateStore(Source.Instance, new()).Read(receipt.JournalId).Export());
         Assert.Equal(receipt, new AttemptReceiptStore(Source.Database).Read(receipt.Facts.AttemptId));
-        Assert.Equal(1, fixture.Base.Count("execution_image_asset_catalog"));
-        Assert.Contains(new RecordAssetStore(Source.Database, new(Source.Instance, new())).ReadForRun(receipt.Facts.RunId, null, 50).Items,
-            asset => asset.Kind == RecordAssetKind.Screenshot && asset.Sha256 == image.ImageSha256);
+        Assert.Contains(RunImageIndex.Read(Source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId),
+            item => item.Item.Key == image.Key && item.Item.ImageSha256 == image.ImageSha256);
     }
 }

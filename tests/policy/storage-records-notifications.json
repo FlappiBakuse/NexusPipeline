@@ -23,7 +23,6 @@
     "NexusPipeline.StorageTests.DateFilterTests",
     "NexusPipeline.StorageTests.HistoryReadTests",
     "NexusPipeline.StorageTests.ImageCatalogTests",
-    "NexusPipeline.StorageTests.ImageFreshnessTests",
     "NexusPipeline.StorageTests.ImageRetirementTests",
     "NexusPipeline.StorageTests.ImageSchemaTests",
     "NexusPipeline.StorageTests.LiveLogTests",

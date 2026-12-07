@@ -98,7 +98,5 @@ internal static class ExecutionHistoryInventory
             actual.Revision != expected.Revision || actual.PlanPath != expected.PlanPath || actual.PlanDigest != expected.PlanDigest ||
             !actual.ResourceKeys.SequenceEqual(expected.ResourceKeys)) throw new IOException("attempt_registration_changed_after_preflight");
         new JobClosureStore(instance, database, contracts).VerifyAttempt(state);
-        LogCatalogInventory.VerifyAttempt(instance, database, contracts, state);
-        ImageCatalogInventory.VerifyAttempt(instance, database, contracts, state);
     }
 }

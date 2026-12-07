@@ -141,69 +141,6 @@ public sealed class LogCatalogTests
         Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
     }
 
-    [Theory(DisplayName = "A Changed Derived Sql Entry Cannot Grant Foreign Or Missing Original Bytes")]
-    [InlineData("binding")]
-    [InlineData("snapshot")]
-    [InlineData("missing")]
-    [InlineData("raw")]
-    [InlineData("header")]
-    public async Task RejectsChangedProjection(string fault)
-    {
-        using var fixture = new ExecutionHooksFixture(false);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default)); var source = fixture.Source;
-        new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease).OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database);
-        var page = reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50));
-        var originalLog = Assert.Single(RunLogIndex.ReadAttempt(source.Instance, receipt.Facts.RunId, receipt.Facts.AttemptId),
-            item => item.Key == page.Items[0].Key);
-        var logPath = RunLogFile.PathFor(source.Instance, originalLog.Output.RelativePath);
-        var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
-        var selected = $"attempt_id='{receipt.Facts.AttemptId:D}' AND position=0";
-        switch (fault)
-        {
-            case "binding": fixture.Base.Execute("UPDATE main.execution_log_entries SET step_id='foreign-step' WHERE " + selected + ";"); break;
-            case "snapshot": fixture.Base.Execute("UPDATE main.execution_log_entries SET raw_sha256='" + new string('0', 64) + "' WHERE " + selected + ";"); break;
-            case "missing": fixture.Base.Execute("DELETE FROM main.execution_log_entries WHERE " + selected + ";"); break;
-            case "header": fixture.Base.Execute("UPDATE main.execution_log_catalog SET terminal_sha256='" + new string('0', 64) + "';"); break;
-            case "raw": File.WriteAllText(logPath, "?"); break;
-        }
-        if (fault == "raw")
-        {
-            Assert.Equal(page.Items.ToArray(), reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items.ToArray());
-            Assert.ThrowsAny<IOException>(() => new ExecutionLogReader(source.Instance, source.Database, new())
-                .OpenOriginal(page.Items[0].Key, page.Items[0].SnapshotSha256));
-        }
-        else
-        {
-            Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)));
-            Assert.ThrowsAny<IOException>(() => reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, AfterPosition: 0, Limit: 1)));
-        }
-        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
-        Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
-        if (fault == "raw") Assert.Equal("?", File.ReadAllText(logPath));
-    }
-
-    [Fact(DisplayName = "A Projection Sql Rollback Publishes No Partial Index And Exact Retry Does Not Change The Receipt Or Raw")]
-    public async Task RevertsFailedProjection()
-    {
-        using var fixture = new ExecutionHooksFixture(false);
-        var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default)); var source = fixture.Source;
-        var original = new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export();
-        var projection = new LogCatalogProjection(source.Instance, source.Database, new(), source.Lease);
-        fixture.Base.Execute("CREATE TRIGGER main.fail_log_catalog BEFORE INSERT ON execution_log_entries BEGIN SELECT RAISE(ABORT,'fixture'); END;");
-        try
-        {
-            Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => projection.OnCommitted(receipt));
-            Assert.Equal(0, fixture.Base.Count("execution_log_catalog")); Assert.Equal(0, fixture.Base.Count("execution_log_entries"));
-        }
-        finally { fixture.Base.Execute("DROP TRIGGER main.fail_log_catalog;"); }
-        projection.OnCommitted(receipt); projection.OnCommitted(receipt);
-        var reader = new LogCatalogReader(source.Instance, source.Database);
-        Assert.Equal(3, reader.ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items.Count);
-        Assert.Equal(original, new OperationStateStore(source.Instance, new()).Read(receipt.JournalId).Export());
-        Assert.Equal(receipt, new AttemptReceiptStore(source.Database).Read(receipt.Facts.AttemptId));
-    }
-
     [Fact(DisplayName = "Real Retry Keeps Both Attempt Log Catalogs And Never Rebinds The First Snapshot To The Successor")]
     public async Task KeepsAttemptCatalogs()
     {
@@ -222,7 +159,6 @@ public sealed class LogCatalogTests
         var current = Assert.Single(reader.ReadPage(new(second.Facts.RunId, second.Facts.AttemptId, -1, 50)).Items);
         Assert.Equal(second.Facts.AttemptId, current.Key.AttemptId); Assert.Equal(first.Facts.AttemptId, old.Key.AttemptId);
         Assert.Equal(old, Assert.Single(reader.ReadPage(new(first.Facts.RunId, first.Facts.AttemptId, -1, 50)).Items));
-        Assert.Equal(2, fixture.Base.Count("execution_log_catalog"));
         Assert.Equal(first, new AttemptReceiptStore(source.Database).Read(first.Facts.AttemptId));
         Assert.Equal(second, new AttemptReceiptStore(source.Database).Read(second.Facts.AttemptId));
     }

@@ -188,9 +188,8 @@ public sealed class ExecutionLogReader(RuntimeInstance instance, NexusStateDatab
         catch { history.Dispose(); throw; }
     }
 
-    private ExecutionLogContent? ReadSource(RunLogKey key, SavedContext savedContext, List<IndexedRunLog> index, int position)
+    private void IndexSources(RunLogKey key, SavedContext savedContext, List<IndexedRunLog> index, int position)
     {
-        var sources = new List<(int Ordinal, RawOutputReference Reference, RawOutputManifest Raw)>();
         if (key.Role == RunLogRole.Main)
         {
             if (savedContext.Results.Main.TryGetValue(key.StepId, out var history))
@@ -204,22 +203,10 @@ public sealed class ExecutionLogReader(RuntimeInstance instance, NexusStateDatab
                 foreach (var hook in invocations)
                     Add(hook.Binding, null, hook);
         }
-        return sources.Count == 0 ? null : ExecutionLogAggregation.Create(key, sources);
-
         void Add(StepEvidenceBinding binding, StepResultState? result, HookResultIntent? hook)
         {
-            int? ordinal = null;
-            if (key.InvocationOrdinal is { } requested)
-            {
-                ordinal = Ordinal(binding);
-                if (ordinal != requested) return;
-            }
             if (ReadPhysicalSource(key, savedContext, result, hook) is { } item)
-            {
-                var invocation = ordinal ?? Ordinal(binding);
-                sources.Add((invocation, item.Reference, item.Raw));
-                index.Add(new(key, invocation, binding, item.Reference) { Position = position });
-            }
+                index.Add(new(key, Ordinal(binding), binding, item.Reference) { Position = position });
         }
 
         int Ordinal(StepEvidenceBinding binding) =>
@@ -256,39 +243,15 @@ public sealed class ExecutionLogReader(RuntimeInstance instance, NexusStateDatab
     }
 
 
-    internal LogCatalogSnapshot CaptureCatalog(NexusPipeline.Core.Execution.AttemptReceipt expected)
+    internal IReadOnlyList<IndexedRunLog> CaptureIndex(AttemptReceipt expected)
     {
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw Invalid();
         using var context = Context(expected.Facts.RunId, expected.Facts.AttemptId);
         if (context.Receipt != expected) throw Invalid();
-        return CaptureCatalog(expected, context);
-    }
-
-    internal LogCatalogSnapshot CaptureValidatedCatalog(NexusPipeline.Core.Execution.AttemptReceipt expected, AttemptWriterState state)
-    {
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot) throw Invalid();
-        _ = state.RequireValidatedRead();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        AttemptWriterState.RequireCursor(connection, transaction, state.Journal, state.Gate.State, true);
-        var source = StartSourceRows.Read(connection, transaction, expected.OperationId);
-        StartSourceRows.RequireAttempt(source, state.Attempt);
-        if (!state.IsExecutionStart || source.RunId != expected.Facts.RunId || source.JournalId != state.Journal.JournalId ||
-            expected.JournalId != state.Journal.JournalId || state.Journal.Phase != JournalPhase.Committed ||
-            state.Latest.Revision != state.Journal.Revision || AttemptPreparedBinding.ExpectedReceipt(state.Attempt, state.Latest) != expected ||
-            AttemptReceiptStore.ReadInside(connection, transaction, expected.Facts.AttemptId) != expected) throw Invalid();
-        transaction.Commit();
-        return CaptureCatalog(expected, new(expected, state.Journal, state.Attempt, state.Total, state.Latest));
-    }
-
-    private LogCatalogSnapshot CaptureCatalog(NexusPipeline.Core.Execution.AttemptReceipt expected, SavedContext context)
-    {
         var main = context.Results.Main;
         var hooks = context.Results.Hooks;
-        var entries = new List<LogCatalogEntry>();
         var index = new List<IndexedRunLog>();
-        var retired = RunMediaRetention.IsRetired(instance, expected.Facts.RunId, RetirementContentKind.Logs);
-        var availability = new Dictionary<int, RecordContentAvailability>();
+        var position = 0;
         foreach (var step in context.Total.Steps)
             foreach (var role in new[] { RunLogRole.PreHook, RunLogRole.Main, RunLogRole.PostHook })
             {
@@ -297,15 +260,11 @@ public sealed class ExecutionLogReader(RuntimeInstance instance, NexusStateDatab
                 if (role == RunLogRole.PreHook && !hooks.ContainsKey((step.StepId, "preHook")) ||
                     role == RunLogRole.PostHook && !hooks.ContainsKey((step.StepId, "postHook"))) continue;
                 var key = new RunLogKey(expected.Facts.RunId, expected.Facts.AttemptId, step.StepId, role);
-                var position = entries.Count;
-                if (ReadSource(key, context, index, position) is not { } saved) continue;
-                availability.Add(position, retired ? RecordContentAvailability.Retired : RecordContentAvailability.Available);
-                entries.Add(new(new(position, key, saved.Reference.Sha256, saved.ObservedBytes,
-                    saved.Parts.Sum(item => item.Content.SizeBytes), saved.DiscardedBytes, saved.IsComplete, saved.Parts.Length), saved.Reference));
+                var before = index.Count;
+                IndexSources(key, context, index, position);
+                if (index.Count != before) position++;
             }
-        if (entries.Count > 4096) throw Invalid();
-        return new(expected, context.Journal.Revision,
-            context.Journal.Sha256, entries.AsReadOnly()) { ContentAvailability = availability, Index = index };
+        return index;
     }
 
     private sealed record SavedContext(NexusPipeline.Core.Execution.AttemptReceipt Receipt, RegisteredJournal Registered,

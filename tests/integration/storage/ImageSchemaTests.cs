@@ -25,7 +25,6 @@ public sealed class ImageSchemaTests
         {
             var receipt = Assert.IsType<AttemptReceipt>(await fixture.Consumer.RunNextAsync(default));
             instance = fixture.Source.Instance; root = fixture.Source.Root;
-            new ImageCatalogProjection(instance, fixture.Source.Database, new(), fixture.Source.Lease).OnCommitted(receipt);
             original = Assert.Single(new ImageCatalogReader(instance, fixture.Source.Database)
                 .ReadPage(new(receipt.Facts.RunId, receipt.Facts.AttemptId, -1, 50)).Items);
             Assert.Equal(RunImageOutcome.Captured, original.Outcome);

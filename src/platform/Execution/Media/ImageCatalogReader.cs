@@ -3,7 +3,6 @@ using NexusPipeline.Core.Records;
 using NexusPipeline.Platform.Records;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
-using NexusPipeline.Core.Execution;
 
 namespace NexusPipeline.Platform.Execution;
 
@@ -59,12 +58,13 @@ public sealed class ImageCatalogReader(RuntimeInstance instance, NexusStateDatab
     }
 }
 
-internal sealed record ImageCatalogEntry(ImageCatalogItem Item, BlobReference Source,
-    BlobReference? Root, BlobReference Result, BlobReference? Png);
-internal sealed record ImageCatalogSnapshot(AttemptReceipt Receipt, long TerminalRevision, string TerminalSha256,
-    IReadOnlyList<ImageCatalogEntry> Entries)
+internal static class ImageCatalogInventory
 {
-    internal required FrozenStartSource StartSource { get; init; }
-    internal required IReadOnlyDictionary<Guid, ExecutionCaptureBinding> Bindings { get; init; }
-    internal AttemptValidatedRead? ValidatedRead { get; init; }
+    internal static void VerifyCatalog(NexusStateDatabase database)
+    {
+        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM run_images i JOIN attempt_receipts a USING(attempt_id) WHERE i.run_id<>a.run_id);";
+        if ((long)command.ExecuteScalar()! != 0) throw RunImageIndex.Invalid();
+    }
 }
