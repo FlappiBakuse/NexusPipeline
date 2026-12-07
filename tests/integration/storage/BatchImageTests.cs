@@ -149,8 +149,6 @@ public sealed class BatchImageTests(ITestOutputHelper output)
             Assert.True(fixture.GameIsAlive);
 
             var images = new ImageCatalogReader(fixture.Source.Instance, fixture.Source.Database);
-            var projection = new ImageCatalogProjection(fixture.Source.Instance, fixture.Source.Database, new(), fixture.Source.Lease);
-            projection.OnCommitted(receipt);
             var items = new List<ImageCatalogItem>();
             int? after = null;
             do

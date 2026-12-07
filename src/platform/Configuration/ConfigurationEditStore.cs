@@ -20,7 +20,7 @@ public sealed class ConfigurationEditStore
     private readonly NexusStateDatabase _database;
     private readonly ContractReader _contracts;
     private readonly ConfigurationSnapshotCodec _snapshots;
-    private readonly ConfigurationBatchStore _batches;
+    private readonly ConfigurationBatchService _batches;
 
     public ConfigurationEditStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
     {

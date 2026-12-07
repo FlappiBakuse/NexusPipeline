@@ -6,21 +6,47 @@ using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Text.Json;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Core.Maintenance;
 
 namespace NexusPipeline.Platform.Configuration;
 
-public sealed class ConfigurationBatchStore
+public sealed class ConfigurationBatchService
 {
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
     private readonly ConfigurationRevisionStore _revisions;
     private readonly IBatchPersistenceObserver? _observer;
+    private readonly InstanceLease? _lease;
+    private readonly ResourceLeaseManager? _resources;
 
-    public ConfigurationBatchStore(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal ConfigurationBatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         IBatchPersistenceObserver? observer)
     { _instance = instance; _database = database; _revisions = new(instance, database, contracts); _observer = observer; }
+
+    public ConfigurationBatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+        InstanceLease lease, ResourceLeaseManager resources, IBatchPersistenceObserver? observer)
+        : this(instance, database, contracts, observer)
+    {
+        lease.VerifyHeld(instance);
+        _lease = lease;
+        _resources = resources;
+    }
+
+    public ConfigurationBatchResult Save(OperationIdentity operation, ConfigurationRevisionBatch batch, DateTimeOffset acceptedAt)
+    {
+        var resources = _resources ?? throw new InvalidOperationException("configuration_batch_admission_unbound");
+        _lease!.VerifyHeld(_instance);
+        batch = RevisionBatchPolicy.Freeze(batch);
+        if (Lookup(operation, batch) is { } replay) return replay;
+        var claims = batch.Changes.SelectMany(change => ConfigurationRevisionService.Claims(change.Address)).Distinct().ToArray();
+        var admission = resources.TryAcquire(operation.OperationId, claims);
+        using var lease = admission.Lease ?? throw new ConfigurationException(admission.Denial == ResourceLeaseDenial.Conflict
+            ? "configuration_resource_conflict" : "configuration_host_unavailable");
+        using var prepared = Prepare(batch);
+        return Commit(operation, prepared, acceptedAt);
+    }
 
     public static OperationIdentity Identity(Guid operationId, string subject, ConfigurationRevisionBatch batch)
     {
@@ -60,7 +86,7 @@ public sealed class ConfigurationBatchStore
                 throw new OperationConflictException();
             operationDigest = row.GetString(3);
         }
-        var stored = BatchResultRows.Read(connection, transaction, operationId);
+        var stored = ConfigurationBatchReceipt.Read(connection, transaction, operationId);
         if (stored.SourceRequestDigest != SourceDigest(sources.Select(source => (source.Address, source.Digest)).ToArray()) ||
             !stored.Items.Select(item => item.Address).SequenceEqual(sources.Select(item => item.Address)))
             throw new OperationConflictException();
@@ -101,7 +127,7 @@ public sealed class ConfigurationBatchStore
                 throw new OperationConflictException();
             operationDigest = row.GetString(3);
         }
-        var stored = BatchResultRows.Read(connection, transaction, operationId);
+        var stored = ConfigurationBatchReceipt.Read(connection, transaction, operationId);
         if (stored.SourceRequestDigest != SourceDigest(sources.Select(source => (source.Address, source.Digest)).ToArray()) ||
             !stored.Items.Select(item => item.Address).SequenceEqual(sources.Select(item => item.Address)))
             throw new OperationConflictException();
@@ -152,36 +178,23 @@ public sealed class ConfigurationBatchStore
         ConfigurationRevisionBatch batch, IReadOnlyList<BlobReference> manifests,
         IReadOnlyDictionary<ConfigurationAddress, AutomationPath>? upstream)
     {
-        using (var command = connection.CreateCommand())
-        {
-            command.Transaction = transaction;
-            command.CommandText = "INSERT INTO main.configuration_batch_results(operation_id,resource_count,source_request_digest) VALUES($operation,$count,$source);";
-            command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-            command.Parameters.AddWithValue("$count", batch.Changes.Length);
-            command.Parameters.AddWithValue("$source", (object?)SourceDigest(batch) ?? DBNull.Value);
-            command.ExecuteNonQuery();
-        }
+        var items = ImmutableArray.CreateBuilder<ConfigurationSaveResult>(batch.Changes.Length);
         for (var index = 0; index < batch.Changes.Length; index++)
         {
             var change = batch.Changes[index];
-            var (saved, changed) = _revisions.Publish(connection, transaction, change, manifests[index], upstream?.GetValueOrDefault(change.Address));
-            using var command = ConfigurationRevisionRows.KeyCommand(connection, transaction, saved.Address);
-            command.CommandText = "INSERT INTO main.configuration_batch_items(operation_id,ordinal,binding_id,resource_id,revision,has_changes) " +
-                "VALUES($operation,$ordinal,$binding,$resource,$revision,$changed);";
-            command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-            command.Parameters.AddWithValue("$ordinal", index);
-            command.Parameters.AddWithValue("$revision", saved.Revision);
-            command.Parameters.AddWithValue("$changed", changed);
-            command.ExecuteNonQuery();
+            var (saved, changed, delta) = _revisions.Publish(connection, transaction, change, manifests[index], upstream?.GetValueOrDefault(change.Address));
+            items.Add(new(operationId, saved, delta, IsNew: true) { HasChanges = changed });
             _observer?.Reached(BatchPersistencePoint.ItemPublished, operationId, index);
         }
-        var published = ReadResult(connection, transaction, operationId, batch);
-        return published with { IsNew = true, Items = published.Items.Select(item => item with { IsNew = true }).ToImmutableArray() };
+        var result = new ConfigurationBatchResult(operationId, items.MoveToImmutable(), true);
+        ConfigurationBatchReceipt.Write(connection, transaction, operationId, new(SourceDigest(batch),
+            result.Items.Select(item => new BatchResultItem(item.Saved.Address, item.Saved.Revision, item.HasChanges)).ToArray()));
+        return result;
     }
 
     internal ConfigurationBatchResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, ConfigurationRevisionBatch batch)
     {
-        var stored = BatchResultRows.Read(connection, transaction, operationId);
+        var stored = ConfigurationBatchReceipt.Read(connection, transaction, operationId);
         if (stored.SourceRequestDigest != SourceDigest(batch) || !stored.Items.Select(row => row.Address).SequenceEqual(batch.Changes.Select(change => change.Address)))
             throw new IOException("configuration_batch_result_unrecognized");
         var result = ReadResult(connection, transaction, operationId, stored);
@@ -190,7 +203,7 @@ public sealed class ConfigurationBatchStore
     }
 
     internal ConfigurationBatchResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId) =>
-        ReadResult(connection, transaction, operationId, BatchResultRows.Read(connection, transaction, operationId));
+        ReadResult(connection, transaction, operationId, ConfigurationBatchReceipt.Read(connection, transaction, operationId));
 
     private ConfigurationBatchResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId,
         BatchResultMetadata stored) => new(operationId, stored.Items.Select(row => _revisions.ReadSavedResult(connection, transaction,
@@ -228,39 +241,37 @@ internal sealed record BatchResultMetadata(string? SourceRequestDigest, IReadOnl
 internal sealed record BatchSourceRequest(ConfigurationAddress Address, long ExpectedRevision,
     long ExpectedBindingRevision, ConfigurationContractStamp Contract, string Digest);
 
-internal static class BatchResultRows
+internal static class ConfigurationBatchReceipt
 {
-    internal static BatchResultMetadata Read(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
+    internal static void Write(SqliteConnection connection, SqliteTransaction transaction, Guid operationId, BatchResultMetadata result)
     {
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        command.CommandText = "SELECT resource_count,source_request_digest FROM main.configuration_batch_results WHERE operation_id=$operation;";
-        int count;
-        string? digest;
-        using (var row = command.ExecuteReader())
-        {
-            if (!row.Read()) throw new IOException("configuration_batch_result_missing");
-            count = row.GetInt32(0); digest = row.IsDBNull(1) ? null : row.GetString(1);
-            if (count is < 1 or > 32 || digest is not null && !FileTreePolicy.Digest(digest))
-                throw new IOException("configuration_batch_result_unrecognized");
-        }
-        command.CommandText = "SELECT ordinal,binding_id,resource_id,revision,has_changes FROM main.configuration_batch_items " +
-            "WHERE operation_id=$operation ORDER BY ordinal LIMIT 33;";
-        var items = new List<BatchResultItem>();
-        using (var row = command.ExecuteReader())
-        {
-            while (row.Read())
-            {
-                if (row.GetInt32(0) != items.Count || row.GetInt64(3) is < 1 or > 9007199254740991 || row.GetInt64(4) is not (0 or 1))
-                    throw new IOException("configuration_batch_result_unrecognized");
-                items.Add(new(new(Guid.Parse(row.GetString(1)), row.GetString(2)), row.GetInt64(3), row.GetBoolean(4)));
-            }
-        }
-        if (items.Count != count || items.Select(item => item.Address.BindingId).Distinct().Count() != 1 ||
+        var json = JsonSerializer.Serialize(result, RuntimeDocumentFile.Json);
+        var written = DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO operation_deduplication(subject,operation_id,request_digest,receipt_json)
+            SELECT subject_id,operation_id,request_digest,$1 FROM operations WHERE operation_id=$0;
+            """, operationId.ToString("D"), json);
+        if (written != 1) throw new IOException("configuration_batch_operation_unbound");
+    }
+
+    internal static BatchResultMetadata Read(SqliteConnection connection, SqliteTransaction transaction, Guid operationId) =>
+        Find(connection, transaction, operationId) ?? throw new IOException("configuration_batch_result_missing");
+
+    internal static BatchResultMetadata? Find(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT receipt_json FROM operation_deduplication WHERE operation_id=$0;", operationId.ToString("D"));
+        if (command.ExecuteScalar() is not string json) return null;
+        BatchResultMetadata? result;
+        try { result = JsonSerializer.Deserialize<BatchResultMetadata>(json, RuntimeDocumentFile.Json); }
+        catch (JsonException error) { throw new IOException("configuration_batch_result_unrecognized", error); }
+        if (result?.Items is not { Count: >= 1 and <= 32 } items ||
+            result.SourceRequestDigest is { } digest && !FileTreePolicy.Digest(digest) ||
+            items.Any(item => item?.Address is null || item.Revision is < 1 or > 9007199254740991) ||
+            items.Select(item => item.Address.BindingId).Distinct().Count() != 1 ||
             !items.Select(item => item.Address.ResourceId).SequenceEqual(items.Select(item => item.Address.ResourceId).Distinct()
                 .Order(StringComparer.Ordinal)))
             throw new IOException("configuration_batch_result_unrecognized");
-        return new(digest, items.AsReadOnly());
+        return result;
     }
 }
 
@@ -269,34 +280,4 @@ public enum BatchPersistencePoint { Prepared, OperationAccepted, ItemPublished, 
 public interface IBatchPersistenceObserver
 {
     void Reached(BatchPersistencePoint point, Guid operationId, int resourceOrdinal);
-}
-
-public sealed class ConfigurationBatchService
-{
-    private readonly RuntimeInstance _instance;
-    private readonly InstanceLease _instanceLease;
-    private readonly ResourceLeaseManager _resources;
-    private readonly ConfigurationBatchStore _store;
-
-    public ConfigurationBatchService(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
-        InstanceLease instanceLease, ResourceLeaseManager resources, IBatchPersistenceObserver? observer)
-    {
-        instanceLease.VerifyHeld(instance);
-        _instance = instance; _instanceLease = instanceLease; _resources = resources;
-        _store = new(instance, database, contracts, observer);
-    }
-
-    public ConfigurationBatchResult Save(OperationIdentity operation, ConfigurationRevisionBatch batch, DateTimeOffset acceptedAt)
-    {
-        _instanceLease.VerifyHeld(_instance);
-        batch = RevisionBatchPolicy.Freeze(batch);
-        var replay = _store.Lookup(operation, batch);
-        if (replay is not null) return replay;
-        var claims = batch.Changes.SelectMany(change => ConfigurationRevisionService.Claims(change.Address)).Distinct().ToArray();
-        var admission = _resources.TryAcquire(operation.OperationId, claims);
-        using var lease = admission.Lease ?? throw new ConfigurationException(admission.Denial == ResourceLeaseDenial.Conflict
-            ? "configuration_resource_conflict" : "configuration_host_unavailable");
-        using var prepared = _store.Prepare(batch);
-        return _store.Commit(operation, prepared, acceptedAt);
-    }
 }

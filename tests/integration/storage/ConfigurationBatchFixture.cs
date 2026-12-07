@@ -13,7 +13,7 @@ internal sealed class ConfigurationBatchFixture
     internal RuntimeInstance Instance { get; }
     internal NexusStateDatabase Database { get; }
     internal ConfigurationRevisionStore Revisions { get; }
-    internal ConfigurationBatchStore Batches { get; }
+    internal ConfigurationBatchService Batches { get; }
     internal Guid Binding { get; }
     internal Guid OtherBinding { get; }
 
@@ -44,7 +44,7 @@ internal sealed class ConfigurationBatchFixture
     }
 
     internal ConfigurationBatchResult Save(ConfigurationRevisionBatch batch) =>
-        Save(ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch), batch);
+        Save(ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch), batch);
 
     internal ConfigurationBatchResult Save(NexusPipeline.Core.Operations.OperationIdentity operation, ConfigurationRevisionBatch batch)
     {

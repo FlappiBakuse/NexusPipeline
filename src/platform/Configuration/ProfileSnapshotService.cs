@@ -11,7 +11,7 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Configuration;
 
-internal sealed class ProfileSnapshots(RuntimeInstance instance)
+internal sealed class ProfileSnapshotService(RuntimeInstance instance)
 {
     private const int MaximumManifestBytes = 8 * 1024 * 1024;
     private readonly RuntimeLayout _layout = new(instance);
@@ -19,7 +19,12 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     private readonly ConditionalWeakTable<SqliteTransaction, List<Publication>> _pending = new();
 
     private sealed record Publication(ConfigurationAddress Address, Guid UserId, Guid ScriptId, string RelativePath, string FileName,
-        string? Fingerprint, string? PreviousFingerprint, Guid Id, FileTreeSnapshot Tree, ProfileVersion Version);
+        string? Fingerprint, string? PreviousFingerprint, Guid Id, ProfileTree Content, ProfileVersion Version)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal FileTreeSnapshot Tree => Content.Tree;
+    }
+    private sealed record ProfileTree(FileTreeSnapshot Tree, ConfigurationFileFact[] Files);
     private sealed record ProfileVersion(long Revision, ConfigurationContractStamp Contract, ConfigurationSyntax Syntax);
     private sealed record Manifest(Guid InstanceId, Publication Publication);
 
@@ -46,7 +51,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
             if (!RuntimeFileNames.IsLeaf(fileName)) throw new IOException("configuration_profile_upstream_unverified");
             var relative = prior?.RelativePath ?? AllocatePath(connection, transaction, revision.Address, account, script);
             var staged = new Publication(revision.Address, revision.UserId, revision.ScriptId, relative, fileName, null,
-                prior?.Fingerprint, Guid.NewGuid(), revision.Tree,
+                prior?.Fingerprint, Guid.NewGuid(), new(revision.Tree, []),
                 new(revision.Revision, revision.Contract, declaration?.Syntax ?? Path.GetExtension(fileName).ToLowerInvariant() switch
                 {
                     ".json" => ConfigurationSyntax.Json, ".jsonc" => ConfigurationSyntax.JsonWithComments,
@@ -57,8 +62,9 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
             try
             {
                 Materialize(stage, fileName, revision.Tree, blobs);
-                var fingerprint = ConfigurationFileTree.Fingerprint(stage) ?? throw new IOException("configuration_profile_stage_missing");
-                Store(connection, transaction, staged with { Fingerprint = fingerprint });
+                var files = ConfigurationFileTree.Capture(stage, default, null, false);
+                var fingerprint = ConfigurationFileTree.Fingerprint(files) ?? throw new IOException("configuration_profile_stage_missing");
+                Store(connection, transaction, staged with { Fingerprint = fingerprint, Content = new(revision.Tree, files) });
             }
             catch
             {
@@ -73,7 +79,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         lock (_gate)
         {
             using var command = DatabaseConnections.Command(connection, transaction,
-                "SELECT resource_id FROM main.configuration_profiles WHERE binding_id=$0 AND fingerprint IS NOT NULL;", bindingId.ToString("D"));
+                "SELECT resource_id FROM main.config_profiles WHERE binding_id=$0 AND fingerprint IS NOT NULL;", bindingId.ToString("D"));
             var resources = new List<string>();
             using (var rows = command.ExecuteReader()) while (rows.Read()) resources.Add(rows.GetString(0));
             foreach (var resource in resources)
@@ -101,7 +107,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
             SELECT relative_path,user_id,script_id,resource_id,fingerprint
-            FROM main.configuration_profiles WHERE fingerprint IS NOT NULL;
+            FROM main.config_profiles WHERE fingerprint IS NOT NULL;
             """);
         using var rows = command.ExecuteReader();
         while (rows.Read())
@@ -118,18 +124,11 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         {
             var saved = Read(connection, transaction, revision.Address);
             if (saved is null) return null;
-            RequireCurrent(saved, revision.UserId, revision.ScriptId);
-            if (saved.Tree.Shape != revision.Tree.Shape ||
-                !saved.Tree.Entries.Contains(entry) || entry.Kind != FileObjectKind.File)
+            RequireOwner(saved, revision.UserId, revision.ScriptId);
+            if (Directory.Exists(StageDirectory(saved.Id)) || !File.Exists(ManifestPath(saved.Address))) Apply(saved);
+            if (saved.Version.Revision != revision.Revision || !saved.Tree.Entries.Contains(entry) || entry.Kind != FileObjectKind.File)
                 throw new IOException("configuration_profile_changed");
-            var stream = OpenFile(saved, entry);
-            try
-            {
-                if (stream.Length != entry.SizeBytes || ConfigurationFileTree.Fingerprint(TargetPath(saved)) != saved.Fingerprint)
-                    throw new IOException("configuration_profile_changed");
-                return stream;
-            }
-            catch { stream.Dispose(); throw; }
+            return OpenFile(saved, entry);
         }
     }
 
@@ -156,17 +155,32 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     private FileStream OpenFile(Publication saved, FileTreeEntry entry)
     {
         var relative = saved.Tree.Shape == FileObjectKind.File ? saved.FileName : entry.RelativePath;
-        PhysicalPathPolicy.ValidateRelativePath(relative);
-        var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(TargetPath(saved), relative));
-        return ConfigurationFileTree.RetrySharing(() => OperatingSystem.IsWindows() ? PhysicalObjectIdentity.OpenContentRead(path) :
+        var path = PathGuard.Resolve(TargetPath(saved), relative);
+        var expected = saved.Content.Files.SingleOrDefault(fact => fact.RelativePath == relative && fact.Kind == FileObjectKind.File)
+            ?? throw new IOException("configuration_profile_changed");
+        var stream = ConfigurationFileTree.RetrySharing(() =>
             new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan));
+        try
+        {
+            if (stream.Length != entry.SizeBytes || stream.Length != expected.Size ||
+                ConfigFingerprint.HashFile(stream, expected.Size, default, null) != expected.XxHash64)
+                throw new IOException("configuration_profile_changed");
+            stream.Position = 0;
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
     }
 
     private void RequireCurrent(Publication saved, Guid userId, Guid scriptId)
     {
+        RequireOwner(saved, userId, scriptId);
+        Apply(saved);
+    }
+
+    private static void RequireOwner(Publication saved, Guid userId, Guid scriptId)
+    {
         if (saved.UserId != userId || saved.ScriptId != scriptId || saved.Fingerprint is null)
             throw new IOException("configuration_profile_owner_changed");
-        Apply(saved);
     }
 
     internal void Commit(SqliteConnection connection, SqliteTransaction transaction, Action commit)
@@ -181,7 +195,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         foreach (var item in retired)
         {
             using var remove = DatabaseConnections.Command(connection, cleanup,
-                "DELETE FROM main.configuration_profiles WHERE publication_id=$0 AND fingerprint IS NULL;", item.Id.ToString("D"));
+                "DELETE FROM main.config_profiles WHERE publication_id=$0 AND fingerprint IS NULL;", item.Id.ToString("D"));
             remove.ExecuteNonQuery();
         }
         cleanup.Commit();
@@ -194,7 +208,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         using (var transaction = DatabaseConnections.BeginRead(connection))
         {
             using var query = DatabaseConnections.Command(connection, transaction,
-                "SELECT binding_id,resource_id,publication_id,fingerprint IS NULL FROM configuration_profiles;");
+                "SELECT binding_id,resource_id,publication_id,fingerprint IS NULL FROM config_profiles;");
             var unresolved = new List<ConfigurationAddress>();
             using (var rows = query.ExecuteReader())
                 while (rows.Read())
@@ -248,7 +262,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
 
         IEnumerable<string> EnumerateResources(string path)
         {
-            try { return Directory.GetDirectories(PhysicalPathPolicy.NormalizeWithoutLinks(path)); }
+            try { return Directory.GetDirectories(PathGuard.Resolve(ManifestRoot, path)); }
             catch (Exception error) when (IsProfileFailure(error)) { failed(Path.GetRelativePath(_layout.Profiles, path), error.Message); return []; }
         }
     }
@@ -267,13 +281,13 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     private static bool IsProfileFailure(Exception error) => error is IOException or UnauthorizedAccessException or JsonException
         or ConfigurationException or ArgumentException or SqliteException;
 
-    private string ManifestRoot => PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_layout.Profiles, ".manifests"));
-    private string ManifestPath(ConfigurationAddress address) => PhysicalPathPolicy.NormalizeWithoutLinks(
-        Path.Combine(ManifestRoot, address.BindingId.ToString("D"), RuntimeFileNames.EncodeResourceId(address.ResourceId), "manifest.json"));
+    private string ManifestRoot => PathGuard.Resolve(_layout.Profiles, ".manifests");
+    private string ManifestPath(ConfigurationAddress address) => PathGuard.Resolve(ManifestRoot,
+        Path.Combine(address.BindingId.ToString("D"), RuntimeFileNames.EncodeResourceId(address.ResourceId), "manifest.json"));
 
     private Publication ReadManifest(string path)
     {
-        using var file = new FileStream(PhysicalPathPolicy.NormalizeWithoutLinks(path), FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var file = new FileStream(PathGuard.Resolve(ManifestRoot, path), FileMode.Open, FileAccess.Read, FileShare.Read);
         if (file.Length is < 1 or > MaximumManifestBytes) throw new IOException("configuration_profile_manifest_invalid");
         var manifest = JsonSerializer.Deserialize<Manifest>(file, RuntimeDocumentFile.Json);
         if (manifest is null || manifest.InstanceId != instance.InstanceId || manifest.Publication is not { } item)
@@ -282,12 +296,12 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
             item.Version is null || item.Version.Contract is null || item.Version.Revision is < 1 or > 9007199254740991 ||
             item.Id == Guid.Empty || item.UserId == Guid.Empty || item.ScriptId == Guid.Empty ||
             string.IsNullOrEmpty(item.FileName) || !RuntimeFileNames.IsLeaf(item.FileName) ||
-            string.IsNullOrEmpty(item.RelativePath) || item.Tree is null || item.Tree.Entries is null ||
+            string.IsNullOrEmpty(item.RelativePath) || item.Content is not { Tree: { Entries: not null }, Files: not null } ||
             item.Tree.Entries.Any(entry => entry is null || entry.RelativePath is null) ||
             path != ManifestPath(item.Address))
             throw new IOException("configuration_profile_manifest_invalid");
         ConfigurationRevisionPolicy.ValidateContract(item.Version.Contract);
-        return item with { Tree = FileTreePolicy.Freeze(item.Tree) };
+        return item with { Content = item.Content with { Tree = FileTreePolicy.Freeze(item.Tree) } };
     }
 
     private void PublishManifest(Publication item)
@@ -296,7 +310,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var bytes = RuntimeDocumentFile.Encode(new Manifest(instance.InstanceId, item));
         if (bytes.Length > MaximumManifestBytes) throw new IOException("configuration_profile_manifest_too_large");
-        RuntimeDocumentFile.Replace(path, bytes);
+        AtomicFile.Write(ManifestRoot, path, bytes);
     }
 
     internal void DiscardUncommitted(SqliteTransaction transaction)
@@ -315,13 +329,13 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     private static void WriteRow(SqliteConnection connection, SqliteTransaction transaction, Publication item)
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
-            INSERT INTO main.configuration_profiles VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            INSERT INTO main.config_profiles VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
             ON CONFLICT(binding_id,resource_id) DO UPDATE SET fingerprint=excluded.fingerprint,
                 previous_fingerprint=excluded.previous_fingerprint,publication_id=excluded.publication_id,
                 upstream_filename=excluded.upstream_filename,tree_json=excluded.tree_json,version_json=excluded.version_json;
             """, item.Address.BindingId.ToString("D"), item.Address.ResourceId, item.UserId.ToString("D"), item.ScriptId.ToString("D"),
             item.RelativePath, item.FileName, (object?)item.Fingerprint ?? DBNull.Value, (object?)item.PreviousFingerprint ?? DBNull.Value,
-            item.Id.ToString("D"), JsonSerializer.Serialize(item.Tree, RuntimeDocumentFile.Json),
+            item.Id.ToString("D"), JsonSerializer.Serialize(item.Content, RuntimeDocumentFile.Json),
             JsonSerializer.Serialize(item.Version, RuntimeDocumentFile.Json));
         command.ExecuteNonQuery();
     }
@@ -330,14 +344,14 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
     {
         using var command = DatabaseConnections.Command(connection, transaction, """
             SELECT user_id,script_id,relative_path,upstream_filename,fingerprint,previous_fingerprint,publication_id,tree_json,version_json
-            FROM main.configuration_profiles WHERE binding_id=$0 AND resource_id=$1;
+            FROM main.config_profiles WHERE binding_id=$0 AND resource_id=$1;
             """, address.BindingId.ToString("D"), address.ResourceId);
         using var row = command.ExecuteReader();
         if (!row.Read()) return null;
         return new(address, Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)), row.GetString(2), row.GetString(3),
             row.IsDBNull(4) ? null : row.GetString(4), row.IsDBNull(5) ? null : row.GetString(5), Guid.Parse(row.GetString(6)),
-            FileTreePolicy.Freeze(JsonSerializer.Deserialize<FileTreeSnapshot>(row.GetString(7), RuntimeDocumentFile.Json)
-                ?? throw new IOException("configuration_profile_tree_invalid")),
+            JsonSerializer.Deserialize<ProfileTree>(row.GetString(7), RuntimeDocumentFile.Json)
+                ?? throw new IOException("configuration_profile_tree_invalid"),
             JsonSerializer.Deserialize<ProfileVersion>(row.GetString(8), RuntimeDocumentFile.Json)
                 ?? throw new IOException("configuration_profile_manifest_invalid"));
     }
@@ -346,7 +360,7 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         AutomationUser user, AutomationScript script)
     {
         using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT user_id,script_id,relative_path FROM main.configuration_profiles WHERE fingerprint IS NOT NULL;");
+            "SELECT user_id,script_id,relative_path FROM main.config_profiles WHERE fingerprint IS NOT NULL;");
         using var rows = command.ExecuteReader();
         var userName = RuntimeFileNames.ProfileDirectory(user.Name, user.Id);
         var scriptName = RuntimeFileNames.ProfileDirectory(script.Name, script.Id);
@@ -424,21 +438,18 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         if (parts.Length != 3 || !parts.All(RuntimeFileNames.IsLeaf) || !parts[0].EndsWith("_" + userId.ToString("N")[..8], StringComparison.Ordinal) ||
             !parts[1].EndsWith("_" + scriptId.ToString("N")[..8], StringComparison.Ordinal) ||
             parts[2] != RuntimeFileNames.EncodeResourceId(resourceId)) throw new IOException("configuration_profile_path_invalid");
-        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_layout.Profiles, relative));
+        return PathGuard.Resolve(_layout.Profiles, relative);
     }
 
-    private string StageDirectory(Guid id) => Path.Combine(_layout.Profiles, ".staging", id.ToString("N"));
-
-    private string StagePath(Publication item, string name) => PhysicalPathPolicy.NormalizeWithoutLinks(
-        Path.Combine(StageDirectory(item.Id), name));
+    private string StageDirectory(Guid id) => PathGuard.Resolve(_layout.Profiles, Path.Combine(".staging", id.ToString("N")));
+    private string StagePath(Publication item, string name) => PathGuard.Resolve(StageDirectory(item.Id), name);
 
     private static void Materialize(string stage, string filename, FileTreeSnapshot tree, RuntimePayloadStore blobs)
     {
         foreach (var entry in tree.Entries)
         {
             var relative = entry.RelativePath.Length == 0 && entry.Kind == FileObjectKind.File ? filename : entry.RelativePath;
-            if (relative.Length != 0) PhysicalPathPolicy.ValidateRelativePath(relative);
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(stage, relative));
+            var path = relative.Length == 0 ? stage : PathGuard.Resolve(stage, relative);
             if (entry.Kind == FileObjectKind.Directory) Directory.CreateDirectory(path);
             else
             {
@@ -449,9 +460,9 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         }
     }
 
-    private static void Move(string from, string to) => ConfigurationFileTree.RetrySharing(() =>
+    private void Move(string from, string to) => ConfigurationFileTree.RetrySharing(() =>
     {
-        Directory.Move(PhysicalPathPolicy.NormalizeWithoutLinks(from), PhysicalPathPolicy.NormalizeWithoutLinks(to));
+        Directory.Move(PathGuard.Resolve(_layout.Profiles, from), PathGuard.Resolve(_layout.Profiles, to));
         return true;
     });
 

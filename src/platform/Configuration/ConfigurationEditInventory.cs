@@ -70,13 +70,12 @@ public static class ConfigurationEditInventory
             if (!row.Read() || row.GetString(0) != subject || row.GetString(2) != "completed" ||
                 row.GetString(1) != kind)
                 throw new IOException("configuration_edit_completion_unbound");
-        command.CommandText = "SELECT binding_id,resource_id,revision FROM main.configuration_batch_items WHERE operation_id=$operation;";
-        var actual = new List<(Guid Binding, string Resource, long Revision)>();
-        using (var row = command.ExecuteReader()) while (row.Read()) actual.Add((Guid.Parse(row.GetString(0)), row.GetString(1), row.GetInt64(2)));
+        var items = ConfigurationBatchReceipt.Find(connection, transaction, operationId)?.Items ?? [];
+        var actual = items.Select(item => (Binding: item.Address.BindingId, Resource: item.Address.ResourceId, item.Revision)).ToArray();
         if (projected && session.Phase == ConfigurationEditPhase.Saved)
         {
             var bindingId = session.Resources[0].Address.BindingId;
-            if (actual.Count is < 2 or > 32 || actual.Any(item => item.Binding != bindingId || item.Revision < 1 ||
+            if (actual.Length is < 2 or > 32 || actual.Any(item => item.Binding != bindingId || item.Revision < 1 ||
                 item.Resource.StartsWith("$editor:", StringComparison.Ordinal)) ||
                 actual.Count(item => item.Resource == BindingConfigurationSource.ResourceId) != 1)
                 throw new IOException("configuration_edit_result_unrecognized");

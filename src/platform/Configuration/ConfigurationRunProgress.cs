@@ -103,7 +103,7 @@ internal sealed class RunProgressCapture(RuntimeInstance instance, NexusStateDat
             result.Add(new(resource, saved, candidate, reason));
         }
         var sample = new ConfigurationRunProgress(session, checked((long)elapsed.TotalMilliseconds), wasExecuted, result.ToImmutable());
-        return sample.Batch is { } batch ? sample with { Prepared = new ConfigurationBatchStore(instance, database, contracts, null).Prepare(batch) } : sample;
+        return sample.Batch is { } batch ? sample with { Prepared = new ConfigurationBatchService(instance, database, contracts, null).Prepare(batch) } : sample;
     }
 
 }

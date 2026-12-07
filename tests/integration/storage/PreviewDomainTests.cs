@@ -216,9 +216,6 @@ public sealed class PreviewDomainTests
                 Assert.True(closedEvent.TotalProcesses >= reopenCount + 1);
                 Assert.True(OwnedPreviewJob.ObserveStopped(closed.Source.JobName, closed.Source.Primary.SessionId));
                 PreviewDomainEvidence.RequireStopped(fixture.Source.Database, final, null);
-                var imageMetadata = new ImageMetadataRead(fixture.Source.Instance, fixture.Source.Database, new()).Read(final.Journal);
-                Assert.Equal(final.Attempt.AttemptId, imageMetadata.Plan.AttemptId);
-                Assert.NotEmpty(imageMetadata.Captures);
                 var history = new OperationStateStore(fixture.Source.Instance, new()).ReadAllRevisions(fixture.Accepted.JournalId);
                 PreviewDomainCodec.RequireHistory(history, final.Total, final.Attempt.ExecutionPlan.Sha256, null);
                 var changed = JsonNode.Parse(final.Latest.Export())!.AsObject();

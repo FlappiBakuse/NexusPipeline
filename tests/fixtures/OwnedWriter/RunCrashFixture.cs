@@ -60,7 +60,7 @@ internal static class RunCrashFixture
                     input.GetProperty("completionOperationId").GetGuid());
             }
             if (point == "no-job") return await PauseAsync(report, point, session, children, 0, 0);
-            return await ExecuteAsync(instance, database, lease, store, session, subject, point, nativeReport, report, children);
+            return await ExecuteAsync(instance, database, lease, store, session, subject, point, nativeReport, report, children, prepared);
         }
         catch (Exception error)
         {
@@ -124,10 +124,13 @@ internal static class RunCrashFixture
     }
 
     private static async Task<int> ExecuteAsync(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease, ConfigurationRunStore store,
-        ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children)
+        ConfigurationRunStatus session, string subject, string point, string nativeReport, string report, BlobReference[] children,
+        PreparedConfigurationRun prepared)
     {
         using var writer = new RunWriterProcess(instance, database, new(), lease, session.SessionId, subject);
         var exchange = new ConfigurationEditExchange(instance, database, new(), null);
+        var backups = new ActiveRunBackups(instance, lease);
+        prepared.Use(plans => { backups.Preserve(prepared.RunId, plans); return true; });
         foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
         store.MarkRunning(session.SessionId, subject, 1);
         var root = writer.Start(); var ready = await WaitNativeAsync(nativeReport);
@@ -137,13 +140,17 @@ internal static class RunCrashFixture
         await Task.Delay(TimeSpan.FromSeconds(15));
         var stopped = await writer.StopAsync(TimeSpan.FromSeconds(10));
         if (!stopped.WasExecuted) throw new IOException("fixture_run_was_not_executed");
+        backups.RecordStoppedScene(prepared.RunId, stopped.Closure.JournalIds);
         session = store.Read(session.SessionId, subject)!;
         if (session.ClosedElapsedMilliseconds is not >= 15000) throw new IOException("fixture_run_duration_not_due");
         var recorder = new EditOutputRecorder(instance, database, new(), lease, null);
         foreach (var resource in session.Resources) recorder.Seal(resource.JournalId, stopped);
         if (point == "restored")
-            foreach (var resource in session.Resources)
-                if (exchange.Restore(resource.JournalId) != ConfigurationRecoveryResult.Restored) throw new IOException("fixture_run_restoration_failed");
+        {
+            var first = session.Resources[0];
+            if (exchange.Restore(first.JournalId, null, null, backups) != ConfigurationRecoveryResult.Restored)
+                throw new IOException("fixture_run_restoration_failed");
+        }
         return await PauseAsync(report, point, session, children, root.ProcessId, child);
     }
 

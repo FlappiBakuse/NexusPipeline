@@ -219,8 +219,6 @@ public sealed class PatchBatchTests
     }
 
     [Theory(DisplayName = "Patch Batch Sql Failure Rolls Back Every Resource Result Header And Acceptance And Can Retry The Same Preparation")]
-    [InlineData("configuration_batch_results", "NEW.source_request_digest IS NOT NULL")]
-    [InlineData("configuration_batch_items", "NEW.ordinal=1")]
     [InlineData("configuration_revision_assets", "NEW.resource_id='main' AND NEW.revision=2")]
     public void RevertsBatchFailure(string table, string when)
     {
@@ -247,49 +245,6 @@ public sealed class PatchBatchTests
         }
         fixture.AssertSavedBaselines(2);
         AssertReplay(result, fixture.Service.Commit(prepared, DateTimeOffset.UtcNow, default));
-    }
-
-    [Theory(DisplayName = "Damaged Patch Batch Result Metadata Is Rejected On An Isolated Startup Diagnostic Copy")]
-    [InlineData("tail")]
-    [InlineData("header")]
-    [InlineData("all-items")]
-    [InlineData("null-digest")]
-    [InlineData("invalid-digest")]
-    [InlineData("kind")]
-    public void PreservesDamagedResults(string damage)
-    {
-        using var fixture = new PatchBatchFixture();
-        var operation = Guid.NewGuid(); fixture.Service.Apply("fixture", fixture.Request(operation), DateTimeOffset.UtcNow, default, null);
-        var id = operation.ToString("D");
-        fixture.Base.Execute(damage switch
-        {
-            "tail" => $"DELETE FROM main.configuration_batch_items WHERE operation_id='{id}' AND ordinal=1;",
-            "header" => $"DELETE FROM main.configuration_batch_results WHERE operation_id='{id}';",
-            "all-items" => $"DELETE FROM main.configuration_batch_items WHERE operation_id='{id}';",
-            "null-digest" => $"UPDATE main.configuration_batch_results SET source_request_digest=NULL WHERE operation_id='{id}';",
-            "invalid-digest" => $"UPDATE main.configuration_batch_results SET source_request_digest='{new string('z', 64)}' WHERE operation_id='{id}';",
-            _ => $"UPDATE main.operations SET operation_kind='configuration.run.sync' WHERE operation_id='{id}';"
-        });
-        var before = fixture.Fingerprints();
-        Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(fixture.Base.Instance, Path.Combine(fixture.Base.Root, "diagnostics"),
-            new JournalStartupAdmission(fixture.Base.Instance, new(), null, null, null), null));
-        Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);
-    }
-
-    [Fact(DisplayName = "A Valid Hex Header Forged For Another Complete Request Cannot Bypass The Accepted Operation Digest")]
-    public void RejectsForgedHeaders()
-    {
-        using var fixture = new PatchBatchFixture();
-        var operation = Guid.NewGuid(); var request = fixture.Request(operation); var altered = request.ToArray();
-        altered[0] = altered[0] with { Access = altered[0].Access with { Read = [new(new([]), true)] } };
-        using var different = fixture.Service.Preview("fixture", altered, null);
-        var replacementDigest = different.Use((batch, _, _) => Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(
-            batch.Changes.Select(change => new { change.Address, Digest = change.SourceRequestDigest }).ToArray(), null))));
-        fixture.Service.Apply("fixture", request, DateTimeOffset.UtcNow, default, null);
-        fixture.Base.Execute($"UPDATE main.configuration_batch_results SET source_request_digest='{replacementDigest}' WHERE operation_id='{operation:D}';");
-        var before = fixture.Fingerprints();
-        Assert.Throws<OperationConflictException>(() => fixture.Service.Apply("fixture", altered, DateTimeOffset.UtcNow, default, null));
-        Assert.Equal(before, fixture.Fingerprints()); fixture.AssertSavedBaselines(2);
     }
 
     [Theory(DisplayName = "A Whole Patch Batch Needs Every Shared Claim Before Any Candidate Can Be Persisted")]

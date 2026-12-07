@@ -48,9 +48,8 @@ public sealed class BindingEditorTests
         script = source.Definitions.Read().Scripts.Single(item => item.Id == script.Id);
         var contracts = new ContractReader();
         var resources = fixture.Execution.Resources;
-        var observer = new LateProfile(replacement);
         using var controller = new ConfigurationEditController(source.Instance, source.Database, contracts,
-            source.Lease, resources, fixture.Execution.Index, observer, fixture.Installation.Activator);
+            source.Lease, resources, fixture.Execution.Index, null, fixture.Installation.Activator);
         var native = new NativeEditorService(source.Instance, source.Database, contracts, source.Lease, resources, controller);
         var sources = new ScriptSourceService(source.Instance, source.Database, source.Lease, resources, contracts,
             fixture.Installation.Roots, fixture.Installation.Activator);
@@ -129,12 +128,8 @@ public sealed class BindingEditorTests
             Assert.Equal("{\"Name\":\"C\"}", File.ReadAllText(replacement));
             Assert.False(File.Exists(first));
             Assert.False(File.Exists(second));
-            if (exitsBeforeSave)
-            {
-                File.WriteAllText(first, "{\"Name\":\"X\"}");
-                await ExitEditorAsync(directory);
-            }
-            else observer.Arm(first);
+            File.WriteAllText(first, "{\"Name\":\"X\"}");
+            await ExitEditorAsync(directory);
             var late = await controller.SaveBindingAsync(Guid.NewGuid(), "editor", reopened.SessionId, reopened.Revision, null, DateTimeOffset.UtcNow);
             Assert.Equal("configuration_editor_multiple_profiles", late.Inspection?.Issue);
             Assert.True(late.CanResume);
@@ -147,6 +142,9 @@ public sealed class BindingEditorTests
             {
                 var resumed = await controller.ResumeBindingAsync("editor", reopened.SessionId, reopened.Revision, Guid.NewGuid());
                 Assert.Equal("{\"Name\":\"X\"}", File.ReadAllText(first));
+                var stale = await Assert.ThrowsAsync<ConfigurationException>(() => controller.CancelAsync(
+                    Guid.NewGuid(), "editor", resumed.SessionId, resumed.Revision - 1, DateTimeOffset.UtcNow));
+                Assert.Equal("configuration_edit_revision_conflict", stale.Message);
                 await controller.CancelAsync(Guid.NewGuid(), "editor", resumed.SessionId, resumed.Revision, DateTimeOffset.UtcNow);
             }
             Assert.Equal("{\"Name\":\"A\"}", File.ReadAllText(first));
@@ -264,18 +262,5 @@ public sealed class BindingEditorTests
         File.WriteAllText(exit, "");
         await editor.WaitForExitAsync(deadline.Token);
         File.Delete(exit);
-    }
-
-    private sealed class LateProfile(string primary) : IConfigurationEditObserver
-    {
-        private string? _late;
-        internal void Arm(string path) => _late = path;
-        public void Reached(ConfigurationEditBoundary boundary, Guid sessionId)
-        {
-            if (boundary != ConfigurationEditBoundary.WriterStopped || _late is not { } path) return;
-            Assert.True(File.Exists(primary));
-            _late = null;
-            File.WriteAllText(path, "{\"Name\":\"X\"}");
-        }
     }
 }

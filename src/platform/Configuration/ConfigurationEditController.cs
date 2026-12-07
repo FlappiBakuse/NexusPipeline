@@ -127,7 +127,7 @@ public sealed class ConfigurationEditController : IDisposable
             state.Binding = owner; state.Request = request;
             PublishHolds(); Reached(ConfigurationEditBoundary.Accepted, sessionId);
             state.Editor = new(_instance, _database, _contracts, _instanceLease, sessionId, subject);
-            new ActiveRunBackups(_instance, _database, _instanceLease).PreserveEdit(sessionId, catalog, binding, prepared.BackupPlans());
+            new ActiveRunBackups(_instance, _instanceLease).Preserve(sessionId, prepared.BackupPlans(), edit: true);
             foreach (var resource in accepted.Resources) _exchange.Install(resource.JournalId, default);
             Reached(ConfigurationEditBoundary.Installed, sessionId);
             var editing = _store.MarkEditing(sessionId, subject, 1); Reached(ConfigurationEditBoundary.Editing, sessionId);
@@ -425,7 +425,7 @@ public sealed class ConfigurationEditController : IDisposable
         if (state.Lease is not { IsActive: true } || state.Lease.OperationId != session.SessionId)
             throw new IOException("configuration_edit_admission_required");
         var stopped = await StopWriterAsync(state, session.SessionId).ConfigureAwait(false);
-        var backups = new ActiveRunBackups(_instance, _database, _instanceLease);
+        var backups = new ActiveRunBackups(_instance, _instanceLease);
         Exception? failure = null;
         try { Seal(state, session, stopped); }
         catch (Exception error) when (error is IOException or ConfigurationException) { failure = error; }
@@ -462,6 +462,8 @@ public sealed class ConfigurationEditController : IDisposable
     {
         if (state.Editor is null) return state.Stopped;
         state.Stopped = await state.Editor.StopAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        if (state.Stopped.Closure.WasExecuted)
+            new ActiveRunBackups(_instance, _instanceLease).RecordStoppedScene(sessionId, state.Stopped.Closure.JournalIds);
         state.Editor.Dispose(); state.Editor = null;
         Reached(ConfigurationEditBoundary.WriterStopped, sessionId);
         return state.Stopped;

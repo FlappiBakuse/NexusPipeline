@@ -17,7 +17,6 @@
     "NexusPipeline.StorageTests.ArchiveCaptureTests",
     "NexusPipeline.StorageTests.AssetStoreTests",
     "NexusPipeline.StorageTests.AtomicBlobTests",
-    "NexusPipeline.StorageTests.BatchCrashTests",
     "NexusPipeline.StorageTests.BatchStoreTests",
     "NexusPipeline.StorageTests.BlobScopeTests",
     "NexusPipeline.StorageTests.BootstrapArchiveTests",

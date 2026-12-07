@@ -83,6 +83,7 @@ public sealed class EditOutputRecorder(RuntimeInstance instance, NexusStateDatab
         var writers = new JournalWriterStore(database).ObserveForCurrentExecutor(journalId, null);
         if (!writers.IsComplete || writers.State != WriterState.Stopped) throw new IOException("configuration_writer_stop_unconfirmed");
         if (binding.Document["participants"]!.AsArray().Count == 2) return prepared.Plan.Candidate.Snapshot;
+        if (!recovering) new ActiveRunBackups(instance, lease).RequireStoppedScene(journalId, prepared.Plan.TargetPath);
         var observed = new ConfigurationWriterObservation(instance.InstanceId, journalId, true, WriterState.Stopped);
         var scanner = new FileTreeScanner(SnapshotBudget.Default); var blobs = new RuntimePayloadStore(instance, contracts);
         var archive = new RuntimeTreeTransfer(scanner, blobs); var swap = new ConfigurationSwap(scanner, archive);

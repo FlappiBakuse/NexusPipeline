@@ -40,7 +40,7 @@ public sealed class ConfigurationRecoveryHandler : IJournalRecoveryHandler
         {
             initial.MaterializeIfAbsent(frozen);
             var backups = _executionLease is null || run is null && Kind != JournalKind.ConfigEdit
-                ? null : new ActiveRunBackups(_instance, _database, _executionLease);
+                ? null : new ActiveRunBackups(_instance, _executionLease);
             if (_executionLease is not null)
             {
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -151,6 +151,11 @@ public sealed class ConfigurationRecoverySession : IConfigurationRecoverySession
             try
             {
                 var hasTrustedCopy = _backups?.Verify(_plan.JournalId, _plan.TargetPath) == true;
+                if (_prepared is not null && phase is JournalPhase.Applied or JournalPhase.Reverting or JournalPhase.Quarantined)
+                {
+                    var spent = HasReceipt("retire-candidate", "started") ? Path.Combine(_prepared.WorkPath, "spent") : null;
+                    _backups?.RequireStoppedScene(_plan.JournalId, _plan.TargetPath, spent);
+                }
                 if (_prepared is null) noEffects = VerifyNoEffects() &&
                     (phase == JournalPhase.Prepared ? _outbox.Read(_plan.JournalId).All(effect => effect.State == FileEffectState.Pending) :
                         phase == JournalPhase.Committed && IsUnexecutedCommit());

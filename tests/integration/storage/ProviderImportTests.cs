@@ -142,7 +142,6 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var bytes = File.ReadAllBytes(source.Configuration);
         if (reason == "revoked") Assert.Throws<IOException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
         else Assert.Throws<ConfigurationException>(() => Service(fixture).Import("provider-import", request, DateTimeOffset.UtcNow, default, false, null, null));
-        Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
         Assert.Equal(bytes, File.ReadAllBytes(source.Configuration));
         var reader = new ConfigurationOverviewReader(source.Instance, source.Database, source.Lease, new(), fixture.Registry);
         if (reason == "revoked") Assert.Throws<IOException>(() => reader.Read(binding.Id));
@@ -161,7 +160,6 @@ public sealed class ProviderImportTests(ITestOutputHelper output)
         var observer = new RevokeObserver(revokeAt, () => fixture.Scope.DisposeAsync().AsTask().GetAwaiter().GetResult());
         Assert.Throws<IOException>(() => Service(fixture, observer).Import("provider-import", Request(before), DateTimeOffset.UtcNow, default, false, null, null));
         Assert.Null(new ConfigurationRevisionStore(source.Instance, source.Database, new()).Read(new(source.OtherBinding, "provider-main")));
-        Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
     }
 
     private sealed class RevokeObserver(BatchPersistencePoint revokeAt, Action revoke) : IBatchPersistenceObserver

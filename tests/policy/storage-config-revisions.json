@@ -1,11 +1,11 @@
 {
   "group": "storage-config-revisions",
   "classes": [
-    "NexusPipeline.StorageTests.BatchCrashTests",
     "NexusPipeline.StorageTests.BatchStoreTests",
     "NexusPipeline.StorageTests.CompletionPreflightTests",
     "NexusPipeline.StorageTests.ConfigurationBehaviorTests",
     "NexusPipeline.StorageTests.ConfigurationOverviewTests",
+    "NexusPipeline.StorageTests.ConfigurationRestartTests",
     "NexusPipeline.StorageTests.ConfigurationWriterTests",
     "NexusPipeline.StorageTests.ControllerCrashTests",
     "NexusPipeline.StorageTests.EditCompletionTests",

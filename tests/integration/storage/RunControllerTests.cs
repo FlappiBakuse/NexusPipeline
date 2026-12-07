@@ -68,7 +68,7 @@ public sealed class RunControllerTests
         SetComplete(complete: false);
         try
         {
-            var backups = new ActiveRunBackups(source.Instance, source.Database, fixture.Base.Lease);
+            var backups = new ActiveRunBackups(source.Instance, fixture.Base.Lease);
             Assert.Equal("configuration_backup_incomplete", Assert.Throws<IOException>(() => backups.Verify(resource.JournalId, target)).Message);
             Assert.Equal(before, ConfigurationFileTree.Capture(original, default, null, false));
             Assert.Equal(active, ConfigurationFileTree.Capture(target, default, null, false));
@@ -110,6 +110,31 @@ public sealed class RunControllerTests
             Assert.Equal(active.Entries, scanner.Capture(target, default).Entries);
             Assert.Equal(adjacentId, PhysicalObjectIdentity.Read(before));
             Assert.Equal(activeId, PhysicalObjectIdentity.Read(target));
+        }
+        finally { fixture.PreserveStoppedScene(); }
+    }
+
+    [Fact]
+    public async Task PreservesExternalChangesAfterTheWriterStops()
+    {
+        await using var fixture = new ControllerFixture();
+        await fixture.StartAsync();
+        _ = await fixture.Controller.StopWriterAsync(TimeSpan.FromSeconds(20));
+        var runId = Guid.Parse(fixture.Base.Execution.Plan.ReadWire().RunId);
+        var resource = fixture.Base.Request.Resources[0];
+        var active = Path.Combine(resource.Target.TargetPath, "tasks.json");
+        var directory = Path.Combine(new RuntimeLayout(fixture.Base.Source.Instance).Backups, "active_" + runId.ToString("N")[..8]);
+        var backup = Path.Combine(directory, "files", resource.JournalId.ToString("N"));
+        var original = ConfigurationFileTree.Capture(backup, default, null, false);
+        var modified = Raw.Replace("41", "42", StringComparison.Ordinal);
+        var time = File.GetLastWriteTimeUtc(active);
+        File.WriteAllText(active, modified);
+        File.SetLastWriteTimeUtc(active, time);
+        try
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => fixture.FinishAsync(Guid.NewGuid(), interrupted: true));
+            Assert.Equal(modified, File.ReadAllText(active));
+            Assert.Equal(original, ConfigurationFileTree.Capture(backup, default, null, false));
         }
         finally { fixture.PreserveStoppedScene(); }
     }
@@ -242,7 +267,7 @@ public sealed class RunControllerTests
     public async Task ReplaysFailedFinish()
     {
         await using var fixture = new ControllerFixture();
-        fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_run_progress BEFORE INSERT ON configuration_batch_items WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
+        fixture.Base.Execute("CREATE TRIGGER main.fixture_fail_run_progress BEFORE INSERT ON operation_deduplication WHEN NEW.operation_id IN (SELECT operation_id FROM operations WHERE operation_kind IN ('configuration.run.sync','configuration.run.finish')) BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
         var operation = Guid.NewGuid();
         try
         {
@@ -251,13 +276,13 @@ public sealed class RunControllerTests
             await WaitUntilAsync(() => fixture.Controller.SynchronizationFailureCode is not null);
             Assert.Equal("configuration_run_synchronization_failed", fixture.Controller.SynchronizationFailureCode);
             AssertSaved(fixture, 1, Initial); AssertRaw(fixture);
-            Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
+            Assert.Equal(0, fixture.Base.Count("configuration_run_sync_items"));
             Assert.Equal(0, fixture.Base.Count("configuration_run_syncs"));
             var operations = fixture.Base.Count("operations");
             await Assert.ThrowsAsync<SqliteException>(() => fixture.FinishAsync(operation));
             fixture.Base.VerifyOriginal(); AssertSaved(fixture, 1, Initial);
             Assert.Equal(operations, fixture.Base.Count("operations"));
-            Assert.Equal(0, fixture.Base.Count("configuration_batch_items"));
+            Assert.Equal(0, fixture.Base.Count("configuration_run_sync_items"));
             Assert.Equal(0, fixture.Base.Count("configuration_run_syncs"));
             Assert.Equal(ConfigurationRunPhase.Running, fixture.Controller.Read().Phase);
             Assert.True(fixture.Controller.Read().IsWriterAdmissionClosed);
@@ -271,7 +296,7 @@ public sealed class RunControllerTests
         AssertSaved(fixture, 2, Normalized); fixture.Base.VerifyOriginal();
         Assert.Equal(roots, fixture.Base.Count("journal_writer_job_roots"));
         Assert.Equal(closures, fixture.Base.Count("journal_writer_job_closures"));
-        Assert.Equal(2, fixture.Base.Count("configuration_batch_items"));
+        Assert.Equal(2, fixture.Base.Count("configuration_run_sync_items"));
         Assert.Empty(fixture.Base.Index.Current.ResourceHolds);
         Assert.False((await fixture.FinishAsync(operation)).IsNew);
     }

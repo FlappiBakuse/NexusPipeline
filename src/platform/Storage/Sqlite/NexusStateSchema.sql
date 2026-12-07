@@ -190,26 +190,20 @@ CREATE TABLE notification_test_results (
 
 CREATE TABLE active_backups (
     run_id TEXT PRIMARY KEY,
-    backup_complete INTEGER NOT NULL CHECK (backup_complete IN (0, 1)),
-    manifest_relative_path TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    updated_at TEXT NOT NULL
+    is_edit INTEGER NOT NULL CHECK(is_edit IN (0,1)),
+    backup_complete INTEGER NOT NULL CHECK(backup_complete IN (0,1))
 ) STRICT;
-CREATE TABLE active_backup_resources (
-    journal_id TEXT PRIMARY KEY,
+CREATE UNIQUE INDEX active_backup_folder ON active_backups(is_edit,substr(run_id,1,8));
+CREATE TABLE active_backup_items (
+    item_id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES active_backups ON DELETE CASCADE,
-    binding_id TEXT NOT NULL,
-    script_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    declaration_index INTEGER NOT NULL,
-    root_id TEXT NOT NULL,
-    relative_path TEXT NOT NULL,
-    parent_identity_json TEXT NOT NULL,
-    original_state TEXT NOT NULL CHECK (original_state IN ('file','directory','missing')),
+    target_path TEXT NOT NULL,
+    original_state TEXT NOT NULL CHECK(original_state IN ('file','directory','missing')),
     original_tree_json TEXT NOT NULL,
     stopped_tree_json TEXT,
-    restored INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1))
+    restored INTEGER NOT NULL DEFAULT 0 CHECK(restored IN (0,1))
 ) STRICT;
-CREATE INDEX active_backup_resources_run ON active_backup_resources(run_id);
+CREATE INDEX active_backup_items_run ON active_backup_items(run_id);
 
 -- Protected credential ownership and publication facts.
 CREATE TABLE extension_assets_rebuilt (
@@ -661,7 +655,7 @@ CREATE TABLE configuration_current (
     PRIMARY KEY(binding_id,resource_id),
     FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision)) STRICT;
 
-CREATE TABLE configuration_profiles (
+CREATE TABLE config_profiles (
     binding_id TEXT NOT NULL,
     resource_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -694,26 +688,6 @@ CREATE TABLE configuration_mutations (
     revision INTEGER NOT NULL,
     has_changes INTEGER NOT NULL CHECK(has_changes IN (0,1)),
     source_request_digest TEXT CHECK(source_request_digest IS NULL OR length(source_request_digest)=64),
-    FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE configuration_batch_results (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    resource_count INTEGER NOT NULL CHECK(resource_count BETWEEN 1 AND 32),
-    source_request_digest TEXT CHECK(source_request_digest IS NULL OR length(source_request_digest)=64),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE TABLE configuration_batch_items (
-    operation_id TEXT NOT NULL,
-    ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 31),
-    binding_id TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    revision INTEGER NOT NULL,
-    has_changes INTEGER NOT NULL CHECK(has_changes IN (0,1)),
-    PRIMARY KEY(operation_id,ordinal),
-    UNIQUE(operation_id,binding_id,resource_id),
     FOREIGN KEY(binding_id,resource_id,revision) REFERENCES configuration_revisions(binding_id,resource_id,revision),
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;

@@ -63,7 +63,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, NexusSt
         instanceLease.VerifyHeld(instance);
         request = Freeze(request);
         var digest = Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(request, null)));
-        var batches = new ConfigurationBatchStore(instance, database, contracts, observer);
+        var batches = new ConfigurationBatchService(instance, database, contracts, observer);
         var replay = ReadAccepted(subject, request);
         if (replay is not null) return replay;
         using var definitions = Acquire(Guid.NewGuid(), [new("automation:definitions", ResourceClaimMode.Reference),
@@ -113,7 +113,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, NexusSt
             cancellation.ThrowIfCancellationRequested();
             instanceLease.VerifyHeld(instance);
             void RequireCurrentProvider() { requireSource?.Invoke(); if (resolved.Provider is not null) _ = resolved.Provider.Use(_ => true); }
-            return batches.CommitChecked(ConfigurationBatchStore.Identity(request.OperationId, subject, batch), prepared, [],
+            return batches.CommitChecked(ConfigurationBatchService.Identity(request.OperationId, subject, batch), prepared, [],
                 acceptedAt, RequireCurrentProvider, resolved.Paths);
         }
         finally { for (var index = held.Count - 1; index >= 0; index--) held[index].Dispose(); }
@@ -125,7 +125,7 @@ public sealed class ConfigurationImportService(RuntimeInstance instance, NexusSt
         var digest = Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(request, null)));
         var inputs = request.Resources.Select(item => (Address: new ConfigurationAddress(request.BindingId, item.ResourceId), item.ExpectedRevision, Digest: digest)).ToList();
         if (request.CandidateId is not null) inputs.Add((new(request.BindingId, BindingConfigurationSource.ResourceId), 0, digest));
-        return new ConfigurationBatchStore(instance, database, contracts, observer).LookupImported(request.OperationId, subject,
+        return new ConfigurationBatchService(instance, database, contracts, observer).LookupImported(request.OperationId, subject,
             request.ExpectedBindingRevision, inputs.OrderBy(item => item.Address.ResourceId, StringComparer.Ordinal).ToArray());
     }
 

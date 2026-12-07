@@ -15,7 +15,7 @@ public sealed class PatchBatchService
     private readonly ResourceLeaseManager _resources;
     private readonly ConfigurationRevisionStore _revisions;
     private readonly ConfigurationPatchService _patches;
-    private readonly ConfigurationBatchStore _batches;
+    private readonly ConfigurationBatchService _batches;
     private readonly RuntimePayloadStore _blobs;
     private readonly ConfigurationPatchReader _reader;
 
@@ -84,7 +84,7 @@ public sealed class PatchBatchService
                     first.Contract, tree, ConfigurationUpdateKind.Repair) { SourceRequestDigest = request.Sources.Single(source => source.Address == group.Key).Digest }));
             }
             var batch = RevisionBatchPolicy.Freeze(new(changes.ToImmutable()));
-            return new(_instance, batch, ConfigurationBatchStore.Identity(request.OperationId, subject, batch), documents, request.ReadSet);
+            return new(_instance, batch, ConfigurationBatchService.Identity(request.OperationId, subject, batch), documents, request.ReadSet);
         }
         catch { for (var index = documents.Count - 1; index >= 0; index--) documents[index].Dispose(); throw; }
     }

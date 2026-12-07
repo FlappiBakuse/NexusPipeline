@@ -80,15 +80,9 @@ internal static class ConfigurationRunHistory
                     throw new IOException("configuration_run_history_revision_unbound");
             }
         }
-        command.CommandText = "SELECT binding_id,resource_id,revision,has_changes FROM main.configuration_batch_items WHERE operation_id=$operation;";
-        var published = new List<(ConfigurationAddress Address, long Revision)>();
-        using (var rows = command.ExecuteReader())
-            while (rows.Read())
-            {
-                if (!rows.GetBoolean(3)) throw new IOException("configuration_run_sync_publication_unbound");
-                published.Add((new(Guid.Parse(rows.GetString(0)), rows.GetString(1)), rows.GetInt64(2)));
-            }
-        if (!published.OrderBy(item => item.Address.ResourceId, StringComparer.Ordinal).SequenceEqual(items.Where(item => item.Reason == "configuration_sync_allowed")
+        var published = ConfigurationBatchReceipt.Find(connection, transaction, operationId)?.Items ?? [];
+        if (published.Any(item => !item.Changed) ||
+            !published.Select(item => (item.Address, item.Revision)).SequenceEqual(items.Where(item => item.Reason == "configuration_sync_allowed")
             .OrderBy(item => item.Address.ResourceId, StringComparer.Ordinal).Select(item => (item.Address, item.Current))))
             throw new IOException("configuration_run_sync_publication_unbound");
     }

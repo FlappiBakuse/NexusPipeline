@@ -24,7 +24,7 @@ public sealed class RunRecoveryTests
     private const string Normalized = "{\"tasks\":{\"one\":false,\"new\":false},\"count\":41}";
     private const string Initial = "{\"tasks\":{\"one\":false},\"count\":17}";
 
-    [Theory(DisplayName = "A Real Run Owner Loss After Sealing Restoration Or Before Job Creation Completes Only Its Verified Interrupted Group")]
+    [Theory(DisplayName = "Cold Recovery Continues An Interrupted Configuration Group From Its Recorded Restore Progress")]
     [InlineData("sealed")]
     [InlineData("restored")]
     [InlineData("no-job")]
@@ -54,9 +54,22 @@ public sealed class RunRecoveryTests
         var store = new ConfigurationRunStore(instance, database, new()); var pending = store.Read(sessionId, ConfigurationRunFixture.Subject)!;
         AssertExactChildren(parent, fault, pending, instance);
         var raw = AssertNativeEvidence(fixture, instance, database, pending, fault, identity, point);
-        VerifyOriginals(originals, fixture, pending, backup: point == "sealed"); AssertSaved(fixture, 1, Initial);
+        var alreadyRestored = point == "restored" ? pending.Resources[0].JournalId : (Guid?)null;
+        VerifyOriginals(originals, fixture, pending, point != "no-job", alreadyRestored);
+        using (var backupState = lease.OpenState().Open())
+        using (var backupCounts = DatabaseConnections.Command(backupState, null, "SELECT count(*),coalesce(sum(restored),0) FROM active_backup_items;"))
+        using (var row = backupCounts.ExecuteReader())
+        {
+            Assert.True(row.Read());
+            Assert.Equal(point == "no-job" ? 0 : pending.Resources.Length, row.GetInt32(0));
+            Assert.Equal(alreadyRestored.HasValue ? 1 : 0, row.GetInt32(1));
+        }
+        AssertSaved(fixture, 1, Initial);
         var index = new StartupJournalRecovery(instance, new(), database, new(fixture.Source.Root, Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         fixture.VerifyOriginal();
+        using (var backupState = lease.OpenState().Open())
+        using (var count = DatabaseConnections.Command(backupState, null, "SELECT count(*) FROM active_backups;"))
+            Assert.Equal(0L, count.ExecuteScalar());
         var journals = new OperationRecoveryStore(database).ReadSnapshot().Journals;
         Assert.All(pending.Resources, resource => Assert.Equal(JournalPhase.Committed, Assert.Single(journals, item => item.JournalId == resource.JournalId).Phase));
         Assert.Equal(JournalPhase.Prepared, Assert.Single(journals, item => item.JournalId == Guid.Parse(parent.JournalId)).Phase);
@@ -100,7 +113,7 @@ public sealed class RunRecoveryTests
         var expected = parent.ConfigurationPlans.Select(item => new BlobReference(item.Plan.RelativePath, item.Plan.SizeBytes, item.Plan.Sha256))
             .OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray();
         Assert.Equal(expected, report.GetProperty("children").Deserialize<BlobReference[]>()!);
-        var actual = session.Resources.Select(item => new BlobReference(item.PlanPath, new FileInfo(Path.Combine(instance.RuntimeRoot, item.PlanPath)).Length, item.PlanDigest))
+        var actual = session.Resources.Select(item => RuntimePayloadStore.PlanReference(instance, item.PlanPath, item.PlanDigest))
             .OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray();
         Assert.Equal(expected, actual);
     }
@@ -138,7 +151,8 @@ public sealed class RunRecoveryTests
             }
             common = closure;
             var physical = new OperationStateStore(instance, new()).Read(job.Journal);
-            Assert.Equal(point == "sealed" ? JournalPhase.Applied : JournalPhase.Committed, physical.Phase);
+            var restored = point == "restored" && job.Journal == session.Resources[0].JournalId;
+            Assert.Equal(restored ? JournalPhase.Committed : JournalPhase.Applied, physical.Phase);
             var binding = ConfigurationJournalBinding.Read(instance, physical, new(), database, null);
             var output = binding.Prepared!.Plan.Candidate.Snapshot; Assert.Equal(Raw, fixture.Read(output));
             var entry = output.Entries.Single(item => item.Kind == FileObjectKind.File);
@@ -167,13 +181,13 @@ public sealed class RunRecoveryTests
             return (tree, PhysicalTreeIdentity.Capture(item.Target.TargetPath, tree));
         });
     private static void VerifyOriginals(IReadOnlyDictionary<string, (FileTreeSnapshot Tree, IReadOnlyList<PhysicalTreeObject> Objects)> originals,
-        ConfigurationRunFixture fixture, ConfigurationRunStatus session, bool backup)
+        ConfigurationRunFixture fixture, ConfigurationRunStatus session, bool running, Guid? restored)
     {
         foreach (var resource in fixture.Request.Resources)
         {
             var target = resource.Target.TargetPath; var original = originals[target];
             var journal = Assert.Single(session.Resources, item => item.Address == resource.Target.Address).JournalId;
-            var location = backup ? Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + journal.ToString("D"), "before") : target;
+            var location = running && journal != restored ? Path.Combine(Path.GetDirectoryName(target)!, ".nexus-" + journal.ToString("D"), "before") : target;
             var actual = new FileTreeScanner(SnapshotBudget.Default).Capture(location, default);
             Assert.Equal(original.Tree.Shape, actual.Shape); Assert.Equal(original.Tree.Entries, actual.Entries);
             Assert.Equal(original.Objects, PhysicalTreeIdentity.Capture(location, actual));

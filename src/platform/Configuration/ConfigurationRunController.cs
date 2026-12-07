@@ -145,16 +145,22 @@ public sealed class ConfigurationRunController : IDisposable
         try
         {
             Verify();
-            _collectedForParent = await _writer.StopAsync(timeout).ConfigureAwait(false);
-            if (HasConfigurationJobRegistration)
-            {
-                _lastConfigurationStopped = _collectedForParent;
-                if (_collectedForParent.Closure.WasExecuted)
-                    new ActiveRunBackups(_instance, _database, _lease).RecordStoppedScene(_prepared.RunId, _collectedForParent.Closure.JournalIds);
-            }
+            _collectedForParent = await StopAndRecordAsync(timeout).ConfigureAwait(false);
             return _collectedForParent;
         }
         finally { _gate.Release(); }
+    }
+
+    private async Task<StoppedConfigurationEditor> StopAndRecordAsync(TimeSpan timeout)
+    {
+        var stopped = await _writer.StopAsync(timeout).ConfigureAwait(false);
+        if (HasConfigurationJobRegistration && !ReferenceEquals(_lastConfigurationStopped, stopped))
+        {
+            if (stopped.Closure.WasExecuted)
+                new ActiveRunBackups(_instance, _lease).RecordStoppedScene(_prepared.RunId, stopped.Closure.JournalIds);
+            _lastConfigurationStopped = stopped;
+        }
+        return stopped;
     }
 
     internal Task AdmitProviderBootstrap(StepEvidenceBinding binding, OwnedProcessOutput output,
@@ -211,7 +217,7 @@ public sealed class ConfigurationRunController : IDisposable
         if (session.Phase == ConfigurationRunPhase.Prepared)
         {
             ConfigurationRunStore.RequirePrepared(session, 1);
-            new ActiveRunBackups(_instance, _database, _lease).Preserve(_prepared.RunId, plans);
+            new ActiveRunBackups(_instance, _lease).Preserve(_prepared.RunId, plans);
             var exchange = new ConfigurationEditExchange(_instance, _database, _contracts, null);
             foreach (var resource in session.Resources) exchange.Install(resource.JournalId, default);
             _runs.MarkRunning(_sessionId, _subject, 1);
@@ -282,8 +288,7 @@ public sealed class ConfigurationRunController : IDisposable
             if (replay is not null) { Release(); return replay; }
             if (_completed) throw new NexusPipeline.Core.Operations.OperationConflictException();
             _prepared.Use(_ => true);
-            var stopped = _emptyJobReleased ? null : await _writer.StopAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-            if (HasConfigurationJobRegistration) _lastConfigurationStopped = stopped;
+            var stopped = _emptyJobReleased ? null : await StopAndRecordAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             var outputWriter = _lastConfigurationStopped ?? stopped ?? throw new IOException("configuration_group_stop_evidence_missing");
             var session = Required();
             if (_writer.IsHookGroup && !session.IsWriterAdmissionClosed)
@@ -304,7 +309,7 @@ public sealed class ConfigurationRunController : IDisposable
                 catch (Exception error) when (error is IOException or ConfigurationException) { failure ??= error; }
             }
             var exchange = new ConfigurationEditExchange(_instance, _database, _contracts, null);
-            var backups = new ActiveRunBackups(_instance, _database, _lease);
+            var backups = new ActiveRunBackups(_instance, _lease);
             foreach (var resource in session.Resources)
             {
                 try

@@ -52,7 +52,6 @@ if (args is ["configuration-edit-controller", .. var controllerArgs]) return awa
 if (args is ["configuration-editor-session", .. var editorSessionArgs]) return await EditorCrashFixture.RunAsync(editorSessionArgs);
 if (args is ["configuration-editor-writer", .. var editorWriterArgs]) return await EditorWriterFixture.RunAsync(editorWriterArgs);
 if (args is ["configuration-edit", .. var editArgs]) return EditCrashFixture.Run(editArgs);
-if (args is ["configuration-batch", .. var batchArgs]) return BatchCrashFixture.Run(batchArgs);
 
 if (args is ["native-ui-harness", .. var nativeUiArgs]) return await NativeUiHarness.RunAsync(nativeUiArgs);
 if (args is ["secret-store-read-harness", .. var secretHarnessArgs]) return await SecretStoreFixture.HarnessAsync(secretHarnessArgs);

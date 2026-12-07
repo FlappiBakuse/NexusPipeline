@@ -52,8 +52,8 @@ internal sealed class RunProgressStore(RuntimeInstance instance, NexusStateDatab
         if (sample.Prepared is { } prepared)
         {
             if (prepared.InstanceId != instance.InstanceId || prepared.RuntimeRoot != instance.RuntimeRoot) throw new IOException("configuration_preparation_instance_unbound");
-            return prepared.Use((frozen, manifests) => ConfigurationBatchStore.Identity(operationId, subject, frozen).RequestDigest !=
-                ConfigurationBatchStore.Identity(operationId, subject, batch!).RequestDigest ? throw new IOException("configuration_run_progress_unbound") :
+            return prepared.Use((frozen, manifests) => ConfigurationBatchService.Identity(operationId, subject, frozen).RequestDigest !=
+                ConfigurationBatchService.Identity(operationId, subject, batch!).RequestDigest ? throw new IOException("configuration_run_progress_unbound") :
                 Commit(identity, sample, terminal, frozen, manifests, completion));
         }
         return Commit(identity, sample, terminal, null, [], completion);
@@ -86,7 +86,7 @@ internal sealed class RunProgressStore(RuntimeInstance instance, NexusStateDatab
                 current.Contract != item.Resource.Contract || current.Tree.Shape != item.Saved.Tree.Shape || !current.Tree.Entries.SequenceEqual(item.Saved.Tree.Entries))
                 throw new ConfigurationException("configuration_revision_conflict");
         }
-        var published = batch is null ? null : new ConfigurationBatchStore(instance, database, contracts, null).PublishInside(connection, transaction, operation.OperationId, batch, manifests, null);
+        var published = batch is null ? null : new ConfigurationBatchService(instance, database, contracts, null).PublishInside(connection, transaction, operation.OperationId, batch, manifests, null);
         foreach (var item in sample.Items)
         {
             var next = published?.Items.SingleOrDefault(value => value.Saved.Address == item.Resource.Address)?.Saved.Revision ?? item.Resource.CurrentRevision;

@@ -220,7 +220,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         using var transaction = DatabaseConnections.BeginRead(connection);
         _ = HostSettingsRows.ReadHead(connection, transaction, config);
         SecretFieldStore.VerifyFiles(instance, connection, transaction);
-        new ProfileSnapshots(instance).VerifyCurrentFingerprints(connection, transaction);
+        new ProfileSnapshotService(instance).VerifyCurrentFingerprints(connection, transaction);
     }
 
     private void VerifyArchive()

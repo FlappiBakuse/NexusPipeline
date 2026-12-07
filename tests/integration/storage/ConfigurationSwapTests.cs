@@ -26,7 +26,14 @@ public sealed partial class ConfigurationSwapTests
     public void RestoresPhysicalObjects(string before, string candidate)
     {
         var fixture = Create(before, candidate);
-        var plan = fixture.Plans.Read(fixture.PersistPlan());
+        var reference = fixture.PersistPlan();
+        var plan = fixture.Plans.Read(reference);
+        var instance = new InstanceRoot(new()).OpenExisting(fixture.RuntimeRoot);
+        using var lease = InstanceLease.Acquire(instance, new());
+        Directory.CreateDirectory(new RuntimeLayout(instance).Backups);
+        var backups = new ActiveRunBackups(instance, lease);
+        var owner = Guid.NewGuid();
+        backups.Preserve(owner, [new(new(Guid.NewGuid(), "fixture"), plan, reference)]);
         var prepared = fixture.Swap.Prepare(plan, fixture.Stopped, CancellationToken.None);
         fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
         fixture.Swap.PreserveOriginal(prepared, fixture.Stopped);
@@ -36,10 +43,13 @@ public sealed partial class ConfigurationSwapTests
         var installed = fixture.Scanner.Capture(fixture.Plan.TargetPath, CancellationToken.None);
         Assert.Equal(fixture.Plan.Candidate.Snapshot.Shape, installed.Shape);
         Assert.Equal(fixture.Plan.Candidate.Snapshot.Entries, installed.Entries);
+        backups.RecordStoppedScene(owner, [plan.JournalId]);
+        Assert.True(backups.MatchesStoppedScene(plan.JournalId, plan.TargetPath));
         fixture.Swap.RetireCandidate(prepared, fixture.Stopped);
         fixture.Swap.RetireCandidate(prepared, fixture.Stopped);
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
         fixture.Swap.RestoreOriginal(prepared, fixture.Stopped);
+        backups.ReleaseRestored(plan.JournalId, plan.TargetPath);
         using (fixture.Swap.HoldRestored(prepared, fixture.Stopped, false))
         {
             AssertOriginal(fixture);
@@ -271,6 +281,11 @@ public sealed partial class ConfigurationSwapTests
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ?? throw new InvalidOperationException(), Guid.NewGuid().ToString("N"));
         var contracts = new ContractReader();
         var instance = new InstanceRoot(contracts).OpenOrCreate(Path.Combine(root, "runtime"));
+        if (OperatingSystem.IsWindows())
+        {
+            using var lease = InstanceLease.Acquire(instance, contracts);
+            _ = NexusStateDatabase.OpenOrCreate(instance, lease);
+        }
         initialize?.Invoke(instance);
         var parent = Path.Combine(root, "configuration");
         Directory.CreateDirectory(parent);

@@ -15,7 +15,7 @@ namespace NexusPipeline.Platform.Automation;
 
 internal sealed class AutomationConfigurationUnavailable(string message) : IOException(message);
 
-internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeConfigStore config, ProfileSnapshots profiles)
+internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeConfigStore config, ProfileSnapshotService profiles)
 {
     internal static readonly string[] Files = ["roots.json", "accounts.json", "scripts.json", "bindings.json", "queues.json", "schedules.json", "emulators.json"];
     private readonly RuntimeLayout _layout = new(instance);

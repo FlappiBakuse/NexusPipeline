@@ -5,16 +5,15 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Configuration;
 
-internal sealed record ConfigurationFileFact(string RelativePath, FileObjectKind Kind, long Size, long LastWriteUtcTicks,
-    ulong XxHash64);
+internal sealed record ConfigurationFileFact(string RelativePath, FileObjectKind Kind, long Size, ulong XxHash64);
 
 internal static class ConfigurationFileTree
 {
     internal static ConfigurationFileFact[] Capture(string root, CancellationToken cancellation, string? copyTo,
         bool flushCopy)
     {
-        root = PhysicalPathPolicy.NormalizeWithoutLinks(root);
-        if (copyTo is not null) copyTo = PhysicalPathPolicy.NormalizeWithoutLinks(copyTo);
+        root = PathGuard.Resolve(root, root);
+        if (copyTo is not null) copyTo = PathGuard.Resolve(copyTo, copyTo);
         if (OwnedDirectoryTree.Attributes(root) is not { } attributes) return [];
         var files = new List<ConfigurationFileFact>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -39,35 +38,28 @@ internal static class ConfigurationFileTree
                 throw new IOException("configuration_tree_entry_limit_or_collision");
             if ((flags & FileAttributes.Directory) == 0)
             {
-                using var source = RetrySharing(() => OperatingSystem.IsWindows() ? PhysicalObjectIdentity.OpenContentRead(path) :
-                    new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan));
-                var size = OperatingSystem.IsWindows() ? PhysicalObjectIdentity.ReadSingleLinkLength(source.SafeFileHandle) : source.Length;
-                var lastWrite = File.GetLastWriteTimeUtc(source.SafeFileHandle);
+                using var source = RetrySharing(() => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan));
+                var size = source.Length;
                 total = checked(total + size);
                 if (total > SnapshotBudget.Default.MaximumTotalBytes) throw new IOException("snapshot_byte_limit");
-                ulong digest;
-                using (var copy = destination is null ? null : new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, 65536, FileOptions.SequentialScan))
+                using var copy = destination is null ? null : new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 65536, FileOptions.SequentialScan);
+                var digest = ConfigFingerprint.HashFile(source, size, cancellation, copy);
+                if (copy is not null)
                 {
-                    digest = ConfigFingerprint.HashFile(source, size, cancellation, copy);
-                    if (flushCopy && copy is not null)
-                    {
-                        copy.Flush();
-                        File.SetLastWriteTimeUtc(copy.SafeFileHandle, lastWrite);
-                        // lint-allow: PERF_NO_WRITETHROUGH_OR_FSYNC - Preserve the only original script backup before committing backup_complete and mutating the source.
-                        copy.Flush(flushToDisk: true);
-                    }
+                    copy.Flush();
+                    File.SetLastWriteTimeUtc(copy.SafeFileHandle, File.GetLastWriteTimeUtc(source.SafeFileHandle));
+                    // lint-allow: PERF_NO_WRITETHROUGH_OR_FSYNC - Preserve the original script backup before committing backup_complete and mutating the source.
+                    if (flushCopy) copy.Flush(flushToDisk: true);
                 }
-                if (lastWrite != File.GetLastWriteTimeUtc(source.SafeFileHandle)) throw new IOException("configuration_file_changed");
-                if (destination is not null && !flushCopy) File.SetLastWriteTimeUtc(destination, lastWrite);
-                files.Add(new(relative, FileObjectKind.File, size, lastWrite.Ticks, digest));
+                files.Add(new(relative, FileObjectKind.File, size, digest));
                 return;
             }
 
             if (OperatingSystem.IsWindows()) handles.Add(StableDirectoryLease.OpenEntry(path, out _));
             var lastWriteDirectory = Directory.GetLastWriteTimeUtc(path);
             if (destination is not null) Directory.CreateDirectory(destination);
-            files.Add(new(relative, FileObjectKind.Directory, 0, lastWriteDirectory.Ticks, 0));
+            files.Add(new(relative, FileObjectKind.Directory, 0, 0));
             foreach (var child in Directory.EnumerateFileSystemEntries(path))
             {
                 var name = Path.GetFileName(child);
@@ -81,10 +73,10 @@ internal static class ConfigurationFileTree
     }
 
     internal static string? Fingerprint(string root)
-    {
-        var facts = Capture(root, default, null, false);
-        return facts.Length == 0 ? null : ConfigFingerprint.Hash(RuntimeDocumentFile.Encode(facts)).ToString("x16");
-    }
+        => Fingerprint(Capture(root, default, null, false));
+
+    internal static string? Fingerprint(ConfigurationFileFact[] facts) =>
+        facts.Length == 0 ? null : ConfigFingerprint.Hash(RuntimeDocumentFile.Encode(facts)).ToString("x16");
 
     internal static T RetrySharing<T>(Func<T> work)
     {

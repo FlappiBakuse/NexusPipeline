@@ -14,7 +14,7 @@ namespace NexusPipeline.Platform.Composition;
 internal sealed class RuntimeStateDatabaseHooks : IStateDatabaseHooks
 {
     private readonly RuntimeInstance _instance;
-    internal ProfileSnapshots Profiles { get; }
+    internal ProfileSnapshotService Profiles { get; }
     internal ExtensionAssetFiles ExtensionAssets { get; }
     internal AutomationConfigStore AutomationConfig { get; }
     internal ConfigurationCleanupInbox ConfigurationCleanup { get; } = new();
@@ -59,7 +59,7 @@ internal static class RuntimeStateDatabaseServices
     extension(NexusStateDatabase state)
     {
         private RuntimeStateDatabaseHooks Runtime => (RuntimeStateDatabaseHooks)state.Hooks;
-        internal ProfileSnapshots Profiles => state.Runtime.Profiles;
+        internal ProfileSnapshotService Profiles => state.Runtime.Profiles;
         internal ExtensionAssetFiles ExtensionAssets => state.Runtime.ExtensionAssets;
         internal AutomationConfigStore AutomationConfig => state.Runtime.AutomationConfig;
         internal ConfigurationCleanupInbox ConfigurationCleanup => state.Runtime.ConfigurationCleanup;

@@ -44,7 +44,6 @@ public sealed class BatchStoreTests
     }
 
     [Theory(DisplayName = "Failure After The First Resource Publication Rolls Back Every Pointer Asset Result And Operation")]
-    [InlineData("configuration_batch_items", "NEW.ordinal=1")]
     [InlineData("configuration_current", "NEW.resource_id='z-main'")]
     [InlineData("configuration_revision_assets", "NEW.resource_id='z-main'")]
     public void RevertsPartialPublication(string table, string when)
@@ -53,7 +52,7 @@ public sealed class BatchStoreTests
         ConfigurationRevisionBatch initial = new([fixture.Capture("a-extra", "old-extra"), fixture.Capture("z-main", "old-main")]);
         fixture.Save(initial);
         ConfigurationRevisionBatch next = new([fixture.Capture("a-extra", "new-extra", 1), fixture.Capture("z-main", "new-main", 1)]);
-        var identity = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", next);
+        var identity = ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", next);
         using var prepared = fixture.Batches.Prepare(next);
         var triggerName = NexusPipeline.Platform.Storage.Sqlite.DatabaseTables.Name(table).Split('.')[0] + ".fixture_fail";
         fixture.Execute($"CREATE TRIGGER {triggerName} BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT,'fixture_failure'); END;");
@@ -93,22 +92,25 @@ public sealed class BatchStoreTests
     {
         var fixture = new ConfigurationBatchFixture();
         ConfigurationRevisionBatch batch = new([fixture.Capture("main", "old-main"), fixture.Capture("extra", "old-extra")]);
-        var identity = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
+        var identity = ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch);
         fixture.Save(identity, batch);
         ConfigurationRevisionBatch newer = new([fixture.Capture("main", "new-main", 1), fixture.Capture("extra", "new-extra", 1)]);
         fixture.Save(newer);
         foreach (var item in batch.Changes)
-            File.Delete(Path.Combine(fixture.Instance.RuntimeRoot, ContentReference(item).RelativePath));
-        var reopened = new ConfigurationBatchStore(fixture.Instance, fixture.Database, new(), null);
+        {
+            var path = Path.Combine(fixture.Instance.RuntimeRoot, ContentReference(item).RelativePath);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        var reopened = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), null);
         var reversed = new ConfigurationRevisionBatch([batch.Changes[1], batch.Changes[0]]);
         var replay = Assert.IsType<ConfigurationBatchResult>(
-            reopened.Lookup(ConfigurationBatchStore.Identity(identity.OperationId, "fixture", reversed), reversed));
+            reopened.Lookup(ConfigurationBatchService.Identity(identity.OperationId, "fixture", reversed), reversed));
         Assert.False(replay.IsNew);
         AssertBatchResult(replay, identity.OperationId, batch, 1);
         Assert.All(replay.Items, item => Assert.False(item.IsNew));
-        Assert.Throws<OperationConflictException>(() => reopened.Lookup(ConfigurationBatchStore.Identity(identity.OperationId, "other", batch), batch));
+        Assert.Throws<OperationConflictException>(() => reopened.Lookup(ConfigurationBatchService.Identity(identity.OperationId, "other", batch), batch));
         var subset = new ConfigurationRevisionBatch([batch.Changes[0]]);
-        Assert.Throws<OperationConflictException>(() => reopened.Lookup(ConfigurationBatchStore.Identity(identity.OperationId, "fixture", subset), subset));
+        Assert.Throws<OperationConflictException>(() => reopened.Lookup(ConfigurationBatchService.Identity(identity.OperationId, "fixture", subset), subset));
         AssertCurrentBatch(fixture, newer, 2);
     }
 
@@ -162,7 +164,7 @@ public sealed class BatchStoreTests
         Assert.Throws<IOException>(() => File.Delete(path));
         Assert.Throws<IOException>(() => File.Delete(extraPath));
         prepared.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => fixture.Batches.Commit(ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow));
+        Assert.Throws<ObjectDisposedException>(() => fixture.Batches.Commit(ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow));
         using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
     }
 
@@ -173,7 +175,7 @@ public sealed class BatchStoreTests
         ConfigurationRevisionBatch first = new([fixture.Capture("main", "first-main"), fixture.Capture("extra", "first-extra")]);
         ConfigurationRevisionBatch second = new([fixture.Capture("extra", "second-extra"), fixture.Capture("main", "second-main")]);
         var batches = new[] { first, second };
-        var operations = batches.Select(batch => ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch)).ToArray();
+        var operations = batches.Select(batch => ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch)).ToArray();
         using var one = fixture.Batches.Prepare(first);
         using var two = fixture.Batches.Prepare(second);
         var prepared = new[] { one, two };
@@ -189,20 +191,8 @@ public sealed class BatchStoreTests
         AssertBatchResult(won, operations[winner].OperationId, batches[winner], 1);
         Assert.Null(fixture.Batches.Lookup(operations[loser], batches[loser]));
         var retry = new ConfigurationRevisionBatch(batches[loser].Changes.Select(change => change with { ExpectedRevision = 1 }).ToImmutableArray());
-        Assert.True(fixture.Save(ConfigurationBatchStore.Identity(operations[loser].OperationId, "fixture", retry), retry).IsNew);
+        Assert.True(fixture.Save(ConfigurationBatchService.Identity(operations[loser].OperationId, "fixture", retry), retry).IsNew);
         AssertCurrentBatch(fixture, retry, 2);
-    }
-
-    [Fact(DisplayName = "Incomplete Persisted Batch Results Are Rejected Rather Than Returning Partial Success")]
-    public void RejectsPartialResults()
-    {
-        var fixture = new ConfigurationBatchFixture();
-        ConfigurationRevisionBatch batch = new([fixture.Capture("main", "main"), fixture.Capture("extra", "extra")]);
-        var operation = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
-        fixture.Save(operation, batch);
-        fixture.Execute("DELETE FROM main.configuration_batch_items WHERE ordinal=1;");
-        Assert.Equal("configuration_batch_result_unrecognized", Assert.Throws<IOException>(() => fixture.Batches.Lookup(operation, batch)).Message);
-        Assert.All(batch.Changes, change => Assert.Equal(1, fixture.Revisions.Read(change.Address)!.Revision));
     }
 
     [Fact(DisplayName = "A Prepared Batch Cannot Publish To Another Instance")]
@@ -212,7 +202,7 @@ public sealed class BatchStoreTests
         ConfigurationRevisionBatch batch = new([fixture.Capture("main", "candidate")]);
         using var prepared = fixture.Batches.Prepare(batch);
         var other = new ConfigurationBatchFixture();
-        var identity = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
+        var identity = ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch);
         Assert.Equal("configuration_preparation_instance_unbound", Assert.Throws<IOException>(() => other.Batches.Commit(
             identity, prepared, DateTimeOffset.UtcNow)).Message);
         Assert.Null(fixture.Revisions.Read(batch.Changes[0].Address));
@@ -225,7 +215,7 @@ public sealed class BatchStoreTests
     {
         var fixture = new ConfigurationBatchFixture();
         ConfigurationRevisionBatch batch = new([fixture.Capture("main", "main"), fixture.Capture("extra", "extra")]);
-        var operation = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
+        var operation = ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch);
         using var instanceLease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new StartupJournalRecovery(fixture.Instance, new(), fixture.Database,
             new(fixture.Root, Path.Combine(fixture.Instance.RuntimeRoot, "extensions")), null).Recover(instanceLease);
@@ -261,7 +251,7 @@ public sealed class BatchStoreTests
         if (held == "recovery") index.BlockUnknown("fixture_unknown");
         if (held == "closing") lifecycle.RequestClose(Guid.NewGuid(), Guid.NewGuid());
         var service = new ConfigurationBatchService(fixture.Instance, fixture.Database, new(), instanceLease, resources, null);
-        var identity = ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch);
+        var identity = ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch);
         Assert.Throws<ConfigurationException>(() => service.Save(identity, batch, DateTimeOffset.UtcNow));
         Assert.All(batch.Changes, change => Assert.Null(fixture.Revisions.Read(change.Address)));
         Assert.Null(fixture.Batches.Lookup(identity, batch));

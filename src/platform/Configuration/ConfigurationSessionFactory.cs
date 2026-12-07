@@ -35,7 +35,7 @@ public sealed class ConfigurationSessionFactory(RuntimeInstance instance, NexusS
         var session = new ConfigurationRunStore(instance, database, contracts).Read(sessionId, subject)
             ?? throw new IOException("configuration_run_missing");
         var exchange = new ConfigurationEditExchange(instance, database, contracts, null);
-        var backups = new ActiveRunBackups(instance, database, lease);
+        var backups = new ActiveRunBackups(instance, lease);
         foreach (var resource in session.Resources)
             if (cancellationAccepted)
                 await exchange.RestoreCancelledRunAsync(session, resource.JournalId, RestorationObserver, backups).ConfigureAwait(false);

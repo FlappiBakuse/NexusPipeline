@@ -67,7 +67,7 @@ public sealed class ConfigurationRevisionStore : IConfigurationRevisionStore
         RequireIdentity(operation, change);
         var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
         if (!accepted.IsNew) return ReadResult(connection, transaction, operation.OperationId);
-        var (next, changed) = Publish(connection, transaction, change, manifest, null);
+        var (next, changed, delta) = Publish(connection, transaction, change, manifest, null);
         using var command = ConfigurationRevisionRows.KeyCommand(connection, transaction, change.Address);
         command.CommandText = "INSERT INTO main.configuration_mutations VALUES($operation,$binding,$resource,$revision,$changed,$source);";
         command.Parameters.AddWithValue("$operation", operation.OperationId.ToString("D"));
@@ -77,18 +77,18 @@ public sealed class ConfigurationRevisionStore : IConfigurationRevisionStore
         command.ExecuteNonQuery();
         command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation;";
         command.ExecuteNonQuery();
-        return ReadResult(connection, transaction, operation.OperationId) with { IsNew = true };
+        return new(operation.OperationId, next, delta, IsNew: true) { HasChanges = changed };
     }
 
-    internal (ConfigurationRevision Saved, bool Changed) Publish(SqliteConnection connection, SqliteTransaction transaction,
+    internal (ConfigurationRevision Saved, bool Changed, FileTreeDelta Delta) Publish(SqliteConnection connection, SqliteTransaction transaction,
         ConfigurationRevisionChange change, BlobReference manifest, NexusPipeline.Core.Automation.AutomationPath? upstream)
     {
         var binding = ConfigurationRevisionRows.Binding(_database, transaction, change.Address.BindingId);
         if (binding.Revision != change.ExpectedBindingRevision) throw new ConfigurationException("configuration_binding_revision_conflict");
         var before = ConfigurationRevisionRows.Current(connection, transaction, change.Address, _codec, _database.Profiles)?.Revision;
         var next = ConfigurationRevisionPolicy.Next(before, change, binding.UserId, binding.ScriptId);
-        var changed = before is null || change.Kind != ConfigurationUpdateKind.Repair ||
-            !FileTreeDelta.Compare(before.Tree, next.Tree).Changes.IsEmpty;
+        var delta = FileTreeDelta.Compare(before?.Tree ?? new(FileObjectKind.Missing, []), next.Tree);
+        var changed = before is null || change.Kind != ConfigurationUpdateKind.Repair || !delta.Changes.IsEmpty;
         if (changed)
         {
             if (change.Address.ResourceId == BindingConfigurationSource.ResourceId)
@@ -104,7 +104,7 @@ public sealed class ConfigurationRevisionStore : IConfigurationRevisionStore
             ConfigurationRevisionRows.AttachAssets(connection, transaction, next);
             _database.Profiles.Stage(connection, transaction, _database.AutomationConfig.ReadPublication(connection, transaction), next, _blobs, upstream);
         }
-        return (changed ? next : before!, changed);
+        return (changed ? next : before!, changed, delta);
     }
 
     public ConfigurationSaveResult? Lookup(OperationIdentity operation, ConfigurationRevisionChange change)
@@ -320,7 +320,7 @@ internal static class ConfigurationRevisionRows
     }
 
     internal static StoredConfigurationRevision? Current(SqliteConnection connection, SqliteTransaction transaction,
-        ConfigurationAddress address, ConfigurationSnapshotCodec codec, ProfileSnapshots? profiles)
+        ConfigurationAddress address, ConfigurationSnapshotCodec codec, ProfileSnapshotService? profiles)
     {
         using var command = KeyCommand(connection, transaction, address);
         command.CommandText = "SELECT revision FROM main.configuration_current WHERE binding_id=$binding AND resource_id=$resource;";
@@ -366,7 +366,7 @@ internal static class ConfigurationRevisionRows
     }
 
     internal static StoredConfigurationRevision Read(SqliteConnection connection, SqliteTransaction transaction,
-        ConfigurationAddress address, long revision, ConfigurationSnapshotCodec codec, ProfileSnapshots? profiles)
+        ConfigurationAddress address, long revision, ConfigurationSnapshotCodec codec, ProfileSnapshotService? profiles)
     {
         ConfigurationContractStamp contract;
         BlobReference manifest;

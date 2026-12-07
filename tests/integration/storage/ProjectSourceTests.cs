@@ -460,9 +460,9 @@ internal sealed class ProjectSourceFixture : IDisposable
         Binding, 1, _extensionId, check ?? (() => { }), null, null);
     internal void Save(ConfigurationRevisionChange change)
     {
-        var batch = new ConfigurationRevisionBatch([change]); var store = new ConfigurationBatchStore(Catalog.Instance, Catalog.Database, new(), null);
+        var batch = new ConfigurationRevisionBatch([change]); var store = new ConfigurationBatchService(Catalog.Instance, Catalog.Database, new(), null);
         using var prepared = store.Prepare(batch);
-        store.Commit(ConfigurationBatchStore.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow);
+        store.Commit(ConfigurationBatchService.Identity(Guid.NewGuid(), "fixture", batch), prepared, DateTimeOffset.UtcNow);
     }
     public void Dispose() { if (_ownsCatalog) Catalog.Dispose(); }
 }

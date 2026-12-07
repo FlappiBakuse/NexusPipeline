@@ -395,7 +395,7 @@ internal sealed class ConfigurationWriterProcess : IDisposable
     {
         if (!_observer.Drain(TimeSpan.FromSeconds(5))) throw new IOException("configuration_editor_observer_before_stop_pending");
         if (!await _job.StopAsync(timeout).ConfigureAwait(false))
-            throw new IOException("configuration_editor_stop_unconfirmed", new IOException(System.Text.Json.JsonSerializer.Serialize(_job.LastStopObservation)));
+            throw new IOException("configuration_editor_stop_unconfirmed");
         if (!_observer.Drain(TimeSpan.FromSeconds(5))) throw new IOException("configuration_editor_observer_after_stop_pending");
         _lease.VerifyHeld(_instance);
         var accounting = _job.GetAccounting(); ProcessIdentity[] members;
