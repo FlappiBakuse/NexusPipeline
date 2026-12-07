@@ -209,8 +209,9 @@ internal sealed class MaintenanceRegisteredActor
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.journal_writers w JOIN main.journal_writer_jobs b USING(journal_id,writer_id) " +
-            "JOIN main.operation_journals j USING(journal_id) JOIN main.maintenance_operations m ON m.operation_id=j.operation_id " +
-            "WHERE w.journal_id=$journal AND w.writer_id=$writer AND b.job_name=$job AND m.state=1 AND m.handoff_id IS NOT NULL " +
+            "JOIN main.operation_journals j USING(journal_id) JOIN main.operations o ON o.operation_id=j.operation_id " +
+            "WHERE w.journal_id=$journal AND w.writer_id=$writer AND b.job_name=$job AND o.operation_kind='maintenance.update' AND o.status='accepted' " +
+            "AND o.initial_journal_id=j.journal_id AND json_extract(o.maintenance_json,'$.terminalCode') IS NULL " +
             "AND j.operation_kind='updateApply' AND w.process_id=$pid AND w.created_file_time=$created " +
             "AND w.image_path=$path AND w.image_sha256=$hash AND w.user_sid=$sid AND w.elevated=$elevated);";
         command.Parameters.AddWithValue("$journal", journalId.ToString("D")); command.Parameters.AddWithValue("$writer", writer.WriterId.ToString("D"));

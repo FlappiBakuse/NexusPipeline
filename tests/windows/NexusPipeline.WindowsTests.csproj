@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../fixtures/UpdateFeedFixture.cs" Link="UpdateFeedFixture.cs" />
+    <Compile Include="../fixtures/StorageSeed/CatalogSigningKey.cs" Link="CatalogSigningKey.cs" />
     <Compile Include="../fixtures/SerialNativeTests.cs" Link="SerialNativeTests.cs" />
     <Compile Include="../fixtures/NativeHttpFixture.cs" Link="NativeHttpFixture.cs" />
     <Compile Include="../fixtures/FixtureInstanceSnapshot.cs" Link="FixtureInstanceSnapshot.cs" />

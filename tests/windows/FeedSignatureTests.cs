@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.StorageTests;
 using NexusPipeline.Tests.Fixtures;
 using Xunit;
 
@@ -22,7 +22,7 @@ public sealed class FeedSignatureTests
         if (fault == "artifact-root") document["releases"]![0]!["artifact"]!["url"] = "https://foreign.example.test/Host.zip";
         var bytes = fixture.Signed(document);
         var verifier = fixture.Verifier();
-        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = new CatalogSigningKey();
         if (fault == "bytes") bytes.Feed[^1] ^= 1;
         if (fault == "current-key") verifier = fixture.Verifier(other.ExportSubjectPublicKeyInfo());
         if (fault == "bom") { bytes.Feed = new byte[] { 0xef, 0xbb, 0xbf }.Concat(bytes.Feed).ToArray(); bytes.Signature = fixture.Signature(bytes.Feed); }

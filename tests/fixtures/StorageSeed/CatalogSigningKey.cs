@@ -14,18 +14,13 @@ internal sealed class CatalogSigningKey : ECDsa
     private CryptographicKey? _key;
     private CryptographicKey Key => _key ?? throw new ObjectDisposedException(nameof(CatalogSigningKey));
 
-    internal CatalogSigningKey(bool useHostTestTrust = false)
+    internal CatalogSigningKey(ReadOnlySpan<byte> fixture = default)
     {
         KeySizeValue = 256;
-        if (useHostTestTrust)
+        if (!fixture.IsEmpty)
         {
-            var fixture = UpdateSourceSeed.TestSigningKey();
-            try
-            {
-                ImportPkcs8PrivateKey(fixture, out var read);
-                if (read != fixture.Length) throw new CryptographicException("Invalid fixture key");
-            }
-            finally { CryptographicOperations.ZeroMemory(fixture); }
+            ImportPkcs8PrivateKey(fixture, out var read);
+            if (read != fixture.Length) throw new CryptographicException("Invalid fixture key");
         }
         else _key = _provider.CreateKeyPair(256);
     }

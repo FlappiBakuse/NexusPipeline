@@ -14,21 +14,12 @@ internal static class UpdateFeedRows
     {
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "SELECT f.sequence,f.feed_sha256,f.key_id,f.feed_size,f.signature_sha256,f.signature_size," +
-            "o.request_digest,o.operation_kind,o.status FROM main.trusted_update_feed_heads h LEFT JOIN main.trusted_update_feeds f " +
-            "ON f.format=h.format AND f.channel=h.channel AND f.sequence=h.sequence AND f.feed_sha256=h.feed_sha256 " +
-            "LEFT JOIN main.operations o ON o.operation_id=f.first_operation_id WHERE h.format='nexus.update.feed' AND h.channel=$channel;";
+            "o.request_digest,o.operation_kind,o.status FROM main.trusted_update_feeds f " +
+            "LEFT JOIN main.operations o ON o.operation_id=f.first_operation_id WHERE f.format='nexus.update.feed' AND f.channel=$channel " +
+            "ORDER BY f.sequence DESC LIMIT 1;";
         command.Parameters.AddWithValue("$channel", Channel(channel));
-        SavedUpdateFeed? result;
-        using (var row = command.ExecuteReader()) result = row.Read() ? Read(row, channel) : null;
-        command.CommandText = "SELECT sequence,feed_sha256 FROM main.trusted_update_feeds WHERE format='nexus.update.feed' " +
-            "AND channel=$channel ORDER BY sequence DESC LIMIT 1;";
-        using var latest = command.ExecuteReader();
-        if (latest.Read())
-        {
-            if (result is null || result.Identity.Sequence != latest.GetInt64(0) || result.Identity.Sha256 != latest.GetString(1)) throw Invalid();
-        }
-        else if (result is not null) throw Invalid();
-        return result;
+        using var row = command.ExecuteReader();
+        return row.Read() ? Read(row, channel) : null;
     }
 
     internal static void RequireAccepted(SqliteConnection connection, SqliteTransaction transaction, SavedUpdateFeed expected)
@@ -63,10 +54,6 @@ internal static class UpdateFeedRows
         command.Parameters.AddWithValue("$sig", proposed.Signature.Sha256);
         command.Parameters.AddWithValue("$sigsize", proposed.Signature.SizeBytes);
         command.Parameters.AddWithValue("$operation", operationId.ToString("D"));
-        command.ExecuteNonQuery();
-        command.CommandText = "INSERT INTO main.trusted_update_feed_heads(format,channel,sequence,feed_sha256) " +
-            "VALUES('nexus.update.feed',$channel,$seq,$sha) ON CONFLICT(format,channel) " +
-            "DO UPDATE SET sequence=excluded.sequence,feed_sha256=excluded.feed_sha256;";
         command.ExecuteNonQuery();
     }
 

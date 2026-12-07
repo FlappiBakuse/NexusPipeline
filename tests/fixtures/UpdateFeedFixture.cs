@@ -3,12 +3,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Maintenance;
+using NexusPipeline.StorageTests;
 
 namespace NexusPipeline.Tests.Fixtures;
 
 internal sealed class UpdateFeedFixture : IDisposable
 {
-    internal readonly ECDsa Signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    internal readonly ECDsa Signer = new CatalogSigningKey();
     internal readonly ContractReader Contracts = new();
     internal static readonly Uri FeedRoot = new("https://updates.example.test/metadata/update/1/");
     internal static readonly Uri StoreRoot = new("https://store.example.test/metadata/store/1/");

@@ -47,7 +47,7 @@ internal static class UpdateSourceSeed
                 artifact = new { url = $"https://assets.example.test/releases/download/host/{hostVersion}/Host.zip", sizeBytes = zipBytes.Length, sha256 = Digest(zipBytes) },
                 payloadManifestSha256 = Digest(manifest), publishedAt = "2026-10-22T00:00:00.0000000Z", storeBinding = binding } }
         });
-        using var signer = ECDsa.Create(); signer.ImportPkcs8PrivateKey(Convert.FromBase64String(FixtureKey), out _);
+        using var signer = CreateSigner();
         var signature = JsonSerializer.SerializeToUtf8Bytes(new
         {
             format = "nexus.detached.signature", version = 1, keyId = "fixture-only", algorithm = "ecdsa-p256-sha256", encoding = "base64-p1363",
@@ -83,11 +83,16 @@ internal static class UpdateSourceSeed
         signatureUrl = $"https://store.example.test/metadata/store/1/stable/generations/{Generation:D}/catalog.sig.json" };
     internal static UpdateFeedVerifier Verifier(ContractReader contracts, string profile = "production")
     {
-        using var signer = ECDsa.Create(); signer.ImportPkcs8PrivateKey(Convert.FromBase64String(FixtureKey), out _);
+        using var signer = CreateSigner();
         return new(contracts, new(new Dictionary<string, byte[]> { ["fixture-only"] = signer.ExportSubjectPublicKeyInfo() },
             new("https://updates.example.test/metadata/update/1/"), new("https://store.example.test/metadata/store/1/"),
             [new("https://assets.example.test/releases/download/")], 1, 1, "0.18.0", profile));
     }
-    internal static byte[] TestSigningKey() => Convert.FromBase64String(FixtureKey);
+    internal static CatalogSigningKey CreateSigner()
+    {
+        var bytes = Convert.FromBase64String(FixtureKey);
+        try { return new(bytes); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
     private static string Digest(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
 }

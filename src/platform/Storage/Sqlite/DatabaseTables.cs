@@ -71,8 +71,6 @@ internal static class DatabaseTables
         ["extension_installation_revisions"] = DatabaseDomain.Extensions,
         ["extension_installations"] = DatabaseDomain.Extensions,
         ["trusted_update_feeds"] = DatabaseDomain.System,
-        ["trusted_update_feed_heads"] = DatabaseDomain.System,
-        ["maintenance_operations"] = DatabaseDomain.System,
         ["operation_state_children"] = DatabaseDomain.Runtime,
         ["extension_documents"] = DatabaseDomain.Extensions,
         ["extension_document_commits"] = DatabaseDomain.Extensions,

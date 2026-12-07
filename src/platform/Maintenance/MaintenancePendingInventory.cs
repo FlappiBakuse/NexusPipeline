@@ -9,8 +9,8 @@ namespace NexusPipeline.Platform.Maintenance;
 internal static class MaintenancePendingInventory
 {
     internal const string ActiveJournalIdsQuery = """
-        SELECT j.journal_id FROM maintenance_operations m JOIN operation_journals j ON j.operation_id=m.operation_id
-        WHERE j.operation_kind='updateApply' AND m.state<>2
+        SELECT j.journal_id FROM operations o JOIN operation_journals j ON j.journal_id=o.initial_journal_id
+        WHERE o.operation_kind='maintenance.update' AND o.status='accepted' AND j.operation_kind='updateApply'
         """;
 
     internal static void VerifyReadOnly(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots) =>
@@ -25,8 +25,7 @@ internal static class MaintenancePendingInventory
         if (roots is null)
         {
             using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-            using var command = connection.CreateCommand(); command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.maintenance_operations) " +
-                "OR EXISTS(SELECT 1 FROM main.operations WHERE operation_kind='maintenance.update');";
+            using var command = connection.CreateCommand(); command.CommandText = "SELECT EXISTS(SELECT 1 FROM main.operations WHERE operation_kind='maintenance.update');";
             if ((long)command.ExecuteScalar()! != 0) throw new IOException("blob_reference_maintenance_roots_unavailable");
             return referenced;
         }
@@ -47,13 +46,6 @@ internal static class MaintenancePendingInventory
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
         using var transaction = DatabaseConnections.BeginRead(connection);
         var rows = MaintenanceOperationRows.ReadAll(connection, transaction);
-        using (var missing = connection.CreateCommand())
-        {
-            missing.Transaction = transaction;
-            missing.CommandText = "SELECT COUNT(*) FROM main.operations o LEFT JOIN main.maintenance_operations m ON m.operation_id=o.operation_id " +
-                "WHERE o.operation_kind='maintenance.update' AND m.operation_id IS NULL;";
-            if ((long)missing.ExecuteScalar()! != 0) throw new IOException("maintenance_operation_metadata_missing");
-        }
         var sourceCodec = new UpdateSourceCodec(instance, contracts);
         var plans = new PayloadPlanCodec(instance, contracts, new(instance, contracts), roots);
         var referenced = false;

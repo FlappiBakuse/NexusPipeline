@@ -255,7 +255,12 @@ CREATE TABLE operations (
     operation_kind TEXT NOT NULL CHECK(length(operation_kind) BETWEEN 1 AND 120),
     status TEXT NOT NULL CHECK(status IN ('accepted', 'completed')),
     created_at TEXT NOT NULL,
-    initial_journal_id TEXT REFERENCES operation_journals(journal_id)) STRICT;
+    initial_journal_id TEXT REFERENCES operation_journals(journal_id),
+    maintenance_json TEXT CHECK(maintenance_json IS NULL OR (operation_kind='maintenance.update' AND json_valid(maintenance_json)))) STRICT;
+CREATE UNIQUE INDEX maintenance_single_active ON operations((1))
+    WHERE operation_kind='maintenance.update' AND status='accepted';
+CREATE UNIQUE INDEX maintenance_handoff ON operations(json_extract(maintenance_json,'$.handoffId'))
+    WHERE operation_kind='maintenance.update';
 
 CREATE TABLE operation_journals (
     journal_id TEXT PRIMARY KEY NOT NULL CHECK(length(journal_id) = 36),
@@ -936,35 +941,8 @@ CREATE TABLE trusted_update_feeds (
     signature_size INTEGER NOT NULL CHECK(signature_size BETWEEN 1 AND 2097152),
     first_operation_id TEXT NOT NULL UNIQUE,
     PRIMARY KEY(format,channel,sequence),
-    UNIQUE(format,channel,sequence,feed_sha256),
     FOREIGN KEY(first_operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-
-CREATE TABLE trusted_update_feed_heads (
-    format TEXT NOT NULL CHECK(format='nexus.update.feed'),
-    channel TEXT NOT NULL CHECK(channel IN ('stable','prerelease')),
-    sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
-    feed_sha256 TEXT NOT NULL CHECK(length(feed_sha256)=64),
-    PRIMARY KEY(format,channel),
-    FOREIGN KEY(format,channel,sequence,feed_sha256)
-        REFERENCES trusted_update_feeds(format,channel,sequence,feed_sha256)) STRICT;
-
-CREATE TABLE maintenance_operations (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    plan_sha256 TEXT NOT NULL CHECK(length(plan_sha256)=64),
-    plan_size INTEGER NOT NULL CHECK(plan_size BETWEEN 1 AND 2097152),
-    source_sha256 TEXT NOT NULL CHECK(length(source_sha256)=64),
-    source_size INTEGER NOT NULL CHECK(source_size BETWEEN 1 AND 2097152),
-    state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 4),
-    handoff_id TEXT UNIQUE CHECK(handoff_id IS NULL OR length(handoff_id)=36),
-    terminal_code TEXT CHECK(terminal_code IS NULL OR length(terminal_code) BETWEEN 1 AND 80),
-    CHECK((state IN (0,3))=(handoff_id IS NULL)),
-    CHECK((state IN (2,3,4))=(terminal_code IS NOT NULL)),
-    CHECK(state<>3 OR terminal_code='cancelled-before-handoff'),
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
-CREATE UNIQUE INDEX maintenance_single_active ON maintenance_operations((1)) WHERE state IN (0,1,4);
 
 CREATE TABLE file_payload_catalog (
     digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest) = 64),

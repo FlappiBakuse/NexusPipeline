@@ -74,7 +74,7 @@ public sealed class RuntimeDoctor : IRuntimeDoctor
             {
                 OpenConfigurationCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.configuration_edit_sessions WHERE phase IN (0,1);"),
                 PendingExtensionCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.operation_journals WHERE operation_kind='extensionApply' AND phase<>'committed';"),
-                PendingUpdateCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.maintenance_operations WHERE state IN (0,1,4);"),
+                PendingUpdateCount = Count(connection, transaction, "SELECT COUNT(*) FROM main.operations WHERE operation_kind='maintenance.update' AND status='accepted';"),
                 Extensions = ReadExtensions(connection, transaction, installed)
             };
         }

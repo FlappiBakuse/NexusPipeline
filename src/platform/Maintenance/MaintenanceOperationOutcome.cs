@@ -28,18 +28,10 @@ internal static class MaintenanceOperationOutcome
             phase is not (JournalPhase.Committed or JournalPhase.Quarantined) || detail is not ("payload_not_executed" or
                 "payload_writer_stop_unconfirmed" or "payload_effect_entry_observed" or "payload_prepared_no_effect_unverified") ||
             (phase == JournalPhase.Committed) != (detail == "payload_not_executed")) throw Invalid();
-        command.CommandText = "UPDATE main.maintenance_operations SET state=$state,terminal_code=$detail " +
-            "WHERE operation_id=$operation AND state=1 AND handoff_id IS NOT NULL;";
-        command.Parameters.AddWithValue("$state", phase == JournalPhase.Committed ? 2 : 4);
-        command.Parameters.AddWithValue("$detail", detail);
-        if (command.ExecuteNonQuery() != 1) throw Invalid();
-        if (phase == JournalPhase.Committed)
-        {
-            command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation AND status='accepted' AND initial_journal_id=$journal;";
-            command.Parameters.AddWithValue("$journal", plan.JournalId.ToString("D"));
-            if (command.ExecuteNonQuery() != 1) throw Invalid();
-        }
+        MaintenanceOperationRows.Finish(connection, transaction, plan.OperationId, plan.JournalId,
+            row.HandoffId ?? throw Invalid(), detail, completed: phase == JournalPhase.Committed);
     }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal static void ProjectRestoredInside(SqliteConnection connection, SqliteTransaction transaction,
         BoundMaintenancePayload bound, JournalDocument document, JournalRecoveryOwnership.MaintenanceStopProof stop,
@@ -58,15 +50,8 @@ internal static class MaintenanceOperationOutcome
             row != bound.Operation || row.State != HostUpdateState.Starting || row.HandoffId is null ||
             row.InitialJournalId != bound.Plan.JournalId || row.Plan != bound.PlanReference || row.Source != bound.Plan.MaintenanceSource)
             throw Invalid();
-        using var command = connection.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE main.maintenance_operations SET state=2,terminal_code='maintenance_original_restored' " +
-            "WHERE operation_id=$operation AND state=1 AND handoff_id=$handoff AND terminal_code IS NULL;";
-        command.Parameters.AddWithValue("$operation", bound.Plan.OperationId.ToString("D"));
-        command.Parameters.AddWithValue("$handoff", row.HandoffId.Value.ToString("D"));
-        if (command.ExecuteNonQuery() != 1) throw Invalid();
-        command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation AND status='accepted' AND initial_journal_id=$journal;";
-        command.Parameters.AddWithValue("$journal", bound.Plan.JournalId.ToString("D"));
-        if (command.ExecuteNonQuery() != 1) throw Invalid();
+        MaintenanceOperationRows.Finish(connection, transaction, bound.Plan.OperationId, bound.Plan.JournalId,
+            row.HandoffId.Value, "maintenance_original_restored", completed: true);
     }
 
     private static IOException Invalid() => new("maintenance_no_effect_outcome_unbound");

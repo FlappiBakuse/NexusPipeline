@@ -82,15 +82,8 @@ internal sealed class MaintenanceCommitStore(RuntimeInstance instance, NexusStat
             if (PhysicalObjectIdentity.Read(bound.Plan.TargetPath) != commit.InstalledRoot) throw Invalid();
             new OperationRecoveryStore(database).AdvanceInside(connection, transaction,
                 bound.Registered with { Phase = JournalPhase.Committed, Revision = bound.Latest.Revision }, bound.Registered.Revision, null, false);
-            using var command = connection.CreateCommand(); command.Transaction = transaction;
-            command.CommandText = "UPDATE main.maintenance_operations SET state=2,terminal_code='candidate_started' " +
-                "WHERE operation_id=$operation AND state=1 AND handoff_id=$handoff AND terminal_code IS NULL;";
-            command.Parameters.AddWithValue("$operation", bound.Plan.OperationId.ToString("D"));
-            command.Parameters.AddWithValue("$handoff", commit.HandoffId.ToString("D"));
-            if (command.ExecuteNonQuery() != 1) throw Invalid();
-            command.CommandText = "UPDATE main.operations SET status='completed' WHERE operation_id=$operation AND status='accepted' AND initial_journal_id=$journal;";
-            command.Parameters.AddWithValue("$journal", bound.Plan.JournalId.ToString("D"));
-            if (command.ExecuteNonQuery() != 1) throw Invalid();
+            MaintenanceOperationRows.Finish(connection, transaction, bound.Plan.OperationId, bound.Plan.JournalId,
+                commit.HandoffId, "candidate_started", completed: true);
             return true;
         }, false);
         observer?.Reached(PayloadPersistencePoint.SqlProjectionCommitted, bound.Plan.JournalId, bound.Latest.Revision, JournalPhase.Committed);

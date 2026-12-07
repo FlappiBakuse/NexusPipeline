@@ -11,6 +11,8 @@ METHOD_FIXTURES = {
     'NexusPipeline.StorageTests.CatalogTrustTests.RejectsInvalidPublicKeys': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.RequiresCurrentTrust': (),
     'NexusPipeline.StorageTests.CatalogTrustTests.SignsForConfiguredHost': (),
+    'NexusPipeline.StorageTests.FeedStoreTests.RevertsFeedFailure': (),
+    'NexusPipeline.StorageTests.FeedStoreTests.SeparatesWatermarkDomains': (),
     'NexusPipeline.StorageTests.InstalledActivationTests.MatchesMovedDirectoryIdentity': (),
     'NexusPipeline.StorageTests.InstalledActivationTests.ReadsMovedInstallation': ('ManagedExtension',),
     'NexusPipeline.StorageTests.InstalledActivationTests.RejectsRevokedKeys': ('ManagedExtension',),

@@ -200,7 +200,7 @@ internal sealed partial class DebugSimulationData
             {
                 foreach (var (id, task, at, state) in batch)
                 {
-                    DatabaseConnections.Execute(connection, transaction, "INSERT INTO operations VALUES($0,'debug:fixture',$1,'notification.delivery','completed',$2,NULL);",
+                    DatabaseConnections.Execute(connection, transaction, "INSERT INTO operations(operation_id,subject_id,request_digest,operation_kind,status,created_at,initial_journal_id) VALUES($0,'debug:fixture',$1,'notification.delivery','completed',$2,NULL);",
                         id, new string('0', 64), at);
                     DatabaseConnections.Execute(connection, transaction, """
                         INSERT INTO notification_deliveries(operation_id,source_operation_id,task_id,payload_json,status,updated_at)

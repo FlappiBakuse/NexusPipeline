@@ -34,7 +34,7 @@ internal sealed class ExtensionCatalogFixture : IDisposable
 
     internal ExtensionCatalogFixture(long stableFloor = 1, long developFloor = 1, bool useHostTestTrust = false)
     {
-        Signer = new CatalogSigningKey(useHostTestTrust);
+        Signer = useHostTestTrust ? UpdateSourceSeed.CreateSigner() : new CatalogSigningKey();
         var root = Path.Combine(Environment.GetEnvironmentVariable("NEXUS_TEST_ROOT") ??
             throw new IOException("Explicit test root required"), Guid.NewGuid().ToString("N"));
         Instance = new InstanceRoot(Contracts).OpenOrCreate(Path.Combine(root, "runtime"));

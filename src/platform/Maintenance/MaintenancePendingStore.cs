@@ -60,7 +60,7 @@ internal sealed class MaintenancePendingStore
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT m.operation_id,o.subject_id FROM main.maintenance_operations m JOIN main.operations o ON o.operation_id=m.operation_id WHERE m.state=0 ORDER BY o.created_at,m.operation_id LIMIT 64;";
+            command.CommandText = "SELECT operation_id,subject_id FROM main.operations WHERE operation_kind='maintenance.update' AND status='accepted' AND initial_journal_id IS NULL ORDER BY created_at,operation_id LIMIT 64;";
             using var rows = command.ExecuteReader();
             while (rows.Read()) ids.Add((Guid.Parse(rows.GetString(0)), rows.GetString(1)));
         }
