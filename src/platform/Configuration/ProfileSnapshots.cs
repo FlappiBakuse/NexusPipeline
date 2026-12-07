@@ -97,6 +97,21 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         }
     }
 
+    internal void VerifyCurrentFingerprints(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT relative_path,user_id,script_id,resource_id,fingerprint
+            FROM main.configuration_profiles WHERE fingerprint IS NOT NULL;
+            """);
+        using var rows = command.ExecuteReader();
+        while (rows.Read())
+        {
+            var path = TargetPath(rows.GetString(0), Guid.Parse(rows.GetString(1)), Guid.Parse(rows.GetString(2)), rows.GetString(3));
+            if (ConfigurationFileTree.RetrySharing(() => ConfigurationFileTree.Fingerprint(path)) != rows.GetString(4))
+                throw new IOException("configuration_profile_changed");
+        }
+    }
+
     internal Stream? OpenCurrentFile(SqliteConnection connection, SqliteTransaction transaction, ConfigurationRevision revision, FileTreeEntry entry)
     {
         lock (_gate)
@@ -401,13 +416,15 @@ internal sealed class ProfileSnapshots(RuntimeInstance instance)
         if (Directory.Exists(stageParent) && !Directory.EnumerateFileSystemEntries(stageParent).Any()) Directory.Delete(stageParent);
     }
 
-    private string TargetPath(Publication item)
+    private string TargetPath(Publication item) => TargetPath(item.RelativePath, item.UserId, item.ScriptId, item.Address.ResourceId);
+
+    private string TargetPath(string relative, Guid userId, Guid scriptId, string resourceId)
     {
-        var parts = item.RelativePath.Split('/');
-        if (parts.Length != 3 || !parts.All(RuntimeFileNames.IsLeaf) || !parts[0].EndsWith("_" + item.UserId.ToString("N")[..8], StringComparison.Ordinal) ||
-            !parts[1].EndsWith("_" + item.ScriptId.ToString("N")[..8], StringComparison.Ordinal) ||
-            parts[2] != RuntimeFileNames.EncodeResourceId(item.Address.ResourceId)) throw new IOException("configuration_profile_path_invalid");
-        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_layout.Profiles, item.RelativePath));
+        var parts = relative.Split('/');
+        if (parts.Length != 3 || !parts.All(RuntimeFileNames.IsLeaf) || !parts[0].EndsWith("_" + userId.ToString("N")[..8], StringComparison.Ordinal) ||
+            !parts[1].EndsWith("_" + scriptId.ToString("N")[..8], StringComparison.Ordinal) ||
+            parts[2] != RuntimeFileNames.EncodeResourceId(resourceId)) throw new IOException("configuration_profile_path_invalid");
+        return PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(_layout.Profiles, relative));
     }
 
     private string StageDirectory(Guid id) => Path.Combine(_layout.Profiles, ".staging", id.ToString("N"));

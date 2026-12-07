@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Security;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage;
@@ -27,7 +28,7 @@ internal sealed record DebugSessionState(bool DebugEnabled, DebugProfile ActiveP
 }
 
 [SupportedOSPlatform("windows")]
-internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<DebugStoragePhase>? published = null)
+internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<DebugStoragePhase>? published)
 {
     private const int FixedSeed = 1800;
     private static readonly string[] OtherRoots = ["state/nexus.db", "secrets", "extensions/registry.json",
@@ -40,11 +41,17 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
     private string Real => Path.Combine(_root, "real");
     internal string DesktopProfile => Path.Combine(_root, "desktop-profile");
 
+    internal DebugRuntimeCoordinator(RuntimeInstance instance) : this(instance, null) { }
+
     internal sealed record Intent(Guid InstanceId, Guid OperationId, DebugProfile SourceProfile, DebugProfile TargetProfile,
         int HistoryScale, DebugSeedMode SeedMode, int Seed, DateTimeOffset RequestedAt);
-    private sealed record Source(string Path, long? Length);
+    private sealed record Source(string Path, long? Length, long LastWriteUtcTicks);
     private sealed record State(Intent Intent, DebugStoragePhase Phase, DebugBackupSummary BackupSummary,
-        Source[] Sources, bool DisableOnRestore = false, bool RestoreVerified = false);
+        Source[] Sources)
+    {
+        public bool DisableOnRestore { get; init; }
+        public bool RestoreVerified { get; init; }
+    }
 
     internal Intent Request(DebugSessionState session, DebugProfile target, int historyScale, DebugSeedMode mode, Guid operationId)
     {
@@ -84,7 +91,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             else
             {
                 state = Publish(state, lease);
-                enabled = ReadPermission(_layout.Config) == true;
+                enabled = ReadPermission(_layout.Config, requireValid: true) == true;
             }
         }
         if (state is { Phase: DebugStoragePhase.Restoring })
@@ -92,7 +99,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             Restore(state);
             return Off(!state.DisableOnRestore);
         }
-        if (state is not null) VerifyInventory(state);
+        if (state is not null) VerifyInventory(state, Real);
         if (intent is not null && intent.OperationId == state?.Intent.OperationId) { Cancel(intent); intent = null; }
 
         if (state is not null && (!enabled || intent?.TargetProfile == DebugProfile.Off))
@@ -145,14 +152,14 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             VerifyInventory(state, stage);
             Directory.Move(stage, Real);
         }
-        VerifyInventory(state);
+        VerifyInventory(state, Real);
         VerifyArchive();
         return Save(state with { Phase = DebugStoragePhase.Publishing });
     }
 
     private State Publish(State state, InstanceLease lease)
     {
-        VerifyInventory(state);
+        VerifyInventory(state, Real);
         VerifyArchive();
         ResetWorkspace();
         WindowsSecretDirectory.Initialize(instance);
@@ -180,7 +187,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
     {
         if (!state.RestoreVerified)
         {
-            VerifyInventory(state);
+            VerifyInventory(state, Real);
             VerifyArchive();
             ResetWorkspace();
             WindowsSecretDirectory.Initialize(instance);
@@ -213,6 +220,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         using var transaction = DatabaseConnections.BeginRead(connection);
         _ = HostSettingsRows.ReadHead(connection, transaction, config);
         new SecretBindingManifest(instance).VerifyCurrent(connection, transaction);
+        new ProfileSnapshots(instance).VerifyCurrentFingerprints(connection, transaction);
     }
 
     private void VerifyArchive()
@@ -254,7 +262,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             throw new IOException("debug_database_checkpoint_busy");
     }
 
-    private static bool? ReadPermission(string config, bool requireValid = true)
+    private static bool? ReadPermission(string config, bool requireValid)
     {
         var path = PathFor(config, "settings.json");
         if (!File.Exists(path)) return null;
@@ -305,10 +313,14 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         void Visit(string relative)
         {
             var physical = PathFor(root, relative);
-            if (File.Exists(physical)) result.Add(new(relative, new FileInfo(physical).Length));
+            if (File.Exists(physical))
+            {
+                var file = new FileInfo(physical);
+                result.Add(new(relative, file.Length, file.LastWriteTimeUtc.Ticks));
+            }
             else if (Directory.Exists(physical))
             {
-                result.Add(new(relative, null));
+                result.Add(new(relative, null, Directory.GetLastWriteTimeUtc(physical).Ticks));
                 foreach (var child in Directory.EnumerateFileSystemEntries(physical)) Visit(relative + "/" + Path.GetFileName(child));
             }
         }
@@ -324,13 +336,12 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             .Where(name => !StringComparer.OrdinalIgnoreCase.Equals(name, except)).Select(name => relative + "/" + name) : [];
     }
 
-    private void VerifyInventory(State state, string? root = null)
+    private static void VerifyInventory(State state, string root)
     {
-        root ??= Real;
         if (!Directory.Exists(root) || !state.Sources.SequenceEqual(Inventory(root))) throw new IOException("debug_archive_inventory_mismatch");
     }
 
-    private static void Copy(IEnumerable<Source> entries, string from, string to)
+    private static void Copy(Source[] entries, string from, string to)
     {
         foreach (var entry in entries)
         {
@@ -339,8 +350,16 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             var source = PathFor(from, entry.Path);
             using var reader = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-            using var writer = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan);
-            reader.CopyTo(writer);
+            using (var writer = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
+                reader.CopyTo(writer);
+            File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(reader.SafeFileHandle));
+        }
+
+        foreach (var entry in entries.Where(item => item.Length is null).OrderByDescending(item => item.Path.Count(c => c == '/')))
+        {
+            var source = PathFor(from, entry.Path);
+            var target = PathFor(to, entry.Path);
+            Directory.SetLastWriteTimeUtc(target, Directory.GetLastWriteTimeUtc(source));
         }
     }
 
@@ -366,6 +385,7 @@ internal sealed class DebugRuntimeCoordinator(RuntimeInstance instance, Action<D
         if (state.BackupSummary is null || state.Sources is null || !Enum.IsDefined(state.Phase) ||
             state.RestoreVerified && state.Phase != DebugStoragePhase.Restoring ||
             state.Sources.Any(item => item is null || item.Length < 0 || string.IsNullOrEmpty(item.Path) ||
+                item.LastWriteUtcTicks <= 0 || item.LastWriteUtcTicks > DateTime.MaxValue.Ticks ||
                 !OtherRoots.Any(root => InTree(item.Path, root)) &&
                 (!item.Path.StartsWith("data/", StringComparison.Ordinal) || InTree(item.Path, "data/logs/host"))) ||
             !state.Sources.Any(item => item is { Path: "state/nexus.db", Length: > 0 }) ||

@@ -8,6 +8,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using NexusPipeline.Core.Automation;
+using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Extensions;
 using NexusPipeline.Core.Maintenance;
@@ -19,6 +20,7 @@ using NexusPipeline.Host.Desktop;
 using NexusPipeline.Host.Lifecycle;
 using NexusPipeline.Platform.Automation;
 using NexusPipeline.Platform.Composition;
+using NexusPipeline.Platform.Configuration;
 using NexusPipeline.Platform.Execution;
 using NexusPipeline.Platform.Extensions;
 using NexusPipeline.Platform.Records;
@@ -162,6 +164,65 @@ public sealed partial class DebugModeTests(ITestOutputHelper output)
         Assert.False(File.Exists(backup));
         using var connection = NexusStateDatabase.OpenCurrent(instance, readOnly: true);
         Assert.Equal(NexusStateDatabase.SchemaDigest, DatabaseSchema.VerifyCatalog(connection, null));
+    }
+
+    [Fact]
+    public void RestoresConfigurationProfilesWithExactFileAndDirectoryTimestamps()
+    {
+        RuntimeInstance instance;
+        (ConfigurationAddress Address, string Path, string Fingerprint)[] profiles;
+        using (var fixture = new PlanBuilderFixture())
+        {
+            instance = fixture.Instance;
+            SetPermission(instance);
+            var catalog = fixture.Definitions.Read();
+            var script = catalog.Scripts.Single(item => item.Id == fixture.ScriptId);
+            var resource = GenericConfigurationPolicy.ResourceId(Assert.Single(script.ConfigurationPaths));
+            var root = new RuntimeLayout(instance).Profiles;
+            profiles = catalog.Bindings.Where(binding => binding.ScriptId == script.Id).Select(binding =>
+            {
+                var account = catalog.Users.Single(user => user.Id == binding.UserId);
+                var path = Path.Combine(root, RuntimeFileNames.ProfileDirectory(account.Name, account.Id),
+                    RuntimeFileNames.ProfileDirectory(script.Name, script.Id), RuntimeFileNames.EncodeResourceId(resource));
+                return (new ConfigurationAddress(binding.Id, resource), path, Assert.IsType<string>(ConfigurationFileTree.Fingerprint(path)));
+            }).ToArray();
+            Assert.Equal(3, profiles.Length);
+            AssertReads(fixture.Database);
+        }
+
+        var directory = new RuntimeLayout(instance).Profiles;
+        var times = LastWrites(directory);
+        var coordinator = new DebugRuntimeCoordinator(instance);
+        _ = coordinator.Request(Start(instance, coordinator), DebugProfile.Light, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        var simulated = Start(instance, coordinator);
+        Assert.Equal(DebugProfile.Light, simulated.ActiveProfile);
+        var archive = Path.Combine(instance.RuntimeRoot, "debug-backup", "real", "data", "profiles");
+        Assert.Equal(times, LastWrites(archive));
+
+        _ = coordinator.Request(simulated, DebugProfile.Off, 600, DebugSeedMode.Fixed, Guid.NewGuid());
+        Assert.Equal(DebugProfile.Off, Start(instance, coordinator).ActiveProfile);
+        Assert.Equal(times, LastWrites(directory));
+        using var lease = InstanceLease.Acquire(instance, new());
+        AssertReads(RuntimeStorage.Initialize(instance, lease));
+
+        void AssertReads(NexusStateDatabase database)
+        {
+            var revisions = new ConfigurationRevisionStore(instance, database, new());
+            foreach (var profile in profiles)
+            {
+                Assert.Equal(profile.Fingerprint, ConfigurationFileTree.Fingerprint(profile.Path));
+                var saved = Assert.IsType<ConfigurationRevision>(revisions.Read(profile.Address));
+                using var content = revisions.OpenCurrentFile(saved, Assert.Single(saved.Tree.Entries));
+                using var reader = new StreamReader(content);
+                Assert.Equal("{\"fixture\":true}", reader.ReadToEnd());
+            }
+        }
+
+        static (string Path, long Ticks)[] LastWrites(string root) => Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
+            .Prepend(root).Select(path => (Path.GetRelativePath(root, path), Directory.GetLastWriteTimeUtc(path).Ticks))
+            .Concat(Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                .Select(path => (Path.GetRelativePath(root, path), File.GetLastWriteTimeUtc(path).Ticks)))
+            .OrderBy(item => item.Item1, StringComparer.Ordinal).ToArray();
     }
 
     [Theory]
