@@ -541,25 +541,23 @@ CREATE TABLE plugin_work_runs (
     extension_id TEXT NOT NULL,
     provider_id TEXT,
     task_id TEXT,
+    owner_task_id TEXT,
     local_date TEXT,
     local_minute INTEGER,
-    relative_path TEXT,
-    size_bytes INTEGER,
-    sha256 TEXT,
-    begin_json TEXT,
-    close_json TEXT,
-    result_json TEXT,
-    payload_json TEXT,
+    begin_json TEXT CHECK(begin_json IS NULL OR json_valid(begin_json)),
+    close_json TEXT CHECK(close_json IS NULL OR json_valid(close_json)),
+    result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
+    payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
     effect_key TEXT UNIQUE,
     parent_key TEXT REFERENCES plugin_work_runs(run_key),
     effect_status TEXT CHECK(effect_status IN ('acquired','submitted','confirmed')),
     owner_json TEXT,
     evidence_code TEXT,
     UNIQUE(extension_id,provider_id,task_id,local_date,local_minute),
-    CHECK((kind IN ('scheduled','manual') AND operation_id IS NOT NULL AND relative_path IS NOT NULL AND size_bytes IS NOT NULL AND sha256 IS NOT NULL)
-        OR (kind IN ('effect','identity') AND operation_id IS NULL AND payload_json IS NOT NULL))
+    CHECK((kind IN ('scheduled','manual') AND operation_id IS NOT NULL AND owner_task_id IS NOT NULL)
+        OR (kind IN ('effect','identity') AND operation_id IS NULL))
 ) STRICT;
-CREATE INDEX plugin_work_tasks ON plugin_work_runs(kind,extension_id,provider_id,task_id);
+CREATE INDEX plugin_work_tasks ON plugin_work_runs(extension_id,provider_id,owner_task_id,kind);
 CREATE INDEX plugin_work_pending ON plugin_work_runs(kind,operation_id) WHERE result_json IS NULL AND operation_id IS NOT NULL;
 CREATE INDEX plugin_work_children ON plugin_work_runs(parent_key) WHERE parent_key IS NOT NULL;
 

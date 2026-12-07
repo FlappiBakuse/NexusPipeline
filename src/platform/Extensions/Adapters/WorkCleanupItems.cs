@@ -13,7 +13,6 @@ internal sealed class WorkCleanupItems
     private readonly FrozenFileCleanup _plan;
     private readonly ExtensionWorkExecution? _execution;
     private readonly IReadOnlySet<int> _previous;
-    private IReadOnlySet<int> Previous => _execution?.ProtectedPrevious ?? _previous;
 
     internal WorkCleanupItems(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
         PayloadApplyRoots roots, FrozenFileCleanup plan, ExtensionWorkExecution? execution)
@@ -28,7 +27,7 @@ internal sealed class WorkCleanupItems
         try
         {
             Require(journal);
-            var removed = ExtensionWorkInventory.Removed(_plan, journal, Previous);
+            var removed = ExtensionWorkInventory.Removed(_plan, journal, _previous);
             var states = steps.ToDictionary(step => step, _ => CleanupItemState.VerifiedUnreferenced, StringComparer.Ordinal);
             foreach (var receipt in journal["receipts"]!.AsArray())
             {
@@ -51,13 +50,12 @@ internal sealed class WorkCleanupItems
     {
         Require(journal);
         var node = FileCleanupItems.WorkNode(_plan, step);
-        var removed = ExtensionWorkInventory.Removed(_plan, journal, Previous);
+        var removed = ExtensionWorkInventory.Removed(_plan, journal, _previous);
         var first = _plan.ExtensionWork!.Origin.Proof.Nodes.FirstOrDefault(value => !removed.Contains(value.Index));
         if (first?.Index != node.Index) throw new IOException("extension_work_removal_order_invalid");
         var path = WorkNodeDerivation.Resolve(_plan.ExtensionWork.Origin.Proof, node);
         if (node.Kind == FileObjectKind.File) PhysicalObjectIdentity.RequireSingleLink(path);
         PhysicalObjectDeletion.DeleteVerified(new(path, node.ParentIdentity, node.Identity, node.Kind, node.SizeBytes, node.Sha256));
-        _execution!.Removed(node);
         return CleanupStepResult.Deleted;
     }
 
@@ -70,7 +68,7 @@ internal sealed class WorkCleanupItems
     internal IReadOnlyList<string> PendingCompletions(JsonObject journal)
     {
         Require(journal);
-        var removed = ExtensionWorkInventory.Removed(_plan, journal, Previous);
+        var removed = ExtensionWorkInventory.Removed(_plan, journal, _previous);
         return FileCleanupItems.Steps(_plan).Where(step =>
             journal["receipts"]!.AsArray().LastOrDefault(value => value!["stepId"]!.GetValue<string>() == step)?["effect"]!.GetValue<string>() == "started" &&
             removed.Contains(FileCleanupItems.WorkNode(_plan, step).Index)).ToArray();
@@ -80,6 +78,7 @@ internal sealed class WorkCleanupItems
     {
         if (_execution is null) throw new IOException("extension_work_cleanup_authority_required");
         _execution.Require(_plan);
-        _execution.RequireInventory(_plan, journal, Previous);
+        var removed = ExtensionWorkInventory.Removed(_plan, journal, _previous);
+        ExtensionWorkInventory.Require(_plan.ExtensionWork!.Origin, removed);
     }
 }

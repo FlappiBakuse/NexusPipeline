@@ -56,7 +56,6 @@ public sealed class OwnedCleanupExecutor(RuntimeInstance instance, ContractReade
                         VerifyAdmission();
                 });
             var session = new CleanupRecoverySession(instance, journalId, contracts, database, Observe, observer, roots, work, instanceLease);
-            using var evidence = registered.Phase == JournalPhase.Prepared ? work?.ProtectEvidence(plan) : null;
             var recovery = new FileCleanupRecovery(session);
             return registered.Phase == JournalPhase.Prepared ? recovery.Execute() : recovery.Recover(false);
         }

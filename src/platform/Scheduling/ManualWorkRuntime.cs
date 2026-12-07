@@ -50,10 +50,10 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
             Task task;
             try
             {
+                var accepted = store.Read(work);
                 using (ExecutionContext.SuppressFlow()) task = Task.Run(async () =>
                 { await launch.Task.ConfigureAwait(false); await ExecuteAsync(work).ConfigureAwait(false); });
                 lock (_gate) { _held.Add(request.OperationId, work); _tasks.Add(request.OperationId, task); }
-                var accepted = store.Read(work);
                 launch.TrySetResult(); return new(accepted, true);
             }
             catch
@@ -91,7 +91,7 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
         List<Exception>? failures = null;
         AcceptedManualWork[] manual;
         lock (_gate) manual = _held.Values.Where(work => work.Entry.ActivationId == entry.ActivationId &&
-            work.Entry.ProviderId == providerId && work.Source.Document.Task.TaskId == taskId).ToArray();
+            work.Entry.ProviderId == providerId && work.Source.Task.TaskId == taskId).ToArray();
         foreach (var work in manual)
             try { work.Cancellation.Cancel(); } catch (AggregateException error) { (failures ??= []).Add(error); }
         var hold = await draining.ConfigureAwait(false);
@@ -100,7 +100,7 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
             if (failures is not null) throw new AggregateException(failures);
             var after = await entry.ReadManualAsync(taskId, cancellation).ConfigureAwait(false);
             if (after?.Task.Revision != before?.Task.Revision || after is not null &&
-                !ScheduledProviderCodec.Encode(after.Task).AsSpan().SequenceEqual(ScheduledProviderCodec.Encode(before!.Task)))
+                PluginWorkRuns.Encode(after.Task) != PluginWorkRuns.Encode(before!.Task))
                 throw new IOException("manual_work_revision_conflict");
             RequireRunning(); cancellation.ThrowIfCancellationRequested(); return hold;
         }
@@ -111,12 +111,12 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
     {
         AcceptedManualWork? work;
         lock (_gate) _held.TryGetValue(context.Invocation.OccurrenceId, out work);
-        if (work is null || !work.Source.Document.Invocation.Matches(context.Invocation) || context.TaskRevision != work.Source.Document.Task.Revision ||
+        if (work is null || !work.Source.Invocation.Matches(context.Invocation) || context.TaskRevision != work.Source.Task.Revision ||
             work.Entry.ExtensionId != extensionId || providerId is not null && work.Entry.ProviderId != providerId ||
             scope is not null && (scope.ActivationId != work.Entry.ActivationId || !scope.IsPublished))
             throw new UnauthorizedAccessException("manual_work_invocation_inactive");
         work.Entry.Use(() => true); work.Cancellation.Token.ThrowIfCancellationRequested();
-        work.Entry.RequireExecution(work.Source.Document.Task.TaskId, context.Invocation.RunId);
+        work.Entry.RequireExecution(work.Source.Task.TaskId, context.Invocation.RunId);
         if (work.Budget.Read().IsExhausted) throw new IOException("manual_work_deadline");
         var state = store.Read(work);
         if (state.Begin is null || state.Result is not null) throw new UnauthorizedAccessException("manual_work_invocation_inactive");
@@ -164,14 +164,14 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
         try
         {
             await _slots.WaitAsync(deadline.Token).ConfigureAwait(false); slot = true;
-            taskUse = work.Entry.EnterTask(work.Source.Document.Task.TaskId);
+            taskUse = work.Entry.EnterTask(work.Source.Task.TaskId);
             using var invocation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, taskUse.Cancellation);
-            var observed = await work.Entry.ReadManualAsync(work.Source.Document.Task.TaskId, invocation.Token).ConfigureAwait(false);
-            if (observed is null || !ScheduledProviderCodec.Encode(observed.Task).AsSpan().SequenceEqual(ScheduledProviderCodec.Encode(work.Source.Document.Task)))
+            var observed = await work.Entry.ReadManualAsync(work.Source.Task.TaskId, invocation.Token).ConfigureAwait(false);
+            if (observed is null || PluginWorkRuns.Encode(observed.Task) != PluginWorkRuns.Encode(work.Source.Task))
                 throw new IOException("manual_work_revision_conflict");
             invocation.Token.ThrowIfCancellationRequested();
             store.Begin(work);
-            returned = await work.Entry.DispatchManualAsync(new(work.Source.Document.Invocation, work.Source.Document.Task.Revision), invocation.Token).ConfigureAwait(false);
+            returned = await work.Entry.DispatchManualAsync(new(work.Source.Invocation, work.Source.Task.Revision), invocation.Token).ConfigureAwait(false);
             invocation.Token.ThrowIfCancellationRequested();
             reason = "manual_work_returned";
         }
@@ -185,7 +185,7 @@ internal sealed class ManualWorkRuntime(ManualWorkStore store, ScheduledWorkRegi
             {
                 if (deadline.IsCancellationRequested || taskUse?.Cancellation.IsCancellationRequested == true) returned = null;
                 _ = store.Complete(work, returned, reason);
-                lock (_gate) { _held.Remove(work.Source.Document.OperationId); _tasks.Remove(work.Source.Document.OperationId); }
+                lock (_gate) { _held.Remove(work.Source.OperationId); _tasks.Remove(work.Source.OperationId); }
                 work.Dispose();
             }
             catch { Fail("manual_work_completion_unverified"); }

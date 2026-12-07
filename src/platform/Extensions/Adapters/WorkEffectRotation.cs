@@ -47,11 +47,11 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDat
         SecretDocumentReceipt source;
         using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
         {
-            source = SecretDocumentRows.Find(connection, null, operationId) ?? throw WorkEffectRows.Invalid();
+            source = SecretDocumentRows.Find(connection, null, operationId) ?? throw WorkEffectPort.Invalid();
             using var transaction = DatabaseConnections.BeginRead(connection);
             _ = SecretDocumentRows.ReadCommit(connection, transaction, source);
             if (source.SubjectId != subject ||
-                source.ExtensionId != prepared[0].Key.ExtensionId) throw WorkEffectRows.Invalid();
+                source.ExtensionId != prepared[0].Key.ExtensionId) throw WorkEffectPort.Invalid();
         }
         var results = new List<CompletedEffectRotation>();
         foreach (var item in prepared)
@@ -59,12 +59,12 @@ internal sealed class WorkEffectRotation(RuntimeInstance instance, NexusStateDat
             var change = source.Secrets.SingleOrDefault(value => value.SubjectId == item.Key.SubjectId && value.Field == item.Key.Field);
             if (change is null || change.Disposition != SecretDisposition.Set || change.Before.SecretId != item.BeforeId ||
                 change.Before.Revision != item.BeforeRevision || change.After.SecretId is not { } afterId ||
-                change.After.Revision != item.BeforeRevision + 1) throw WorkEffectRows.Invalid();
+                change.After.Revision != item.BeforeRevision + 1) throw WorkEffectPort.Invalid();
             var current = await secrets.GetStateAsync(item.Key, cancellation).ConfigureAwait(false);
             if (current.SecretId != afterId || current.Revision != change.After.Revision || !current.IsReadable)
                 throw new IOException("work_effect_secret_changed");
             using var material = await secrets.ReadAsync(item.Key, cancellation).ConfigureAwait(false);
-            if (!CredentialIdentity.Matches(item.Family, Family(work, item.Key, material))) throw WorkEffectRows.Invalid();
+            if (!CredentialIdentity.Matches(item.Family, Family(work, item.Key, material))) throw WorkEffectPort.Invalid();
             results.Add(new(item, afterId, current.Revision));
         }
         work.RequireCurrent();

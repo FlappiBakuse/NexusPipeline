@@ -4,7 +4,6 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Notifications;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Extensibility.Protocol;
@@ -22,7 +21,6 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private readonly object _gate = new();
     private readonly RuntimeInstance _instance;
     private readonly NexusStateDatabase _database;
-    private readonly ContractReader _contracts;
     private readonly InstanceLease _lease;
     private readonly ResourceLeaseManager _resources;
     private readonly TimeProvider _clock;
@@ -48,7 +46,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         lock (_gate)
         {
             var now = _clock.GetUtcNow();
-            return _held.Values.Where(work => !_tasks.ContainsKey(work.Source.Document.OperationId))
+            return _held.Values.Where(work => !_tasks.ContainsKey(work.Source.OperationId))
                 .Select(work => work.Budget.Read().Remaining).Where(remaining => remaining > TimeSpan.Zero)
                 .Select(remaining => (DateTimeOffset?)(now + remaining)).Append(canCommit ? _nextPlanned : null).Min();
         }
@@ -59,11 +57,11 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private ManualWorkRuntime? _manual;
     internal ScheduledWorkRegistry Registry { get; }
 
-    internal ScheduledProviderDispatch(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+    internal ScheduledProviderDispatch(RuntimeInstance instance, NexusStateDatabase database,
         InstanceLease lease, ResourceLeaseManager resources, TimeProvider clock)
     {
-        _instance = instance; _database = database; _contracts = contracts; _lease = lease; _resources = resources; _clock = clock;
-        _publication = new(instance, database, contracts, lease, resources, clock); Registry = new(this);
+        _instance = instance; _database = database; _lease = lease; _resources = resources; _clock = clock;
+        _publication = new(instance, database, lease, resources, clock); Registry = new(this);
     }
 
     internal void BindManual(ManualWorkRuntime manual)
@@ -104,7 +102,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                 await ScanProviderPlansAsync(minute).ConfigureAwait(false);
         }
         AcceptedProviderInvocation[] pending;
-        lock (_gate) pending = _held.Values.Where(item => !_tasks.ContainsKey(item.Source.Document.OperationId)).ToArray();
+        lock (_gate) pending = _held.Values.Where(item => !_tasks.ContainsKey(item.Source.OperationId)).ToArray();
         foreach (var work in pending)
         {
             lock (_gate) if (_tasks.Count >= MaximumConcurrent) break;
@@ -116,7 +114,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
             {
                 _publication.Begin(work);
                 var task = Task.Run(() => ExecuteAsync(work));
-                lock (_gate) _tasks.Add(work.Source.Document.OperationId, task);
+                lock (_gate) _tasks.Add(work.Source.OperationId, task);
                 _ = task.ContinueWith(_ => Changed.Pulse(), CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
@@ -167,7 +165,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
                 lock (_gate) if (_held.Count >= 4096) break;
                 var budget = new ExecutionTimeBudget(_clock, started, TimeSpan.FromSeconds(occurrence.Task.TimeoutSeconds), occurrence.Invocation.DeadlineUtc, default);
                 var manual = occurrence.Task.OwnerTaskId is not { } ownerId ? null :
-                    await entry.ReadManualAsync(ownerId, readDeadline.Token).ConfigureAwait(false) ?? throw ScheduledProviderCodec.Invalid();
+                    await entry.ReadManualAsync(ownerId, readDeadline.Token).ConfigureAwait(false) ?? throw PluginWorkRuns.ScheduledUnavailable();
                 AcceptedProviderInvocation? accepted;
                 try { accepted = _publication.Accept(plans, occurrence, budget, observedAt, _stopping.Token, manual); }
                 catch (IOException error) when (error.Message == "scheduled_provider_minute_elapsed") { continue; }
@@ -201,8 +199,8 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     public void AssertAllowed(PlannedScheduledInvocation context, string extensionId, string providerId)
     {
         var work = RequireActual(context.Invocation, extensionId, providerId, null);
-        if (context.PlansRevision != work.Source.Document.PlansRevision || context.TaskRevision != work.Source.Document.Task.Revision ||
-            context.OwnerTaskId != work.Source.Document.Task.OwnerTaskId)
+        if (context.PlansRevision != work.Source.PlansRevision || context.TaskRevision != work.Source.Task.Revision ||
+            context.OwnerTaskId != work.Source.Task.OwnerTaskId)
             throw new UnauthorizedAccessException("scheduled_planned_context_unbound");
         work.Entry.RequireExecution(context.OwnerTaskId ?? context.Invocation.SubjectId, context.Invocation.RunId);
         _lease.PublishExecution(() =>
@@ -210,10 +208,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
             work.Use(_publication, () => true);
             using var connection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
             using var transaction = DatabaseConnections.BeginRead(connection);
-            var verified = new ScheduledProviderEvidence(_instance, _contracts).Read(work.Source.Reference, connection, transaction);
-            if (verified.Source.Reference != work.Source.Reference || verified.Source.Document.Creator != JournalWriterRegistration.CurrentWriter ||
-                verified.Source.Document.OwnerGeneration != _lease.StartupGeneration) throw ScheduledProviderCodec.Invalid();
-            _publication.RequireOpen(work, connection, transaction, requireBegin: true);
+            _publication.RequireOpen(work, connection, transaction);
         });
     }
 
@@ -222,7 +217,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     {
         AcceptedProviderInvocation? work;
         lock (_gate) _held.TryGetValue(invocation.OccurrenceId, out work);
-        if (work is null || !work.Source.Document.Invocation.Matches(invocation) || work.Entry.ExtensionId != extensionId ||
+        if (work is null || !work.Source.Invocation.Matches(invocation) || work.Entry.ExtensionId != extensionId ||
             providerId is not null && work.Entry.ProviderId != providerId || actualScope is not null &&
             (actualScope.ActivationId != work.Entry.ActivationId || !actualScope.IsPublished))
             throw new UnauthorizedAccessException("scheduled_invocation_not_active");
@@ -234,7 +229,7 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
         _lease.VerifyHeld(_instance);
         if (submission.ExtensionId != scope.Activation.ExtensionId) throw new UnauthorizedAccessException("scheduled_invocation_not_active");
         var work = RequireActual(submission.Invocation, submission.ExtensionId, actualScope: scope, providerId: null);
-        return new(work.Source.Document.Invocation, work.Activity, _resources,
+        return new(work.Source.Invocation, work.Activity, _resources,
             AcceptedProviderInvocation.Claims(work.Entry.ExtensionId), "schedule_admission_blocked",
             (connection, transaction) => RequireSubmissionInside(work, scope, connection, transaction));
     }
@@ -242,17 +237,14 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private void RequireSubmissionInside(AcceptedProviderInvocation work, ExtensionScope actualScope,
         Microsoft.Data.Sqlite.SqliteConnection connection, Microsoft.Data.Sqlite.SqliteTransaction transaction)
     {
-        _ = RequireActual(work.Source.Document.Invocation, work.Entry.ExtensionId, work.Entry.ProviderId, actualScope);
-        var verified = new ScheduledProviderEvidence(_instance, _contracts).Read(work.Source.Reference, connection, transaction);
-        if (verified.Source.Reference != work.Source.Reference || verified.Source.Document.Creator != JournalWriterRegistration.CurrentWriter ||
-                verified.Source.Document.OwnerGeneration != _lease.StartupGeneration) throw ScheduledProviderCodec.Invalid();
-        _publication.RequireOpen(work, connection, transaction, requireBegin: true);
+        _ = RequireActual(work.Source.Invocation, work.Entry.ExtensionId, work.Entry.ProviderId, actualScope);
+        _publication.RequireOpen(work, connection, transaction);
     }
 
     internal ResourceOperationLease AcquireCallbackRoot(AcceptedProviderInvocation work)
     {
-        _ = RequireActual(work.Source.Document.Invocation, work.Entry.ExtensionId, work.Entry.ProviderId, null);
-        return _resources.TryContinueRun(work.Activity, work.Source.Document.OperationId,
+        _ = RequireActual(work.Source.Invocation, work.Entry.ExtensionId, work.Entry.ProviderId, null);
+        return _resources.TryContinueRun(work.Activity, work.Source.OperationId,
             AcceptedProviderInvocation.CallbackClaims(work.Entry.ExtensionId)).Lease
             ?? throw new IOException("schedule_admission_blocked");
     }
@@ -302,15 +294,15 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
 
     private async Task<ScheduledBusinessResult?> ExecuteAsync(AcceptedProviderInvocation work)
     {
-        using var root = _resources.TryContinueRun(work.Activity, work.Source.Document.OperationId,
+        using var root = _resources.TryContinueRun(work.Activity, work.Source.OperationId,
             AcceptedProviderInvocation.CallbackClaims(work.Entry.ExtensionId)).Lease ??
             throw new IOException("schedule_admission_blocked");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, work.Cancellation.Token);
         deadline.CancelAfter(work.Budget.Read().Remaining);
         try
         {
-            return await work.Entry.DispatchPlannedAsync(new(work.Source.Document.Invocation, work.Source.Document.PlansRevision,
-                work.Source.Document.Task.Revision, work.Source.Document.Task.OwnerTaskId), deadline.Token).ConfigureAwait(false);
+            return await work.Entry.DispatchPlannedAsync(new(work.Source.Invocation, work.Source.PlansRevision,
+                work.Source.Task.Revision, work.Source.Task.OwnerTaskId), deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         { Close(work, _stopping.IsCancellationRequested ? "scheduled_provider_cancelled" : "scheduled_provider_deadline"); return null; }
@@ -339,8 +331,8 @@ internal sealed class ScheduledProviderDispatch : IPlannedInvocationAuthorizatio
     private void Finish(AcceptedProviderInvocation work, ScheduledBusinessResult? result)
     {
         var state = _publication.Complete(work, result);
-        if (state.Result is null) throw ScheduledProviderCodec.Invalid();
-        lock (_gate) _held.Remove(work.Source.Document.OperationId);
+        if (state.Result is null) throw PluginWorkRuns.ScheduledUnavailable();
+        lock (_gate) _held.Remove(work.Source.OperationId);
         work.Activity.Dispose(); work.Cancellation.Dispose();
     }
 
@@ -357,13 +349,13 @@ internal sealed class PreparedScheduledCallback(ScheduledProviderDispatch owner,
 {
     internal ScheduledPlannedInvocation Invocation => wire;
     public AcceptedExecutionRun Activity => actual.Activity;
-    public Guid OperationId => actual.Source.Document.OperationId;
+    public Guid OperationId => actual.Source.OperationId;
     public FrozenScheduledInvocation FrozenInvocation => context.Invocation;
-    public Guid TaskId => actual.Source.Document.ManualTask?.TaskId ?? context.Invocation.SubjectId;
+    public Guid TaskId => actual.Source.OwnerTaskId;
     public string ProviderId => actual.Entry.ProviderId;
     public long TaskRevision => context.TaskRevision;
-    public DateOnly LocalDate => actual.Source.Document.HostLocalDate;
-    public string TimeZoneId => actual.Source.Document.HostTimeZoneId;
+    public DateOnly LocalDate => actual.Source.HostLocalDate;
+    public string TimeZoneId => actual.Source.HostTimeZoneId;
     public string RequireIdentity() { RequireCurrent(); return actual.Entry.RequireIdentity(); }
     public Core.Secrets.SecretValue ProjectIdentity(string field, Core.Secrets.SecretValue material)
     { RequireCurrent(); return actual.Entry.ProjectIdentity(field, material); }

@@ -21,7 +21,7 @@ public sealed class ScheduledResourceTests
         }
         await fixture.Tick.TickAsync(); await fixture.PumpUntilResult();
         var state = Assert.Single(fixture.States()); Assert.Equal("returned", state.Result!.Completion);
-        Assert.Equal(fixture.Clock.Initial, state.Source.Document.ObservedAtUtc);
+        Assert.Equal(fixture.Clock.Initial, state.Source.ObservedAtUtc);
         Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(1, fixture.Effects);
         await fixture.Tick.TickAsync();
         Assert.Single(fixture.States()); Assert.Equal(1, fixture.Effects);

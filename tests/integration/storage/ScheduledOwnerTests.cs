@@ -43,22 +43,22 @@ public sealed class ScheduledOwnerTests
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database, roots, null).Recover(lease);
         var lifecycle = new HostLifecycle(index, TimeProvider.System); var resources = new ResourceLeaseManager(lifecycle);
-        var before = Read(instance, database); Assert.Null(before.Result); Assert.NotNull(before.Begin);
-        Assert.Equal(occurrence, before.Source.Document.OperationId);
-        Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(before.Source.Document.Creator.Process));
+        var before = Read(database); Assert.Null(before.Result); Assert.NotNull(before.Begin);
+        Assert.Equal(occurrence, before.Source.OperationId);
+        Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(before.Source.Creator.Process));
         var execution = new ExecutionAdmissionService(instance, database, new(), lease, resources, index, new(), new(5, 6, 7), null, null, null, null);
         var service = new PersistentScheduleService(instance, database, lease, resources, lifecycle, index, execution, null, null, null);
-        var after = Read(instance, database); Assert.Equal("unknown", after.Result!.Completion);
+        var after = Read(database); Assert.Equal("unknown", after.Result!.Completion);
         Assert.Equal("scheduled_provider_owner_lost", after.Result.ReasonCode); Assert.Null(after.Result.FinalConsumedMilliseconds);
-        Assert.Equal(before.Source.Reference, after.Source.Reference); Assert.Equal(before.BeginReference, after.BeginReference);
-        Assert.Equal(before.Begin, after.Begin); Assert.NotNull(after.CloseReference); Assert.NotNull(after.ResultReference);
+        Assert.True(before.Source.Invocation.Matches(after.Source.Invocation));
+        Assert.Equal(before.Begin, after.Begin); Assert.Equal("scheduled_provider_owner_lost", after.Close?.ReasonCode);
         service.Start(); await service.StopAsync();
         Assert.Equal(effectBefore, File.ReadAllBytes(effectPath));
-        var replay = new ScheduledProviderPublication(instance, database, new(), lease, resources, TimeProvider.System);
+        var replay = new ScheduledProviderPublication(instance, database, lease, resources, TimeProvider.System);
         Assert.True(replay.ReconcilePendingOwners());
-        var repeated = Read(instance, database);
-        Assert.Equal(after.Source.Reference, repeated.Source.Reference); Assert.Equal(after.BeginReference, repeated.BeginReference);
-        Assert.Equal(after.CloseReference, repeated.CloseReference); Assert.Equal(after.ResultReference, repeated.ResultReference);
+        var repeated = Read(database);
+        Assert.True(after.Source.Invocation.Matches(repeated.Source.Invocation)); Assert.Equal(after.Begin, repeated.Begin);
+        Assert.Equal(after.Close, repeated.Close);
         Assert.Equal(after.Result, repeated.Result);
         _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "second-inspection"), new JournalStartupAdmission(instance, new(), roots, null, null), null);
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true); using var count = connection.CreateCommand();
@@ -66,9 +66,6 @@ public sealed class ScheduledOwnerTests
         Assert.Equal(0L, count.ExecuteScalar());
     }
 
-    private static ScheduledProviderState Read(RuntimeInstance instance, NexusStateDatabase database)
-    {
-        var states = new List<ScheduledProviderState>(); PluginWorkRuns.VisitScheduled(instance, database, new(), states.Add);
-        return Assert.Single(states);
-    }
+    private static ScheduledProviderState Read(NexusStateDatabase database) =>
+        Assert.Single(PluginWorkRuns.ScheduledRuns(database, pendingOnly: false));
 }

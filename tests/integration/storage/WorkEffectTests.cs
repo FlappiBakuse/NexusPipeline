@@ -43,8 +43,8 @@ public sealed class WorkEffectTests
             ManualWorkState? state = null;
             while (state?.Result is null)
             {
-                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
-                state = states.Single(value => value.Source.Document.OperationId == operation);
+                var states = PluginWorkRuns.ManualRuns(catalog.Database, pendingOnly: false);
+                state = states.Single(value => value.Source.OperationId == operation);
                 if (state.Result is null) await Task.Delay(20, timeout.Token);
             }
             Assert.Equal("returned", state.Result.Completion);
@@ -155,8 +155,8 @@ public sealed class WorkEffectTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
-                var state = states.Single(value => value.Source.Document.OperationId == operation);
+                var states = PluginWorkRuns.ManualRuns(catalog.Database, pendingOnly: false);
+                var state = states.Single(value => value.Source.OperationId == operation);
                 if (state.Result is not null) { Assert.Equal("returned", state.Result.Completion); return; }
                 await Task.Delay(20, timeout.Token);
             }

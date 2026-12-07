@@ -34,7 +34,7 @@ internal static class ExtensionWorkInventory
         return result;
     }
 
-    internal static void Require(BoundExtensionWork origin, IReadOnlySet<int> removed, WorkTreeProtection? protection)
+    internal static void Require(BoundExtensionWork origin, IReadOnlySet<int> removed)
     {
         var proof = origin.Proof;
         if (PhysicalObjectIdentity.Read(Path.GetDirectoryName(proof.WorkspacePath)!) != proof.ParentIdentity) throw Invalid();
@@ -56,7 +56,7 @@ internal static class ExtensionWorkInventory
             if (relative == ".") relative = "";
             PhysicalPathPolicy.NormalizeWithoutLinks(path);
             if (!seen.Add(relative) || !expected.TryGetValue(relative, out var node)) throw Invalid();
-            Verify(origin, node, protection);
+            Verify(origin, node);
             if (node.Kind == FileObjectKind.Directory)
                 foreach (var child in Directory.EnumerateFileSystemEntries(path))
                 {
@@ -67,7 +67,7 @@ internal static class ExtensionWorkInventory
         if (seen.Count != expected.Count) throw Invalid();
     }
 
-    internal static void Verify(BoundExtensionWork origin, ExtensionWorkNode node, WorkTreeProtection? protection)
+    internal static void Verify(BoundExtensionWork origin, ExtensionWorkNode node)
     {
         var path = WorkNodeDerivation.Resolve(origin.Proof, node);
         if (PhysicalObjectIdentity.Read(Path.GetDirectoryName(path)!) != node.ParentIdentity ||
@@ -77,7 +77,6 @@ internal static class ExtensionWorkInventory
         if (node.Kind == FileObjectKind.File)
         {
             PhysicalObjectIdentity.RequireSingleLink(path);
-            if (protection?.Holds(node) == true) return;
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (PhysicalObjectIdentity.Read(input.SafeFileHandle) != node.Identity || input.Length != node.SizeBytes ||
                 Convert.ToHexStringLower(SHA256.HashData(input)) != node.Sha256) throw Invalid();

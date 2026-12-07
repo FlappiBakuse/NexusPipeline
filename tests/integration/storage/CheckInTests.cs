@@ -115,7 +115,7 @@ public sealed class CheckInTests
             }
         fixture.Http.BeforeSubmission = () => Assert.Equal(1L, Count("SELECT COUNT(*) FROM plugin_work_runs WHERE effect_status IN ('submitted','confirmed') AND parent_key IS NOT NULL;"));
         _ = await fixture.Call("run-task", new { taskId = first }); var completed = await fixture.Completed(first);
-        Assert.Equal(completed.Source.Document.LocalDate.ToString("MM", CultureInfo.InvariantCulture), fixture.Http.Month);
+        Assert.Equal(completed.Source.LocalDate.ToString("MM", CultureInfo.InvariantCulture), fixture.Http.Month);
         state = await fixture.Call("read-state", new { }, read: true);
         var result = TaskView(state, first).GetProperty("recentRun").GetProperty("results")[0];
         Assert.Equal(responseCode == 0 ? "success_unconfirmed" : responseCode == 200 ? "success" : "already", result.GetProperty("code").GetString());

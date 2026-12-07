@@ -48,7 +48,7 @@ public sealed class SchedulePendingPageTests(ITestOutputHelper output)
         using (var transaction = writer.BeginTransaction(deferred: false))
         {
             ScheduleCapacityHistory.Seed(writer, transaction);
-            ScheduledProviderRows.RequireCapacity(writer, transaction, 0);
+            ScheduleWaitingCapacity.RequireCapacity(writer, transaction, 0);
             transaction.Commit();
         }
 

@@ -10,22 +10,22 @@ namespace NexusPipeline.Platform.Scheduling;
 internal sealed class AcceptedProviderInvocation
 {
     private readonly ScheduledProviderPublication _owner;
-    internal ScheduledProviderSnapshot Source { get; }
+    internal ScheduledProviderDocument Source { get; }
     internal PublishedWorkEntry Entry { get; }
     internal ExecutionTimeBudget Budget { get; }
     internal AcceptedExecutionRun Activity { get; }
     internal CancellationTokenSource Cancellation { get; } = new();
 
-    private AcceptedProviderInvocation(ScheduledProviderPublication owner, ScheduledProviderSnapshot source,
+    private AcceptedProviderInvocation(ScheduledProviderPublication owner, ScheduledProviderDocument source,
         PublishedWorkEntry entry, ExecutionTimeBudget budget, AcceptedExecutionRun activity)
     { _owner = owner; Source = source; Entry = entry; Budget = budget; Activity = activity; }
 
     internal static AcceptedProviderInvocation Accept(ScheduledProviderPublication owner, ResourceOperationLease actualRoot,
-        ResourceLeaseManager resources, ScheduledProviderSnapshot source, PublishedWorkEntry entry, ExecutionTimeBudget budget)
+        ResourceLeaseManager resources, ScheduledProviderDocument source, PublishedWorkEntry entry, ExecutionTimeBudget budget)
     {
-        using var held = actualRoot.Borrow(resources, source.Document.OperationId, Claims(entry.ExtensionId));
+        using var held = actualRoot.Borrow(resources, source.OperationId, Claims(entry.ExtensionId));
         return held.Use(() => new AcceptedProviderInvocation(owner, source, entry, budget,
-            actualRoot.AcceptRun(resources, source.Document.OperationId, source.Document.Invocation.RunId)));
+            actualRoot.AcceptRun(resources, source.OperationId, source.Invocation.RunId)));
     }
 
     internal T Use<T>(ScheduledProviderPublication expected, Func<T> callback)

@@ -4,7 +4,6 @@ using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Extensibility.Scheduling;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
@@ -12,7 +11,7 @@ namespace NexusPipeline.Platform.Scheduling;
 
 [SupportedOSPlatform("windows")]
 internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
-    ScheduledWorkRegistry registry, ContractReader contracts, TimeProvider clock)
+    ScheduledWorkRegistry registry, TimeProvider clock)
 {
     private const int RecentRunLimit = 16;
 
@@ -114,82 +113,28 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatab
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (operationId is { } id)
         {
-            if (ManualWorkRows.Find(connection, transaction, id) is { } manual)
-            {
-                var state = ManualWorkRows.Read(instance, contracts, connection, transaction, manual);
-                if (state.Source.Document.OperationId != id) throw ManualWorkCodec.Invalid();
-                RecordManual(state, default);
-            }
-            if (ScheduledProviderRows.Find(connection, transaction, id) is { } scheduled)
-            {
-                var state = new ScheduledProviderEvidence(instance, contracts).Read(scheduled, connection, transaction);
-                if (state.Source.Document.OperationId != id) throw ScheduledProviderCodec.Invalid();
-                RecordScheduled(state, default);
-            }
+            if (PluginWorkRuns.ReadManual(connection, transaction, id) is { } manual) RecordManual(manual, default);
+            if (PluginWorkRuns.ReadScheduled(connection, transaction, id) is { } scheduled) RecordScheduled(scheduled, default);
         }
-        else if (writer is { } identity)
+        else if (selected is not null && providerId is not null)
         {
-            var taskId = selected!.Single();
-            var manual = new ManualWorkCodec(instance, contracts);
-            foreach (var item in ManualWorkRows.ForTask(connection, transaction, extensionId, providerId!, taskId))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                var source = manual.Read(item.Reference);
-                var document = source.Document;
-                if (document.OperationId.ToString("D") != item.OperationId || document.ExtensionId != extensionId ||
-                    document.ProviderId != providerId || document.Task.TaskId != taskId) throw ManualWorkCodec.Invalid();
-                if ((document.Invocation.RunId, document.Invocation.AttemptId) == identity)
-                    RecordManual(ManualWorkRows.Read(manual, connection, transaction, source), item.Ordinal);
-            }
-            var evidence = new ScheduledProviderEvidence(instance, contracts);
-            foreach (var item in ScheduledProviderRows.TaskCandidates(connection, transaction, extensionId, providerId!))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                var source = evidence.ReadSource(item.Reference);
-                var document = source.Document;
-                if (document.OperationId.ToString("D") != item.OperationId ||
-                    document.ExtensionId != extensionId || document.ProviderId != providerId) throw ScheduledProviderCodec.Invalid();
-                if (OwnerTask(document) == taskId && (document.Invocation.RunId, document.Invocation.AttemptId) == identity)
-                    RecordScheduled(evidence.Read(source, connection, transaction), item.Ordinal);
-            }
-        }
-        else
-        {
-            foreach (var taskId in selected!)
-                foreach (var item in ManualWorkRows.RecentOrPending(connection, transaction, extensionId, providerId!, taskId, RecentRunLimit))
+            foreach (var taskId in selected)
+                foreach (var (manual, scheduled, ordinal) in PluginWorkRuns.TaskRuns(connection, transaction, extensionId, providerId,
+                    taskId, writer is null ? RecentRunLimit : 0))
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    var state = ManualWorkRows.Read(instance, contracts, connection, transaction, item.Reference);
-                    if (state.Source.Document.OperationId.ToString("D") != item.OperationId) throw ManualWorkCodec.Invalid();
-                    RecordManual(state, item.Ordinal);
+                    var invocation = manual?.Source.Invocation ?? scheduled!.Source.Invocation;
+                    if (writer is { } expected && (invocation.RunId, invocation.AttemptId) != expected) continue;
+                    if (manual is not null) RecordManual(manual, ordinal);
+                    else RecordScheduled(scheduled!, ordinal);
                 }
-            var remaining = selected!.ToDictionary(taskId => taskId, _ => RecentRunLimit);
-            var unfilled = remaining.Count;
-            var evidence = new ScheduledProviderEvidence(instance, contracts);
-            foreach (var item in ScheduledProviderRows.TaskCandidates(connection, transaction, extensionId, providerId!))
-            {
-                cancellation.ThrowIfCancellationRequested();
-                if (!item.NeedsProof && unfilled == 0) continue;
-                var source = evidence.ReadSource(item.Reference);
-                var document = source.Document;
-                if (document.OperationId.ToString("D") != item.OperationId ||
-                    document.ExtensionId != extensionId || document.ProviderId != providerId) throw ScheduledProviderCodec.Invalid();
-                var taskId = OwnerTask(document);
-                if (!remaining.TryGetValue(taskId, out var count) || !item.NeedsProof && count == 0) continue;
-                RecordScheduled(evidence.Read(source, connection, transaction), item.Ordinal);
-                if (count > 0)
-                {
-                    remaining[taskId] = count - 1;
-                    if (count == 1) unfilled--;
-                }
-            }
         }
         transaction.Commit();
         return result;
 
         void RecordManual(ManualWorkState state, long? ordinal)
         {
-            cancellation.ThrowIfCancellationRequested(); var source = state.Source.Document;
+            cancellation.ThrowIfCancellationRequested(); var source = state.Source;
             if (source.ExtensionId != extensionId || providerId is not null && source.ProviderId != providerId || selected is not null && !selected.Contains(source.Task.TaskId)) return;
             var fact = Fact(source.OperationId, source.Invocation, source.Task.Revision, "manual", source.ObservedAtUtc,
                 state.Begin is not null, state.Result?.Completion, state.Result?.Returned, state.Result?.ObservedAtUtc, state.Result?.ReasonCode);
@@ -199,17 +144,16 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatab
 
         void RecordScheduled(ScheduledProviderState state, long? ordinal)
         {
-            cancellation.ThrowIfCancellationRequested(); var source = state.Source.Document;
-            var taskId = OwnerTask(source);
-            if (source.ExtensionId != extensionId || providerId is not null && source.ProviderId != providerId || selected is not null && !selected.Contains(taskId)) return;
+            cancellation.ThrowIfCancellationRequested(); var source = state.Source;
+            var taskId = source.OwnerTaskId;
+            if (providerId is not null && source.ProviderId != providerId || selected is not null && !selected.Contains(taskId) ||
+                source.ExtensionId != extensionId) return;
             var fact = Fact(source.OperationId, source.Invocation, source.Task.Revision, "schedule", source.ObservedAtUtc,
                 state.Begin is not null, state.Result?.Completion, state.Result?.Returned, state.Result?.ObservedAtUtc, state.Result?.ReasonCode);
             result.Add(new(taskId, source.ProviderId, ordinal ?? Ordinal(connection, transaction, source.OperationId), state.Begin is not null,
                 Stopped(state.Result is not null, source.Creator), source.Creator, source.OwnerGeneration, fact));
         }
     }
-
-    private static Guid OwnerTask(ScheduledProviderDocument source) => source.ManualTask?.TaskId ?? source.Task.TaskId;
 
     private static WorkRunFact Fact(Guid operationId, FrozenScheduledInvocation invocation, long revision, string trigger,
         DateTimeOffset acceptedAt, bool begun, string? completion, ScheduledBusinessResult? returned, DateTimeOffset? completedAt, string? reason) =>
@@ -222,7 +166,7 @@ internal sealed class WorkRuntimeFacts(RuntimeInstance instance, NexusStateDatab
     private static long Ordinal(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
     {
         using var command = DatabaseConnections.Command(connection, transaction, "SELECT rowid FROM main.operations WHERE operation_id=$0;", operationId.ToString("D"));
-        return command.ExecuteScalar() is long value ? value : throw ManualWorkCodec.Invalid();
+        return command.ExecuteScalar() is long value ? value : throw PluginWorkRuns.ManualUnavailable();
     }
 
     private static bool WasAccepted(SqliteConnection connection, SqliteTransaction transaction, string extensionId, string providerId,

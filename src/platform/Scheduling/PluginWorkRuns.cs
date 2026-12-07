@@ -1,89 +1,108 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using NexusPipeline.Platform.Serialization;
+using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Platform.Storage;
 using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Scheduling;
 
+internal sealed record WorkRunBegin(DateTimeOffset ObservedAtUtc, long ConsumedMilliseconds);
+internal sealed record WorkRunResult(string Completion, ScheduledBusinessResult? Returned, long? FinalConsumedMilliseconds,
+    DateTimeOffset ObservedAtUtc, bool WallClockRegressed, string ReasonCode);
+
 internal static class PluginWorkRuns
 {
-    internal static BlobReference? Find(SqliteConnection connection, SqliteTransaction? transaction, Guid id, string source)
+    internal static string Encode<T>(T value) => JsonSerializer.Serialize(value, RuntimeDocumentFile.Json);
+    internal static string Digest(string json) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+
+    internal static ManualWorkState? ReadManual(SqliteConnection connection, SqliteTransaction? transaction, Guid operation) =>
+        ReadRun(connection, transaction, operation, "manual", Manual);
+
+    internal static ScheduledProviderState? ReadScheduled(SqliteConnection connection, SqliteTransaction? transaction, Guid operation) =>
+        ReadRun(connection, transaction, operation, "scheduled", Scheduled);
+
+    internal static List<ManualWorkState> ManualRuns(NexusStateDatabase database, bool pendingOnly) =>
+        ReadRuns(database, "manual", pendingOnly, Manual);
+
+    internal static List<ScheduledProviderState> ScheduledRuns(NexusStateDatabase database, bool pendingOnly) =>
+        ReadRuns(database, "scheduled", pendingOnly, Scheduled);
+
+    internal static IEnumerable<(ManualWorkState? Manual, ScheduledProviderState? Scheduled, long Ordinal)> TaskRuns(
+        SqliteConnection connection, SqliteTransaction transaction, string extensionId, string providerId, Guid taskId, int recent)
     {
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM plugin_work_runs WHERE operation_id=$0 AND kind=$1;", id.ToString("D"), source);
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT payload_json,begin_json,close_json,result_json,status,kind,ordinal FROM (
+                SELECT payload_json,begin_json,close_json,result_json,status,kind,o.rowid AS ordinal,
+                    row_number() OVER (PARTITION BY kind ORDER BY o.rowid DESC) AS position
+                FROM plugin_work_runs JOIN operations o USING(operation_id)
+                WHERE kind IN ('scheduled','manual') AND extension_id=$0 AND provider_id=$1 AND owner_task_id=$2
+            ) WHERE $3=0 OR position<=$3 OR result_json IS NULL;
+            """, extensionId, providerId, taskId.ToString("D"), recent);
         using var row = command.ExecuteReader();
-        return row.Read() ? new(row.GetString(0), row.GetInt64(1), row.GetString(2)) : null;
+        while (row.Read())
+            yield return row.GetString(5) == "manual"
+                ? (Manual(row), null, row.GetInt64(6))
+                : (null, Scheduled(row), row.GetInt64(6));
     }
 
-    internal static BlobReference? Leaf(SqliteConnection connection, SqliteTransaction? transaction, Guid id, string leaf)
+    internal static void Complete(SqliteConnection connection, SqliteTransaction transaction, Guid operation, string result)
     {
-        var column = Column(leaf);
-        using var command = DatabaseConnections.Command(connection, transaction,
-            $"SELECT {column} FROM plugin_work_runs WHERE operation_id=$0;", id.ToString("D"));
-        return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<BlobReference>(json, RuntimeDocumentFile.Json) : null;
-    }
-
-    internal static void Append(SqliteConnection connection, SqliteTransaction transaction, Guid id, string leaf, BlobReference reference)
-    {
-        if (Leaf(connection, transaction, id, leaf) is { } existing)
-        {
-            if (existing == reference) return;
-            throw new IOException("plugin_work_state_changed");
-        }
-        var column = Column(leaf);
         if (DatabaseConnections.Execute(connection, transaction,
-            $"UPDATE plugin_work_runs SET {column}=$0 WHERE operation_id=$1 AND {column} IS NULL AND result_json IS NULL;",
-            JsonSerializer.Serialize(reference, RuntimeDocumentFile.Json), id) != 1)
-            throw new IOException("plugin_work_state_changed");
-        if (leaf == "result" && DatabaseConnections.Execute(connection, transaction,
-            "UPDATE operations SET status='completed' WHERE operation_id=$0 AND status='accepted';", id) != 1)
+            "UPDATE plugin_work_runs SET result_json=$0 WHERE operation_id=$1 AND result_json IS NULL;", result, operation) != 1 ||
+            DatabaseConnections.Execute(connection, transaction,
+            "UPDATE operations SET status='completed' WHERE operation_id=$0 AND status='accepted';", operation) != 1)
             throw new IOException("plugin_work_state_changed");
     }
 
-    internal static IReadOnlyList<ManualWorkState> PendingManual(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts) =>
-        ReadRuns(database, "manual", true, (connection, transaction, reference) =>
-            ManualWorkRows.Read(instance, contracts, connection, transaction, reference));
-
-    internal static IReadOnlyList<ScheduledProviderState> PendingScheduled(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts)
+    private static T? ReadRun<T>(SqliteConnection connection, SqliteTransaction? transaction, Guid operation, string kind,
+        Func<SqliteDataReader, T> read) where T : class
     {
-        var evidence = new ScheduledProviderEvidence(instance, contracts);
-        return ReadRuns(database, "scheduled", true, (connection, transaction, reference) => evidence.Read(reference, connection, transaction));
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT payload_json,begin_json,close_json,result_json,status FROM plugin_work_runs JOIN operations USING(operation_id)
+            WHERE operation_id=$0 AND kind=$1;
+            """, operation.ToString("D"), kind);
+        using var row = command.ExecuteReader();
+        return row.Read() ? read(row) : null;
     }
 
-    internal static void VisitManual(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Action<ManualWorkState> visit)
-    {
-        foreach (var state in ReadRuns(database, "manual", false,
-            (connection, transaction, reference) => ManualWorkRows.Read(instance, contracts, connection, transaction, reference)))
-            visit(state);
-    }
-
-    internal static void VisitScheduled(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, Action<ScheduledProviderState> visit)
-    {
-        var evidence = new ScheduledProviderEvidence(instance, contracts);
-        foreach (var state in ReadRuns(database, "scheduled", false, (connection, transaction, reference) => evidence.Read(reference, connection, transaction)))
-            visit(state);
-    }
-
-    private static IReadOnlyList<T> ReadRuns<T>(NexusStateDatabase database, string kind, bool pendingOnly,
-        Func<SqliteConnection, SqliteTransaction, BlobReference, T> decode)
+    private static List<T> ReadRuns<T>(NexusStateDatabase database, string kind, bool pendingOnly, Func<SqliteDataReader, T> read)
     {
         using var connection = database.Open();
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        using var command = DatabaseConnections.Command(connection, transaction,
-            "SELECT relative_path,size_bytes,sha256 FROM plugin_work_runs WHERE kind=$0 " +
-            (pendingOnly ? "AND result_json IS NULL " : "") + "ORDER BY operation_id;", kind);
-        var references = new List<BlobReference>();
-        using (var rows = command.ExecuteReader())
-            while (rows.Read()) references.Add(new(rows.GetString(0), rows.GetInt64(1), rows.GetString(2)));
-        return references.Select(reference => decode(connection, transaction, reference)).ToArray();
+        using var command = DatabaseConnections.Command(connection, null, """
+            SELECT payload_json,begin_json,close_json,result_json,status FROM plugin_work_runs JOIN operations USING(operation_id)
+            WHERE kind=$0 AND ($1=0 OR result_json IS NULL) ORDER BY operation_id;
+            """, kind, pendingOnly);
+        using var row = command.ExecuteReader();
+        var runs = new List<T>();
+        while (row.Read()) runs.Add(read(row));
+        return runs;
     }
 
-    private static string Column(string leaf) => leaf switch
+    private static ManualWorkState Manual(SqliteDataReader row) =>
+        new(Read<ManualWorkDocument>(row, 0) ?? throw ManualUnavailable(), Read<WorkRunBegin>(row, 1), Result(row));
+
+    private static ScheduledProviderState Scheduled(SqliteDataReader row) =>
+        new(Read<ScheduledProviderDocument>(row, 0) ?? throw ScheduledUnavailable(), Read<WorkRunBegin>(row, 1),
+            Read<ScheduledProviderClose>(row, 2), Result(row));
+
+    private static WorkRunResult? Result(SqliteDataReader row)
     {
-        "begin" => "begin_json",
-        "close" => "close_json",
-        "result" => "result_json",
-        _ => throw new ArgumentException("plugin_work_state_invalid", nameof(leaf))
-    };
+        var result = Read<WorkRunResult>(row, 3);
+        if (row.GetString(4) != (result is null ? "accepted" : "completed")) throw new IOException("plugin_work_state_changed");
+        return result;
+    }
+
+    private static T? Read<T>(SqliteDataReader row, int index) =>
+        row.IsDBNull(index) ? default : JsonSerializer.Deserialize<T>(row.GetString(index), RuntimeDocumentFile.Json);
+
+    internal static IOException ManualUnavailable() => new("manual_work_evidence_unbound");
+    internal static IOException ScheduledUnavailable() => new("scheduled_provider_source_unbound");
+}
+
+internal static class WorkCalendar
+{
+    internal static DateOnly Date(DateTimeOffset observedAt, TimeZoneInfo zone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(observedAt, zone).DateTime);
 }

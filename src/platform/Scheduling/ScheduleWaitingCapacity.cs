@@ -49,6 +49,11 @@ internal static class ScheduleWaitingCapacity
         return ids;
     }
 
+    internal static void RequireCapacity(SqliteConnection connection, SqliteTransaction transaction, int additions)
+    {
+        if (CountInside(connection, transaction) + additions > Maximum) throw new IOException("schedule_waiting_capacity");
+    }
+
     internal static void VerifyInventory(SqliteConnection connection, SqliteTransaction transaction)
     {
         if (CountInside(connection, transaction) > Maximum) throw new IOException("schedule_waiting_capacity");

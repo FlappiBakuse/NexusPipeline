@@ -25,7 +25,7 @@ public sealed class NotificationScheduledTests
         var submissionFailure = fixture.SubmissionFailure.Task.IsCompleted ? await fixture.SubmissionFailure.Task : null;
         Assert.Null(submissionFailure is null ? null : submissionFailure.GetType().Name + " " + submissionFailure.StackTrace);
         Assert.Equal("returned", state.Result!.Completion); Assert.Equal(BusinessOutcome.NotApplicable, state.Result.Returned!.Business);
-        Assert.Equal(3, state.Source.Document.PlansRevision); Assert.Equal(2, state.Source.Document.Task.Revision);
+        Assert.Equal(3, state.Source.PlansRevision); Assert.Equal(2, state.Source.Task.Revision);
         Assert.Equal(1, fixture.Effects); Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(0, fixture.ComponentCalls);
         Assert.Equal(savedTask ? 1 : 0, fixture.Base.Count("notification_deliveries"));
         await fixture.Notifications.RunPassAsync(default);
@@ -66,7 +66,7 @@ public sealed class NotificationScheduledTests
         await fixture.Activate(); await fixture.Tick.TickAsync(); await fixture.PumpUntilResult();
         var state = Assert.Single(fixture.States());
         Assert.Equal("unknown", state.Result!.Completion);
-        Assert.Equal(3, state.Source.Document.PlansRevision); Assert.Equal(2, state.Source.Document.Task.Revision);
+        Assert.Equal(3, state.Source.PlansRevision); Assert.Equal(2, state.Source.Task.Revision);
         Assert.Equal(0, fixture.Effects); Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(0, fixture.ComponentCalls);
         Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
         Assert.Equal(0, fixture.Base.Count("plugin_work_runs WHERE kind='scheduled' AND result_json IS NULL"));

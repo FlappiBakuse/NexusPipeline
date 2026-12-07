@@ -9,7 +9,7 @@ namespace NexusPipeline.Platform.Extensions;
 
 [SupportedOSPlatform("windows")]
 internal sealed class InstalledSecretDocuments(InstalledExtensionConsumption consumption, SecretDocumentService service,
-    ExtensionSecretPort secrets, string extensionId, bool allowed, InstalledWorkEffects? effects) : ISecretDocuments
+    ExtensionSecretPort secrets, string extensionId, bool allowed, WorkEffectPort? effects) : ISecretDocuments
 {
     public async ValueTask<DocumentCommit> WriteAsync(Guid operationId, string name, long expectedRevision, ReadOnlyMemory<byte> json,
         IReadOnlyList<DocumentSecretEdit> changes, CancellationToken cancellationToken)

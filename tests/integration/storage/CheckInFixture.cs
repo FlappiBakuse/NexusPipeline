@@ -93,8 +93,8 @@ internal sealed class CheckInFixture : IAsyncDisposable
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         while (true)
         {
-            var values = new List<ScheduledProviderState>(); PluginWorkRuns.VisitScheduled(Catalog.Instance, Catalog.Database, new(), values.Add);
-            var state = values.LastOrDefault(item => item.Source.Document.Task.OwnerTaskId == task);
+            var values = PluginWorkRuns.ScheduledRuns(Catalog.Database, pendingOnly: false);
+            var state = values.LastOrDefault(item => item.Source.Task.OwnerTaskId == task);
             if (state?.Result is not null) { Assert.Equal("returned", state.Result.Completion); return state; }
             await Task.Delay(100, deadline.Token);
         }
@@ -105,8 +105,8 @@ internal sealed class CheckInFixture : IAsyncDisposable
         using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(15));
         while (true)
         {
-            var values = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(Catalog.Instance, Catalog.Database, new(), values.Add);
-            var state = values.LastOrDefault(item => item.Source.Document.Task.TaskId == task);
+            var values = PluginWorkRuns.ManualRuns(Catalog.Database, pendingOnly: false);
+            var state = values.LastOrDefault(item => item.Source.Task.TaskId == task);
             if (state?.Result is not null) { Assert.Equal("returned", state.Result.Completion); return state; }
             await Task.Delay(100, deadline.Token);
         }

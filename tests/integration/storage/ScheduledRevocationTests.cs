@@ -25,7 +25,7 @@ public sealed class ScheduledRevocationTests
         await fixture.Activate(); Assert.NotEqual(activation, fixture.Scope!.ActivationId);
         await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(async () => await fixture.Port!.SubmitAsync(submission, default));
         await fixture.Tick.TickAsync();
-        var replay = Assert.Single(fixture.States()); Assert.Equal(ended.ResultReference, replay.ResultReference);
+        var replay = Assert.Single(fixture.States()); Assert.Equal(ended.Result, replay.Result);
         Assert.Equal(1, fixture.PlannedCalls); Assert.Equal(1, fixture.Effects);
         Assert.Equal(0, fixture.Base.Count("notification_deliveries"));
     }

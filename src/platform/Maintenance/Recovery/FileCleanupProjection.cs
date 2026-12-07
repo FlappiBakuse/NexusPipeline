@@ -70,7 +70,6 @@ internal sealed class FileCleanupProjection(OperationStateStore store, Operation
                 }
                 return true;
             }, false);
-            if (next.Phase is JournalPhase.Committed or JournalPhase.Quarantined) work.ReleaseProtectedEvidence();
             observer?.Reached(CleanupPersistencePoint.OutboxCommitted, plan.JournalId, next.Revision, next.Phase);
             observer?.Reached(CleanupPersistencePoint.SqlProjectionCommitted, plan.JournalId, next.Revision, next.Phase);
         }

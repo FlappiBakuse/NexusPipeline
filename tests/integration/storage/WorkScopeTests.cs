@@ -12,46 +12,10 @@ namespace NexusPipeline.StorageTests;
 [SupportedOSPlatform("windows")]
 public sealed class WorkScopeTests
 {
-    [Fact(DisplayName = "Actual Cleanup Holds Producer Bytes And Remaining File Bytes Until Their Owned Effects Finish")]
-    public async Task HoldsProducerEvidence()
-    {
-        await using var fixture = await WorkCleanupFixture.CreateAsync();
-        var owner = fixture.Original.Package.Catalog;
-        var first = await WorkAdmissionTests.CommitPage(fixture, null, 1);
-        var artifact = Path.Combine(owner.Instance.RuntimeRoot, fixture.Producer.CommitIntent!.Artifact.RelativePath);
-        var producer = Path.Combine(owner.Instance.RuntimeRoot, "journals", fixture.Producer.Plan.JournalId.ToString("D"), "0000000001.json");
-        var previous = Path.Combine(owner.Instance.RuntimeRoot, "journals", first.JournalId.ToString("D"), "0000000001.json");
-        var remaining = Directory.EnumerateFiles(Path.Combine(fixture.Workspace, "before"), "*", SearchOption.AllDirectories).First();
-        var sources = new[] { artifact, producer, previous };
-        var bytes = sources.ToDictionary(path => path, File.ReadAllBytes);
-        var identities = sources.ToDictionary(path => path, PhysicalObjectIdentity.Read);
-        var observer = new BeforeFirstRemoval(() =>
-        {
-            foreach (var path in sources.Append(remaining))
-            {
-                var original = File.ReadAllBytes(path);
-                var locked = Assert.Throws<IOException>(() => File.WriteAllBytes(path, [9, 7, 3]));
-                Assert.Equal(32, locked.HResult & 0xffff);
-                Assert.Equal(original, File.ReadAllBytes(path));
-            }
-        });
-        var result = await fixture.Service().RunPageAsync(Guid.NewGuid(), "local", fixture.Producer.Plan.JournalId,
-            fixture.Producer.PlanReference, first.JournalId, first.Plan, default, observer);
-        Assert.True(observer.Fired);
-        Assert.Equal(JournalPhase.Committed, new OperationRecoveryStore(owner.Database).ReadJournal(result.JournalId).Phase);
-        Assert.False(Directory.Exists(fixture.Workspace));
-        foreach (var path in sources)
-        {
-            Assert.Equal(bytes[path], File.ReadAllBytes(path));
-            using var released = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            Assert.Equal(identities[path], PhysicalObjectIdentity.Read(released.SafeFileHandle));
-        }
-    }
-
-    [Theory(DisplayName = "Protected Evidence Still Rejects Fresh Unknown Journal Entries And Changed Operation Rows")]
+    [Theory(DisplayName = "Cleanup Rejects Unknown Journal Entries And Changed Operation Rows")]
     [InlineData("unknown-sibling")]
     [InlineData("operation-sql")]
-    public async Task RechecksProtectedEvidence(string change)
+    public async Task RechecksCleanupInputs(string change)
     {
         await using var fixture = await WorkCleanupFixture.CreateAsync();
         var owner = fixture.Original.Package.Catalog;
@@ -64,8 +28,6 @@ public sealed class WorkScopeTests
             owner.Contracts, fixture.Original.Roots, owner.Resources, fixture.Original.Activator, root, plan, "local", true, default);
         var accepted = new FileCleanupAcceptance(owner.Instance, owner.Contracts, owner.Database, payloadRoots: fixture.Original.Roots, observer: null)
             .AcceptPrepared(prepared.Identity, prepared, DateTimeOffset.UtcNow);
-        using var protection = prepared.Execution.ProtectEvidence(plan);
-        Assert.NotNull(protection);
         var archive = new FileTreeScanner(SnapshotBudget.Default);
         var before = archive.Capture(fixture.Workspace, default);
         var unknown = Path.Combine(owner.Instance.RuntimeRoot, "journals", fixture.Producer.Plan.JournalId.ToString("D"), "unknown.bin");
@@ -97,15 +59,5 @@ public sealed class WorkScopeTests
         Assert.Equal(steps, effects.Select(item => item.StepId).Order(StringComparer.Ordinal));
         Assert.All(effects, item => Assert.Equal(
             new FileEffect(plan.JournalId, item.StepId, FileEffectAction.RemoveOwned, FileEffectState.Pending, accepted.Plan.Sha256, null), item));
-    }
-
-    private sealed class BeforeFirstRemoval(Action action) : ICleanupPersistenceObserver
-    {
-        internal bool Fired;
-        public void Reached(CleanupPersistencePoint point, Guid journalId, long revision, JournalPhase phase)
-        {
-            if (Fired || point != CleanupPersistencePoint.JournalFlushed || phase != JournalPhase.Applying || revision != 2) return;
-            Fired = true; action();
-        }
     }
 }

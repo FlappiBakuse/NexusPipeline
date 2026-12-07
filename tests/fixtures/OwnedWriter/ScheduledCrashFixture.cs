@@ -67,7 +67,7 @@ internal static class ScheduledCrashFixture
         public async ValueTask<ScheduledWorkResult> ExecutePlannedAsync(ScheduledPlannedInvocation context, CancellationToken cancellationToken)
         {
             if (context.PlansRevision != 3 || context.TaskRevision != 2) throw new IOException("scheduled_crash_revision_unbound");
-            if (new ScheduledProviderPublication(instance, database, new(), lease, resources, clock).ReconcilePendingOwners())
+            if (new ScheduledProviderPublication(instance, database, lease, resources, clock).ReconcilePendingOwners())
                 throw new IOException("live_scheduled_owner_was_closed");
             File.WriteAllText(effect, context.Invocation.OccurrenceId);
             OwnedFixtureEvidence.WriteReport(report, new { status = "callbackRunning", instance,

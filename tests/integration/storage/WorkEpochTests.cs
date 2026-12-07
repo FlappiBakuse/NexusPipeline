@@ -91,8 +91,8 @@ public sealed class WorkEpochTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
-                var state = states.Single(value => value.Source.Document.OperationId == operation);
+                var states = PluginWorkRuns.ManualRuns(catalog.Database, pendingOnly: false);
+                var state = states.Single(value => value.Source.OperationId == operation);
                 if (state.Result is not null) { Assert.Equal("returned", state.Result.Completion); return; }
                 await Task.Delay(20, timeout.Token);
             }

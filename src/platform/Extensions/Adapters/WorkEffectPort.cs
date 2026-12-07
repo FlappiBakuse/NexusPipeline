@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using System.Runtime.Versioning;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Secrets;
@@ -10,8 +12,14 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
 
+internal sealed record WorkEffectKey(string ExtensionId, string Field, string ActivityId, string LocalDate, string Family);
+internal sealed record WorkEffectOwner(Guid OperationId, string ProviderId, Guid TaskId, Guid RunId, Guid AttemptId, Guid SecretId, long SecretRevision);
+internal sealed record WorkEffectClaim(Guid Id, WorkEffectKey Key, Guid? ParentId, string RoleId, string ServerId, WorkEffectOwner Owner);
+internal sealed record WorkEffectCloser(Guid OperationId, Guid RunId, Guid AttemptId);
+internal sealed record WorkClaimOwnership(Guid ClaimId, long Ordinal, WorkEffectOwner Owner, WorkEffectCloser? Closed);
+
 [SupportedOSPlatform("windows")]
-internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateDatabase database, ResourceLeaseManager resources,
+internal sealed class WorkEffectPort(RuntimeInstance instance, NexusStateDatabase database, ResourceLeaseManager resources,
     InstalledExtensionConsumption consumption, PersistentScheduleService scheduling, ExtensionSecretPort secrets,
     SecretFieldService secretStore, string extensionId, bool allowed) : IWorkEffects
 {
@@ -68,11 +76,11 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var claim = database.Write((connection, transaction) =>
         {
             use.RequireCurrent(); lifetime.Token.ThrowIfCancellationRequested();
-            WorkEffectRows.Pin(connection, transaction, extensionId, field, version);
-            var saved = WorkEffectRows.Find(connection, transaction, effectKey, "", "");
+            Pin(connection, transaction, extensionId, field, version);
+            var saved = Find(connection, transaction, effectKey, "", "");
             if (saved is not null) return saved;
             var created = new WorkEffectClaim(Guid.NewGuid(), effectKey, null, "", "", owner);
-            WorkEffectRows.Insert(connection, transaction, created); _ = WorkEffectRows.SetOwner(connection, transaction, created.Id, 1, owner); return created;
+            Insert(connection, transaction, created); _ = SetOwner(connection, transaction, created.Id, 1, owner); return created;
         }, false);
         var activity = ReadActivity(claim, owner, work, use, lifetime.Token);
         use.RequireCurrent(); return Bind(claim, work, key, secretId, status.Revision, activity.State, activity.Epoch, true);
@@ -90,20 +98,20 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var found = database.Write((connection, transaction) =>
         {
             use.RequireCurrent(); lifetime.Token.ThrowIfCancellationRequested();
-            var epoch = WorkEffectRows.RequireOwner(connection, transaction, parent.Claim.Id, parent.Epoch);
+            var epoch = RequireOwner(connection, transaction, parent.Claim.Id, parent.Epoch);
             if (epoch.Closed is not null)
                 throw new UnauthorizedAccessException("work_effect_parent_completed");
-            var saved = WorkEffectRows.Find(connection, transaction, parent.Claim.Key, roleId, serverId);
+            var saved = Find(connection, transaction, parent.Claim.Key, roleId, serverId);
             if (saved is not null)
             {
-                if (saved.ParentId != parent.Claim.Id) throw WorkEffectRows.Invalid();
+                if (saved.ParentId != parent.Claim.Id) throw Invalid();
                 return (Claim: saved, Persisted: true);
             }
             var created = new WorkEffectClaim(Guid.NewGuid(), parent.Claim.Key, parent.Claim.Id, roleId, serverId,
                 Owner(work, parent.SecretId, parent.SecretRevision));
             if (parent.State == WorkEffectState.Unknown) return (Claim: created, Persisted: false);
             if (epoch.Owner.OperationId != work.OperationId) throw new UnauthorizedAccessException("work_effect_epoch_unbound");
-            WorkEffectRows.Insert(connection, transaction, created); return (Claim: created, Persisted: true);
+            Insert(connection, transaction, created); return (Claim: created, Persisted: true);
         }, false);
         var claim = found.Claim;
         var state = found.Persisted ? State(claim, work, lifetime.Token) : WorkEffectState.Unknown;
@@ -129,36 +137,35 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         {
             use.RequireCurrent(); lifetime.Token.ThrowIfCancellationRequested();
             var rootId = binding.Claim.ParentId ?? binding.Claim.Id;
-            var epoch = WorkEffectRows.RequireOwner(connection, transaction, rootId, binding.Epoch);
+            var epoch = RequireOwner(connection, transaction, rootId, binding.Epoch);
             var claim = binding.Claim;
             if (binding.IsPersisted)
-            { if (WorkEffectRows.Require(connection, transaction, claim.Id) != claim) throw WorkEffectRows.Invalid(); }
+            { if (Require(connection, transaction, claim.Id) != claim) throw Invalid(); }
             else
             {
                 if (kind != "confirmed" || epoch.Closed is not null) throw new UnauthorizedAccessException("work_effect_confirmation_unbound");
-                var existing = WorkEffectRows.Find(connection, transaction, claim.Key, claim.RoleId, claim.ServerId);
+                var existing = Find(connection, transaction, claim.Key, claim.RoleId, claim.ServerId);
                 if (existing is not null)
                 {
-                    if (existing.ParentId == claim.ParentId && WorkEffectRows.State(connection, transaction, existing.Id) == "confirmed") return false;
+                    if (existing.ParentId == claim.ParentId && State(connection, transaction, existing.Id) == "confirmed") return false;
                     throw new IOException("work_effect_role_changed");
                 }
-                WorkEffectRows.Insert(connection, transaction, claim);
+                Insert(connection, transaction, claim);
             }
-            var state = WorkEffectRows.State(connection, transaction, claim.Id);
+            var state = State(connection, transaction, claim.Id);
             if (kind == "submitted" && (epoch.Closed is not null || epoch.Owner.OperationId != work.OperationId || state != "acquired" || !Owns(claim, work)))
                 throw new UnauthorizedAccessException("work_effect_submission_forbidden");
             if (complete)
             {
                 if (epoch.Closed is not null) return false;
-                var children = WorkEffectRows.Children(connection, transaction, claim.Id);
-                if (children.Count == 0 || children.Any(id => WorkEffectRows.State(connection, transaction, id) != "confirmed"))
+                if (!RolesConfirmed(connection, transaction, claim.Id))
                     throw new IOException("work_effect_roles_unconfirmed");
-                if (state != "confirmed") WorkEffectRows.SetState(connection, transaction, claim.Id, kind, evidence);
-                WorkEffectRows.CloseOwner(connection, transaction, epoch, new(work.OperationId, work.FrozenInvocation.RunId, work.FrozenInvocation.AttemptId)); return true;
+                if (state != "confirmed") SetState(connection, transaction, claim.Id, kind, evidence);
+                CloseOwner(connection, transaction, epoch, new(work.OperationId, work.FrozenInvocation.RunId, work.FrozenInvocation.AttemptId)); return true;
             }
             if (state == "confirmed") return false;
             if (epoch.Closed is not null) throw new UnauthorizedAccessException("work_effect_parent_completed");
-            WorkEffectRows.SetState(connection, transaction, claim.Id, kind, evidence); return true;
+            SetState(connection, transaction, claim.Id, kind, evidence); return true;
         }, false);
         use.RequireCurrent();
     }
@@ -166,7 +173,7 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
     private WorkEffectState State(WorkEffectClaim claim, IInstalledWork work, CancellationToken cancellation)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        var state = WorkEffectRows.State(connection, null, claim.Id);
+        var state = State(connection, null, claim.Id);
         var owner = claim.Owner;
         var stopped = scheduling.ObserveEffectOwner(extensionId, owner.ProviderId, owner.TaskId, owner.OperationId, owner.RunId, owner.AttemptId, work, cancellation);
         if (state == "confirmed") return WorkEffectState.Confirmed;
@@ -178,7 +185,7 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         InstalledExtensionConsumption.Use use, CancellationToken cancellation)
     {
         WorkClaimOwnership epoch;
-        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true)) epoch = WorkEffectRows.ReadOwner(connection, null, claim.Id);
+        using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true)) epoch = ReadOwner(connection, null, claim.Id);
         if (epoch.Closed?.OperationId == work.OperationId) return (epoch.Ordinal, WorkEffectState.Confirmed);
         if (epoch.Closed is null && epoch.Owner.OperationId == work.OperationId) return (epoch.Ordinal, WorkEffectState.New);
         var operation = epoch.Closed?.OperationId ?? epoch.Owner.OperationId;
@@ -189,8 +196,8 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         var next = database.Write((connection, transaction) =>
         {
             use.RequireCurrent(); cancellation.ThrowIfCancellationRequested();
-            if (WorkEffectRows.ReadOwner(connection, transaction, claim.Id) != epoch) throw new IOException("work_effect_epoch_changed");
-            return WorkEffectRows.SetOwner(connection, transaction, claim.Id, epoch.Ordinal + 1, owner);
+            if (ReadOwner(connection, transaction, claim.Id) != epoch) throw new IOException("work_effect_epoch_changed");
+            return SetOwner(connection, transaction, claim.Id, epoch.Ordinal + 1, owner);
         }, false);
         return (next.Ordinal, WorkEffectState.New);
     }
@@ -247,4 +254,100 @@ internal sealed class InstalledWorkEffects(RuntimeInstance instance, NexusStateD
         if (value is null || value.Length > max || !empty && value.Length == 0 || value.Any(c => c is not (>= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '-' or '_' or '.' or ':')))
             throw new ArgumentException("work_effect_identifier_invalid");
     }
+
+    private static void Pin(SqliteConnection connection, SqliteTransaction transaction, string extensionId, string field, string version)
+    {
+        var key = $"identity/{extensionId}/{field}";
+        DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO plugin_work_runs(run_key,kind,extension_id,payload_json) VALUES($0,'identity',$1,$2)
+            ON CONFLICT(run_key) DO NOTHING;
+            """, key, extensionId, Encode(version));
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT payload_json FROM plugin_work_runs WHERE run_key=$0;", key);
+        if (!Equals(command.ExecuteScalar(), Encode(version))) throw new IOException("work_identity_migration_required");
+    }
+
+    private static WorkEffectClaim? Find(SqliteConnection connection, SqliteTransaction? transaction, WorkEffectKey key, string roleId, string serverId)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT payload_json FROM plugin_work_runs WHERE effect_key=$0;", EffectKey(key, roleId, serverId));
+        return command.ExecuteScalar() is string json ? Decode<WorkEffectClaim>(json) : null;
+    }
+
+    private static WorkEffectClaim Require(SqliteConnection connection, SqliteTransaction? transaction, Guid id)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT payload_json FROM plugin_work_runs WHERE run_key=$0 AND kind='effect';", RunKey(id));
+        return command.ExecuteScalar() is string json ? Decode<WorkEffectClaim>(json) : throw Invalid();
+    }
+
+    private static void Insert(SqliteConnection connection, SqliteTransaction transaction, WorkEffectClaim claim)
+    {
+        DatabaseConnections.Execute(connection, transaction, """
+            INSERT INTO plugin_work_runs(run_key,kind,extension_id,payload_json,effect_key,parent_key,effect_status)
+            VALUES($0,'effect',$1,$2,$3,$4,'acquired');
+            """, RunKey(claim.Id), claim.Key.ExtensionId, Encode(claim), EffectKey(claim.Key, claim.RoleId, claim.ServerId),
+            claim.ParentId is { } parent ? RunKey(parent) : null);
+    }
+
+    private static string State(SqliteConnection connection, SqliteTransaction? transaction, Guid id)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT effect_status FROM plugin_work_runs WHERE run_key=$0;", RunKey(id));
+        return command.ExecuteScalar() as string ?? throw Invalid();
+    }
+
+    private static void SetState(SqliteConnection connection, SqliteTransaction transaction, Guid id, string state, string? evidence) =>
+        DatabaseConnections.Execute(connection, transaction,
+            "UPDATE plugin_work_runs SET effect_status=$0,evidence_code=$1 WHERE run_key=$2 AND kind='effect';", state, evidence, RunKey(id));
+
+    private static bool RolesConfirmed(SqliteConnection connection, SqliteTransaction transaction, Guid id)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction, """
+            SELECT count(*) BETWEEN 1 AND 1024 AND min(effect_status='confirmed')
+            FROM plugin_work_runs WHERE parent_key=$0;
+            """, RunKey(id));
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static WorkClaimOwnership ReadOwner(SqliteConnection connection, SqliteTransaction? transaction, Guid claim)
+    {
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT owner_json FROM plugin_work_runs WHERE run_key=$0 AND kind='effect';", RunKey(claim));
+        return command.ExecuteScalar() is string json ? Decode<WorkClaimOwnership>(json) : throw Invalid();
+    }
+
+    private static WorkClaimOwnership SetOwner(SqliteConnection connection, SqliteTransaction transaction, Guid claim,
+        long ordinal, WorkEffectOwner owner)
+    {
+        if (ordinal is < 1 or > 4096) throw new IOException("work_effect_owner_limit");
+        var saved = new WorkClaimOwnership(claim, ordinal, owner, null);
+        WriteOwner(connection, transaction, saved);
+        return saved;
+    }
+
+    private static WorkClaimOwnership RequireOwner(SqliteConnection connection, SqliteTransaction? transaction, Guid root, long ordinal)
+    {
+        var actual = ReadOwner(connection, transaction, root);
+        if (actual.Ordinal != ordinal) throw new UnauthorizedAccessException("work_effect_owner_changed");
+        return actual;
+    }
+
+    private static void CloseOwner(SqliteConnection connection, SqliteTransaction transaction, WorkClaimOwnership owner, WorkEffectCloser closer)
+    {
+        if (owner.Closed is null) WriteOwner(connection, transaction, owner with { Closed = closer });
+    }
+
+    private static void WriteOwner(SqliteConnection connection, SqliteTransaction transaction, WorkClaimOwnership owner)
+    {
+        if (DatabaseConnections.Execute(connection, transaction,
+            "UPDATE plugin_work_runs SET owner_json=$0 WHERE run_key=$1 AND kind='effect';", Encode(owner), RunKey(owner.ClaimId)) != 1)
+            throw Invalid();
+    }
+
+    private static string RunKey(Guid id) => $"effect/{id:D}";
+    private static string EffectKey(WorkEffectKey key, string roleId, string serverId) => Encode(new { key, roleId, serverId });
+    private static string Encode<T>(T value) => PluginWorkRuns.Encode(value);
+    private static T Decode<T>(string json) where T : class => JsonSerializer.Deserialize<T>(json, RuntimeDocumentFile.Json) ?? throw Invalid();
+    internal static IOException Invalid() => new("work_effect_facts_unverified");
 }

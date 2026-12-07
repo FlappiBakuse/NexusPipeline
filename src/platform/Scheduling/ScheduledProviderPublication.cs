@@ -1,229 +1,202 @@
+using System.Globalization;
 using System.Runtime.Versioning;
 using Microsoft.Data.Sqlite;
 using NexusPipeline.Core.Execution;
 using NexusPipeline.Core.Maintenance;
+using NexusPipeline.Core.Operations;
 using NexusPipeline.Core.Scheduling;
-using NexusPipeline.Platform.Serialization;
-using NexusPipeline.Platform.Storage.Sqlite;
+using NexusPipeline.Platform.Processes;
 using NexusPipeline.Platform.Storage;
+using NexusPipeline.Platform.Storage.Sqlite;
 
 namespace NexusPipeline.Platform.Scheduling;
 
+internal sealed record ScheduledProviderDocument(Guid OperationId, DateTimeOffset ObservedAtUtc, long PlansRevision, string ExtensionId, string ProviderId,
+    FrozenScheduledInvocation Invocation, WorkTaskPlan Task, JournalWriter Creator, Guid OwnerGeneration,
+    DateOnly HostLocalDate, string HostTimeZoneId)
+{
+    internal Guid OwnerTaskId => Task.OwnerTaskId ?? Task.TaskId;
+}
+
+internal sealed record ScheduledProviderClose(string ReasonCode);
+internal sealed record ScheduledProviderState(ScheduledProviderDocument Source, WorkRunBegin? Begin,
+    ScheduledProviderClose? Close, WorkRunResult? Result);
+
 [SupportedOSPlatform("windows")]
-internal sealed class ScheduledProviderPublication(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts,
+internal sealed class ScheduledProviderPublication(RuntimeInstance instance, NexusStateDatabase database,
     InstanceLease lease, ResourceLeaseManager resources, TimeProvider clock)
 {
     internal AcceptedProviderInvocation? Accept(ObservedWorkPlans plans, ScheduledProviderOccurrence occurrence,
-        ExecutionTimeBudget counter, DateTimeOffset expectedMinuteObservation, CancellationToken stopping, ObservedManualTask? manual)
+        ExecutionTimeBudget budget, DateTimeOffset observedAt, CancellationToken stopping, ObservedManualTask? manual)
     {
-        Require(); stopping.ThrowIfCancellationRequested();
+        lease.VerifyHeld(instance);
+        stopping.ThrowIfCancellationRequested();
+        var entry = plans.Entry;
         if (occurrence.Task.OwnerTaskId is not null)
         {
-            if (manual is null || !ReferenceEquals(manual.Entry, plans.Entry)) throw ScheduledProviderCodec.Invalid();
+            if (manual is null || !ReferenceEquals(manual.Entry, entry)) throw PluginWorkRuns.ScheduledUnavailable();
             ManualWorkPolicy.RequirePlan(manual.Task, occurrence.Task);
         }
-        else if (manual is not null || plans.Entry.SupportsManual) throw ScheduledProviderCodec.Invalid();
+        else if (manual is not null || entry.SupportsManual) throw PluginWorkRuns.ScheduledUnavailable();
+
         var operation = occurrence.Invocation.OccurrenceId;
-        var admission = resources.TryAcquire(operation, AcceptedProviderInvocation.Claims(plans.Entry.ExtensionId));
-        using var root = admission.Lease ?? throw new ScheduleResourceUnavailable(admission);
+        var claim = resources.TryAcquire(operation, AcceptedProviderInvocation.Claims(entry.ExtensionId));
+        using var root = claim.Lease ?? throw new ScheduleResourceUnavailable(claim);
         return lease.PublishExecution(() =>
         {
             var now = clock.GetUtcNow();
             if (now.Offset != TimeSpan.Zero || now.ToUnixTimeSeconds() / 60 != occurrence.TriggerUtcMinute ||
-                counter.Read().IsExhausted) return null;
-            plans.Entry.Use(() => true);
-            using (var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true))
-            using (var transaction = DatabaseConnections.BeginRead(connection))
-            {
-                if (ScheduledProviderRows.Find(connection, transaction, operation) is { } prior)
-                {
-                    _ = new ScheduledProviderEvidence(instance, contracts).Read(prior, connection, transaction);
-                    return null;
-                }
-                using var occupied = DatabaseConnections.Command(connection, transaction,
-                    "SELECT 1 FROM main.operations WHERE operation_id=$0;", operation.ToString("D"));
-                if (occupied.ExecuteScalar() is not null) throw ScheduledProviderCodec.Invalid();
-            }
-            var codec = new ScheduledProviderCodec(instance, contracts);
-            var savedPlans = codec.Persist(plans.Plans);
-            var document = new ScheduledProviderDocument("nexus.schedule.provider-occurrence", 1, instance.InstanceId, operation,
-                ScheduleMinuteCodec.OperationId(instance.InstanceId, occurrence.TriggerUtcMinute), occurrence.TriggerUtcMinute,
-                expectedMinuteObservation, plans.Entry.ExtensionId, plans.Entry.ProviderId, plans.Entry.ActivationId,
-                lease.StartupGeneration, savedPlans, plans.Plans.Revision, occurrence.Invocation, occurrence.Task,
-                occurrence.LocalDate, JournalWriterRegistration.CurrentWriter, WorkCalendar.Date(expectedMinuteObservation, clock.LocalTimeZone),
-                clock.LocalTimeZone.Id, counter.Read().ConsumedMilliseconds, manual?.Task);
-            codec.Require(document);
-            var source = new ScheduledProviderSnapshot(document, codec.Persist(document));
-            var accepted = AcceptedProviderInvocation.Accept(this, root, resources, source, plans.Entry, counter);
+                budget.Read().IsExhausted) return null;
+            var source = new ScheduledProviderDocument(operation, observedAt, plans.Plans.Revision, entry.ExtensionId, entry.ProviderId, occurrence.Invocation,
+                occurrence.Task, JournalWriterRegistration.CurrentWriter, lease.StartupGeneration,
+                WorkCalendar.Date(observedAt, clock.LocalTimeZone), clock.LocalTimeZone.Id);
+            var minuteId = ScheduleMinuteCodec.OperationId(instance.InstanceId, occurrence.TriggerUtcMinute);
+            var accepted = AcceptedProviderInvocation.Accept(this, root, resources, source, entry, budget);
             try
             {
-                database.Write((connection, transaction) =>
+                var inserted = database.Write((connection, transaction) =>
                 {
-                    stopping.ThrowIfCancellationRequested(); plans.Entry.Use(() => true);
-                    if (clock.GetUtcNow().ToUnixTimeSeconds() / 60 != occurrence.TriggerUtcMinute || counter.Read().IsExhausted)
+                    stopping.ThrowIfCancellationRequested();
+                    entry.Use(() => true);
+                    if (clock.GetUtcNow().ToUnixTimeSeconds() / 60 != occurrence.TriggerUtcMinute || budget.Read().IsExhausted)
                         throw new IOException("scheduled_provider_minute_elapsed");
-                    ScheduledProviderRows.RequireCapacity(connection, transaction, 1);
-                    ScheduledProviderRows.InsertInside(connection, transaction, source, now);
+                    if (PluginWorkRuns.ReadScheduled(connection, transaction, operation) is not null) return false;
+                    var minute = ScheduleMinuteRows.ReadMinute(connection, transaction, minuteId, instance.InstanceId);
+                    if (minute?.ObservedAtUtc != observedAt || minute?.Scan.HighestUtcMinute != occurrence.TriggerUtcMinute)
+                        throw PluginWorkRuns.ScheduledUnavailable();
+                    ScheduleWaitingCapacity.RequireCapacity(connection, transaction, 1);
+                    var json = PluginWorkRuns.Encode(source);
+                    if (!OperationRows.Accept(connection, transaction,
+                        new(operation, "host:scheduled-provider", PluginWorkRuns.Digest(json), "schedule.provider-invoke"), now).IsNew)
+                        throw new OperationConflictException();
+                    DatabaseConnections.Execute(connection, transaction, """
+                        INSERT INTO plugin_work_runs(run_key,kind,operation_id,minute_id,extension_id,provider_id,task_id,owner_task_id,
+                            local_date,local_minute,payload_json)
+                        VALUES($0,'scheduled',$0,$1,$2,$3,$4,$5,$6,$7,$8);
+                        """, operation, minuteId, entry.ExtensionId, entry.ProviderId, occurrence.Task.TaskId, source.OwnerTaskId,
+                        occurrence.LocalDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), occurrence.Task.LocalMinute, json);
                     return true;
                 }, false);
-                return accepted;
+                if (inserted) return accepted;
             }
-            catch { accepted.Activity.Dispose(); accepted.Cancellation.Dispose(); throw; }
+            catch
+            {
+                accepted.Activity.Dispose();
+                accepted.Cancellation.Dispose();
+                throw;
+            }
+            accepted.Activity.Dispose();
+            accepted.Cancellation.Dispose();
+            return null;
         });
     }
 
     internal bool ReconcilePendingOwners()
     {
-        Require();
-        return Reconcile(PluginWorkRuns.PendingScheduled(instance, database, contracts));
-    }
-
-    private bool Reconcile(IReadOnlyList<ScheduledProviderState> pending)
-    {
-        var known = true;
-        foreach (var before in pending)
+        lease.VerifyHeld(instance);
+        var verified = true;
+        foreach (var state in PluginWorkRuns.ScheduledRuns(database, pendingOnly: true))
         {
-            if (NexusPipeline.Platform.Processes.WriterStopEvidence.ObserveProcess(before.Source.Document.Creator.Process) != WriterState.Stopped)
-            { known = false; continue; }
+            var creator = state.Source.Creator.Process;
+            if (WriterStopEvidence.ObserveProcess(creator) != WriterState.Stopped)
+            {
+                verified = false;
+                continue;
+            }
             using var root = resources.TryAcquire(Guid.NewGuid(), [new("scheduling:state", ResourceClaimMode.Mutation)]).Lease ??
                 throw new IOException("schedule_admission_blocked");
-            lease.PublishExecution(() =>
+            lease.PublishExecution(() => database.Write((connection, transaction) =>
             {
-                if (NexusPipeline.Platform.Processes.WriterStopEvidence.ObserveProcess(before.Source.Document.Creator.Process) != WriterState.Stopped)
+                if (WriterStopEvidence.ObserveProcess(creator) != WriterState.Stopped)
                     throw new IOException("scheduled_provider_owner_unconfirmed");
-                using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-                using var transaction = DatabaseConnections.BeginRead(connection);
-                var current = new ScheduledProviderEvidence(instance, contracts).Read(before.Source.Reference, connection, transaction);
-                transaction.Commit();
-                if (current.Result is not null) return;
-                var codec = new ScheduledProviderCodec(instance, contracts);
-                var close = current.Close ?? new ScheduledProviderClose("nexus.schedule.provider-close", 1,
-                    current.Source.Reference, "scheduled_provider_owner_lost");
-                var closeRef = current.CloseReference ?? codec.Persist(close);
-                var observed = clock.GetUtcNow();
-                var result = new ScheduledProviderResult("nexus.schedule.provider-result", 1, current.Source.Reference,
-                    current.BeginReference, current.Begin is null ? "notStarted" : "unknown", null, null, observed,
-                    observed < current.Source.Document.ObservedAtUtc || current.Begin is not null && observed < current.Begin.ObservedAtUtc, close.ReasonCode);
-                ScheduledProviderEvidence.Require(current.Source, current.BeginReference, current.Begin, close, result);
-                var resultRef = codec.Persist(result);
-                database.Write((write, update) =>
-                {
-                    ScheduledProviderRows.RequireSaved(write, update, current.Source);
-                    if (ScheduledProviderRows.Leaf(write, update, current.Source.Document.OperationId, "begin") != current.BeginReference ||
-                        ScheduledProviderRows.Leaf(write, update, current.Source.Document.OperationId, "close") != current.CloseReference ||
-                        ScheduledProviderRows.Leaf(write, update, current.Source.Document.OperationId, "result") is not null)
-                        throw ScheduledProviderCodec.Invalid();
-                    ScheduledProviderRows.AppendLeafInside(write, update, current.Source, "close", closeRef);
-                    ScheduledProviderRows.AppendLeafInside(write, update, current.Source, "result", resultRef);
-                    return true;
-                }, false);
-            });
+                var current = PluginWorkRuns.ReadScheduled(connection, transaction, state.Source.OperationId) ?? throw PluginWorkRuns.ScheduledUnavailable();
+                if (current.Result is not null) return current;
+                var close = current.Close ?? new ScheduledProviderClose("scheduled_provider_owner_lost");
+                CloseInside(connection, transaction, current.Source.OperationId, close);
+                return CompleteInside(connection, transaction, current with { Close = close }, null, null);
+            }, false));
         }
-        return known;
+        return verified;
     }
 
     internal ScheduledProviderState Read(AcceptedProviderInvocation invocation)
     {
-        Require();
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var state = new ScheduledProviderEvidence(instance, contracts).Read(invocation.Source.Reference, connection, transaction);
-        if (state.Source.Document.Creator != JournalWriterRegistration.CurrentWriter ||
-            state.Source.Document.OwnerGeneration != lease.StartupGeneration) throw ScheduledProviderCodec.Invalid();
-        return state;
+        using var connection = database.Open();
+        return ReadInside(invocation, connection, null);
     }
 
-    internal void RequireOpen(AcceptedProviderInvocation invocation, SqliteConnection connection,
-        SqliteTransaction transaction, bool requireBegin)
+    internal void RequireOpen(AcceptedProviderInvocation invocation, SqliteConnection connection, SqliteTransaction transaction)
     {
-        Require();
         invocation.Use(this, () => true);
-        ScheduledProviderRows.RequireOpen(connection, transaction, invocation.Source, requireBegin);
+        var state = ReadInside(invocation, connection, transaction);
+        if (state.Close is not null || state.Result is not null || state.Begin is null)
+            throw new IOException("scheduled_provider_dispatch_closed");
     }
 
-    internal void Begin(AcceptedProviderInvocation invocation) => Publish(invocation, () =>
+    internal void Begin(AcceptedProviderInvocation invocation) => Publish(invocation, (connection, transaction) =>
     {
         invocation.Use(this, () => true);
-        var state = Read(invocation);
-        if (state.Begin is not null) throw new IOException("scheduled_provider_already_dispatched");
-        var observed = clock.GetUtcNow();
-        if (observed < invocation.Source.Document.ObservedAtUtc) throw new IOException("scheduled_provider_clock_regressed");
-        var document = new ScheduledProviderBegin("nexus.schedule.provider-begin", 1, invocation.Source.Reference,
-            observed, invocation.Budget.Read().ConsumedMilliseconds);
-        var reference = new ScheduledProviderCodec(instance, contracts).Persist(document);
-        database.Write((connection, transaction) =>
-        {
-            RequireOpen(invocation, connection, transaction, requireBegin: false);
-            ScheduledProviderRows.AppendLeafInside(connection, transaction, invocation.Source, "begin", reference);
-            return true;
-        }, false);
+        var now = clock.GetUtcNow();
+        if (now < invocation.Source.ObservedAtUtc) throw new IOException("scheduled_provider_clock_regressed");
+        var begin = new WorkRunBegin(now, invocation.Budget.Read().ConsumedMilliseconds);
+        if (DatabaseConnections.Execute(connection, transaction, """
+            UPDATE plugin_work_runs SET begin_json=$0 WHERE operation_id=$1 AND kind='scheduled'
+              AND begin_json IS NULL AND close_json IS NULL AND result_json IS NULL;
+            """, PluginWorkRuns.Encode(begin), invocation.Source.OperationId) != 1)
+            throw new IOException("scheduled_provider_dispatch_closed");
         return true;
     });
 
-    internal void Close(AcceptedProviderInvocation invocation, string reason) => Publish(invocation, () =>
-    {
-        var state = Read(invocation);
-        if (state.Result is not null || state.Close is not null) return true;
-        var close = new ScheduledProviderClose("nexus.schedule.provider-close", 1, invocation.Source.Reference, reason);
-        ScheduledProviderEvidence.Require(invocation.Source, state.BeginReference, state.Begin, close, null);
-        var reference = new ScheduledProviderCodec(instance, contracts).Persist(close);
-        database.Write((connection, transaction) =>
-        {
-            ScheduledProviderRows.AppendLeafInside(connection, transaction, invocation.Source, "close", reference); return true;
-        }, false);
-        return true;
-    });
+    internal void Close(AcceptedProviderInvocation invocation, string reason) => Publish(invocation, (connection, transaction) =>
+        CloseInside(connection, transaction, invocation.Source.OperationId, new(reason)));
 
     internal ScheduledProviderState Complete(AcceptedProviderInvocation invocation, ScheduledBusinessResult? returned) =>
-        Publish(invocation, () =>
+        Publish(invocation, (connection, transaction) =>
         {
-            var state = Read(invocation);
+            var state = ReadInside(invocation, connection, transaction);
             if (state.Result is not null) return state;
             if (state.Close is null && returned is not null)
             {
                 try { invocation.Use(this, () => true); }
-                catch (IOException)
-                { returned = null; }
-                catch (InvalidOperationException)
-                { returned = null; }
+                catch (Exception error) when (error is IOException or InvalidOperationException) { returned = null; }
             }
-            else returned = null;
-            var completion = state.Begin is null ? "notStarted" : returned is null ? "unknown" : "returned";
-            if (completion == "notStarted" && state.Close is null) throw ScheduledProviderCodec.Invalid();
-            var observed = clock.GetUtcNow();
-            var result = new ScheduledProviderResult("nexus.schedule.provider-result", 1, invocation.Source.Reference,
-                state.BeginReference, completion, returned, invocation.Budget.Read().ConsumedMilliseconds, observed,
-                observed < invocation.Source.Document.ObservedAtUtc || state.Begin is not null && observed < state.Begin.ObservedAtUtc,
-                returned?.ReasonCode ?? state.Close?.ReasonCode ?? "scheduled_provider_callback_unverified");
-            ScheduledProviderEvidence.Require(invocation.Source, state.BeginReference, state.Begin, state.Close, result);
-            var reference = new ScheduledProviderCodec(instance, contracts).Persist(result);
-            database.Write((connection, transaction) =>
-            {
-                ScheduledProviderRows.RequireSaved(connection, transaction, invocation.Source);
-                if (ScheduledProviderRows.Leaf(connection, transaction, invocation.Source.Document.OperationId, "close") != state.CloseReference)
-                    throw ScheduledProviderCodec.Invalid();
-                ScheduledProviderRows.AppendLeafInside(connection, transaction, invocation.Source, "result", reference);
-                return true;
-            }, false);
-            return Read(invocation);
+            return CompleteInside(connection, transaction, state, returned, invocation.Budget.Read().ConsumedMilliseconds);
         });
-    private T Publish<T>(AcceptedProviderInvocation invocation, Func<T> effect)
+
+    private ScheduledProviderState CompleteInside(SqliteConnection connection, SqliteTransaction transaction, ScheduledProviderState state,
+        ScheduledBusinessResult? returned, long? consumed)
     {
-        Require();
-        NexusPipeline.Core.Maintenance.ResourceClaim[] claims =
-            [new("scheduling:state", NexusPipeline.Core.Maintenance.ResourceClaimMode.Mutation),
-                new("extension:" + invocation.Entry.ExtensionId, NexusPipeline.Core.Maintenance.ResourceClaimMode.Reference)];
-        using var root = resources.TryContinueRun(invocation.Activity, invocation.Source.Document.OperationId, claims).Lease ??
-            throw new IOException("schedule_admission_blocked");
-        using var held = root.Borrow(resources, invocation.Source.Document.OperationId, claims);
-        return held.Use(() => lease.PublishExecution(effect));
+        var now = clock.GetUtcNow();
+        var regressed = now < state.Source.ObservedAtUtc || now < state.Begin?.ObservedAtUtc;
+        if (state.Begin is null || state.Close is not null || regressed) returned = null;
+        var completion = state.Begin is null ? "notStarted" : returned is null ? "unknown" : "returned";
+        var result = new WorkRunResult(completion, returned, consumed, now, regressed,
+            returned?.ReasonCode ?? state.Close?.ReasonCode ?? "scheduled_provider_callback_unverified");
+        PluginWorkRuns.Complete(connection, transaction, state.Source.OperationId, PluginWorkRuns.Encode(result));
+        return state with { Result = result };
     }
 
-    private void Require()
+    private static int CloseInside(SqliteConnection connection, SqliteTransaction transaction, Guid operation, ScheduledProviderClose close) =>
+        DatabaseConnections.Execute(connection, transaction, """
+            UPDATE plugin_work_runs SET close_json=$0 WHERE operation_id=$1 AND kind='scheduled'
+              AND close_json IS NULL AND result_json IS NULL;
+            """, PluginWorkRuns.Encode(close), operation);
+
+    private ScheduledProviderState ReadInside(AcceptedProviderInvocation invocation, SqliteConnection connection, SqliteTransaction? transaction)
     {
         lease.VerifyHeld(instance);
-        if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
-            !StringComparer.OrdinalIgnoreCase.Equals(database.DatabasePath, DatabaseLayout.RuntimePath(instance)))
-            throw ScheduledProviderCodec.Invalid();
+        var state = PluginWorkRuns.ReadScheduled(connection, transaction, invocation.Source.OperationId) ?? throw PluginWorkRuns.ScheduledUnavailable();
+        if (state.Source.Creator != JournalWriterRegistration.CurrentWriter || state.Source.OwnerGeneration != lease.StartupGeneration)
+            throw PluginWorkRuns.ScheduledUnavailable();
+        return state;
+    }
+
+    private T Publish<T>(AcceptedProviderInvocation invocation, Func<SqliteConnection, SqliteTransaction, T> effect)
+    {
+        lease.VerifyHeld(instance);
+        using var root = resources.TryContinueRun(invocation.Activity, invocation.Source.OperationId,
+            [new("scheduling:state", ResourceClaimMode.Mutation), new("extension:" + invocation.Entry.ExtensionId, ResourceClaimMode.Reference)]).Lease ??
+            throw new IOException("schedule_admission_blocked");
+        return lease.PublishExecution(() => database.Write(effect, false));
     }
 }

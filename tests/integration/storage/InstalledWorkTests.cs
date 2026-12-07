@@ -145,14 +145,14 @@ public sealed class InstalledWorkTests
             await WaitFileAsync(enteredPath);
             using var entered = JsonDocument.Parse(await File.ReadAllBytesAsync(enteredPath));
             var state = ReadState(installed);
-            Assert.Equal(operation, state.Source.Document.OperationId);
-            Assert.Equal(clientId, state.Source.Document.ClientId);
-            Assert.Equal(taskId, state.Source.Document.Task.TaskId); Assert.Empty(state.Source.Document.Task.ScheduledTaskIds);
+            Assert.Equal(operation, state.Source.OperationId);
+            Assert.Equal(clientId, state.Source.ClientId);
+            Assert.Equal(taskId, state.Source.Task.TaskId); Assert.Empty(state.Source.Task.ScheduledTaskIds);
             Assert.Equal(receipt.RootElement.GetProperty("RunId").GetGuid(), entered.RootElement.GetProperty("RunId").GetGuid());
-            Assert.Equal(state.Source.Document.Invocation.AttemptId, entered.RootElement.GetProperty("AttemptId").GetGuid());
+            Assert.Equal(state.Source.Invocation.AttemptId, entered.RootElement.GetProperty("AttemptId").GetGuid());
             Assert.Equal(taskId, entered.RootElement.GetProperty("TaskId").GetGuid());
-            Assert.Equal(state.Source.Document.LocalDate.ToString("yyyy-MM-dd"), entered.RootElement.GetProperty("LocalDate").GetString());
-            Assert.Equal(state.Source.Document.LocalTimeZoneId, entered.RootElement.GetProperty("TimeZoneId").GetString());
+            Assert.Equal(state.Source.LocalDate.ToString("yyyy-MM-dd"), entered.RootElement.GetProperty("LocalDate").GetString());
+            Assert.Equal(state.Source.LocalTimeZoneId, entered.RootElement.GetProperty("TimeZoneId").GetString());
             Assert.NotEqual("2099-01-01", entered.RootElement.GetProperty("LocalDate").GetString());
             Assert.Equal(7, entered.RootElement.GetProperty("TaskRevision").GetInt64());
             if (hold)
@@ -177,13 +177,13 @@ public sealed class InstalledWorkTests
             Assert.Equal(taskId, taskFact.GetProperty("TaskId").GetGuid()); Assert.False(taskFact.GetProperty("IsRunning").GetBoolean());
             Assert.Equal(JsonValueKind.Null, taskFact.GetProperty("NextRunAt").ValueKind);
             var runFact = Assert.Single(taskFact.GetProperty("Runs").EnumerateArray());
-            Assert.Equal(state.Source.Document.Invocation.RunId, runFact.GetProperty("RunId").GetGuid());
+            Assert.Equal(state.Source.Invocation.RunId, runFact.GetProperty("RunId").GetGuid());
             Assert.Equal(state.Result.Completion, runFact.GetProperty("Completion").GetString());
             File.Delete(Path.Combine(installed.ActivationDirectory, "manual-task.json"));
             var replay = await frontend.InvokeAsync("manual-run", operation, "remote:work", false, payload, () => { }, default, clientId: Guid.NewGuid(), contentType: "application/json", fileName: null, clientLifetime: default);
             using var replayJson = JsonDocument.Parse(replay.Content);
             Assert.False(replayJson.RootElement.GetProperty("IsNew").GetBoolean());
-            Assert.Equal(state.Source.Document.Invocation.RunId, replayJson.RootElement.GetProperty("RunId").GetGuid());
+            Assert.Equal(state.Source.Invocation.RunId, replayJson.RootElement.GetProperty("RunId").GetGuid());
         }
         finally
         {
@@ -234,7 +234,7 @@ public sealed class InstalledWorkTests
         {
             _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
             await WaitResultAsync(installed);
-            var first = ReadState(installed); var previous = first.Source.Document.Invocation;
+            var first = ReadState(installed); var previous = first.Source.Invocation;
             File.WriteAllBytes(input, JsonSerializer.SerializeToUtf8Bytes(new { TaskId = taskId, Revision = 7, Hold = false,
                 PreviousRunId = previous.RunId, PreviousAttemptId = previous.AttemptId }));
             _ = await frontend.InvokeAsync("manual-run", Guid.NewGuid(), "remote:work", false, payload, () => { }, default, clientId: clientId, contentType: "application/json", fileName: null, clientLifetime: default);
@@ -243,7 +243,7 @@ public sealed class InstalledWorkTests
             var states = new List<ManualWorkState>();
             while (true)
             {
-                states.Clear(); PluginWorkRuns.VisitManual(catalog.Instance, catalog.Database, new(), states.Add);
+                states.Clear(); states.AddRange(PluginWorkRuns.ManualRuns(catalog.Database, pendingOnly: false));
                 if (states.Count == 2 && states.All(state => state.Result is not null)) break;
                 await Task.Delay(20, timeout.Token);
             }
@@ -257,8 +257,7 @@ public sealed class InstalledWorkTests
 
     private static ManualWorkState ReadState(InstallRuntimeFixture installed)
     {
-        var states = new List<ManualWorkState>();
-        PluginWorkRuns.VisitManual(installed.Package.Catalog.Instance, installed.Package.Catalog.Database, new(), states.Add);
+        var states = PluginWorkRuns.ManualRuns(installed.Package.Catalog.Database, pendingOnly: false);
         return Assert.Single(states);
     }
     private static async Task WaitResultAsync(InstallRuntimeFixture installed)

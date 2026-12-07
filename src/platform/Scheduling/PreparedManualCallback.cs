@@ -3,7 +3,6 @@ using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Scheduling;
 using NexusPipeline.Extensibility.Protocol;
 using NexusPipeline.Platform.Extensions;
-using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Storage.Sqlite;
 using CoreSubmission = NexusPipeline.Core.Notifications.NotificationSubmission;
 using NexusPipeline.Platform.Storage;
@@ -16,13 +15,13 @@ internal sealed class PreparedManualCallback(ManualWorkRuntime owner, ResourceLe
 {
     internal ManualWorkInvocation Invocation => wire;
     public AcceptedExecutionRun Activity => actual.Activity;
-    public Guid OperationId => actual.Source.Document.OperationId;
+    public Guid OperationId => actual.Source.OperationId;
     public FrozenScheduledInvocation FrozenInvocation => context.Invocation;
-    public Guid TaskId => actual.Source.Document.Task.TaskId;
+    public Guid TaskId => actual.Source.Task.TaskId;
     public string ProviderId => actual.Entry.ProviderId;
     public long TaskRevision => context.TaskRevision;
-    public DateOnly LocalDate => actual.Source.Document.LocalDate;
-    public string TimeZoneId => actual.Source.Document.LocalTimeZoneId;
+    public DateOnly LocalDate => actual.Source.LocalDate;
+    public string TimeZoneId => actual.Source.LocalTimeZoneId;
     public string RequireIdentity() { RequireCurrent(); return actual.Entry.RequireIdentity(); }
     public Core.Secrets.SecretValue ProjectIdentity(string field, Core.Secrets.SecretValue material)
     { RequireCurrent(); return actual.Entry.ProjectIdentity(field, material); }
@@ -34,7 +33,7 @@ internal sealed class PreparedManualCallback(ManualWorkRuntime owner, ResourceLe
             throw new UnauthorizedAccessException("manual_work_invocation_inactive");
     }
 
-    internal WorkNotificationOrigin BindNotification(RuntimeInstance instance, ContractReader contracts,
+    internal WorkNotificationOrigin BindNotification(RuntimeInstance instance,
         InstanceLease lease, ExtensionScope submissionScope, CoreSubmission submission)
     {
         lease.VerifyHeld(instance); RequireCurrent();
@@ -47,16 +46,16 @@ internal sealed class PreparedManualCallback(ManualWorkRuntime owner, ResourceLe
             AcceptedManualWork.Claims(actual.Entry.ExtensionId), "manual_notification_admission_blocked", (connection, transaction) =>
             {
                 RequireCurrent();
-                var state = ManualWorkRows.Read(instance, contracts, connection, transaction, actual.Source.Reference);
-                if (state.Begin is null || state.Result is not null || state.Source.Document.Creator != JournalWriterRegistration.CurrentWriter ||
-                    state.Source.Document.OwnerGeneration != lease.StartupGeneration) throw new IOException("notification_manual_source_unbound");
+                var state = PluginWorkRuns.ReadManual(connection, transaction, actual.Source.OperationId) ?? throw PluginWorkRuns.ManualUnavailable();
+                if (state.Begin is null || state.Result is not null || state.Source.Creator != JournalWriterRegistration.CurrentWriter ||
+                    state.Source.OwnerGeneration != lease.StartupGeneration) throw new IOException("notification_manual_source_unbound");
             });
     }
 
     internal ResourceOperationLease AcquireRoot()
     {
         RequireCurrent();
-        var root = resources.TryContinueRun(actual.Activity, actual.Source.Document.OperationId,
+        var root = resources.TryContinueRun(actual.Activity, actual.Source.OperationId,
             [new("extension:" + scope.Activation.ExtensionId, ResourceClaimMode.Reference)]).Lease ??
             throw new IOException("manual_work_admission_blocked");
         try { RequireCurrent(); return root; }

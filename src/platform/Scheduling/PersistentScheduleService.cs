@@ -56,22 +56,22 @@ public sealed class PersistentScheduleService
         _recovery = recovery; _execution = execution; _clock = clock ?? TimeProvider.System;
         _contracts = contracts ?? new();
         _automaticAllowed = automaticAllowed;
-        var (manualStore, pendingManual) = ManualWorkStore.Open(instance, database, lease, resources, _contracts, _clock);
-        var providerPublication = new ScheduledProviderPublication(instance, database, _contracts, lease, resources, _clock);
+        var manualStore = new ManualWorkStore(instance, database, lease, resources, _clock);
+        var providerPublication = new ScheduledProviderPublication(instance, database, lease, resources, _clock);
         if (!providerPublication.ReconcilePendingOwners())
         {
             FailureCode = "schedule_provider_recovery_unverified";
             _recovery.BlockUnknown(FailureCode);
         }
-        _providers = new(instance, database, _contracts, lease, resources, _clock);
-        if (!manualStore.ReconcilePendingOwners(pendingManual))
+        _providers = new(instance, database, lease, resources, _clock);
+        if (!manualStore.ReconcilePriorOwners())
         {
             FailureCode = "manual_work_recovery_unverified";
             _recovery.BlockUnknown(FailureCode);
         }
         _manual = new(manualStore, _providers.Registry, _clock, recovery);
         _providers.BindManual(_manual);
-        _workFacts = new(instance, database, lease, _providers.Registry, _contracts, _clock);
+        _workFacts = new(instance, database, lease, _providers.Registry, _clock);
         _startup = new(instance, database, lease, resources, _clock);
         _startup.RetirePriorOwners();
     }
@@ -108,7 +108,7 @@ public sealed class PersistentScheduleService
     {
         _lease.VerifyHeld(_instance);
         return (_notificationPorts ?? throw new IOException("notification_runtime_unavailable"))
-            .CreateManual(manifest, scope, submission => work.BindNotification(_instance, _contracts, _lease, scope, submission));
+            .CreateManual(manifest, scope, submission => work.BindNotification(_instance, _lease, scope, submission));
     }
 
     internal PreparedScheduledCallback PrepareInstalledCallback(ExtensionScope scope, ScheduledPlannedInvocation invocation)

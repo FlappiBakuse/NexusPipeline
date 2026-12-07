@@ -260,7 +260,7 @@ public sealed class ScheduleWaitingTests(ITestOutputHelper output)
                     """, "923cebdf-3954-448f-b378-000000000001", "923cebdf-3954-448f-b378-000000004096");
                 Assert.Equal(4096, enqueue.ExecuteNonQuery());
             }
-            ScheduledProviderRows.RequireCapacity(writer, setup, 0);
+            ScheduleWaitingCapacity.RequireCapacity(writer, setup, 0);
             setup.Commit();
             writerHandle = writer.Handle!;
             SQLitePCL.raw.sqlite3_progress_handler(writerHandle, 100, _ => { batches++; return 0; }, null);

@@ -22,8 +22,8 @@ public sealed class JournalStartupAdmission(RuntimeInstance instance, ContractRe
         var snapshot = VerifyContents(inspection, database);
         new JournalRecoveryOwnership(database).VerifyRecoverable(snapshot.Journals);
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-        foreach (var work in Scheduling.PluginWorkRuns.PendingManual(instance, database, contracts))
-            if (Processes.WriterStopEvidence.ObserveProcess(work.Source.Document.Creator.Process) != Core.Execution.WriterState.Stopped)
+        foreach (var work in Scheduling.PluginWorkRuns.ManualRuns(database, pendingOnly: true))
+            if (Processes.WriterStopEvidence.ObserveProcess(work.Source.Creator.Process) != Core.Execution.WriterState.Stopped)
                 throw new IOException("manual_work_owner_unconfirmed");
     }
 

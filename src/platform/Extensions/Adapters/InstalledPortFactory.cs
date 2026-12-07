@@ -75,7 +75,7 @@ public sealed class InstalledPortFactory
             new MediaRegistrationPort(manifest, scope, _dependencies.MediaPreviews, _contracts);
         var screenshots = _dependencies.RunFrames is null || _dependencies.RunMediaAuthorization is null ? null :
             new RunScreenshotPort(manifest, scope, _dependencies.RunFrames, _dependencies.RunMediaAuthorization, _contracts);
-        var effects = _dependencies.Scheduling is null || secrets is null ? null : new InstalledWorkEffects(_instance, _database, _resources,
+        var effects = _dependencies.Scheduling is null || secrets is null ? null : new WorkEffectPort(_instance, _database, _resources,
             consumption, _dependencies.Scheduling, secrets, _dependencies.Secrets!, manifest.ExtensionId,
             manifest.Capabilities.Contains("schedule.register", StringComparer.Ordinal));
         return new(

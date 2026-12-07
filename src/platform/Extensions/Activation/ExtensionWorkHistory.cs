@@ -8,22 +8,13 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Extensions;
 
-internal sealed record WorkHistoryEntry(RegisteredJournal Registered, BoundFileCleanup Bound,
-    IReadOnlyList<FileEffect> Effects);
-
 internal sealed class ExtensionWorkHistory(RuntimeInstance instance, NexusStateDatabase database, ContractReader contracts, PayloadApplyRoots roots)
 {
     internal const int MaximumPages = 256;
 
     internal ImmutableHashSet<int> Completed(BoundExtensionWork origin, Guid? previous, BlobReference? reference)
     {
-        return Completed(origin, previous, reference, null);
-    }
-
-    private ImmutableHashSet<int> Completed(BoundExtensionWork origin, Guid? previous, BlobReference? reference,
-        List<WorkHistoryEntry>? evidence)
-    {
-        var chain = new List<(RegisteredJournal Registered, BoundWorkPage Work, BoundFileCleanup Bound, IReadOnlyList<FileEffect> Effects)>();
+        var chain = new List<(BoundWorkPage Work, IReadOnlyList<FileEffect> Effects)>();
         var seen = new HashSet<Guid>();
         while (previous is { } id)
         {
@@ -36,7 +27,7 @@ internal sealed class ExtensionWorkHistory(RuntimeInstance instance, NexusStateD
             var work = bound.Plan.ExtensionWork ?? throw Invalid();
             if (work.Origin.Reference != origin.Reference || bound.Document["phase"]!.GetValue<string>() != "committed" ||
                 bound.Document["revision"]!.GetValue<long>() != registered.Revision) throw Invalid();
-            chain.Add((registered, work, bound, effects));
+            chain.Add((work, effects));
             previous = work.Page.PreviousJournalId; reference = work.Page.PreviousPlan;
         }
         if (reference is not null) throw Invalid();
@@ -45,7 +36,6 @@ internal sealed class ExtensionWorkHistory(RuntimeInstance instance, NexusStateD
         {
             RequireNext(origin, removed, item.Work.Page.Indices);
             var effects = item.Effects;
-            evidence?.Add(new(item.Registered, item.Bound, effects));
             for (var index = 0; index < item.Work.Page.Indices.Length; index++)
             {
                 var effect = effects.Single(value => value.StepId == $"remove-{index:000}");
@@ -61,14 +51,6 @@ internal sealed class ExtensionWorkHistory(RuntimeInstance instance, NexusStateD
         var completed = Completed(work.Origin, work.Page.PreviousJournalId, work.Page.PreviousPlan);
         RequireNext(work.Origin, completed, work.Page.Indices);
         return completed;
-    }
-
-    internal IReadOnlyList<WorkHistoryEntry> Capture(BoundWorkPage work)
-    {
-        var result = new List<WorkHistoryEntry>();
-        var completed = Completed(work.Origin, work.Page.PreviousJournalId, work.Page.PreviousPlan, result);
-        RequireNext(work.Origin, completed, work.Page.Indices);
-        return result.AsReadOnly();
     }
 
     private static void RequireNext(BoundExtensionWork origin, IEnumerable<int> completed, ImmutableArray<int> indices)

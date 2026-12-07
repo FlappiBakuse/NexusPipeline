@@ -58,21 +58,20 @@ public sealed class CheckInSchedule
         await WaitCompleted(acceptedRuns);
         await fixture.Schedules.StopAsync();
 
-        var recorded = new List<ScheduledProviderState>();
-        PluginWorkRuns.VisitScheduled(fixture.Catalog.Instance, fixture.Catalog.Database, new(), recorded.Add);
+        var recorded = PluginWorkRuns.ScheduledRuns(fixture.Catalog.Database, pendingOnly: false);
         Assert.Equal(acceptedRuns, recorded.Count);
         Assert.All(recorded, row =>
         {
-            Assert.Equal(task, row.Source.Document.ManualTask!.TaskId);
-            Assert.NotEqual(task, row.Source.Document.Task.TaskId);
+            Assert.Equal(task, row.Source.OwnerTaskId);
+            Assert.NotEqual(task, row.Source.Task.TaskId);
             Assert.NotNull(row.Result);
         });
-        Assert.Equal(acceptedRuns, recorded.Select(row => row.Source.Document.Task.TaskId).Distinct().Count());
-        var byOperation = recorded.ToDictionary(row => row.Source.Document.OperationId);
+        Assert.Equal(acceptedRuns, recorded.Select(row => row.Source.Task.TaskId).Distinct().Count());
+        var byOperation = recorded.ToDictionary(row => row.Source.OperationId);
         var current = await fixture.Call("read-state", new { }, read: true);
         var recent = ReadOperations("completed").Take(16).ToArray();
         Assert.DoesNotContain(activeOperation, recent);
-        var expected = recent.Select(id => byOperation[id].Source.Document.Invocation).ToArray();
+        var expected = recent.Select(id => byOperation[id].Source.Invocation).ToArray();
         CheckPage(active, true);
         CheckPage(current, false);
         Assert.Equal(0, fixture.Execution.Count("plugin_work_runs WHERE kind='manual'"));
@@ -139,7 +138,7 @@ public sealed class CheckInSchedule
         Assert.Equal("scheduled", run.GetProperty("trigger").GetString());
         Assert.Equal("success", run.GetProperty("status").GetString());
         Assert.Equal("success", Assert.Single(run.GetProperty("results").EnumerateArray()).GetProperty("code").GetString());
-        PluginWorkRuns.VisitScheduled(fixture.Catalog.Instance, fixture.Catalog.Database, new(), _ => { });
+        _ = PluginWorkRuns.ScheduledRuns(fixture.Catalog.Database, pendingOnly: false);
         inputs.VerifyUnchanged();
     }
 

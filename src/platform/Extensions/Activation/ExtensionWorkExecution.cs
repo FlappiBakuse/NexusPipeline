@@ -23,8 +23,6 @@ internal sealed class ExtensionWorkExecution
     private readonly Action _authority;
     private readonly JournalRecoveryOwnership.CompletedExtensionProof _stop;
     private readonly ExtensionInstalledMetadata? _installed;
-    private WorkEvidenceScope? _evidence;
-    internal IReadOnlySet<int>? ProtectedPrevious => _evidence?.Previous;
     internal ProcessIdentityLease? Executor { get; }
 
     private ExtensionWorkExecution(RuntimeInstance instance, NexusStateDatabase database, InstanceLease lease,
@@ -70,13 +68,6 @@ internal sealed class ExtensionWorkExecution
             plan.ExtensionWork?.Reference != _work.Reference || plan.JournalId != _work.Page.JournalId ||
             plan.OperationId != _work.Page.OperationId) throw Pending();
         _authority();
-        if (_evidence is not null)
-        {
-            using var heldConnection = DatabaseConnections.Open(_database.DatabasePath, readOnly: true, allowPooling: true);
-            using var heldTransaction = DatabaseConnections.BeginRead(heldConnection);
-            RequireInside(heldConnection, heldTransaction, allowUnaccepted); heldTransaction.Commit();
-            return;
-        }
         var actual = new ExtensionWorkCodec(_instance, _database, _contracts, _roots).ReadPage(_work.Reference);
         if (actual.Origin.Reference != _work.Origin.Reference) throw Pending();
         _ = new ExtensionWorkHistory(_instance, _database, _contracts, _roots).RequirePage(actual);
@@ -96,7 +87,6 @@ internal sealed class ExtensionWorkExecution
     internal void RequireInside(SqliteConnection connection, SqliteTransaction transaction, bool allowUnaccepted)
     {
         _stop.RequireInside(connection, transaction, _work.Origin.Proof.ProducerJournalId);
-        _evidence?.RequireInside(connection, transaction);
         var producer = OperationRecoveryStore.ReadJournalInside(connection, transaction, _work.Origin.Proof.ProducerJournalId);
         if (producer.Phase != NexusPipeline.Core.Configuration.JournalPhase.Committed ||
             producer.Revision != _work.Origin.Proof.ProducerRevision || producer.PlanPath != _work.Origin.Proof.ProducerPlan.RelativePath ||
@@ -121,34 +111,6 @@ internal sealed class ExtensionWorkExecution
         while (rows.Read())
             if (index >= claims.Length || rows.GetString(0) != claims[index].ResourceKey || rows.GetInt32(1) != (int)claims[index++].Mode) throw Pending();
         if (index != claims.Length) throw Pending();
-    }
-
-    internal IDisposable? ProtectEvidence(FrozenFileCleanup plan)
-    {
-        if (_evidence is not null) throw new IOException("extension_work_evidence_scope_already_active");
-        var latest = new OperationStateStore(_instance, _contracts).Read(plan.JournalId);
-        if (latest.Revision != 1 || latest.Phase != NexusPipeline.Core.Configuration.JournalPhase.Prepared) return null;
-        var held = WorkEvidenceScope.TryAcquire(_instance, _database, _contracts, _roots, plan, _installed);
-        if (held is null) return null;
-        _evidence = held;
-        try { Require(plan); return new EvidenceLease(this, held); }
-        catch { ReleaseProtectedEvidence(); throw; }
-    }
-
-    internal void ReleaseProtectedEvidence()
-    {
-        var held = _evidence; _evidence = null; held?.Dispose();
-    }
-
-    internal void RequireInventory(FrozenFileCleanup plan, System.Text.Json.Nodes.JsonObject journal, IReadOnlySet<int> previous) =>
-        ExtensionWorkInventory.Require(plan.ExtensionWork!.Origin,
-            ExtensionWorkInventory.Removed(plan, journal, previous), _evidence?.Tree);
-
-    internal void Removed(ExtensionWorkNode node) => _evidence?.Tree?.Removed(node.Index);
-
-    private sealed class EvidenceLease(ExtensionWorkExecution owner, WorkEvidenceScope held) : IDisposable
-    {
-        public void Dispose() { if (ReferenceEquals(owner._evidence, held)) owner.ReleaseProtectedEvidence(); }
     }
 
     internal void RequirePlanReference(BlobReference reference)

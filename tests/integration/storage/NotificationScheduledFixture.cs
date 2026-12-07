@@ -53,7 +53,7 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
             command.CommandText = "CREATE TABLE saved_task(singleton INTEGER PRIMARY KEY,plans_revision INTEGER,task_revision INTEGER,effects INTEGER); INSERT INTO saved_task VALUES(1,3,2,0);";
             command.ExecuteNonQuery();
         }
-        Dispatch = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, Clock);
+        Dispatch = new(source.Instance, source.Database, source.Lease, Base.Resources, Clock);
         Notifications = new(source.Instance, source.Database, new(), source.Lease, Base.Resources, new(source.Instance, source.Database, source.Lease, Base.Resources, Base.Index, new()));
         Notifications.InitializeStartup();
         Tick = new(new ScheduleOccurrenceStore(source.Instance, source.Database, source.Lease, Base.Resources, Clock),
@@ -97,8 +97,7 @@ internal sealed class NotificationScheduledFixture : IAsyncDisposable
     }
     internal IReadOnlyList<ScheduledProviderState> States()
     {
-        var result = new List<ScheduledProviderState>();
-        PluginWorkRuns.VisitScheduled(Base.Source.Instance, Base.Source.Database, new(), result.Add); return result;
+        return PluginWorkRuns.ScheduledRuns(Base.Source.Database, pendingOnly: false);
     }
     internal async Task PumpUntilResult()
     {

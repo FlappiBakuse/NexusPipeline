@@ -26,7 +26,7 @@ internal static class ManualCrashFixture
             var activation = new ExtensionActivation("fixture"); activation.Publish(); var source = new Source();
             using var registration = registry.Register(activation, "tasks", source);
             var observed = (await registry.RequireManualEntry("fixture", "tasks").ReadManualAsync(source.TaskId, default))!;
-            var store = new ManualWorkStore(instance, database, lease, resources, new(), TimeProvider.System);
+            var store = new ManualWorkStore(instance, database, lease, resources, TimeProvider.System);
             var started = DateTimeOffset.UtcNow; var operation = Guid.NewGuid();
             using var work = store.Accept(observed, operation, "fixture:caller", Guid.NewGuid(), started,
                 new(TimeProvider.System, TimeProvider.System.GetTimestamp(), TimeSpan.FromMinutes(5), started.AddMinutes(5), default), () => { });

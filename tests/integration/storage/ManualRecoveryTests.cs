@@ -32,16 +32,15 @@ public sealed class ManualRecoveryTests
         var instance = report.GetProperty("instance").Deserialize<RuntimeInstance>()!;
         var operation = report.GetProperty("operationId").GetGuid(); var task = report.GetProperty("taskId").GetGuid();
         var database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "inspection"), null, null);
-        ManualWorkState? pending = null;
-        PluginWorkRuns.VisitManual(instance, database, new(), state => pending = state);
+        var pending = Assert.Single(PluginWorkRuns.ManualRuns(database, pendingOnly: false));
         Assert.NotNull(pending); Assert.Null(pending.Result);
-        Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(pending.Source.Document.Creator.Process));
+        Assert.Equal(WriterState.Running, WriterStopEvidence.ObserveProcess(pending.Source.Creator.Process));
         var before = File.ReadAllBytes(database.DatabasePath);
         Assert.Equal("manual_work_owner_unconfirmed", Assert.Throws<IOException>(() => NexusStateDatabase.OpenExisting(instance,
             Path.Combine(root, "live-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null)).Message);
         Assert.Equal(before, File.ReadAllBytes(database.DatabasePath));
         Assert.True((await owner.StopAsync()).CompleteJobStopped);
-        Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(pending.Source.Document.Creator.Process));
+        Assert.Equal(WriterState.Stopped, WriterStopEvidence.ObserveProcess(pending.Source.Creator.Process));
         using var lease = InstanceLease.Acquire(instance, new());
         database = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "stopped-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null);
         var index = new StartupJournalRecovery(instance, new(), database,
@@ -55,14 +54,14 @@ public sealed class ManualRecoveryTests
             var scheduling = new PersistentScheduleService(instance, database, lease, resources, lifecycle, index, execution, null, null, null);
             Assert.Null(scheduling.FailureCode);
         }
-        var store = new ManualWorkStore(instance, database, lease, resources, new(), TimeProvider.System);
+        var store = new ManualWorkStore(instance, database, lease, resources, TimeProvider.System);
         if (!startup) Assert.True(store.ReconcilePriorOwners());
         var recovered = store.Lookup(operation, "fixture:caller", "fixture", "tasks", task, 7)!;
         Assert.Equal(phase == "accepted" ? "notStarted" : "unknown", recovered.Result!.Completion);
         Assert.Null(recovered.Result.Returned); Assert.Null(recovered.Result.FinalConsumedMilliseconds);
-        var original = recovered.ResultReference;
+        var original = recovered.Result;
         Assert.True(store.ReconcilePriorOwners());
-        Assert.Equal(original, store.Lookup(operation, "fixture:caller", "fixture", "tasks", task, 7)!.ResultReference);
+        Assert.Equal(original, store.Lookup(operation, "fixture:caller", "fixture", "tasks", task, 7)!.Result);
         lease.Dispose();
         await lease.WhenExecutionPublicationsReleased;
         _ = NexusStateDatabase.OpenExisting(instance, Path.Combine(root, "reconciled-startup"), new JournalStartupAdmission(instance, new(), null, null, null), null);

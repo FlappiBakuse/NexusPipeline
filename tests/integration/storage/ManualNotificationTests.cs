@@ -73,7 +73,7 @@ public sealed class ManualNotificationTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while (true)
             {
-                var states = new List<ManualWorkState>(); PluginWorkRuns.VisitManual(source.Instance, source.Database, new(), states.Add);
+                var states = PluginWorkRuns.ManualRuns(source.Database, pendingOnly: false);
                 if (Assert.Single(states).Result is { } result) { Assert.Equal("returned", result.Completion); break; }
                 await Task.Delay(20, timeout.Token);
             }

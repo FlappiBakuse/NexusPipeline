@@ -56,7 +56,6 @@
     "NexusPipeline.StorageTests.ScheduledResourceTests",
     "NexusPipeline.StorageTests.ScheduledRevocationTests",
     "NexusPipeline.StorageTests.SelectionStorageTests",
-    "NexusPipeline.StorageTests.WindowRuntimeTests",
-    "NexusPipeline.StorageTests.WorkDocumentCodecTests"
+    "NexusPipeline.StorageTests.WindowRuntimeTests"
   ]
 }

@@ -46,7 +46,7 @@ internal sealed class PreparedWorkCleanup : IDisposable
             if (isNew) execution.RequireBeforeAcceptance(plan); else execution.Require(plan);
             if (isNew)
                 ExtensionWorkInventory.Require(work.Origin,
-                    new ExtensionWorkHistory(instance, database, contracts, roots).RequirePage(work), null);
+                    new ExtensionWorkHistory(instance, database, contracts, roots).RequirePage(work));
             return new(lease, borrow, inventory, plan, execution, ExtensionWorkRequest.Identity(instance, plan.OperationId, subject,
                 work.Origin.Proof.ProducerJournalId, work.Origin.Proof.ProducerPlan, work.Page.PreviousJournalId, work.Page.PreviousPlan));
         }

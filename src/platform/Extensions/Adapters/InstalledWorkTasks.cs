@@ -55,7 +55,7 @@ internal sealed class InstalledWorkTasks(InstalledExtensionConsumption consumpti
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, consumption.CallbackLifetime);
         var receipt = await scheduling.RunManualAsync(scope, new(operation, consumption.SubjectId, clientId, providerId, taskId, expectedRevision),
             use.RequireCurrent, lifetime.Token).ConfigureAwait(false);
-        use.RequireCurrent(); var invocation = receipt.State.Source.Document.Invocation;
+        use.RequireCurrent(); var invocation = receipt.State.Source.Invocation;
         return new(operation, invocation.RunId, invocation.AttemptId, receipt.IsNew);
     }
 
