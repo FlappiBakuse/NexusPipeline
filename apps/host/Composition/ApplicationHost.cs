@@ -159,11 +159,11 @@ internal static class ApplicationHost
         var executionControlUseCases = new NexusPipeline.Host.Control.Execution.ExecutionUseCases(services.Admission,
             new ExecutionControlService(instance, runtime.Database, contracts, instanceLease, services.Admission, services.Retry, services.Consumer),
             services.Authorization);
-        var definitions = new AutomationDefinitionService(instance, contracts, runtime.Database, instanceLease, resources, runtime.Recovery, payloadRoots);
+        var definitions = new AutomationDefinitionService(instance, contracts, runtime.Database, instanceLease, resources, payloadRoots);
         var running = new DebugRunningProjection(definitions.Read);
         builder.Services.AddSingleton(definitions);
         var automationControl = new NexusPipeline.Host.Control.Automation.AutomationUseCases(definitions, new AutomationBundleCodec(contracts));
-        var automationImports = new AutomationImportService(instance, contracts, runtime.Database, instanceLease, resources, runtime.Recovery, payloadRoots);
+        var automationImports = new AutomationImportService(instance, contracts, runtime.Database, instanceLease, resources, payloadRoots);
         builder.Services.AddSingleton(automationImports);
         builder.Services.AddSingleton(services.Admission);
         builder.Services.AddSingleton(execution);
@@ -371,7 +371,7 @@ internal static class ApplicationHost
         new MaintenanceControl(controlAuthority, maintenance, serviceRestart).Map(app);
         new HostUpdateControl(controlAuthority, updates, contracts).Map(app);
         new ExecutionControl(controlAuthority, executionControlUseCases, contracts).Map(app);
-        new AutomationControl(controlAuthority, automationControl, new AutomationControlCodec(contracts),
+        new AutomationControl(controlAuthority, automationControl,
             new NexusPipeline.Host.Control.Automation.AccountSummaries(definitions,
                 new NexusPipeline.Platform.Records.RecordSummaryReader(runtime.Database, null), execution, TimeProvider.System, simulation ? running : null),
             configurationEdits.Drafts).Map(app);

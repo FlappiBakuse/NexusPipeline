@@ -9,8 +9,8 @@ using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Automation;
 
-public sealed class AutomationImportService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
-    InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index, NexusPipeline.Platform.Storage.Recovery.PayloadApplyRoots? payloadRoots)
+public sealed partial class AutomationImportService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
+    InstanceLease instanceLease, ResourceLeaseManager resources, NexusPipeline.Platform.Storage.Recovery.PayloadApplyRoots? payloadRoots)
 {
     public AutomationImportPreview Preview(Guid operationId, ReadOnlyMemory<byte> input, IReadOnlyDictionary<Guid, string> selectedRoots, long expectedRevision) =>
         new AutomationImportPreviewer(instance, contracts, database).Preview(operationId, input, selectedRoots, expectedRevision);
@@ -25,9 +25,8 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         var ownedInput = input.ToArray();
         var roots = selectedRoots.ToDictionary(value => value.Key, value => value.Value);
         var digest = Convert.ToHexStringLower(SHA256.HashData(ownedInput));
-        var operation = AssetPreparationAcceptance.Identity(operationId, subjectId, digest, previewDigest, expectedRevision, roots);
-        var replay = Lookup(operation, false);
-        if (replay is not null) return replay;
+        var operation = Identity(operationId, subjectId, digest, previewDigest, expectedRevision, roots);
+        if (Lookup(operation, false) is { } replay) return replay;
         var parsed = new AutomationBundleCodec(contracts).Decode(ownedInput, roots, expectedRevision);
         var claims = parsed.Attachments.Select(value => "blob:" + value.Sha256).Append("automation:definitions")
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(key => new ResourceClaim(key, ResourceClaimMode.Mutation)).Concat(parsed.Definitions.Scripts
@@ -36,23 +35,20 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         var admission = instanceLease.PublishExecution(() => resources.TryAcquire(operationId, claims));
         using var lease = admission.Lease ?? throw new AutomationDefinitionException(admission.Denial == ResourceLeaseDenial.Conflict
             ? "automation_resource_conflict" : "automation_host_unavailable");
-        replay = Lookup(operation, false);
-        if (replay is not null) return replay;
+        if (Lookup(operation, false) is { } accepted) return accepted;
         using var tools = new ImportToolLeases();
         var preview = new AutomationImportPreviewer(instance, contracts, database).Preview(operationId, ownedInput, roots, expectedRevision,
-            tools.Held, null);
+            tools.Held);
         AutomationImportPreviewer.RequireSamePreview(preview, digest, previewDigest);
         cancellationToken.ThrowIfCancellationRequested();
         using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, parsed.Definitions.Scripts);
-        if (!parsed.Attachments.IsEmpty)
-        {
-            using var prepared = new AssetPlanCodec(instance, contracts, new(instance, contracts)).Freeze(preview, ownedInput, Guid.NewGuid());
-            var selected = selectedAttachmentFiles.ToDictionary(value => AutomationTemplateIdentity.AttachmentId(operationId, value.Key, parsed.IsScriptTemplate), value => value.Value);
-            using var sources = new AssetPreparationSources(prepared.Plan, selected);
-            return new AssetPreparationExecutor(instance, contracts, database, index, null).Execute(operation, prepared, sources, instanceLease, lease, cancellationToken);
-        }
-        if (selectedAttachmentFiles.Count != 0) throw new AutomationDefinitionException("automation_attachment_selection_unbound");
-        return CommitDefinitions(operation, preview);
+        foreach (var root in preview.Roots) tools.Held.Add(new PhysicalDirectoryLease(root.Path, root.Identity));
+        var selected = selectedAttachmentFiles.ToDictionary(
+            item => AutomationTemplateIdentity.AttachmentId(operationId, item.Key, parsed.IsScriptTemplate), item => item.Value);
+        AutomationAttachmentFiles.Publish(instance, preview.Bundle.Attachments, selected, cancellationToken);
+        var result = new AutomationDefinitionStore(database).CommitImport(operation, preview.Bundle.Definitions, DateTimeOffset.UtcNow,
+            preview.Bundle.Attachments);
+        return Published(result);
     }
 
     public AutomationImportResult? ReadAccepted(Guid operationId, string subjectId, ReadOnlyMemory<byte> input,
@@ -62,15 +58,11 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         if (database.InstanceId != instance.InstanceId || database.RuntimeRoot != instance.RuntimeRoot ||
             input.Length is 0 or > StrictJson.MaximumBytes) throw new AutomationDefinitionException("automation_import_request_invalid");
         var digest = Convert.ToHexStringLower(SHA256.HashData(input.ToArray()));
-        return Lookup(AssetPreparationAcceptance.Identity(operationId, subjectId, digest, previewDigest,
-            expectedRevision, selectedRoots.ToDictionary(item => item.Key, item => item.Value)), false);
+        return Lookup(Identity(operationId, subjectId, digest, previewDigest, expectedRevision, selectedRoots), false);
     }
 
-    public PreparedAutomationExport PrepareExport(DateTimeOffset createdAt, Guid? templateScriptId) =>
-        new AutomationExportService(instance, contracts, database).Prepare(createdAt, templateScriptId);
-
     public string PreviewRequestDigest(AutomationImportPreview preview, string subjectId,
-        IReadOnlyDictionary<Guid, string> selectedRoots) => AssetPreparationAcceptance.Identity(preview.OperationId, subjectId,
+        IReadOnlyDictionary<Guid, string> selectedRoots) => Identity(preview.OperationId, subjectId,
             preview.InputDigest, preview.PreviewDigest, preview.ExpectedRevision, selectedRoots).RequestDigest;
 
     public AutomationImportResult? ReadResult(Guid operationId, string subjectId, string requestDigest)
@@ -79,16 +71,19 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         return Lookup(new(operationId, subjectId, requestDigest, "automation.import"), ownedOnly: true);
     }
 
-    private AutomationImportResult CommitDefinitions(OperationIdentity operation, AutomationImportPreview preview)
+    private static OperationIdentity Identity(Guid operationId, string subjectId, string inputDigest, string previewDigest,
+        long expectedRevision, IReadOnlyDictionary<Guid, string> selectedRoots)
     {
-        var held = new List<IDisposable>();
-        try
+        if (!FileTreePolicy.Digest(inputDigest) || !FileTreePolicy.Digest(previewDigest) || expectedRevision is < 0 or > 9007199254740991 ||
+            selectedRoots.Count > 128 || selectedRoots.Any(item => item.Key == Guid.Empty || PhysicalPathPolicy.NormalizeSyntax(item.Value) != item.Value))
+            throw new AutomationDefinitionException("automation_import_request_invalid");
+        var bytes = BoundedJson.Serialize(new
         {
-            foreach (var root in preview.Roots) held.Add(new PhysicalDirectoryLease(root.Path, root.Identity));
-            var result = new AutomationDefinitionStore(database).CommitImport(operation, preview.Bundle.Definitions, DateTimeOffset.UtcNow);
-            return Published(result);
-        }
-        finally { for (var ordinal = held.Count - 1; ordinal >= 0; ordinal--) held[ordinal].Dispose(); }
+            inputDigest, PreviewDigest = previewDigest, ExpectedCatalogRevision = expectedRevision,
+            selectedRoots = selectedRoots.OrderBy(item => item.Key.ToString("D"), StringComparer.Ordinal)
+                .Select(item => new { SourceRootId = item.Key.ToString("D"), Path = item.Value }).ToArray()
+        }, null);
+        return new(operationId, subjectId, Convert.ToHexStringLower(SHA256.HashData(bytes)), "automation.import");
     }
 
     private AutomationImportResult? Lookup(OperationIdentity operation, bool ownedOnly)
@@ -97,12 +92,7 @@ public sealed class AutomationImportService(RuntimeInstance instance, ContractRe
         using var transaction = DatabaseConnections.BeginRead(connection);
         if (ownedOnly && OperationRows.ReadOwned(connection, transaction, operation.OperationId, operation.SubjectId) is null) return null;
         if (OperationRows.ReadExisting(connection, transaction, operation) is null) return null;
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT initial_journal_id FROM main.operations WHERE operation_id=$id;";
-        command.Parameters.AddWithValue("$id", operation.OperationId.ToString("D"));
-        return command.ExecuteScalar() is DBNull ? Published(AutomationDefinitionStore.ReadResult(connection, transaction, operation.OperationId))
-            : AssetPreparationAcceptance.ReadAccepted(connection, transaction, operation.OperationId, false).Result;
+        return Published(AutomationDefinitionStore.ReadResult(connection, transaction, operation.OperationId));
     }
 
     internal sealed class ImportToolLeases : IDisposable

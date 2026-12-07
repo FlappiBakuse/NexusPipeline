@@ -76,7 +76,6 @@ if (args is ["configuration", .. var configurationArgs]) return await Configurat
 if (args is ["startup-journal", .. var startupArgs]) return await StartupJournalFixture.RunAsync(startupArgs);
 if (args is ["startup-recovery-owner", .. var recoveryOwnerArgs]) return await StartupJournalFixture.OwnRecoveryAsync(recoveryOwnerArgs);
 if (args is ["file-cleanup", .. var cleanupArgs]) return CleanupCrashFixture.Run(cleanupArgs);
-if (args is ["asset-preparation", .. var assetArgs]) return AssetCrashFixture.Run(assetArgs);
 if (args is ["secret-preparation", .. var secretPrepareArgs]) return SecretCrashFixture.Run(secretPrepareArgs);
 if (args is ["secret-document", .. var secretDocumentArgs]) return DocumentCrashFixture.Run(secretDocumentArgs);
 if (args is ["manual-work", .. var manualWorkArgs]) return await ManualCrashFixture.RunAsync(manualWorkArgs);

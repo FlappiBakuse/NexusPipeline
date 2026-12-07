@@ -8,9 +8,6 @@ namespace NexusPipeline.Platform.Automation;
 
 internal static class AutomationTemplateIdentity
 {
-    internal static Guid RootId(Guid operationId, Guid sourceId, bool isTemplate) =>
-        isTemplate ? Derive(operationId, "root", sourceId) : sourceId;
-
     internal static Guid EmulatorToolRootId(Guid emulatorId) => Derive(Guid.Empty, "adb-root", emulatorId);
 
     internal static Guid AttachmentId(Guid operationId, Guid sourceId, bool isTemplate) =>

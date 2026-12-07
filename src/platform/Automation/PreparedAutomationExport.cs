@@ -21,23 +21,6 @@ public sealed class PreparedAutomationExport : IDisposable
         return _bundle.ToArray();
     }
 
-    public void CopyAttachmentTo(Guid assetId, Stream destination, CancellationToken cancellationToken)
-    {
-        var files = Volatile.Read(ref _files) ?? throw new ObjectDisposedException(nameof(PreparedAutomationExport));
-        if (!files.TryGetValue(assetId, out var input)) throw new ArgumentException("automation_export_attachment_unbound", nameof(assetId));
-        var size = Attachments.Single(value => value.Id == assetId).SizeBytes;
-        var buffer = new byte[65536];
-        long offset = 0;
-        while (offset < size)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var count = RandomAccess.Read(input.SafeFileHandle, buffer.AsSpan(0, checked((int)Math.Min(buffer.Length, size - offset))), offset);
-            if (count == 0) throw new IOException("automation_export_content_changed");
-            destination.Write(buffer, 0, count);
-            offset += count;
-        }
-    }
-
     public async Task CopyAttachmentToAsync(Guid assetId, Stream destination, CancellationToken cancellationToken)
     {
         var files = Volatile.Read(ref _files) ?? throw new ObjectDisposedException(nameof(PreparedAutomationExport));

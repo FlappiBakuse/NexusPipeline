@@ -52,7 +52,7 @@ public sealed class DefinitionTargetTests
         var index = new StartupJournalRecovery(instance, new(), database,
             new(Path.Combine(destination, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
-        var importer = new AutomationImportService(instance, new(), database, lease, resources, index, null);
+        var importer = new AutomationImportService(instance, new(), database, lease, resources, null);
         var operation = Guid.Parse("65421823-9708-45a5-91c6-0028818760dc");
         var preview = importer.Preview(operation, bytes, roots, 0);
         Assert.True(preview.CanApply);

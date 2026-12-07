@@ -76,7 +76,7 @@ public sealed class CompletionDeclarationTests
             behavior is "create" or "change" ? AutomationCompletionAction.Restart : existing.CompletionAction };
         if (behavior == "create") value = value with { Id = Guid.NewGuid(), Revision = 0 };
         var changes = new AutomationChanges(catalog.Revision, [], [], [], [], [value], [], []);
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var useCases = new AutomationUseCases(service, new(new()));
         var caller = new AuthenticatedControlRequest(origin, "completion-caller", null, () => new(true, true));
         var before = fixture.Count("operations");
@@ -105,8 +105,8 @@ public sealed class CompletionDeclarationTests
         var bundle = catalog with { Roots = [], Scripts = [], Users = [], Bindings = [], Schedules = [],
             Queues = [catalog.Queues.Single() with { Id = Guid.NewGuid(), ScriptIds = [], CompletionAction = AutomationCompletionAction.Hibernate }] };
         var codec = new AutomationBundleCodec(new());
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
-        var imports = new AutomationImportService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
+        var imports = new AutomationImportService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var useCases = new ExchangeUseCases(service, imports, codec);
         var command = JsonSerializer.SerializeToElement(new { operationId = Guid.NewGuid(), expectedRevision = catalog.Revision,
             bundle = JsonSerializer.Deserialize<JsonElement>(codec.Encode(bundle, DateTimeOffset.UtcNow, default, null)),

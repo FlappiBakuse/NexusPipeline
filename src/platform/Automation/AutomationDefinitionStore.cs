@@ -68,6 +68,15 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
     private static AutomationChangeResult? Lookup(SqliteConnection connection, SqliteTransaction transaction, OperationIdentity operation) =>
         OperationRows.ReadExisting(connection, transaction, operation) is null ? null : ReadResult(connection, transaction, operation.OperationId);
 
+    internal AutomationDeclarations ReadDeclarations(HashSet<Guid> queues, HashSet<Guid> scripts)
+    {
+        using var connection = database.Open();
+        using var transaction = DatabaseConnections.BeginRead(connection);
+        var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
+        return new(catalog.Queues.Where(item => queues.Contains(item.Id)).ToDictionary(item => item.Id, item => item.CompletionAction),
+            catalog.Scripts.Where(item => scripts.Contains(item.Id)).ToDictionary(item => item.Id, item => item.AdapterResources));
+    }
+
     internal (AutomationChangeResult? Accepted, string[] Extensions) ReadReorderInputs(OperationIdentity operation, AutomationDefinitionKind kind)
     {
         using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
@@ -102,22 +111,26 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
         }, durable: true);
     }
 
-    internal AutomationChangeResult CommitImport(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt)
+    internal AutomationChangeResult CommitImport(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt,
+        IReadOnlyList<AutomationImportAttachment> attachments)
     {
         if (operation.Kind != "automation.import" || !changes.Removed.IsEmpty) throw new OperationConflictException();
-        return CommitChanges(operation, changes, acceptedAt, null);
+        return CommitChanges(operation, changes, acceptedAt, (connection, transaction, _) =>
+            AutomationAttachmentFiles.Attach(connection, transaction, changes.Scripts, attachments));
     }
 
     private AutomationChangeResult CommitChanges(OperationIdentity operation, AutomationChanges changes, DateTimeOffset acceptedAt,
         Action<SqliteConnection, SqliteTransaction, AutomationCatalog>? publish)
     {
-        VerifySavedRoots(changes);
+        if (changes.Roots.IsDefault) throw new AutomationDefinitionException("automation_changes_limit");
+        VerifyRoots(changes.Roots);
         if (Lookup(operation) is { } replay) return replay;
         var current = Read();
         ValidatePreflight(current, changes);
         var notificationSelections = Notifications.PreparedNotificationSelections.Capture(database);
         notificationSelections.RequireChanges(current, changes);
-        using var retirement = AutomationAssetRetirement.Prepare(database, operation, changes);
+        var removedScripts = changes.Removed.Where(item => item.Kind == AutomationDefinitionKind.Script).Select(item => item.Id).ToArray();
+        var retired = new HashSet<string>(StringComparer.Ordinal);
         var result = database.Write((connection, transaction) =>
         {
             var accepted = OperationRows.Accept(connection, transaction, operation, acceptedAt);
@@ -128,12 +141,12 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
             var next = AutomationEdits.Apply(before, changes);
             notificationSelections.RequireChangesInside(connection, transaction, before, changes);
             _ = BoundedJson.Serialize(next, null);
-            retirement?.RetireOwners(connection, transaction);
+            AutomationAttachmentFiles.RemoveOwners(connection, transaction, removedScripts, retired);
             database.AutomationConfig.PrepareInside(connection, transaction, snapshot, next);
             publish?.Invoke(connection, transaction, before);
             return Complete(connection, transaction, operation.OperationId, next.Revision);
         }, durable: true);
-        if (result.IsNew) retirement?.MaterializeInitials();
+        if (result.IsNew) AutomationAttachmentFiles.DeleteUnowned(database, retired);
         return result;
     }
 
@@ -164,28 +177,13 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
 
     internal static AutomationChangeResult ReadResult(SqliteConnection connection, SqliteTransaction transaction, Guid operationId)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT catalog_revision FROM main.automation_mutations WHERE operation_id=$id;";
-        command.Parameters.AddWithValue("$id", operationId.ToString("D"));
+        using var command = DatabaseConnections.Command(connection, transaction,
+            "SELECT catalog_revision FROM main.automation_mutations WHERE operation_id=$0;", operationId.ToString("D"));
         var revision = command.ExecuteScalar();
         if (revision is null) throw new IOException("automation_operation_requires_reconciliation");
-        command.CommandText = "SELECT journal_id FROM main.operation_journals WHERE operation_id=$id AND operation_kind='fileCleanup' ORDER BY journal_id LIMIT 257;";
-        using var reader = command.ExecuteReader();
-        var journals = ImmutableArray.CreateBuilder<Guid>();
-        while (reader.Read())
-        {
-            if (journals.Count == 256) throw new IOException("automation_cleanup_journal_limit");
-            journals.Add(Guid.Parse(reader.GetString(0)));
-        }
-        return new(operationId, Convert.ToInt64(revision, CultureInfo.InvariantCulture), false) { CleanupJournalIds = journals.ToImmutable() };
+        return new(operationId, Convert.ToInt64(revision, CultureInfo.InvariantCulture), false);
     }
 
-    private void VerifySavedRoots(AutomationChanges changes)
-    {
-        if (changes.Roots.IsDefault) throw new AutomationDefinitionException("automation_changes_limit");
-        VerifyRoots(changes.Roots);
-    }
 
     internal void VerifyRoots(IEnumerable<AutomationRoot> roots)
     {
@@ -195,37 +193,15 @@ public sealed class AutomationDefinitionStore(NexusStateDatabase database) : IAu
         {
             if (simulationRoot is not null && root is { Kind: AutomationRootKind.Script } && root.Path == simulationRoot) continue;
             if (root is null || PhysicalPathPolicy.NormalizeSyntax(root.Path) != root.Path ||
-                Within(root.Path, database.RuntimeRoot) || Within(database.RuntimeRoot, root.Path))
+                AutomationImportPreviewer.Within(root.Path, database.RuntimeRoot) ||
+                AutomationImportPreviewer.Within(database.RuntimeRoot, root.Path))
                 throw new AutomationDefinitionException("automation_root_overlaps_runtime");
         }
     }
 
-    private static bool Within(string parent, string child)
-    {
-        var relative = Path.GetRelativePath(parent, child);
-        return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && !Path.IsPathRooted(relative);
-    }
 
     private static string Digest(AutomationChanges changes) => Convert.ToHexStringLower(SHA256.HashData(BoundedJson.Serialize(changes, null)));
 }
 
-internal sealed record AutomationDeclarations(
-    IReadOnlyDictionary<Guid, AutomationCompletionAction> QueueActions,
+internal sealed record AutomationDeclarations(IReadOnlyDictionary<Guid, AutomationCompletionAction> QueueActions,
     IReadOnlyDictionary<Guid, ImmutableArray<AutomationAdapterResource>> ScriptResources);
-
-internal static class AutomationDeclarationRows
-{
-    internal static AutomationDeclarations Read(NexusStateDatabase database, Guid[] queues, Guid[] scripts)
-    {
-        using var connection = DatabaseConnections.Open(database.DatabasePath, readOnly: true, allowPooling: true);
-        using var transaction = DatabaseConnections.BeginRead(connection);
-        var catalog = database.AutomationConfig.Read(connection, transaction).Catalog;
-        var queueIds = queues.ToHashSet();
-        var scriptIds = scripts.ToHashSet();
-        var actions = catalog.Queues.Where(item => queueIds.Contains(item.Id)).ToDictionary(item => item.Id, item => item.CompletionAction);
-        var resources = catalog.Scripts.Where(item => scriptIds.Contains(item.Id)).ToDictionary(item => item.Id, item => item.AdapterResources);
-        transaction.Commit();
-        return new(actions, resources);
-    }
-
-}

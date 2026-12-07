@@ -278,7 +278,7 @@ public sealed class OperationRecoveryStore(NexusStateDatabase database) : IRecov
         command.Parameters.AddWithValue("$digest", journal.PlanDigest);
         command.Parameters.AddWithValue("$created", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         command.ExecuteNonQuery();
-        if (journal.Kind is JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply or JournalKind.AssetPrepare)
+        if (journal.Kind is JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply)
         {
             command.CommandText = "INSERT INTO main.journal_effect_gates VALUES($id,'unentered',1);";
             command.ExecuteNonQuery();

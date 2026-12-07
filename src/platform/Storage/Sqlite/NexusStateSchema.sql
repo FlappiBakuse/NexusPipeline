@@ -14,13 +14,6 @@ CREATE TABLE runtime_payloads (
     bytes BLOB NOT NULL CHECK(length(bytes)<=2097152)
 ) STRICT;
 
-CREATE TABLE asset_preparation_receipts (
-    journal_id TEXT NOT NULL REFERENCES operation_journals(journal_id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    receipt_json BLOB NOT NULL CHECK(length(receipt_json) BETWEEN 1 AND 8192),
-    PRIMARY KEY(journal_id,name)
-) STRICT;
-
 CREATE TABLE initial_extension_state (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     state_json BLOB NOT NULL CHECK(length(state_json) BETWEEN 1 AND 1048576)
@@ -399,7 +392,7 @@ CREATE TABLE operations (
 CREATE TABLE operation_journals (
     journal_id TEXT PRIMARY KEY NOT NULL CHECK(length(journal_id) = 36),
     operation_id TEXT NOT NULL REFERENCES operations(operation_id),
-    operation_kind TEXT NOT NULL CHECK(operation_kind IN ('configExchange','configEdit','fileCleanup','runAttempt','updateApply','extensionApply','assetPrepare')),
+    operation_kind TEXT NOT NULL CHECK(operation_kind IN ('configExchange','configEdit','fileCleanup','runAttempt','updateApply','extensionApply')),
     phase TEXT NOT NULL CHECK(phase IN ('prepared','applying','applied','reverting','reverted','committed','quarantined')),
     revision INTEGER NOT NULL CHECK(revision >= 1),
     plan_path TEXT NOT NULL,
@@ -903,34 +896,16 @@ CREATE TABLE automation_mutations (
     FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE automation_imports (
-    operation_id TEXT PRIMARY KEY NOT NULL,
-    journal_id TEXT NOT NULL UNIQUE,
-    state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 3),
-    catalog_revision INTEGER CHECK(catalog_revision IS NULL OR catalog_revision BETWEEN 0 AND 9007199254740991),
-    reason_code TEXT NOT NULL CHECK(length(reason_code) BETWEEN 1 AND 80),
-    CHECK((state IN (0,3) AND catalog_revision IS NULL) OR (state IN (1,2) AND catalog_revision IS NOT NULL)),
-    FOREIGN KEY(journal_id) REFERENCES operation_journals(journal_id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY(operation_id) REFERENCES operations(operation_id) DEFERRABLE INITIALLY DEFERRED
-) STRICT;
-
 CREATE TABLE automation_assets (
-    asset_id TEXT PRIMARY KEY NOT NULL CHECK(length(asset_id)=36),
-    import_id TEXT NOT NULL REFERENCES automation_imports(operation_id),
+    script_id TEXT NOT NULL CHECK(length(script_id)=36),
+    asset_id TEXT NOT NULL CHECK(length(asset_id)=36),
     package_path TEXT NOT NULL CHECK(length(package_path) BETWEEN 1 AND 240),
-    digest TEXT NOT NULL,
-    UNIQUE(import_id,package_path),
-    FOREIGN KEY(digest) REFERENCES file_payload_catalog(digest) DEFERRABLE INITIALLY DEFERRED
+    size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 0 AND 8388608),
+    digest TEXT NOT NULL CHECK(length(digest)=64),
+    PRIMARY KEY(script_id,asset_id)
 ) STRICT;
-
-CREATE TABLE automation_asset_owners (
-    asset_id TEXT NOT NULL REFERENCES automation_assets(asset_id),
-    automation_id TEXT NOT NULL CHECK(length(automation_id)=36),
-    PRIMARY KEY(asset_id,automation_id)) STRICT;
-
 CREATE INDEX automation_assets_digest ON automation_assets(digest);
-
-CREATE INDEX automation_asset_owners_automation ON automation_asset_owners(automation_id);
+CREATE INDEX automation_assets_id ON automation_assets(asset_id);
 
 INSERT INTO "automation_catalog_state" VALUES(1,0,NULL);
 

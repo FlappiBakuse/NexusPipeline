@@ -39,14 +39,14 @@ public sealed class EmulatorCatalogStorageTests
         var scriptWire = sourceBundle.RootElement.GetProperty("scripts").EnumerateArray()
             .Single(row => row.GetProperty("id").GetGuid() == script.Id);
         var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease,
-            fixture.Resources, fixture.Index, source.PayloadRoots);
+            fixture.Resources, source.PayloadRoots);
         var auth = new ControlAuthentication(source.Instance.InstanceId, false, null, source.Settings.Read, null!, TimeProvider.System, null, default);
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         await using var app = builder.Build();
         app.Use(ControlExceptionBoundary.InvokeAsync);
         app.Use(auth.InvokeAsync);
-        new AutomationControl(auth, new(service, bundleCodec), new(new()), null!, null).Map(app);
+        new AutomationControl(auth, new(service, bundleCodec), null!, null).Map(app);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new(address) };

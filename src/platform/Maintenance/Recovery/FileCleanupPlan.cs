@@ -145,7 +145,7 @@ internal static class CleanupCandidateFiles
     internal static string PathFor(RuntimeInstance instance, BlobReference item)
     {
         Validate(item);
-        return SecretId(item) is null ? Automation.AutomationAttachmentFiles.PathFor(instance, item) :
+        return SecretId(item) is null ? Automation.AutomationAttachmentFiles.PathFor(instance, item.Sha256) :
             PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(instance.RuntimeRoot, item.RelativePath));
     }
 

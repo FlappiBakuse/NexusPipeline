@@ -109,7 +109,7 @@ public sealed class AccountDefinitionChangeTests
     {
         var source = fixture.Source;
         return new(new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease,
-            fixture.Resources, fixture.Index, null), new(new()));
+            fixture.Resources, null), new(new()));
     }
 
     private static AuthenticatedControlRequest Caller(ControlOrigin origin = ControlOrigin.Remote) =>

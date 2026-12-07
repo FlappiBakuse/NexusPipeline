@@ -20,7 +20,7 @@ internal sealed class AutomationControl
     private readonly AccountSummaries summaries;
     private readonly BindingDrafts? drafts;
 
-    internal AutomationControl(ControlAuthentication authority, AutomationUseCases useCases, AutomationControlCodec codec,
+    internal AutomationControl(ControlAuthentication authority, AutomationUseCases useCases,
     AccountSummaries summaries, BindingDrafts? drafts)
     {
         this.authority = authority;

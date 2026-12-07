@@ -40,7 +40,6 @@ internal sealed record MixedRecoveryFixture(AttemptTestFixture Attempt, PayloadA
         new PreparedRecoveryHandler(Attempt.Instance, new(), Attempt.Database, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null),
         new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.UpdateApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null),
         new PreparedPayloadHandler(Attempt.Instance, new(), Attempt.Database, Roots, JournalKind.ExtensionApply, id => new(Attempt.Instance.InstanceId, id, true, WriterState.Stopped), null, null, null, null),
-        new AssetRecoveryHandler(Attempt.Instance, new(), Attempt.Database, _ => new(true, WriterState.Stopped))
     ];
 
     private void Configuration(JournalKind kind, int ordinal)

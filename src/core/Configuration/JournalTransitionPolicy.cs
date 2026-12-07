@@ -1,6 +1,6 @@
 namespace NexusPipeline.Core.Configuration;
 
-public enum JournalKind { ConfigExchange, ConfigEdit, FileCleanup, RunAttempt, UpdateApply, ExtensionApply, AssetPrepare }
+public enum JournalKind { ConfigExchange, ConfigEdit, FileCleanup, RunAttempt, UpdateApply, ExtensionApply }
 public enum JournalPhase { Prepared, Applying, Applied, Reverting, Reverted, Committed, Quarantined }
 public enum TransitionRequirement { Forbidden, None, CompleteNoEffectEvidence, VerifiedRecoveryEvidence }
 
@@ -61,7 +61,7 @@ public static class JournalTransitionPolicy
                 (JournalPhase.Reverted, JournalPhase.Committed) => true,
                 _ => false
             },
-            JournalKind.FileCleanup or JournalKind.RunAttempt or JournalKind.AssetPrepare => (from, to) switch
+            JournalKind.FileCleanup or JournalKind.RunAttempt => (from, to) switch
             {
                 (JournalPhase.Prepared, JournalPhase.Applying) => true,
                 (JournalPhase.Applying, JournalPhase.Applied) => true,

@@ -1,24 +1,21 @@
-using NexusPipeline.Platform.Maintenance;
 using NexusPipeline.Core.Automation;
-using NexusPipeline.Core.Configuration;
 using NexusPipeline.Core.Maintenance;
 using NexusPipeline.Core.Operations;
 using NexusPipeline.Platform.Serialization;
 using NexusPipeline.Platform.Configuration;
-using NexusPipeline.Platform.Storage.Recovery;
 using NexusPipeline.Platform.Storage.Sqlite;
 using NexusPipeline.Platform.Storage;
 
 namespace NexusPipeline.Platform.Automation;
 
 public sealed class AutomationDefinitionService(RuntimeInstance instance, ContractReader contracts, NexusStateDatabase database,
-    InstanceLease instanceLease, ResourceLeaseManager resources, RecoveryIndex index, NexusPipeline.Platform.Storage.Recovery.PayloadApplyRoots? payloadRoots)
+    InstanceLease instanceLease, ResourceLeaseManager resources, NexusPipeline.Platform.Storage.Recovery.PayloadApplyRoots? payloadRoots)
 {
     public AutomationCatalog Read() => new AutomationDefinitionStore(database).Read();
     public long ReadRevision() => new AutomationDefinitionStore(database).ReadRevision();
 
     internal AutomationDeclarations ReadDeclarations(Guid[] queues, Guid[] scripts) =>
-        AutomationDeclarationRows.Read(database, queues, scripts);
+        new AutomationDefinitionStore(database).ReadDeclarations(queues.ToHashSet(), scripts.ToHashSet());
 
     internal AutomationChangeResult Reorder(Guid operationId, string subject, AutomationReorder reorder, DateTimeOffset acceptedAt,
         Action requireWrite)
@@ -62,30 +59,8 @@ public sealed class AutomationDefinitionService(RuntimeInstance instance, Contra
             .Append(new("automation:definitions", ResourceClaimMode.Mutation));
         if (ids is not null) claims = claims.Concat(drafts!.Claims(ids, operation.SubjectId));
         using var lease = Acquire(operation, claims.Distinct().ToArray());
-        try
-        {
-            AutomationChangeResult result;
-            using (SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, changes.Scripts))
-                result = ids is null ? store.Commit(operation, changes, acceptedAt)
-                    : store.CommitDrafts(operation, changes, acceptedAt, ids, drafts!);
-            if (!result.CleanupJournalIds.IsEmpty)
-            {
-                var evidence = new OperationStateRecoveryEvidence(instance, new(instance, contracts), database);
-                new RecoveryCoordinator(new OperationRecoveryStore(database), evidence, index, null).VerifyAndPublish();
-            }
-            return result;
-        }
-        catch
-        {
-            try
-            {
-                if (new OperationRecoveryStore(database).ReadHistory(false, "").Any(value => value.OperationId == operation.OperationId))
-                    index.BlockUnknown("automation_cleanup_reconciliation_required");
-            }
-            catch (Exception error) when (error is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-                { index.BlockUnknown("automation_cleanup_reconciliation_required"); }
-            throw;
-        }
+        using var listings = SpecializedScriptPolicy.HoldAndRequire(instance, database, contracts, payloadRoots, changes.Scripts);
+        return ids is null ? store.Commit(operation, changes, acceptedAt) : store.CommitDrafts(operation, changes, acceptedAt, ids, drafts!);
     }
 
     private void VerifyInstance()

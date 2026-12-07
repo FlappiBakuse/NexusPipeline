@@ -66,7 +66,7 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
             retire.ExecuteNonQuery();
         }
         if (changes.Count != 0)
-            config.PrepareInside(connection, transaction, before.Storage.Revision, changes, static () => new AutomationConflictException(), default);
+            config.PrepareInside(connection, transaction, before.Storage.Revision, changes, static () => new AutomationConflictException());
     }
 
     internal void SetBindingSource(SqliteConnection connection, SqliteTransaction transaction, Guid id, BindingScriptSource source)
@@ -86,7 +86,7 @@ internal sealed class AutomationConfigStore(RuntimeInstance instance, RuntimeCon
         if (hadChanges) RuntimeConfigStore.UpdatePreparedBindingDocument(transaction, bindings);
         else
             config.PrepareInside(connection, transaction, publication.Before.Storage.Revision, publication.Changes,
-                static () => new AutomationConflictException(), default);
+                static () => new AutomationConflictException());
     }
 
     private static AutomationCatalog WithSource(AutomationCatalog catalog, Guid id, BindingScriptSource source)

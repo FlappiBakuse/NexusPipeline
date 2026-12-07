@@ -75,8 +75,8 @@ public sealed class ExistingImportTests
     private static ExchangeUseCases UseCases(ExecutionAdmissionFixture fixture)
     {
         var source = fixture.Source;
-        return new(new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null),
-            new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null), new(new()));
+        return new(new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null),
+            new(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null), new(new()));
     }
 
     private static AuthenticatedControlRequest Caller() => new(ControlOrigin.Remote, "existing-import", null, () => new(false, false));

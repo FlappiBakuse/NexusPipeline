@@ -17,7 +17,7 @@ namespace NexusPipeline.StorageTests;
 public sealed class ImportServiceTests
 {
     [Fact(DisplayName = "An Attachment Import Updates The Approved Existing Script And Publishes Its Exact Asset")]
-    public void UpdatesExistingDefinitionsWithAttachment()
+    public async Task UpdatesExistingDefinitionsWithAttachment()
     {
         using var fixture = Create();
         var original = Encode(fixture);
@@ -40,7 +40,7 @@ public sealed class ImportServiceTests
         var files = new Dictionary<Guid, string> { [attachment.Asset.Id] = attachment.Path };
         var result = fixture.Service.Apply(operation, "fixture", input, fixture.Roots, before.Revision, preview.PreviewDigest, files, default);
         Assert.Equal(AutomationImportState.Published, result.State);
-        Assert.NotNull(result.JournalId);
+        Assert.Null(result.JournalId);
         var saved = store.Read();
         Assert.Equal((script.Id, script.Revision + 1, "Updated script"),
             (saved.Scripts[0].Id, saved.Scripts[0].Revision, saved.Scripts[0].Name));
@@ -48,13 +48,13 @@ public sealed class ImportServiceTests
         using var export = fixture.Service.PrepareExport(DateTimeOffset.UtcNow, script.Id);
         Assert.Equal(attachment.Asset.Sha256, Assert.Single(export.Attachments).Sha256);
         using var content = new MemoryStream();
-        export.CopyAttachmentTo(attachment.Asset.Id, content, default);
+        await export.CopyAttachmentToAsync(attachment.Asset.Id, content, default);
         Assert.Equal(File.ReadAllBytes(attachment.Path), content.ToArray());
         Assert.Equal(result with { IsNew = false }, fixture.Service.Apply(operation, "fixture", input, fixture.Roots, before.Revision, preview.PreviewDigest, files, default));
     }
 
     [Fact(DisplayName = "A Prepared Export Leases Its Real Attachments And Imports Their Exact Bytes Into Another New Instance")]
-    public void LeasesExportAttachments()
+    public async Task LeasesExportAttachments()
     {
         using var source = Create();
         var attachment = Attachment(source);
@@ -70,7 +70,7 @@ public sealed class ImportServiceTests
             var input = export.ExportBundle();
             using var target = Create();
             var incoming = Path.Combine(target.Root, "incoming.bin");
-            using (var output = new FileStream(incoming, FileMode.CreateNew, FileAccess.Write, FileShare.None)) export.CopyAttachmentTo(item.Id, output, default);
+            using (var output = new FileStream(incoming, FileMode.CreateNew, FileAccess.Write, FileShare.None)) await export.CopyAttachmentToAsync(item.Id, output, default);
             var operation = Guid.NewGuid();
             var roots = source.Roots.Keys.ToDictionary(value => value, _ => target.Roots.Values.Single());
             var preview = target.Service.Preview(operation, input, roots, 0);
@@ -86,7 +86,7 @@ public sealed class ImportServiceTests
     }
 
     [Fact(DisplayName = "Definition Exports Disambiguate Shared Package Paths And Retain Every Distinct Content Object")]
-    public void PreservesDistinctAssets()
+    public async Task PreservesDistinctAssets()
     {
         using var fixture = Create();
         var first = Attachment(fixture);
@@ -106,7 +106,7 @@ public sealed class ImportServiceTests
         foreach (var item in export.Attachments)
         {
             using var output = new MemoryStream();
-            export.CopyAttachmentTo(item.Id, output, default);
+            await export.CopyAttachmentToAsync(item.Id, output, default);
             Assert.Equal(item.Sha256, Convert.ToHexStringLower(SHA256.HashData(output.ToArray())));
         }
         var missing = export.Attachments[^1];
@@ -114,8 +114,7 @@ public sealed class ImportServiceTests
         var remainingPath = Path.Combine(AutomationAttachmentFiles.DirectoryFor(fixture.Instance), export.Attachments[0].Sha256 + ".bin");
         export.Dispose();
         File.Move(missingPath, Path.Combine(fixture.Root, "preserved-missing.bin"));
-        var error = Assert.Throws<IOException>(() => fixture.Service.PrepareExport(DateTimeOffset.UtcNow, default));
-        Assert.Equal(2, Assert.IsType<System.ComponentModel.Win32Exception>(error.InnerException).NativeErrorCode);
+        Assert.Throws<FileNotFoundException>(() => fixture.Service.PrepareExport(DateTimeOffset.UtcNow, default));
         using var released = new FileStream(remainingPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
         Assert.Equal(2, new AutomationDefinitionStore(fixture.Database).Read().Scripts.Length);
     }
@@ -174,14 +173,14 @@ public sealed class ImportServiceTests
         var selected = new Dictionary<Guid, string> { [attachment.Asset.Id] = attachment.Path };
         var result = fixture.Service.Apply(operation, "fixture", input, fixture.Roots, 0, preview.PreviewDigest, selected, default);
         Assert.Equal(AutomationImportState.Published, result.State);
-        Assert.NotNull(result.JournalId);
+        Assert.Null(result.JournalId);
         var path = Path.Combine(AutomationAttachmentFiles.DirectoryFor(fixture.Instance), attachment.Asset.Sha256 + ".bin");
         var identity = PhysicalObjectIdentity.Read(path);
         File.Delete(attachment.Path);
         var replay = fixture.Service.Apply(operation, "fixture", input, fixture.Roots, 0, preview.PreviewDigest, selected, default);
         Assert.Equal(result with { IsNew = false }, replay);
         Assert.Equal(identity, PhysicalObjectIdentity.Read(path));
-        Assert.Single(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
+        Assert.Empty(new OperationRecoveryStore(fixture.Database).ReadSnapshot().Journals);
     }
 
     [Fact(DisplayName = "Template Requests Remap Source Attachment Ids And Create Independent Scripts While Sharing Verified Content")]
@@ -202,7 +201,7 @@ public sealed class ImportServiceTests
         Assert.Equal(2, catalog.Scripts.Select(value => value.Id).Distinct().Count());
         Assert.Equal(2, catalog.Roots.Select(value => value.Id).Distinct().Count());
         Assert.Empty(catalog.Users);
-        Assert.NotEqual(firstResult.JournalId, secondResult.JournalId);
+        Assert.NotEqual(firstResult.OperationId, secondResult.OperationId);
         Assert.Single(Directory.GetFiles(AutomationAttachmentFiles.DirectoryFor(fixture.Instance), "*.bin"));
         Assert.Equal(firstResult with { IsNew = false }, fixture.Service.Apply(firstOperation, "fixture", input, fixture.Roots, 0, first.PreviewDigest, selected, default));
     }
@@ -408,7 +407,7 @@ public sealed class ImportServiceTests
         var lease = InstanceLease.Acquire(instance, new());
         var index = new StartupJournalRecovery(instance, new(), database, new(Path.Combine(root, "host"), Path.Combine(instance.RuntimeRoot, "extensions")), null).Recover(lease);
         var resources = new ResourceLeaseManager(new(index, TimeProvider.System));
-        return new(root, instance, database, definitions, roots, lease, index, resources, new(instance, new(), database, lease, resources, index, null));
+        return new(root, instance, database, definitions, roots, lease, index, resources, new(instance, new(), database, lease, resources, null));
     }
     private sealed record Fixture(string Root, RuntimeInstance Instance, NexusStateDatabase Database, AutomationCatalog Definitions,
         Dictionary<Guid, string> Roots, InstanceLease Lease, RecoveryIndex Index, ResourceLeaseManager Resources, AutomationImportService Service) : IDisposable

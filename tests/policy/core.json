@@ -7,7 +7,6 @@
   ],
   "classes": [
     "NexusPipeline.CoreTests.AdapterRepetitionTests",
-    "NexusPipeline.CoreTests.AssetRecoveryTests",
     "NexusPipeline.CoreTests.AttemptCoordinatorTests",
     "NexusPipeline.CoreTests.AttemptFactsTests",
     "NexusPipeline.CoreTests.AutomaticUpdateTests",

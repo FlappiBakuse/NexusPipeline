@@ -44,7 +44,7 @@ public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEff
         command.Parameters.AddWithValue("$journal", journalId.ToString("D"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new IOException("effect_gate_journal_missing");
-        if (reader.GetString(0) is not ("runAttempt" or "updateApply" or "extensionApply" or "assetPrepare")) return;
+        if (reader.GetString(0) is not ("runAttempt" or "updateApply" or "extensionApply")) return;
         if (reader.IsDBNull(1) || reader.GetString(1) != expected.ToString().ToLowerInvariant() ||
             reader.IsDBNull(3) || reader.GetInt64(3) != (expected == EffectGateState.Unentered ? 1 : 2) || requireApplying && reader.GetString(2) != "applying")
             throw new IOException("effect_gate_decision_required");
@@ -98,7 +98,7 @@ public sealed class JournalEffectGate(NexusStateDatabase database) : IJournalEff
             if (!reader.Read()) throw new IOException("effect_gate_missing");
             gate = new(database.InstanceId, journalId, Guid.Parse(reader.GetString(0)), Enum.Parse<JournalKind>(reader.GetString(1), true),
                 reader.GetString(2), reader.GetInt64(3), Enum.Parse<EffectGateState>(reader.GetString(4), true));
-            if (gate.Kind is not (JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply or JournalKind.AssetPrepare) ||
+            if (gate.Kind is not (JournalKind.RunAttempt or JournalKind.UpdateApply or JournalKind.ExtensionApply) ||
                 gate.Revision != (gate.State == EffectGateState.Unentered ? 1 : 2)) throw new IOException("effect_gate_state_revision_unbound");
             phase = Enum.Parse<JournalPhase>(reader.GetString(5), true);
             journalRevision = reader.GetInt64(6);

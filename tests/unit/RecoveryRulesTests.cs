@@ -13,7 +13,6 @@ public sealed class RecoveryRulesTests
     [InlineData(JournalKind.RunAttempt)]
     [InlineData(JournalKind.UpdateApply)]
     [InlineData(JournalKind.ExtensionApply)]
-    [InlineData(JournalKind.AssetPrepare)]
     public void RequiresUnenteredEvidence(JournalKind kind)
     {
         Assert.False(JournalTransitionPolicy.CanMove(kind, JournalPhase.Prepared, JournalPhase.Committed, null, false));

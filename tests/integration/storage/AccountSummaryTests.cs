@@ -136,7 +136,7 @@ public sealed class AccountSummaryTests
     private static AccountSummaries Service(ExecutionAdmissionFixture fixture, ExecutionRuntimeConsumer? active = null, TimeProvider? clock = null)
     {
         var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var execution = active ?? new ExecutionRuntimeConsumer(source.Instance, source.Database, new(), source.Lease, fixture.Resources, fixture.Index, fixture.Inbox, null, null, null);
         return new(definitions, new(source.Database, null), execution, clock ?? TimeProvider.System, null);
     }

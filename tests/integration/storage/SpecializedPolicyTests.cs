@@ -26,7 +26,7 @@ public sealed class SpecializedPolicyTests
             installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
             var contracts = new NexusPipeline.Platform.Serialization.ContractReader();
             var service = new AutomationDefinitionService(catalog.Instance, contracts, catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, installed.Roots);
+                catalog.Resources, installed.Roots);
             var cases = new AutomationUseCases(service, new(contracts));
             var caller = new AuthenticatedControlRequest(ControlOrigin.Local, "policy-author", null, () => new(true, true));
             var seed = AutomationDefinitionSeed.Create(Path.Combine(Path.GetDirectoryName(catalog.Instance.RuntimeRoot)!, "shared-policy-source"));
@@ -46,7 +46,7 @@ public sealed class SpecializedPolicyTests
                 script with { Name = script.Name + " imported" }).ToImmutableArray() };
             var incoming = new AutomationBundleCodec(contracts).Encode(changed, DateTimeOffset.UtcNow, default, null);
             var importer = new AutomationImportService(catalog.Instance, contracts, catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, installed.Roots);
+                catalog.Resources, installed.Roots);
             var roots = current.Roots.ToDictionary(root => root.Id, root => root.Path);
             var operation = Guid.NewGuid();
             var preview = importer.Preview(operation, incoming, roots, current.Revision);
@@ -109,7 +109,7 @@ public sealed class SpecializedPolicyTests
             _ = await installed.Session().ApplyAsync(installed.Prepared, default);
             installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
             var service = new AutomationDefinitionService(catalog.Instance, new(), catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, installed.Roots);
+                catalog.Resources, installed.Roots);
             var cases = new AutomationUseCases(service, new(new()));
             var changes = AutomationDefinitionSeed.Create(Path.Combine(Path.GetDirectoryName(catalog.Instance.RuntimeRoot)!, "policy-source"));
             changes = changes with { Scripts = [changes.Scripts[0] with { Kind = AutomationKind.Specialized,

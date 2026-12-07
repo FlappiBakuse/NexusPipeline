@@ -100,7 +100,7 @@ public sealed class AutomationReorderTests
     {
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
-        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var service = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var before = service.Read();
         var reorder = new AutomationReorder(before.Revision, AutomationDefinitionKind.Script,
             before.Scripts.Select(value => value.Id).Reverse().ToImmutableArray());
@@ -128,7 +128,7 @@ public sealed class AutomationReorderTests
         File.WriteAllText(scripts, "[");
         try
         {
-            Assert.Throws<IOException>(() => Apply());
+            Assert.Throws<AutomationConfigurationUnavailable>(() => Apply());
             Assert.Equal(operations, fixture.Count("operations"));
             Assert.Equal(sequence, source.Database.CommitSequence);
         }
@@ -146,7 +146,7 @@ public sealed class AutomationReorderTests
     {
         using var fixture = new ExecutionAdmissionFixture();
         var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var notifications = new NotificationCatalogService(source.Instance, source.Database, source.Lease, fixture.Resources, fixture.Index, new(), null);
         const string subject = "local:automation-notification-fixture";
         var deleted = Guid.NewGuid(); var active = Guid.NewGuid();
@@ -190,7 +190,7 @@ public sealed class AutomationReorderTests
             installed.Prepared.Dispose(); installed.Verified.Dispose(); installed.Root.Dispose();
             var catalog = installed.Package.Catalog;
             var definitions = new AutomationDefinitionService(catalog.Instance, catalog.Contracts, catalog.Database, catalog.Lease,
-                catalog.Resources, catalog.Index, installed.Roots);
+                catalog.Resources, installed.Roots);
             var store = new AutomationDefinitionStore(catalog.Database);
             const string subject = "local:automation-specialized-fixture";
             var seed = AutomationDefinitionSeed.Create(Path.Combine(Path.GetDirectoryName(catalog.Instance.RuntimeRoot)!, "sort-source"));

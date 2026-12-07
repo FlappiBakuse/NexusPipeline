@@ -65,7 +65,7 @@ internal sealed class PlanBuilderFixture : IDisposable
         {
             var index = new StartupJournalRecovery(Instance, new(), Database, PayloadRoots, null).Recover(Lease);
             Resources = new(new(index, TimeProvider.System));
-            var service = new AutomationImportService(Instance, new(), Database, Lease, Resources, index, null);
+            var service = new AutomationImportService(Instance, new(), Database, Lease, Resources, null);
             var catalog = Seed(main, other, external, specialized, otherExtensionId);
             var roots = catalog.Roots.ToDictionary(item => item.Id, item => item.Path);
             var bundle = new AutomationBundleCodec(new()).Encode(catalog, CreatedAt, default, null);

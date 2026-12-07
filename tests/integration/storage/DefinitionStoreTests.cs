@@ -39,7 +39,7 @@ public sealed class DefinitionStoreTests
     public async Task ConsumesEffectiveOverrides(int groups)
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
-        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, fixture.Index, null);
+        var definitions = new AutomationDefinitionService(source.Instance, new(), source.Database, source.Lease, fixture.Resources, null);
         var useCases = new AutomationUseCases(definitions, new(new()));
         var authority = new AuthenticatedControlRequest(ControlOrigin.Local, "override-fixture", null, () => new(false, false));
         var rawTasks = ImmutableArray.Create(Guid.NewGuid(), Guid.NewGuid());
@@ -133,7 +133,7 @@ public sealed class DefinitionStoreTests
         using var lease = InstanceLease.Acquire(fixture.Instance, new());
         var index = new RecoveryIndex(); index.PublishVerified(0, 1, []);
         var resources = new ResourceLeaseManager(new HostLifecycle(index, TimeProvider.System));
-        var definitions = new AutomationDefinitionService(fixture.Instance, new(), fixture.Database, lease, resources, index, null);
+        var definitions = new AutomationDefinitionService(fixture.Instance, new(), fixture.Database, lease, resources, null);
         var useCases = new AutomationUseCases(definitions, new(new()));
         var authority = new AuthenticatedControlRequest(ControlOrigin.Local, "fixture", null,
             () => new ControlPermissionSnapshot(false, false));

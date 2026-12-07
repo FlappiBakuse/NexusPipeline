@@ -17,11 +17,9 @@ internal static class ExecutableIcon
         {
             PhysicalPathPolicy.ValidateRelativePath(relative);
             if (!Path.GetExtension(relative).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return null;
-            var root = PhysicalPathPolicy.NormalizeWithoutLinks(declaredRoot);
-            var path = PhysicalPathPolicy.NormalizeWithoutLinks(Path.Combine(root, relative));
-            var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
-            if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(path)) return null;
+            var root = Path.GetFullPath(declaredRoot);
+            var path = PathGuard.Resolve(root, relative);
+            if (!File.Exists(path)) return null;
             return ReadHeld(root, path, relative);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or

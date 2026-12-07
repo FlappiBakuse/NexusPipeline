@@ -18,7 +18,7 @@ public sealed class SelectionStorageTests
     {
         using var fixture = new ExecutionAdmissionFixture(); var source = fixture.Source;
         var tasks = new NotificationCatalogService(source.Instance, source.Database, source.Lease,
-            fixture.Resources, fixture.Index, new(), null);
+            fixture.Resources, null);
         var taskId = Guid.NewGuid();
         _ = await tasks.SaveAsync(Guid.NewGuid(), "local:notification-selection", 0, taskId, 0,
             new("task", "", NotificationTaskKind.Webhook, false, NotificationChannelConfiguration.Default), [], default);
