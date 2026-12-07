@@ -30,7 +30,6 @@
     "NexusPipeline.WindowsTests.ProxySecretTests",
     "NexusPipeline.WindowsTests.SecretAccessTests",
     "NexusPipeline.WindowsTests.SecretProtectorTests",
-    "NexusPipeline.WindowsTests.SecretRetirementTests",
     "NexusPipeline.WindowsTests.SecretServiceTests",
     "NexusPipeline.WindowsTests.SecretStoreTests",
     "NexusPipeline.WindowsTests.ShortcutJobTests",
