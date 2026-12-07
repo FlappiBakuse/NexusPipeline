@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { AutomationStore } from '../app/store';
-import { errorMessage, locale, t } from '../app/locale';
+import { errorMessage, locale, registerMessages, t } from '../app/locale';
 import CardRemark from '../components/CardRemark.vue';
 import ModalTransition from '../components/ModalTransition.vue';
 import { ControlFailure } from '../control/client';
@@ -11,6 +11,8 @@ import type { ControlAutomationChange, ControlAutomationReorder, EmulatorCatalog
 import EmulatorRegistrationForm from './EmulatorRegistrationForm.vue';
 import { emulatorObservations, emulatorScope, instancePresentation, publishEmulatorInventory,
   summarizeEmulatorScan, type EmulatorScanOutcome, vendorName } from './emulator-presentation';
+
+registerMessages({ 空闲: 'Idle', 未登记: 'Unregistered' });
 
 const props = defineProps<{ store: AutomationStore; visible: boolean }>();
 const store = props.store;
@@ -87,7 +89,11 @@ function present(instance: EmulatorCatalogInstance) {
 }
 const groupCards = computed(() => groups.value.map(group => {
   const entries = (instances.value.get(group.id) ?? []).map(item => ({ ...item, ...present(item) }));
-  return { group, count: entries.length, running: entries.filter(item => item.online).length,
+  const running = entries.filter(item => item.status === 'online').length;
+  const idle = entries.every(item => item.status === 'stopped');
+  const statusLabel = running ? t('{n} 运行中').replace('{n}', String(running))
+    : t(!entries.length ? '未登记' : idle ? '空闲' : '未检测');
+  return { group, count: entries.length, running, statusLabel,
     shown: entries.slice(0, entries.length > 4 ? 3 : 4), overflow: Math.max(0, entries.length > 4 ? entries.length - 3 : 0) };
 }));
 const instanceCount = (n: number) => t('{n} 个实例').replace('{n}', String(n));
@@ -254,16 +260,15 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
     <nexus-sortable-list v-if="groups.length" class="entity-card-grid"
       :aria-label="t('模拟器管理')" :ids.prop="groups.map(group => group.id)" :disabled.prop="busy || !canWrite"
       @nexus-reorder="reorder($event)">
-      <article v-for="{ group, count, running, shown, overflow } in groupCards" :key="group.id" class="entity-card" :data-item-id="group.id">
+      <article v-for="{ group, count, running, statusLabel, shown, overflow } in groupCards" :key="group.id" class="entity-card" :data-item-id="group.id">
         <div class="entity-card-top">
           <nexus-drag-handle :item-id="group.id" :label="t('拖动或使用方向键排序')" :disabled.prop="busy || !canWrite" />
           <span class="entity-card-avatar" aria-hidden="true">{{ vendorName(group.vendor).slice(0, 1) }}</span>
           <div class="entity-card-copy">
             <h2 class="entity-card-name" :title="group.displayName">{{ group.displayName }}</h2>
             <div class="entity-card-meta">
-              <nexus-badge :label="vendorName(group.vendor)" tone="info" />
-              <nexus-badge :label="instanceCount(count)" />
-              <nexus-badge v-if="running" :label="t('{n} 运行中').replace('{n}', String(running))" tone="success" />
+              <nexus-badge :label="group.vendor === 'adb' ? 'ADB' : vendorName(group.vendor)" tone="info" />
+              <nexus-badge :label="statusLabel" :tone="running ? 'success' : 'neutral'" />
             </div>
           </div>
         </div>
@@ -278,16 +283,20 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
               <strong>{{ t('暂未登记多开实例') }}</strong><span>{{ t('点击编辑扫描本机或添加多开') }}</span>
             </div>
           </template>
-          <div v-else :class="count === 1 ? 'emu-single' : 'emu-grid'">
-            <div v-for="item in shown" :key="item.id" class="emu-chip" :title="`${item.displayName} · ${item.port} · ${item.label}`">
+          <div v-else :class="count === 1 ? 'emu-single' : count === 2 ? 'emu-pair' : 'emu-grid'">
+            <div v-for="item in shown" :key="item.id" class="emu-chip" :title="`${item.displayName} · ${item.endpoint || item.port} · ${item.label}`">
               <div class="emu-chip-main">
-                <span class="status-dot" :class="{ success: item.online }" aria-hidden="true" />
+                <span class="status-dot" :class="{ success: item.status === 'online' }" aria-hidden="true" />
                 <div class="emu-chip-copy">
                   <strong class="emu-chip-name">{{ item.displayName }}</strong>
                   <small v-if="count === 1" class="emu-chip-port">{{ item.endpoint || item.port }}</small>
                 </div>
               </div>
-              <nexus-badge v-if="count === 1" :label="item.label" :tone="item.online ? 'success' : 'neutral'" />
+              <nexus-badge v-if="count === 1" :label="item.label" :tone="item.status === 'online' ? 'success' : 'neutral'" />
+              <div v-else-if="count === 2" class="emu-chip-details">
+                <span class="emu-chip-port">{{ item.endpoint || item.port }}</span>
+                <span class="emu-chip-status">{{ item.label }}</span>
+              </div>
               <span v-else class="emu-chip-port">{{ item.portNumber ?? '—' }}</span>
             </div>
             <div v-if="overflow" class="emu-chip overflow-chip">+{{ instanceCount(overflow) }}</div>
@@ -350,7 +359,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
             :ids.prop="(instances.get(editedGroup.id) ?? []).map(item => item.id)" @nexus-reorder="reorder($event, editedGroup.id)">
             <div v-for="item in instances.get(editedGroup.id)" :key="item.id" :data-item-id="item.id" class="registered-instance">
               <nexus-drag-handle :item-id="item.id" :label="t('拖动或使用方向键排序')" :disabled.prop="busy || !canWrite" />
-              <span class="status-dot" :class="{ success: present(item).online }" aria-hidden="true" />
+              <span class="status-dot" :class="{ success: present(item).status === 'online' }" aria-hidden="true" />
               <span>{{ item.displayName }} <small>{{ present(item).port }} · {{ present(item).label }}</small></span>
               <nexus-icon-button icon="trash" class="danger-action" :label="t('移除实例')" :disabled.prop="busy || !canDelete"
                 @click="askDelete('emulatorInstance', item.id, item.displayName)" />
@@ -400,11 +409,13 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 .registered-instance > span:not(.status-dot) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .registered-instance small { display: block; color: var(--muted); }
 .registered-instance nexus-icon-button { --size: 34px; flex: none; --nx-color-text: var(--bad); }
-.emu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.emu-single { display: grid; min-width: 0; }
+.emu-pair { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, 34px); gap: 8px; height: 76px; }
+.emu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, 34px); gap: 8px; height: 76px; }
 .emu-chip {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
   min-width: 0; min-height: 32px; padding: 0 10px;
-  border: 1px solid var(--border); border-radius: var(--nx-radius-sm); background: var(--panel); font-size: 12px;
+  border: 1px solid var(--border); border-radius: var(--nx-radius-sm); background: var(--content-control); font-size: 12px;
 }
 .emu-single .emu-chip { padding: 8px 11px; gap: 10px; }
 .emu-chip-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -412,6 +423,14 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
 .emu-chip-copy { min-width: 0; }
 .emu-chip-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .emu-chip-port { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.emu-pair .emu-chip { gap: 8px; }
+.emu-pair .emu-chip-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow-wrap: anywhere; white-space: normal; line-height: 14px;
+}
+.emu-chip-details { display: grid; flex-shrink: 0; min-width: 0; max-width: 52%; text-align: end; line-height: 13px; }
+.emu-chip-details > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emu-chip-status { color: var(--muted); font-size: 10px; }
 .status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .status-dot.success { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .overflow-chip { justify-content: center; color: var(--muted); font-weight: 600; }
@@ -421,6 +440,7 @@ async function reorder(event: CustomEvent<{ ids: readonly string[]; itemId: stri
   .edit-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 @media (max-width: 600px) or (pointer: coarse) {
+  .entity-card-grid > .entity-card { row-gap: 8px; padding-block-end: 10px; }
   .registered-instance nexus-icon-button { --size: 44px; }
 }
 </style>

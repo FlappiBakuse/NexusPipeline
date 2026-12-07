@@ -79,6 +79,10 @@ function status(row: PluginRow): string {
   }
   if (view.value === 'store')
     return t(!compatible(row) ? '需要更新宿主' : row.update ? '可更新' : row.installed ? '已安装' : '未安装');
+  const debug = props.store.state.debug;
+  if (debug?.debugEnabled && (debug.activeProfile === 'light' || debug.activeProfile === 'heavy') &&
+    row.installed?.desiredEnabled && row.installed.unavailableReason === 'debug_simulation_readonly')
+    return t('运行中');
   return t(
     row.installed?.activationId
       ? '运行中'

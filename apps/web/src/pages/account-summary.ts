@@ -54,8 +54,9 @@ export function useAccountSummaries(store: AutomationStore, visible: () => boole
     if (!allowed()) { stop(); state.items.clear(); state.error = '账号摘要不可读取；缺少所需权限。'; return; }
     countdown.update(false); void refresh();
   }
-  watch(() => [visible(), store.state.capabilities, store.state.automation?.catalogRevision,
-    store.state.events?.attempts, store.state.events?.completedRuns, store.state.events?.settingsRevision], update, { immediate: true });
+  watch([visible, () => store.state.capabilities, () => store.state.automation?.catalogRevision,
+    () => store.state.eventStreamId, () => store.state.events?.attempts, () => store.state.events?.completedRuns,
+    () => store.state.events?.settingsRevision, () => store.state.events?.executionRevision], update, { immediate: true });
   document.addEventListener('visibilitychange', update);
   onBeforeUnmount(() => { document.removeEventListener('visibilitychange', update); stop(); });
   return state;

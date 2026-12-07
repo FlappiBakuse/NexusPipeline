@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { RecordsStore } from '../app/store';
-import { attemptTitle } from './history-format';
+import { attemptTitle, invocationTitle } from './history-format';
 import { readHistoryLog, type HistoryTranscript } from './history-log';
 import VirtualHistoryList from '../components/VirtualHistoryList.vue';
 import { t } from '../app/locale';
@@ -15,6 +15,7 @@ const props = withDefaults(
     attemptId: string;
     visible: boolean;
     ordinal?: number;
+    invocation?: boolean;
     logs: HistoryLog[];
   }>(),
   { ordinal: 1 }
@@ -28,7 +29,7 @@ const error = ref('');
 const busy = ref(false);
 const selectedId = ref('');
 const roleSelection = ref<ScriptLogSelection>('all');
-const title = computed(() => t('脚本日志') + '（' + attemptTitle(props.ordinal) + '）');
+const title = computed(() => t('脚本日志') + '（' + (props.invocation ? invocationTitle : attemptTitle)(props.ordinal) + '）');
 type LogGroup = { id: string; stepId: string; ordinal: number | undefined; sources: Map<string, HistoryLog> };
 const groups = computed(() => {
   const indexed = new Map<string, LogGroup>();

@@ -9,7 +9,7 @@ import NotificationEditor from './NotificationEditor.vue';
 import { notificationEditorPort } from './notification-commands';
 import ModalTransition from '../components/ModalTransition.vue';
 import { copyDraft } from '../app/editor-drafts';
-import { t } from '../app/locale';
+import { locale, registerMessages, t } from '../app/locale';
 import OutcomeTrend from '../components/OutcomeTrend.vue';
 import CardRemark from '../components/CardRemark.vue';
 import { useOutcomeTrends } from './outcome-trends';
@@ -21,6 +21,12 @@ import {
   type NotificationChannel,
   type NotificationTask
 } from './notification-types';
+
+registerMessages({ 飞书: 'Feishu', 企微: 'WeCom' });
+const channelLabels: Record<NotificationChannel, string> = {
+  smtp: 'SMTP', feishu: '飞书', wecom: '企微', discord: 'Discord', slack: 'Slack', generic: 'Webhook'
+};
+const enabledLabels = { 'zh-CN': ['停用', '启用'], 'en-US': ['Disabled', 'Enabled'] } as const;
 
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 const catalog = ref<NotificationCatalog | null>(null);
@@ -335,12 +341,12 @@ async function reorder(ids: string[], itemId: string, list: EventTarget | null):
           <span class="avatar entity-card-avatar" aria-hidden="true">{{ task.name.slice(0, 1) }}</span>
           <div class="copy entity-card-copy">
             <h2 class="entity-card-name" :title="task.name">{{ task.name }}</h2>
-            <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)"
+            <p v-if="session.pending && ((session.pending.action === 'reorder' && session.movedId === task.id) || session.pending.taskId === task.id)" class="entity-card-feedback"
               role="status">{{ observation === 'idle' ? t(session.pending.action === 'reorder' ? '正在保存顺序…' : '删除中…') : observationLabel(observation) }}</p>
             <div class="badges entity-card-meta">
-              <nexus-badge :label="task.kind === 'smtp' ? 'SMTP' : 'Webhook'" />
+              <nexus-badge :label="t(channelLabels[task.kind === 'smtp' ? 'smtp' : task.configuration.webhookKind])" />
               <nexus-badge
-                :label="t(task.isEnabled ? '已启用' : '已停用')"
+                :label="enabledLabels[locale][task.isEnabled ? 1 : 0]"
                 :tone="task.isEnabled ? 'success' : 'neutral'"
               />
             </div>

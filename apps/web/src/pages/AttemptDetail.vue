@@ -19,6 +19,7 @@ const props = withDefaults(
     attemptId: string;
     visible: boolean;
     ordinal?: number;
+    multipleAttempts?: boolean;
     facts: AttemptFacts;
     timing?: AttemptTiming;
     stepIds?: string[];
@@ -35,6 +36,7 @@ const active = computed(() => props.visible && shown.value);
 const { state, load } = useAttemptResources(props, active);
 const summary = computed(() => historyRow({ runId: props.runId, finalAttempt: state.report.facts || props.facts }));
 const hasInvocations = computed(() => state.report.steps.some(step => step.invocations?.length));
+const showAttemptHeader = computed(() => !hasInvocations.value || props.multipleAttempts || props.ordinal > 1);
 const reportReady = computed(() => state.report.loaded || !!state.report.error);
 const indexing = computed(() => state.logs.indexing || state.images.indexing || state.report.indexing);
 let observer: IntersectionObserver | undefined;
@@ -53,8 +55,8 @@ onBeforeUnmount(() => observer?.disconnect());
 </script>
 
 <template>
-  <section ref="root" class="attempt-detail" :class="{ 'history-attempt-card': !hasInvocations }" @focusin="emit('focus')">
-    <header v-if="!hasInvocations">
+  <section ref="root" class="attempt-detail" :class="{ 'history-attempt-card': showAttemptHeader }" @focusin="emit('focus')">
+    <header v-if="showAttemptHeader">
       <h3>{{ attemptTitle(ordinal) }}</h3>
       <nexus-badge :tone="summary.tone">{{ summary.label }}</nexus-badge>
     </header>
@@ -80,6 +82,7 @@ onBeforeUnmount(() => observer?.disconnect());
     </template>
     <HistoryInvocations v-if="hasInvocations" :store="store" :run-id="runId"
       :attempt-id="attemptId" :visible="active" :steps="state.report.steps" :step-names="stepNames"
+      :nested="showAttemptHeader"
       :logs="state.logs.items" :images="state.images.items" :logs-ready="state.logs.loaded" :images-ready="state.images.loaded" />
     <AttemptLogs v-else-if="reportReady && state.logs.loaded"
       :store="store"

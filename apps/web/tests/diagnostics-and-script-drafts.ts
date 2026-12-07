@@ -7,6 +7,8 @@ import SettingsDiagnostics from '../src/pages/SettingsDiagnostics.vue';
 import ScriptFields from '../src/pages/ScriptFields.vue';
 import { AutomationCommands, AutomationEditor, AutomationSave, automationSession } from '../src/pages/automation-editor';
 import { scriptPathKey } from '../src/pages/script-paths';
+export { cardLayout } from './card-layout';
+export { accountExecutionRevision, retryAttemptOrdinals } from './review-regressions';
 
 const instanceId = 'browser-fixture';
 function check(condition: unknown, message: string): asserts condition {

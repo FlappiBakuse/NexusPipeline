@@ -174,6 +174,7 @@ onBeforeUnmount(() => owner?.abort());
         :attempt-id="item.attemptId"
         :visible="visible && active"
         :ordinal="item.ordinal"
+        :multiple-attempts="attempts.length > 1"
         :facts="item.facts"
         :timing="timing(item.attemptId)"
         :step-names="display?.steps"
@@ -233,7 +234,7 @@ onBeforeUnmount(() => owner?.abort());
   padding: 0 0 12px;
   border-bottom: 1px solid var(--border);
 }
-.history-attempt-card h3 {
+.history-attempt-card > header :is(h3, h4) {
   margin: 0;
   font-size: 14px;
 }

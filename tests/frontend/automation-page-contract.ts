@@ -116,10 +116,18 @@ async function accountSave(parent: HTMLElement, check: Check) {
 }
 
 async function scriptBadges(parent: HTMLElement, check: Check) {
-  const store = createStore(new ControlClient(location.origin, async () => Response.json({ hasReleaseTrust: false, items: [{
+  const extension = {
     extensionId: 'fixture', installedRevision: 1, isInstalled: true, activationId: 'fixture-active', desiredEnabled: true,
     unavailableReason: null, kind: 'data-specialized', artifactName: 'Test adapter', capabilities: ['task.adapt']
-  }] })));
+  };
+  const simulation = { ...extension, extensionId: 'simulation', activationId: undefined,
+    unavailableReason: 'debug_simulation_readonly', artifactName: 'Simulated adapter Specialized' };
+  const store = createStore(new ControlClient(location.origin, async () => Response.json({ hasReleaseTrust: false, items: [
+    extension, simulation,
+    { ...extension, extensionId: 'failed', unavailableReason: 'extension_startup_activation_failed' },
+    { ...simulation, extensionId: 'disabled', desiredEnabled: false },
+    { ...simulation, extensionId: 'uninstalled', isInstalled: false }
+  ] })));
   store.state.capabilities = { instanceId: 'card-badges-fixture', hostVersion: '0.18.0', capabilities: ['extensions.read'] };
   const base: Script = { id: 'generic', name: 'Generic', kind: 'generic', rootId: 'root', executable: { rootId: 'root', relative: 'script.exe' },
     arguments: [], configurationPaths: [], logPaths: [], adapterResources: [], updateConfigurationAtFinish: false,
@@ -131,17 +139,24 @@ async function scriptBadges(parent: HTMLElement, check: Check) {
     { ...base, id: 'android', target: { ...target, kind: 'android' },
       judgement: { ...base.judgement, language: 'javascript', script: 'function nexusJudge() {}' } },
     { ...base, id: 'specialized', kind: 'specialized', extensionId: 'fixture', target: { ...target, kind: 'pc', launchByHost: false } },
-    { ...base, id: 'missing', kind: 'specialized', extensionId: 'missing-fixture' }];
+    ...['simulation', 'missing', 'failed', 'disabled', 'uninstalled'].map((id): Script => ({
+      ...base, id, kind: 'specialized', extensionId: id
+    }))];
   store.state.automation = { catalogRevision: 1, bundle: { ...emptyBundle, scripts }, roots: [], revisions: [] };
   const { holder, dispose } = mountPage(parent, store, 'scripts');
   try {
     await settle();
     const labels = (id: string) => [...holder.querySelectorAll(`[data-item-id="${id}"] nexus-badge`)]
       .map(badge => badge.shadowRoot?.querySelector('span')?.textContent).join('|');
-    check(labels('generic') === '通用脚本' && labels('pc') === '通用脚本|PC 客户端|关键字判断|长时策略' &&
-      labels('android') === '通用脚本|安卓模拟器|判定脚本', 'script cards display the matching game, judgement and long-running badges');
-    check(labels('specialized') === 'Test adapter 专项' && labels('missing') === '未知专项',
-      'the script library shares the plugin catalog and displays its name or an unavailable badge');
+    check(labels('generic') === '通用|无判定' && labels('pc') === '通用|PC|长时' &&
+      labels('android') === '通用|安卓|脚本判定', 'script cards display the matching game, judgement and long-running badges');
+    const badge = (id: string) => holder.querySelector<HTMLElement>(`[data-item-id="${id}"] nexus-badge`);
+    check(labels('specialized') === 'Test adapter|无判定', 'the script library displays the active extension name');
+    check(labels('simulation') === 'Simulated adapter|无判定' && badge('simulation')?.dataset.tone === 'neutral',
+      'an installed and enabled simulation extension has a neutral name badge without an activation ID');
+    for (const id of ['missing', 'failed', 'disabled', 'uninstalled'])
+      check(labels(id) === '未知专项|无判定' && badge(id)?.dataset.tone === 'danger',
+        `the ${id} extension has an unknown specialization badge`);
     const avatar = (id: string) => holder.querySelector(`[data-item-id="${id}"] .script-avatar`);
     check(avatar('generic')?.textContent?.trim() === 'G' && !avatar('generic')?.querySelector('img'),
       'the script library shows the name initial when the script has no icon');

@@ -29,8 +29,9 @@ try {
   for (const asset of assets.filter(item => item.type === 'asset' && item.fileName.endsWith('.css')))
     await page.addStyleTag({ content: Buffer.from(asset.source).toString('utf8') });
   await page.addScriptTag({ content: chunks[0].code });
-  for (const name of ['diagnostics', 'scriptDrafts']) {
+  for (const name of ['diagnostics', 'scriptDrafts', 'accountExecutionRevision', 'retryAttemptOrdinals', 'cardLayout']) {
     try {
+      if (name === 'cardLayout') await page.setViewportSize({ width: 390, height: 820 });
       await page.evaluate(name => globalThis.nexusCases[name](), name);
       console.log('PASS', name);
     } catch (error) {

@@ -279,7 +279,7 @@
 }
 .entity-card-grid > .entity-card {
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: 48px 76px auto;
   gap: 12px;
   min-width: 0;
   padding: 14px 16px 12px;
@@ -295,29 +295,35 @@
   min-width: 0;
 }
 .entity-card-top > nexus-drag-handle { flex: none; align-self: center; }
-.entity-card-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 5px; }
-.entity-card-copy > p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.entity-card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.entity-card-copy { position: relative; display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 5px; }
+.entity-card-feedback {
+  position: absolute;
+  inset: auto 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.entity-card-meta { display: flex; align-items: center; gap: 4px; height: 21px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.entity-card-meta > .surface-outlet { min-width: 0; }
+.entity-card-meta .surface-outlet-content { display: flex; align-items: center; gap: 4px; }
+.entity-card-meta nexus-badge { height: 21px; padding-inline: 6px; font-size: 11px; box-shadow: none; }
 .entity-card-middle {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 7px;
+  display: grid;
   min-width: 0;
-  min-height: 76px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--nx-radius-md);
-  background: var(--content-control);
+  height: 76px;
 }
 .entity-card-middle.empty-well {
-  flex-direction: row;
+  display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 11px;
   padding-inline: 14px;
-  border-style: dashed;
-  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: var(--nx-radius-md);
 }
 .entity-card-empty-icon {
   display: grid;

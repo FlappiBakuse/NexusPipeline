@@ -21,7 +21,11 @@ registerMessages({
   暂未编排脚本任务: 'No script tasks queued',
   暂未绑定脚本: 'No scripts bound',
   点击编辑按顺序添加要执行的脚本: 'Edit the queue to add scripts in execution order',
-  点击用户管理添加脚本绑定: 'Open user management to bind scripts'
+  点击用户管理添加脚本绑定: 'Open user management to bind scripts',
+  通用: 'Generic', 安卓: 'Android', 关键字: 'Keywords', 脚本判定: 'Script check', 无判定: 'No check', 长时: 'Long run',
+  手动: 'Manual', 定时: 'Schedule', 自启: 'Startup', 无操作: 'No action', 退出: 'Exit', 通知开: 'Notify on', 通知关: 'Notify off',
+  最近正常: 'Healthy', 有异常: 'Issues', 未运行: 'No runs', 无报告: 'No report', 记录已删: 'Run deleted',
+  无定时: 'No schedule', '{time} 后': 'In {time}', '{days}天{hours}时后': 'In {days}d {hours}h'
 });
 type Row = AutomationEntity;
 type Badge = { label: string; tone: string };
@@ -52,11 +56,6 @@ const ids = computed(() => props.rows.map(row => row.id));
 const badgeSurface = computed(() => ('automation.' + props.kind + '.badges') as
   'automation.scripts.badges' | 'automation.users.badges' | 'automation.queues.badges');
 const hasBadgeSurface = useSurfaceAvailability(() => badgeSurface.value);
-const bindingCounts = computed(() => {
-  const counts = new Map<string, number>();
-  for (const binding of props.bundle.bindings) counts.set(binding.userId, (counts.get(binding.userId) || 0) + 1);
-  return counts;
-});
 const revisions = computed(() => new Map((props.store.state.automation?.revisions || []).filter(item => item.kind === 'user').map(item => [item.id, item.revision])));
 const isUser = (row: Row): row is UserDraft => !('judgement' in row) && !('scriptIds' in row);
 const characters = new Intl.Segmenter();
@@ -93,80 +92,69 @@ function rowDependencies(row: Row): unknown[] {
   if (isUser(row)) {
     const summary = props.summaries.get(row.id);
     return [...shared, props.store.can('automation.write'), props.store.state.automation?.catalogRevision,
-      revisions.value.get(row.id), bindingCounts.value.get(row.id), stacks.value.get(row.id), row.notes, summary, summary?.nextRunAt && props.summaryNow];
+      revisions.value.get(row.id), stacks.value.get(row.id), row.notes, summary, summary?.nextRunAt && props.summaryNow];
   }
   if ('scriptIds' in row) return [...shared, avatars.value.get(row.id), stacks.value.get(row.id), props.bundle.schedules];
   return [...shared, avatars.value.get(row.id), props.trend?.(row.id), !!props.scriptCatalog,
     row.extensionId && scriptExtensions.value.get(row.extensionId)];
 }
 function scriptTypeBadge(script: ScriptDraft): Badge {
-  if (script.kind === 'generic') return { label: t('通用脚本'), tone: 'neutral' };
-  if (!props.scriptCatalog) return { label: t('专项脚本'), tone: 'neutral' };
+  if (script.kind === 'generic') return { label: t('通用'), tone: 'neutral' };
+  if (!props.scriptCatalog) return { label: script.extensionId || t('专项'), tone: 'neutral' };
   const extension = script.extensionId && scriptExtensions.value.get(script.extensionId);
-  if (!extension || !extension.isInstalled || !extension.desiredEnabled || !extension.activationId || extension.unavailableReason)
+  if (!extension || !extension.isInstalled || !extension.desiredEnabled ||
+    (extension.unavailableReason !== 'debug_simulation_readonly' && (!extension.activationId || extension.unavailableReason)))
     return { label: t('未知专项'), tone: 'danger' };
   const name = extension.metadata ? metadataText(extension.metadata, locale.value).displayName : extension.artifactName || extension.extensionId;
-  return { label: extension.kind === 'managed-code' ? name : `${name} ${t('专项')}`, tone: 'neutral' };
+  return { label: name.replace(/\s*(?:专项|speciali[sz]ed)\s*$/iu, '') || name, tone: 'neutral' };
 }
 function scriptBadges(script: ScriptDraft): Badge[] {
   const result = [scriptTypeBadge(script)];
   if (script.target?.launchByHost)
-    result.push({ label: t(script.target.kind === 'android' ? '安卓模拟器' : 'PC 客户端'), tone: 'neutral' });
+    result.push({ label: t(script.target.kind === 'android' ? '安卓' : 'PC'), tone: 'neutral' });
   const { judgement } = script;
-  if (judgement.language !== 'keywords' && judgement.script?.trim()) result.push({ label: t('判定脚本'), tone: 'neutral' });
-  else if (judgement.language === 'keywords' && (judgement.successKeywords.length || judgement.failureKeywords.length))
-    result.push({ label: t('关键字判断'), tone: 'neutral' });
-  if (script.limits.stallTimeoutSeconds === 0) result.push({ label: t('长时策略'), tone: 'warning' });
+  if (script.limits.stallTimeoutSeconds === 0) result.push({ label: t('长时'), tone: 'warning' });
+  else if (judgement.language !== 'keywords') result.push({ label: t('脚本判定'), tone: 'neutral' });
+  else result.push({ label: t(judgement.successKeywords.length || judgement.failureKeywords.length ? '关键字' : '无判定'), tone: 'neutral' });
   return result;
 }
 function badges(row: Row): Badge[] {
   if (props.kind === 'users')
-    return [
-      {
-        label:
-          t('已绑定') +
-          ' ' +
-          (bindingCounts.value.get(row.id) || 0) +
-          ' ' +
-          t('个脚本'),
-        tone: 'neutral'
-      },
-      { label: nextLabel(props.summaries.get(row.id)), tone: 'info' }
-    ];
+    return [{ label: nextLabel(props.summaries.get(row.id)), tone: 'info' }];
   if ('judgement' in row) return scriptBadges(row);
   if (!('scriptIds' in row)) return [];
   return [
-    { label: row.scriptIds.length + ' ' + t('个任务'), tone: 'neutral' },
-    {
-      label:
-        t(row.completionAction === 'none' ? '完成后无操作' : '完成后') +
-        (row.completionAction === 'none' ? '' : t(completionLabels[row.completionAction as keyof typeof completionLabels])),
-      tone: 'neutral'
-    },
     {
       label: t(
         row.runOnStartup
-          ? '启动时运行'
-          : (props.bundle.schedules.some((item) => item.queueId === row.id && item.enabled))
-            ? '定时运行'
-            : '不自动运行'
+          ? '自启'
+          : row.scriptIds.length > 0 && row.scheduleEnabled !== false && props.bundle.schedules.some(item => item.queueId === row.id && item.enabled)
+            ? '定时'
+            : '手动'
       ),
       tone: 'info'
     },
+    { label: t(row.completionAction === 'exit' ? '退出' : completionLabels[row.completionAction] || '无操作'), tone: 'neutral' },
     {
-      label: t(row.notifyEnabled ? '队列通知已开启' : '队列通知未开启'),
+      label: t(row.notifyEnabled ? '通知开' : '通知关'),
       tone: row.notifyEnabled ? 'success' : 'neutral'
     }
   ];
 }
-const summaryLabels = { no_bindings: '未配置专项任务', not_run: '尚未运行', record_deleted: '记录已删除', no_task_report: '无任务报告', latest: '最近任务' };
+const summaryLabels = { no_bindings: '未配置', not_run: '未运行', record_deleted: '记录已删', no_task_report: '无报告' };
 const tones = { bad: 'danger', warn: 'warning', muted: 'neutral', ok: 'success' };
+function summaryLabel(item?: AccountSummary): string {
+  if (!item) return t('不可读取');
+  if (item.summaryReason !== 'latest') return t(summaryLabels[item.summaryReason]);
+  return t(item.summaryTone === 'ok' ? '最近正常' : item.summaryTone === 'muted' ? '无报告' : '有异常');
+}
 function nextLabel(item?: AccountSummary): string {
-  if (!item) return t('定时任务不可读取');
-  if (!item.nextRunAt) return t('暂无定时任务');
-  const seconds = Math.max(0, Math.ceil((Date.parse(item.nextRunAt) - props.summaryNow) / 1000));
-  return t('下次运行') + ' · ' + (seconds >= 86400 ? Math.floor(seconds / 86400) + t('天') + ' ' : '') +
-    [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
+  if (!item?.nextRunAt) return t('无定时');
+  const minutes = Math.max(0, Math.ceil((Date.parse(item.nextRunAt) - props.summaryNow) / 60000));
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return t('{days}天{hours}时后').replace('{days}', String(Math.floor(hours / 24))).replace('{hours}', String(hours % 24));
+  const clock = [hours, minutes % 60].map(value => String(value).padStart(2, '0')).join(':');
+  return t('{time} 后').replace('{time}', clock);
 }
 async function openSummary(row: Row): Promise<void> {
   const run = props.summaries.get(row.id)?.runId;
@@ -205,20 +193,20 @@ async function openSummary(row: Row): Promise<void> {
         </span>
         <div class="row-main entity-card-copy">
           <h2 class="entity-card-name" :title="row.name">{{ row.name }}</h2>
-          <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="row-feedback">{{ feedback.label }}</span>
+          <span v-if="feedback?.id === row.id && feedback.action !== 'avatar'" class="entity-card-feedback" role="status">{{ feedback.label }}</span>
           <div class="row-meta entity-card-meta">
-            <button v-if="kind === 'users'" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
-              <nexus-badge :label="t('专项任务') + ' · ' + t(summaries.has(row.id) ? summaryLabels[summaries.get(row.id)!.summaryReason] : '不可读取')"
+            <button v-if="kind === 'users'" type="button" class="summary-link" :disabled="controlsLocked" @click="openSummary(row)">
+              <nexus-badge :label="summaryLabel(summaries.get(row.id))"
                 :tone="tones[summaries.get(row.id)?.summaryTone || 'muted']" />
             </button>
-            <nexus-badge v-if="kind === 'users' && summaries.get(row.id)?.activeCount" tone="info"
-              :label="t('运行中') + ' · ' + summaries.get(row.id)!.activeCount" />
             <nexus-badge
               v-for="(badge, index) in badges(row)"
               :key="index"
               :label="badge.label"
+              :title="badge.label"
               :tone="badge.tone"
             />
+            <nexus-badge v-if="kind === 'users' && summaries.get(row.id)?.activeCount" tone="info" :label="t('运行中')" />
             <ExtensionOutlet
               v-if="hasBadgeSurface"
               :target="badgeSurface"
@@ -267,7 +255,7 @@ async function openSummary(row: Row): Promise<void> {
 .row-feedback { color: var(--muted); font-size: 12px; }
 .automation-row:nth-child(n + 20) {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 150px;
+  contain-intrinsic-block-size: auto 193px;
 }
-.summary-link { border: 0; background: transparent; padding: 0; min-height: 0; min-width: 0; max-width: 100%; box-shadow: none; }
+.summary-link { display: inline-flex; align-items: center; border: 0; background: transparent; padding: 0; min-height: 0; min-width: 0; max-width: 100%; box-shadow: none; }
 </style>

@@ -6,12 +6,12 @@ import type { HistoryImage } from '../control/records';
 import AttemptLogs from './AttemptLogs.vue';
 import AttemptImages from './AttemptImages.vue';
 import { t } from '../app/locale';
-import { outcomeName, attemptTitle, historyDuration, historyReason, historyTime, startedInvocations } from './history-format';
+import { outcomeName, invocationTitle, historyDuration, historyReason, historyTime, startedInvocations } from './history-format';
 import type { HistoryLog } from './attempt-resources';
 const props = defineProps<{ store: RecordsStore; runId: string; attemptId: string; visible: boolean;
   steps: ActiveStep[]; stepNames?: { stepId: string; scriptName: string }[]; images: HistoryImage[];
   logs: HistoryLog[];
-  logsReady: boolean; imagesReady: boolean }>();
+  logsReady: boolean; imagesReady: boolean; nested?: boolean }>();
 
 type InvocationAssets = { logs: HistoryLog[]; images: HistoryImage[] };
 const sections = computed(() => {
@@ -48,7 +48,7 @@ const sections = computed(() => {
     <p v-if="!invocations.length">{{ t('尚未启动脚本') }}</p>
     <article v-for="{ invocation, assets } in invocations" :key="invocation.ordinal" class="history-attempt-card">
       <header>
-        <h3>{{ attemptTitle(invocation.ordinal) }}</h3>
+        <component :is="nested ? 'h4' : 'h3'">{{ invocationTitle(invocation.ordinal) }}</component>
         <nexus-badge :tone="invocation.business.toLowerCase() === 'succeeded' ? 'success' : invocation.business.toLowerCase() === 'failed' ? 'danger' : 'neutral'">{{ outcomeName(invocation.business.toLowerCase()) }}</nexus-badge>
       </header>
       <dl class="history-detail-metadata">
@@ -66,7 +66,7 @@ const sections = computed(() => {
         </div>
       </dl>
       <AttemptLogs v-if="logsReady" :store="store" :run-id="runId" :attempt-id="attemptId" :visible="visible"
-        :ordinal="invocation.ordinal" :logs="assets.logs" />
+        :ordinal="invocation.ordinal" :logs="assets.logs" invocation />
       <AttemptImages v-if="imagesReady" :store="store" :run-id="runId" :attempt-id="attemptId" :visible="visible"
         :images="assets.images" />
     </article>

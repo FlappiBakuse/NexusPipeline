@@ -112,7 +112,7 @@ export function instancePresentation(instance: EmulatorCatalogInstance, observed
   const label = t(status === 'online' ? '运行中' : status === 'stopped' ? '已停止' : '未检测');
   const port = observed?.port ?? instance.identification.endpoint?.split(':').at(-1);
   return { label, port: port ? 'ADB ' + port : t('ADB 端口未知'), portNumber: port,
-    endpoint: observed?.identification.endpoint ?? instance.identification.endpoint, online: status === 'online' };
+    endpoint: observed?.identification.endpoint ?? instance.identification.endpoint, status };
 }
 
 export function publishEmulatorInventory(store: object, scope: string, groups: EmulatorInventory): void {

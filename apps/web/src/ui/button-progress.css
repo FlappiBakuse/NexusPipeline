@@ -11,6 +11,9 @@ button[aria-busy="true"]::before {
   animation: nexus-button-spin .8s linear infinite;
 }
 @keyframes nexus-button-spin { to { transform: rotate(1turn); } }
+.theme-toggle[aria-busy="true"]::before,
+.theme-toggle[aria-busy="true"] > nexus-icon { grid-area: 1 / 1; margin: 0; }
+.theme-toggle[aria-busy="true"] > nexus-icon { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   button[aria-busy="true"]::before { animation-duration: 6s; }
 }

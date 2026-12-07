@@ -54,16 +54,16 @@ const names = computed(() => props.items.map(item => item.dimmed ? `${item.name}
 </template>
 
 <style scoped>
-.sparse-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.sparse-pills.single { grid-template-columns: minmax(0, 1fr); }
+.sparse-pills { display: grid; grid-template-rows: repeat(2, 34px); gap: 8px; }
+.sparse-pills.single { grid-template-rows: 1fr; }
 .named-pill {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 6px 10px;
+  padding: 2px 10px;
   border-radius: var(--nx-radius-sm);
-  background: var(--panel);
+  background: var(--content-control);
   border: 1px solid var(--border);
 }
 .named-pill.dimmed { opacity: .55; border-style: dashed; }
@@ -73,10 +73,21 @@ const names = computed(() => props.items.map(item => item.dimmed ? `${item.name}
 .pill-avatar { width: 26px; height: 26px; border-radius: 7px; }
 .pill-copy { min-width: 0; flex: 1; }
 .pill-copy strong { display: block; font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pill-copy small { display: block; font-size: 10px; color: var(--muted); }
+.pill-copy small { display: block; font-size: 10px; line-height: 1; color: var(--muted); white-space: nowrap; }
 .pill-tag { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--content-control); color: var(--muted); font-size: 10px; font-weight: 600; }
 .pill-tag.ready { background: var(--ok-soft); color: var(--ok); }
-.stack-band { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.stack-band {
+  display: flex;
+  align-content: center;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 10px;
+  flex-wrap: wrap;
+  padding-inline: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--nx-radius-md);
+  background: var(--content-control);
+}
 .avatar-stack { display: flex; align-items: center; }
 .stack-avatar, .overflow-count { width: 32px; height: 32px; border-radius: 999px; }
 .stack-avatar { border: 2px solid var(--content-control); }
