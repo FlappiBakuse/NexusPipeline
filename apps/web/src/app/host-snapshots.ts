@@ -16,6 +16,7 @@ import type { InterfaceChanges } from './interface-changes';
 import { abortable } from '../control/control-reads';
 import { shallowReactive } from 'vue';
 import type { AppRoute } from './navigation';
+import type { DebugState } from '../control/debug';
 
 export type SnapshotRevisions = { catalog: number; settings: number; appearance: number; mutation: number };
 export type SnapshotReads = { settings: number; status: number };
@@ -334,6 +335,7 @@ export function createHostState() {
     automation: null as AutomationSnapshot | null,
     settings: null as SettingsSnapshot | null,
     status: null as HostStatus | null,
+    debug: null as DebugState | null,
     revision: 0,
     preparationRevision: 0,
     uncertainOperation: '',

@@ -97,6 +97,17 @@ export class AppSession {
     }
   }
 
+  async reconnectAfterRestart(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const access = this.state.capabilities;
+    if (!access) throw new ControlFailure(409, 'control_instance_changed', undefined, undefined, false);
+    this.navigationOwner?.abort();
+    this.client.resetFrontendSession();
+    this.changeAccess(access);
+    await this.start(signal);
+    this.state.preparationRevision++;
+  }
+
   dispose(): void {
     this.stopFeed?.();
     this.feed.stop();

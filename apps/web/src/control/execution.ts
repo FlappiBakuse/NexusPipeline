@@ -10,7 +10,7 @@ export interface RunTask {
   isSelected: boolean;
   isEnabled: boolean;
   dependencies: string[];
-  state: 'succeeded' | 'partial' | 'failed' | 'unknown';
+  state: 'succeeded' | 'partial' | 'failed' | 'unknown' | 'running' | 'pending';
   reasonCode?: string;
   workflowRole?: 'business' | 'technical' | 'cleanup';
   completionKind?: 'completed' | 'satisfied' | 'inapplicable' | 'notExecuted';
@@ -118,7 +118,7 @@ export function executionStep(value: unknown): ActiveStep {
             isSelected: booleanValue(task.isSelected),
             isEnabled: booleanValue(task.isEnabled),
             dependencies: arrayValue(task.dependencies, stringValue),
-            state: enumValue(task.state, ['succeeded', 'partial', 'failed', 'unknown']),
+            state: enumValue(task.state, ['succeeded', 'partial', 'failed', 'unknown', 'running', 'pending']),
             ...(task.workflowRole == null ? {} : { workflowRole: enumValue(task.workflowRole, ['business', 'technical', 'cleanup']) }),
             ...(task.completionKind == null ? {} : { completionKind: enumValue(task.completionKind, ['completed', 'satisfied', 'inapplicable', 'notExecuted']) }),
             ...(task.reasonCode == null ? {} : { reasonCode: stringValue(task.reasonCode) })

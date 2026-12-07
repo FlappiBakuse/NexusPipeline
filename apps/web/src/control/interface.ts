@@ -1,7 +1,7 @@
 import { arrayValue, integerValue, objectValue, stringValue } from './client';
 
 export type DashboardCard = string;
-export type InterfaceCategory = 'service' | 'remote' | 'proxy' | 'advanced' | 'updates' | 'diagnostics' | `extension:${string}:${string}`;
+export type InterfaceCategory = 'service' | 'remote' | 'proxy' | 'advanced' | 'updates' | 'diagnostics' | 'debug' | `extension:${string}:${string}`;
 export interface InterfaceValues {
   theme: 'dark' | 'light' | 'system';
   locale: 'zh-CN' | 'en-US';
@@ -22,7 +22,7 @@ function cardKeys(value: unknown): DashboardCard[] {
     values.some(key => !/^[a-z][a-z0-9.-]{0,95}$/.test(key))) throw new TypeError('interface_cards_invalid');
   return values;
 }
-const categories: InterfaceCategory[] = ['service', 'remote', 'proxy', 'advanced', 'updates', 'diagnostics'];
+const categories: InterfaceCategory[] = ['service', 'remote', 'proxy', 'advanced', 'updates', 'diagnostics', 'debug'];
 export function dashboardCards(values: readonly DashboardCard[]): DashboardCard[] {
   // Both stored chart identifiers share one visible unit; proof checks still need the original wire values.
   return [

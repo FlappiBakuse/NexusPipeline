@@ -7,6 +7,7 @@ import { registerMessages, t } from '../app/locale';
 import OpenStorageResource from '../components/OpenStorageResource.vue';
 import { diagnosticCopy, diagnosticPresentation, diagnosticStatuses, diagnosticTones, type DiagnosticCheck } from './diagnostic-copy';
 import { historyTime } from './history-format';
+import { debugDiagnosticPreviews, diagnosticWarningCopy } from '../app/debug-preview';
 
 const props = defineProps<{ store: AppStore; visible: boolean }>();
 interface Report {
@@ -31,6 +32,12 @@ interface DiagnosticRow {
 }
 const report = ref<Report>();
 const storage = computed(() => props.store.state.status?.storage);
+const previewChecks = computed(() => debugDiagnosticPreviews(props.store.debug.warnings.value).map(kind => {
+  const configuration = kind === 'configuration';
+  return { kind, status: configuration ? 'fail' as const : 'warn' as const,
+    title: configuration ? '配置文件诊断' : '状态数据库已重建',
+    observation: diagnosticWarningCopy[kind].message };
+}));
 const canOpenStorage = computed(() => storage.value?.localActions && props.store.can('configuration.repair'));
 const busy = ref(false);
 const exporting = ref(false);
@@ -270,6 +277,18 @@ async function support(): Promise<void> {
         <p role="alert">{{ t('诊断读取失败，请重试。') }}</p>
         <button type="button" :disabled="busy" @click="read(true)">{{ t('重试') }}</button>
       </div>
+    </section>
+
+    <section v-if="previewChecks.length" class="diagnostic-priority" :aria-label="t('预览')">
+      <article v-for="item in previewChecks" :key="item.kind" class="diagnostic-finding"
+        :data-status="item.status" data-preview="true" data-surface="raised">
+        <header>
+          <nexus-badge tone="warning" :label="t('预览')" />
+          <nexus-badge :tone="diagnosticTones[item.status]" :label="diagnosticCopy(item.status)" />
+          <h5>{{ t(item.title) }}</h5>
+        </header>
+        <p>{{ t(item.observation) }}</p>
+      </article>
     </section>
 
     <template v-if="rows.length">

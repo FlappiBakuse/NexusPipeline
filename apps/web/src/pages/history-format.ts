@@ -62,6 +62,8 @@ const outcomeNames: Record<string, string> = {
   partial: '部分成功',
   failed: '失败',
   notApplicable: '不适用',
+  running: '运行中',
+  pending: '等待运行',
   cancelled: '已取消'
 };
 export const outcomeName = (value: string): string => t(outcomeNames[value] || value);
@@ -77,13 +79,16 @@ registerMessages({ 已停用: 'Disabled', 未安排核验: 'Not selected for ver
   未记录可核验的任务结果: 'No verifiable task result was recorded',
   已记录成功结果: 'A successful result was recorded',
   已记录失败结果: 'A failed result was recorded',
-  仅部分操作成功: 'Only some operations succeeded' });
+  仅部分操作成功: 'Only some operations succeeded', 等待运行: 'Waiting to run',
+  任务正在运行: 'The task is running', 任务等待运行: 'The task is waiting to run' });
 
 const taskResultReasons: Record<RunTask['state'], string> = {
   succeeded: '已记录成功结果',
   failed: '已记录失败结果',
   partial: '仅部分操作成功',
-  unknown: '未记录可核验的任务结果'
+  unknown: '未记录可核验的任务结果',
+  running: '任务正在运行',
+  pending: '任务等待运行'
 };
 
 export function historyTaskStatus(task: RunTask, step: Pick<ActiveStep, 'phase' | 'reasonCode'>) {
@@ -182,6 +187,9 @@ export function historyTime(value: unknown): string {
 }
 export function attemptTitle(ordinal: number): string {
   return locale.value === 'zh-CN' ? `第 ${ordinal} 次尝试` : `Attempt ${ordinal}`;
+}
+export function invocationTitle(ordinal: number): string {
+  return locale.value === 'zh-CN' ? `第 ${ordinal} 次调用` : `Invocation ${ordinal}`;
 }
 export function historyReason(value: unknown): string {
   const code = String(value || '未知');

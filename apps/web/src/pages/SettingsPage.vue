@@ -13,10 +13,11 @@ import { useSettingsView, useSettingsCategories } from './settings-view';
 import SettingsFields from './SettingsFields.vue';
 import SettingsDiagnostics from './SettingsDiagnostics.vue';
 import SettingsUpdates from './SettingsUpdates.vue';
+import SettingsDebug from './SettingsDebug.vue';
 import { t } from '../app/locale';
 import './settings-messages';
 
-const props = defineProps<{ store: AppStore; visible: boolean }>();
+const props = defineProps<{ store: AppStore; visible: boolean; diagnosticsRequest?: number }>();
 const form = ref<HTMLElement>();
 const notice = ref('');
 watch(() => props.visible, (visible, _, onCleanup) => {
@@ -40,26 +41,39 @@ watch(() => props.store.state.settings?.saved.values.service.allowRemoteAccess, 
     notice.value = remoteAccessOff;
   }
 }, { flush: 'sync' });
-const categories: { id: InterfaceCategory; label: string; description: string }[] = [
+const builtins: { id: InterfaceCategory; label: string; description: string }[] = [
   { id: 'service', label: '服务行为', description: '服务启动、历史记录与日志选项' },
   { id: 'remote', label: '远程访问和 MCP', description: '远程管理入口与本机 Agent 服务' },
   { id: 'proxy', label: '网络代理', description: '宿主外部 HTTP/HTTPS 请求' },
   { id: 'updates', label: '更新设置', description: '更新渠道、检查与应用操作' },
-  { id: 'diagnostics', label: '系统诊断', description: '检查运行环境、恢复现场与插件状态' }
+  { id: 'diagnostics', label: '系统诊断', description: '检查运行环境、恢复现场与插件状态' },
+  { id: 'debug', label: '调试模式', description: '前端页面验收、多密度数据模拟、运行态与异常提示联调、性能压测' }
 ];
+const debug = props.store.debug;
+const debugState = debug.enabled;
+const restartPreview = computed(() => debug.warnings.value.restart === 'preview');
+const categories = computed(() => builtins.filter(item => item.id !== 'debug' || !remote.value && debug.visible.value));
 const host = reactive(useSettingsSession(props.store, category =>
   category === 'proxy' || validateForm(form.value?.querySelector<HTMLElement>('#settings-' + category) ?? undefined)));
 const settingsError = computed(() => remote.value && host.session.confirmationDenial
   ? remoteAccessDenied : host.session.error);
-const categoryIds = reactive(categories.map(item => item.id));
+const builtinIds = computed(() => categories.value.map(item => item.id));
+const categoryIds = reactive([...builtinIds.value]);
 const view = reactive(useSettingsView(props.store, categoryIds));
-const categoryOwner = useSettingsCategories(form, categoryIds, view);
+const categoryOwner = useSettingsCategories(form, categoryIds, view, builtinIds);
 const extensionCategories = categoryOwner.extensions;
 watch(() => [view.state.values.pinnedSettings, view.state.values.collapsedSettings], categoryOwner.synchronize, { flush: 'post' });
+let shownDiagnosticsRequest = 0;
+watch(() => [props.visible, props.diagnosticsRequest] as const, ([visible, request]) => {
+  if (!visible || !request || request === shownDiagnosticsRequest) return;
+  shownDiagnosticsRequest = request;
+  if (!categoryOwner.isExpanded('diagnostics')) categoryOwner.choose('diagnostics');
+  form.value?.querySelector('#settings-diagnostics')?.scrollIntoView({ block: 'nearest' });
+}, { immediate: true, flush: 'post' });
 const secrets = reactive(useSettingsSecrets(props, notice));
 const accessToken = computed({ get: () => secrets.token, set: secrets.editToken });
 const panels = computed(() =>
-  [...categories].sort(
+  [...categories.value].sort(
     (left, right) => Number(view.pinned.includes(right.id)) - Number(view.pinned.includes(left.id))
   )
 );
@@ -127,9 +141,9 @@ async function restart(): Promise<void> {
       <nexus-toast v-if="restartError" tone="danger" :message.prop="t(restartError)" @nexus-close="restartError = ''" />
       <nexus-toast v-else-if="notice" :message.prop="t(notice)" @nexus-close="notice = ''" />
     </template>
-    <section v-if="store.state.settings?.restartReasons.length" class="warning restart-notice">
-      <p role="status">{{ t('有改动需要重启服务后生效。') }}</p>
-      <button type="button" class="primary" :disabled="restarting || (remote && !host.session.values.service.allowRemoteAccess) || !store.can('maintenance.restart')"
+    <section v-if="store.state.settings?.restartReasons.length || restartPreview" class="warning restart-notice" :data-preview="restartPreview">
+      <p role="status"><nexus-badge v-if="restartPreview" tone="warning" :label="t('预览')" /> {{ t('有改动需要重启服务后生效。') }}</p>
+      <button type="button" class="primary" :disabled="restartPreview || restarting || (remote && !host.session.values.service.allowRemoteAccess) || !store.can('maintenance.restart')"
         :aria-busy="restarting" @click="restart">{{ t(restarting ? '正在重启…' : '重启服务') }}</button>
     </section>
     <nav class="categories" :aria-label="t('设置类别')">
@@ -148,7 +162,7 @@ async function restart(): Promise<void> {
     <div id="settings-extension-panels"><slot name="settings-panels" /></div>
     <template v-for="item in panels" :key="item.id">
     <section :id="'settings-' + item.id" class="panel" data-surface="collapsible" :style="{ order: categoryOwner.order(item.id) }">
-      <button class="panel-heading" :aria-expanded="categoryOwner.isExpanded(item.id)" @click="categoryOwner.toggleCard(item.id)">
+      <button type="button" class="panel-heading" :aria-expanded="categoryOwner.isExpanded(item.id)" @click="categoryOwner.toggleCard(item.id)">
         <span>
           <strong>{{ t(item.label) }}</strong>
           <small>{{ t(item.description) }}</small>
@@ -161,6 +175,7 @@ async function restart(): Promise<void> {
           :store="store"
           :visible="visible && categoryOwner.isExpanded(item.id)"
         />
+        <SettingsDebug v-else-if="item.id === 'debug' && debugState" :debug="debug" :current="debugState" />
         <SettingsFields
           v-else
           :key="String(visible) + '/' + String(categoryOwner.isExpanded(item.id))"

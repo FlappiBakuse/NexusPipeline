@@ -35,6 +35,7 @@ export class ControlClient {
   private writes = 0;
   private exitBlocked = false;
   private restarting = false;
+  private requestTimer?: () => (() => void) | undefined;
   private readonly frontendSession: FrontendSession;
   constructor(
     private readonly origin: string,
@@ -45,6 +46,8 @@ export class ControlClient {
   }
   get authoritySignal(): AbortSignal { return this.authority.signal; }
   get hasBearer(): boolean { return this.token !== ''; }
+  setRequestTimer(timer?: () => (() => void) | undefined): void { this.requestTimer = timer; }
+  resetFrontendSession(): void { this.frontendSession.reset(); }
   setExitBlocked(value: boolean): void { this.exitBlocked = value; }
   private requireWrite(): void {
     if (this.exitBlocked) throw new ControlFailure(409, 'desktop_exit_in_progress', undefined, undefined, false);
@@ -96,19 +99,22 @@ export class ControlClient {
   }
   async restartHost<T>(operationId: string, decode: Decoder<T>, signal: AbortSignal,
     observe: (reply: T, authorization: string | null) => Promise<void>): Promise<void> {
-    if (
-      this.writes || this.restarting ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId)
-    )
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operationId))
       throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
+    await this.restartWith('/control/v1/maintenance/restart/' + operationId, null, decode, signal,
+      reply => observe(reply, this.headers().get('Authorization')), operationId);
+  }
+  async restartWith<T>(path: string, body: unknown, decode: Decoder<T>, signal: AbortSignal,
+    observe: (reply: T) => Promise<void>, operationId?: string): Promise<void> {
+    if (this.writes || this.restarting) throw new ControlFailure(409, 'host_restart_unavailable', undefined, undefined, false);
     const authority = AbortSignal.any([this.authoritySignal, signal]);
     authority.throwIfAborted();
-    const submission = this.write('/control/v1/maintenance/restart/' + operationId, null, decode, operationId, authority, 202);
+    const submission = this.write(path, body, decode, operationId, authority, 202);
     this.restarting = true;
     try {
       const reply = await submission;
       authority.throwIfAborted();
-      await observe(reply, this.headers().get('Authorization'));
+      await observe(reply);
     } finally {
       this.restarting = false;
     }
@@ -166,6 +172,7 @@ export class ControlClient {
     const headers = path.includes('/frontend/') ? await this.frontendSession.headers(path, signal) : this.headers();
     const deadline = AbortSignal.timeout(path.includes('/frontend/') && path.includes('/invoke/') ? 360000 : 30000);
     if (body !== undefined) headers.set('Content-Type', 'application/json');
+    const stopTiming = this.requestTimer?.();
     try {
       const url = new URL(path, this.origin);
       const init: RequestInit = {
@@ -195,6 +202,8 @@ export class ControlClient {
     } catch (error) {
       if (!isWrite || error instanceof ControlFailure && error.status !== 0) throw error;
       throw new ControlFailure(0, 'write_outcome_unknown', undefined, operationId, true, { cause: error });
+    } finally {
+      stopTiming?.();
     }
   }
   private async failure(response: Response, operationId: string | undefined, isWrite: boolean): Promise<ControlFailure> {

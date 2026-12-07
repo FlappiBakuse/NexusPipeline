@@ -12,6 +12,7 @@ import type { InterfaceValues } from '../control/interface';
 import { MediaPool } from '../control/media-pool';
 import { LiveLogs } from '../control/live-logs';
 import { EditorDraftStore } from './editor-drafts';
+import { createDebugSession } from './debug-session';
 
 export { navigation, routePage } from './navigation';
 export type { PageId, AppRoute } from './navigation';
@@ -30,6 +31,7 @@ export function createStore(client: ControlClient) {
   const editors = markRaw(new EditorDraftStore(report));
   const snapshots = new HostSnapshots(client, state, interfaces);
   const session = new AppSession(client, state, snapshots, report, routePage);
+  const debug = createDebugSession(client, state, signal => session.reconnectAfterRestart(signal));
   const directoryAccess = () => JSON.stringify([state.capabilities?.instanceId, state.capabilities?.hostVersion,
     state.capabilities?.capabilities.toSorted()]);
   const directoryScope = (name: EditorDirectory) => {
@@ -92,6 +94,7 @@ export function createStore(client: ControlClient) {
     drafts,
     dirty,
     editors,
+    debug,
     report,
     change,
     command,
@@ -103,7 +106,12 @@ export function createStore(client: ControlClient) {
     refreshSettings: (accepted: number | undefined, signal: AbortSignal | undefined, refreshStartup: boolean) => snapshots.refreshSettings(accepted, signal, refreshStartup),
     readEditorDirectory,
     prepareEditorDirectory,
-    navigate: session.navigate.bind(session),
+    async navigate(...args: Parameters<AppSession['navigate']>) {
+      const [page] = args;
+      const stopTiming = page === state.page ? undefined : debug.performance.begin('route');
+      await session.navigate(...args);
+      if (stopTiming && state.page === page) await debug.presentRoute(stopTiming);
+    },
     saveInterface: (values: InterfaceValues, expectedRevision: number, operationId: string | undefined) =>
       {
       if (operationId === undefined) operationId = createIdentity();
@@ -117,7 +125,7 @@ export function createStore(client: ControlClient) {
     logs: new LiveLogs(client),
     can: (capability: string) => state.capabilities?.capabilities.includes(capability) === true,
     start: (signal?: AbortSignal) => session.start(signal),
-    dispose: () => { session.dispose(); editors.dispose(); drafts.clear(); dirty.clear(); }
+    dispose: () => { debug.dispose(); session.dispose(); editors.dispose(); drafts.clear(); dirty.clear(); }
   };
 }
 

@@ -29,6 +29,8 @@ import { clearExtensionIcons } from '../control/extension-icons';
 import { useDesktopExit } from './desktop-exit-state';
 import { createLocalPlugins, localPluginsKey } from '../pages/local-plugins';
 import { ModalSurface } from '../ui/modal-surface';
+import AppDebugNotices from './AppDebugNotices.vue';
+import DebugPerfHud from './DebugPerfHud.vue';
 registerMessages({
   '部分界面准备失败，可重新准备。': 'Some interface preparation failed. Retry preparation.',
   '与宿主的连接已中断，请重新连接。': 'Connection to the Host was lost. Reconnect to continue.',
@@ -39,6 +41,12 @@ registerMessages({
 const client = new ControlClient(location.origin, globalThis.fetch.bind(globalThis));
 const { exitMessage, exitFailed } = useDesktopExit(client);
 const store = createStore(client);
+const debugState = store.debug.enabled;
+const diagnosticsRequest = ref(0);
+async function openDiagnostics(): Promise<void> {
+  if (store.state.page !== 'settings') await store.navigate('settings', false);
+  if (store.state.page === 'settings') diagnosticsRequest.value++;
+}
 const localPlugins = createLocalPlugins(store);
 provide(localPluginsKey, localPlugins);
 const modalOpen = ref(false);
@@ -70,7 +78,7 @@ watch(() => [store.state.capabilities?.instanceId, store.state.capabilities?.cap
   if (!previous || previous[0] === undefined || previous[2] === undefined) return;
   if (next.every((value, index) => value === previous[index])) return;
   if (!store.state.capabilities) { preparation.cancel(); frontend.disconnect(); clearExtensionIcons(); preparation.preparing.value = false; return; }
-  if (next[3]) return;
+  if (next[3] || store.debug.state.action === 'reconnecting') return;
   if (next[0] !== previous[0] || next[1] !== previous[1]) {
     preparation.cancel(); client.clearPrepared(); frontend.disconnect(); clearExtensionIcons();
   }
@@ -106,6 +114,12 @@ const operationMessage = computed(() => store.state.uncertainOperation
   : store.state.error === 'initial_extensions_pending' && installingExtensions.value ? ''
     : store.state.error === 'connection_lost' ? '与宿主的连接已中断，请重新连接。' : store.state.error);
 const prepareInterface = preparation.prepare;
+watch(() => store.state.preparationRevision, () => {
+  preparation.cancel();
+  frontend.disconnect();
+  clearExtensionIcons();
+  void prepareInterface().catch(store.report);
+}, { flush: 'post' });
 const credential = ref('');
 const desktopReady = ref(false);
 const authenticating = ref(false);
@@ -245,7 +259,7 @@ onBeforeUnmount(() => {
           :message.prop="localNoticeMessage" @nexus-close="localPlugins.closeToast" />
         <nexus-toast v-if="operationMessage" class="operation-toast" tone="danger" :message.prop="t(operationMessage)">
         </nexus-toast>
-        <nexus-toast v-if="store.state.feedError && store.state.error !== 'connection_lost'" class="connection-toast" tone="warning" :message.prop="t('事件连接中断，正在重连')" />
+        <nexus-toast v-if="store.state.feedError && store.state.error !== 'connection_lost' && !store.debug.state.pending" class="connection-toast" tone="warning" :message.prop="t('事件连接中断，正在重连')" />
         <nexus-toast v-if="exitMessage" :tone="exitFailed ? 'warning' : 'info'" :message.prop="t(exitMessage)" />
         <form v-if="!preparing && (!store.state.capabilities || coreFailed)" novalidate class="authentication" @submit.prevent="authenticate">
           <label>
@@ -271,6 +285,7 @@ onBeforeUnmount(() => {
               :overview-cards="overviewCards"
               :store="store"
               :kind="page"
+              v-bind="page === 'settings' ? { diagnosticsRequest } : {}"
               :visible="store.state.visible && store.state.page === page"
             >
               <template #settings-panels>
@@ -303,7 +318,9 @@ onBeforeUnmount(() => {
         </template>
       </main>
     </nexus-scroll-area>
+    <AppDebugNotices :store="store" @diagnostics="openDiagnostics" />
   </AppNavigation>
+  <DebugPerfHud v-if="debugState && store.debug.performance.state.enabled" :metrics="store.debug.performance.state" :profile="debugState.activeProfile" />
   <nexus-toast
     v-if="themeNotice"
     class="theme-notice"

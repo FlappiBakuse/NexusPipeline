@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { navigation, type AppRoute, type AppStore } from './store';
 import type { FrontendRegistry } from '../extensions/frontend-registry';
 import { t } from './locale';
+import { debugProfileNames } from './debug-messages';
+import { diagnosticWarningCopy, diagnosticWarnings } from './debug-preview';
 const props = defineProps<{
   store: AppStore;
   routes: ReturnType<FrontendRegistry['listRoutes']>;
@@ -12,6 +14,11 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ theme: [] }>();
 const store = props.store;
+const debug = store.debug;
+const simulation = debug.simulation;
+const profile = computed(() => simulation.value ? t(debugProfileNames[simulation.value.activeProfile]) : '');
+const restoreDisabled = computed(() => !debug.canWrite.value || !!debug.state.action || !!debug.state.pending);
+const warnings = computed(() => diagnosticWarnings.filter(kind => debug.warnings.value[kind]));
 const drawer = ref(false);
 const menuButton = ref<HTMLButtonElement>();
 const sidebar = ref<HTMLElement>();
@@ -117,10 +124,18 @@ onBeforeUnmount(() => {
                 <nexus-icon aria-hidden="true" :name="item[0] === 'notifications' ? 'bell' : item[0]" />
               </span>
               <span>{{ t(item[1]) }}</span>
+              <span v-if="item[0] === 'settings' && warnings.length" class="settings-status">
+                <span v-for="kind in warnings" :key="kind" class="settings-status-dot" :data-warning="kind"
+                  role="img" :aria-label="t(diagnosticWarningCopy[kind].warning)" :title="t(diagnosticWarningCopy[kind].warning)" />
+              </span>
             </a>
           </section>
         </nav>
       </nexus-scroll-area>
+      <div v-if="simulation" class="debug-simulation sidebar-simulation">
+        <strong role="status" :title="profile">{{ profile }}</strong>
+        <button type="button" :disabled="restoreDisabled" @click="debug.restore">{{ t('复原') }}</button>
+      </div>
       <div class="sidebar-footer">
         <div>
           <p
@@ -169,7 +184,11 @@ onBeforeUnmount(() => {
         >
           <nexus-icon aria-hidden="true" name="menu" />
         </button>
-        <span class="topbar-product">{{ t('NexusPipeline 枢链') }}</span>
+        <span v-if="simulation" class="topbar-product topbar-simulation" role="status" :title="profile">{{ profile }}</span>
+        <span v-else class="topbar-product">{{ t('NexusPipeline 枢链') }}</span>
+        <div v-if="simulation" class="debug-simulation">
+          <button type="button" :disabled="restoreDisabled" @click="debug.restore">{{ t('复原') }}</button>
+        </div>
         <button
           class="theme-toggle"
           :aria-busy="themeBusy"
@@ -293,6 +312,21 @@ onBeforeUnmount(() => {
   width: 18px;
   height: 18px;
 }
+.settings-status { display: flex; align-items: center; gap: 7px; margin-inline-start: auto; }
+.settings-status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
+.settings-status-dot[data-warning='configuration'] { background: var(--nx-color-danger); }
+.debug-simulation { display: flex; flex: none; align-items: center; gap: 6px; color: var(--warning); }
+.sidebar-simulation {
+  justify-content: space-between;
+  margin-block: 8px;
+  padding: 4px 6px 4px 9px;
+  border: 1px solid var(--warning);
+  border-radius: var(--nx-radius-md);
+  background: var(--warn-soft);
+  font-size: 12px;
+}
+.sidebar-simulation strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-simulation button { flex: none; min-height: 30px; padding: 2px 8px; font-size: 12px; }
 .sidebar-footer {
   flex: none;
   display: flex;
@@ -324,6 +358,7 @@ onBeforeUnmount(() => {
   min-width: 40px;
   width: 40px;
   min-height: 40px;
+  height: 40px;
   padding: 8px;
   border-color: transparent;
   background: transparent;
@@ -403,6 +438,7 @@ onBeforeUnmount(() => {
     border-color: var(--nx-color-border);
     background: var(--content-control);
   }
+  .topbar-simulation { color: var(--warning); }
 }
 @media (max-width: 600px) {
   .mobile-topbar {
@@ -413,5 +449,6 @@ onBeforeUnmount(() => {
     min-width: 44px;
     min-height: 44px;
   }
+  .mobile-topbar > .theme-toggle { height: 44px; }
 }
 </style>

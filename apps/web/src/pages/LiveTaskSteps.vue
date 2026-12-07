@@ -9,6 +9,7 @@ const shown = computed(() => props.tasks.filter((task) => task.isEnabled));
 const labels: Record<string, string> = {
   succeeded: '完成',
   running: '运行中',
+  pending: '等待运行',
   failed: '失败',
   partial: '部分完成',
   skipped: '已跳过',
